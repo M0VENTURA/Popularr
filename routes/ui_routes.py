@@ -1775,19 +1775,13 @@ _FILE_GENRE_TAG_FIELDS: tuple[str, ...] = (
 def _has_genre_value(raw: Any) -> bool:
     """True when a stored genre column actually holds genres.
 
-    JSONB columns come back as lists, TEXT as strings; empty containers and
-    the literal markers ``[]`` / ``null`` count as no evidence at all.
+    ⚠️ DELEGATES to ``services.metadata.album_save_service``. The recheck needs
+    the same rule, and two copies would eventually disagree about what counts as
+    "has genres".
     """
-    if raw is None:
-        return False
-    if isinstance(raw, (list, tuple, set)):
-        return any(str(v).strip() for v in raw)
-    if isinstance(raw, dict):
-        return bool(raw)
-    text_val = str(raw).strip()
-    if not text_val:
-        return False
-    return text_val.casefold() not in {"[]", "{}", "null", "none"}
+    from services.metadata.album_save_service import has_genre_value
+
+    return has_genre_value(raw)
 
 
 def _track_keeps_its_own_genres(
@@ -1796,19 +1790,13 @@ def _track_keeps_its_own_genres(
 ) -> bool:
     """Whether this track's genres outrank the album's genre list.
 
-    "Genres attached to tracks for MusicBrainz, Last.fm, etc should have a
-    greater preference than genres saved to albums." A track with ANY genre
-    evidence of its own keeps it; only a track with no genres at all receives
-    the album's list — a fill, never an overwrite.
-
-    ``staged`` is the Lookup-MBID review for this track: a per-track
-    ``musicbrainz_genres`` lands in its column later in the SAME loop, so it
-    must count as evidence now — otherwise the album list wins the race and
-    the reviewed value arrives next to a ``genres`` that contradicts it.
+    ⚠️ DELEGATES to ``services.metadata.album_save_service`` — the recheck fills
+    genres the same way, so the "a track with its own evidence keeps it" rule
+    must live in ONE place.
     """
-    if any(_has_genre_value(track.get(field)) for field in _TRACK_GENRE_EVIDENCE_FIELDS):
-        return True
-    return bool(staged) and _has_genre_value(staged.get("musicbrainz_genres"))
+    from services.metadata.album_save_service import track_keeps_its_own_genres
+
+    return track_keeps_its_own_genres(track, staged)
 
 
 def _apply_album_track_genres_batch(
@@ -1816,58 +1804,15 @@ def _apply_album_track_genres_batch(
 ) -> tuple[int, int]:
     """Fill the album genre list onto many bare tracks in ONE UPDATE.
 
-    The per-track ``update_track_genres`` opened a session and committed for
-    every track, so a 100-track compilation paid 100 commits inside the save
-    request — the reported timeout. All these tracks receive the same value, so
-    one statement is both correct and O(1).
+    ⚠️ DELEGATES to ``services.metadata.album_save_service`` — the recheck fills
+    genres through the same statement, so a 100-track compilation pays one
+    UPDATE from either caller.
     """
-    ids = [str(value).strip() for value in track_ids or [] if str(value or "").strip()]
-    if not ids:
-        return 0, 0
+    from services.metadata.album_save_service import (
+        apply_album_track_genres_batch,
+    )
 
-    genres_list = [
-        g.strip()
-        for g in re.split(r"[,;/\\]+", genres_str)
-        if g.strip()
-    ]
-    try:
-        from services.enrichment.genre_aggregation_service import (
-            is_propagatable_genre,
-        )
-    except Exception as exc:
-        logger.debug("Album save: affiliation filter unavailable", error=str(exc))
-        is_propagatable_genre = _fallback_is_affiliation_tag
-
-    genres_list = [g for g in genres_list if is_propagatable_genre(g)]
-    if not genres_list:
-        return 0, 0
-
-    placeholders = ", ".join(f":g{i}" for i in range(len(ids)))
-    params: dict[str, Any] = {
-        "genres": ", ".join(genres_list),
-        **{f"g{i}": value for i, value in enumerate(ids)},
-    }
-    try:
-        # Use the repository's engine session, exactly like the per-track
-        # helper this replaces: the route's ``db_session`` may be a read-only
-        # fake in tests, and the write must still reach the real rows.
-        from db.engine import db_session as _db_session
-
-        with _db_session() as session:
-            result = session.execute(
-                text(
-                    "UPDATE tracks SET genres = :genres "
-                    f"WHERE CAST(id AS TEXT) IN ({placeholders})"
-                ),
-                params,
-            )
-            return int(getattr(result, "rowcount", 0) or 0), 0
-    except Exception as exc:
-        logger.warning(
-            "Album save: batched genre write FAILED",
-            tracks=len(ids), error=str(exc),
-        )
-        return 0, 1
+    return apply_album_track_genres_batch(track_ids, genres_str)
 
 
 def _apply_album_track_genres(track_id: Any, genres_str: str) -> tuple[int, int]:
@@ -1955,49 +1900,24 @@ def _persist_album_track_payloads(
 ) -> tuple[int, int]:
     """Write every collected track payload in ONE session + commit.
 
-    Returns ``(updated, failed)``.
+    ⚠️ DELEGATES to ``services.metadata.album_save_service``. The recheck writes
+    payloads the same way, and a second implementation would eventually diverge
+    — most damagingly on the "refused write must never read as no changes"
+    contract below.
 
-    ⚠️ ONE TRANSACTION, NOT ONE PER ROW. The save used to open a fresh
-    ``db_session`` and COMMIT for every track (the old singular helper called
-    ``insert_or_update_track`` per row), so an album cost N transactions. That
-    per-row commit is the wall clock behind the reported slow save — a
-    14-track album spending ~68 s in the DB loop.
-    ``upsert_tracks_bulk`` runs the whole album through a single session and
-    wraps each row in a SAVEPOINT, so one malformed row cannot abort the rest
-    (PostgreSQL aborts the whole transaction on a failed statement otherwise).
+    Returns ``(updated, failed)``. One TRANSACTION, not one per row, and the
+    authority stamp is written before any file phase so a stale Navidrome import
+    cannot reverse the correction.
 
-    Counting is all-or-nothing at the BATCH level: ``upsert_tracks_bulk``
-    returns False when ANY row failed, and each bad row is logged with its
-    ``track_id`` by the repository. Reporting the batch as a FAILURE rather
-    than a no-op is the safe side of the contract this file keeps defending —
-    a refused write must never read as "No changes were made."
+    ⚠️ ``upsert_tracks_bulk`` IS PASSED IN, not imported by the service. The
+    writer lives in ``services.metadata.album_save_service``, whose module-level
+    binding is the one a test patches; leaving the service to import it itself
+    would make ``monkeypatch.setattr(ui, "upsert_tracks_bulk", …)`` silently
+    ineffective, and the save-phase tests legitimately stub it to count calls.
     """
-    if not payloads:
-        return 0, 0
-    try:
-        if upsert_tracks_bulk(payloads):
-            # The DB correction is authoritative even if a later FILE write
-            # fails. Mark it before the file phase so a stale Navidrome import
-            # can never reverse it; a verified import clears the mark only when
-            # it observes the corrected values.
-            try:
-                from services.scanning.reconciliation import (
-                    mark_local_tags_written_for_track_ids,
-                )
+    from services.metadata.album_save_service import persist_album_track_payloads
 
-                mark_local_tags_written_for_track_ids(
-                    [str(p.get("id")) for p in payloads if p.get("id")]
-                )
-            except Exception as exc:
-                logger.debug("Album save metadata authority stamp failed", error=str(exc))
-            return len(payloads), 0
-        return 0, len(payloads)
-    except Exception as db_err:
-        logger.warning(
-            "Album save: bulk DB update FAILED",
-            track_count=len(payloads), error=str(db_err),
-        )
-        return 0, len(payloads)
+    return persist_album_track_payloads(payloads, write_bulk=upsert_tracks_bulk)
 
 
 def _write_album_track_file_tags(

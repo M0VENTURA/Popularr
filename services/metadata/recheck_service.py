@@ -26,19 +26,18 @@ Auto-saving over these would destroy the one signal that something is wrong:
 Small tolerances are deliberate: one extra file or one absent bonus track is
 ordinary and must not block a save.
 
-⚠️ THIS IS A SECOND WRITE PATH, AND THE DIFFERENCE IS DELIBERATE AND LIMITED.
+⚠️ ONE SAVE IMPLEMENTATION, SHARED.
 
-The album page's Save is a ~1,100-line inline route handler that parses a form.
-It cannot be called from here (no form) and copying it wholesale would duplicate
-far more than is needed. What this module does instead is write ONLY the values
-the proposal explicitly proposed, through the same ``tracks`` columns the save
-writes, and then hand the affected ids to the SAME file-sync the bulk editor
-uses so the audio tags follow.
+The album page's Save and this recheck both write through
+``services.metadata.album_save_service``: the same genre fill, the same
+one-transaction payload write, the same authority stamp. Before that module
+existed the choice here was "copy the save logic" or "call the route", and both
+are wrong — a copy silently diverges (the page gains a behaviour the recheck
+lacks), and the route cannot be called without a request.
 
-The gap to be aware of: this does not reproduce the save route's genre-chip
-merge, its live/acoustic suffix repair or its Navidrome rescan request. Those
-are page-specific behaviours tied to form inputs this path does not have. What
-it does is apply a proposal — which is exactly what a stashed recommendation is.
+What stays per-caller is the INPUT: the page parses a form and applies its
+whitelist; this decides what a stashed proposal means. What they share is how
+the result is written.
 """
 
 from __future__ import annotations
@@ -47,6 +46,10 @@ from typing import Any
 
 import structlog
 
+from services.metadata.album_save_service import (
+    apply_track_field_payloads,
+    track_keeps_its_own_genres,
+)
 from services.metadata.pending_update_service import (
     discard_album_recommendations,
     fetch_albums_pending_review,
@@ -194,35 +197,95 @@ def apply_clean_proposal(
 ) -> None:
     """Save one CLEAN proposal, then clear its stash.
 
-    The album-level fields are written first (they fan out across the album),
-    then each track's own proposed fields. Anything the proposal does not mention
-    is left alone — a recheck must not "normalise" a field nobody proposed.
+    Builds the per-track payloads from the proposal, then hands them to the
+    SHARED writer. Album-level fields fan out across the album first; each
+    track's own proposed fields follow. Anything the proposal does not mention is
+    left alone — a recheck must not "normalise" a field nobody proposed.
 
-    Finally the affected ids go through the shared bulk file sync, because
-    Navidrome keys albums on the FILE tags: a DB-only write leaves the album
-    reading correctly here and wrong there.
+    ⚠️ GENRES ARE FILLED, NOT OVERWRITTEN. ``apply_track_field_payloads`` fills
+    the album's genre list only onto ids with no genre evidence of their own, the
+    same rule the page's save uses.
     """
-    _write_album_level(artist, album, proposal)
+    payloads: list[dict[str, Any]] = []
 
-    touched: list[str] = []
     for track in proposal.get("track_changes") or []:
         track_id = str(track.get("track_id") or "").strip()
         if not track_id:
             continue
-        payload = {
-            str(change.get("field")): change.get("proposed")
-            for change in (track.get("changes") or [])
-            if str(change.get("field") or "").strip()
-        }
-        if not payload:
-            continue
-        _write_track(track_id, payload)
-        touched.append(track_id)
+        payload: dict[str, Any] = {"id": track_id}
+        for change in track.get("changes") or []:
+            field = str(change.get("field") or "").strip()
+            if not field:
+                continue
+            # ⚠️ Identity columns are set by the explicit match/merge actions,
+            # never by "this field differs". A recheck that repointed them would
+            # silently re-bind an album to a release nobody chose.
+            if field in _IDENTITY_COLUMNS:
+                continue
+            payload[field] = change.get("proposed")
+        if len(payload) > 1:
+            payloads.append(payload)
+
+    # Album-level values go through the same batch, keyed by every track id, so
+    # one transaction covers the album's fields AND its per-track changes.
+    album_level = _album_level_updates(proposal)
+    if album_level:
+        for track_id in _album_track_ids(artist, album):
+            payloads.append({"id": track_id, **album_level})
+
+    genres = str((album_level or {}).get("genres") or "").strip()
+    if not payloads:
+        discard_album_recommendations(artist, album)
+        return
+
+    result = apply_track_field_payloads(payloads, genres=genres)
 
     discard_album_recommendations(artist, album)
 
-    if touched:
-        _sync_files(touched)
+    if result.get("updated"):
+        _sync_files([str(p.get("id")) for p in payloads if p.get("id")])
+
+
+def _album_level_updates(proposal: dict[str, Any]) -> dict[str, Any]:
+    """The proposed album-level values, as ``tracks`` columns."""
+    updates: dict[str, Any] = {}
+    for change in proposal.get("album_changes") or []:
+        field = str(change.get("field") or "").strip()
+        column = ALBUM_FIELD_COLUMNS.get(field)
+        if not column or column in _IDENTITY_COLUMNS:
+            continue
+        value = change.get("proposed")
+        # An empty proposal is "MusicBrainz says nothing", which must not blank a
+        # value the album already carries.
+        if value is None or str(value).strip() == "":
+            continue
+        updates[column] = value
+    return updates
+
+
+def _album_track_ids(artist: str, album: str) -> list[str]:
+    """Every track id in the album, in a stable order."""
+    from sqlalchemy import text
+
+    from db.engine import db_session
+
+    try:
+        with db_session() as session:
+            rows = session.execute(
+                text(
+                    "SELECT CAST(id AS TEXT) AS id FROM tracks "
+                    "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
+                    "  AND LOWER(COALESCE(album, '')) = LOWER(:album)"
+                ),
+                {"artist": artist, "album": album},
+            ).fetchall()
+    except Exception as exc:
+        logger.warning(
+            "Recheck: could not list album tracks",
+            artist=artist, album=album, error=str(exc),
+        )
+        return []
+    return [str(row[0]) for row in rows or [] if row and row[0]]
 
 
 def _sync_files(track_ids: list[str]) -> None:
@@ -282,65 +345,3 @@ _IDENTITY_COLUMNS = frozenset({
     "musicbrainz_albumartistid",
     "musicbrainz_artistid",
 })
-
-
-def _write_album_level(
-    artist: str, album: str, proposal: dict[str, Any]
-) -> None:
-    """Fan the proposed album-level values across the album's rows."""
-    from sqlalchemy import text
-
-    from db.engine import db_session
-
-    updates: dict[str, Any] = {}
-    for change in proposal.get("album_changes") or []:
-        field = str(change.get("field") or "").strip()
-        column = ALBUM_FIELD_COLUMNS.get(field)
-        if not column or column in _IDENTITY_COLUMNS:
-            continue
-        value = change.get("proposed")
-        # An empty proposal is "MusicBrainz says nothing", which must not blank
-        # a value the album already carries.
-        if value is None or str(value).strip() == "":
-            continue
-        updates[column] = value
-
-    if not updates:
-        return
-
-    set_clause = ", ".join(f"{column} = :{column}" for column in updates)
-    params = dict(updates)
-    params["artist"] = artist
-    params["album"] = album
-    with db_session() as session:
-        session.execute(
-            text(
-                f"UPDATE tracks SET {set_clause} "
-                "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
-                "  AND LOWER(COALESCE(album, '')) = LOWER(:album)"
-            ),
-            params,
-        )
-
-
-def _write_track(track_id: str, payload: dict[str, Any]) -> None:
-    """Write one track's proposed fields, ignoring identity columns."""
-    from sqlalchemy import text
-
-    from db.engine import db_session
-
-    safe = {
-        column: value
-        for column, value in payload.items()
-        if column.isidentifier() and column not in _IDENTITY_COLUMNS
-    }
-    if not safe:
-        return
-
-    set_clause = ", ".join(f"{column} = :{column}" for column in safe)
-    params = dict(safe)
-    params["id"] = track_id
-    with db_session() as session:
-        session.execute(
-            text(f"UPDATE tracks SET {set_clause} WHERE id = :id"), params
-        )
