@@ -99,9 +99,23 @@
     </div>
     <p class="text-muted small mb-3">Enable popularity scoring and recommendations. You can add these later from Config.</p>
     <div class="border rounded p-3 mb-3">
-      <h6 class="mb-2"><i class="bi bi-database-fill text-info"></i> Last.fm</h6>
+      <h6 class="mb-2"><i class="bi bi-database-fill text-info"></i> Last.fm
+        <span class="badge bg-warning text-dark ms-1" style="font-size:0.65rem;">Paid</span>
+      </h6>
       <input type="text" class="form-control form-control-sm" id="lfmApiKey" placeholder="API Key" value="{{ defaults.get('lfm_api_key', '') }}">
-      <small class="form-text text-muted">Get your API account at <a href="https://www.last.fm/api/account/create" target="_blank" rel="noopener">last.fm/api/account/create</a></small>
+      {#
+        ⚠️ THE USER MUST LEARN THIS HERE, BEFORE TYPING A KEY. Last.fm is moving
+        its API to metered/paid access; enabling it is a billing decision, not a
+        free convenience. Every other provider listed below remains free, and the
+        app works fully without this one.
+      #}
+      <div class="alert alert-warning py-2 px-3 mt-2 mb-0" style="font-size:0.78rem;">
+        <i class="bi bi-exclamation-triangle-fill me-1"></i>
+        <strong>Requires a paid Last.fm API subscription.</strong>
+        You can skip this entirely — popularity is then scored from
+        ListenBrainz, and genres come from MusicBrainz and Discogs.
+      </div>
+      <small class="form-text text-muted d-block mt-2">Only if you have a paid API plan. Create one at <a href="https://www.last.fm/api/account/create" target="_blank" rel="noopener">last.fm/api/account/create</a></small>
     </div>
     <div class="border rounded p-3 mb-3">
       <h6 class="mb-2"><i class="bi bi-vinyl"></i> Discogs</h6>

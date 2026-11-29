@@ -153,12 +153,22 @@ def _row_to_entry(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _get_lastfm_client() -> Any:
-    """Build a LastFmClient from config, or None when no API key is set."""
+    """Build a LastFmClient from config, or None when Last.fm is off.
+
+    ⚠️ ``enabled`` IS CHECKED, NOT JUST THE KEY. This is the PREFETCH client —
+    one ``artist.getTopTracks`` per artist, the highest-volume Last.fm call the
+    app makes. A key with the toggle off used to keep issuing those calls, so
+    "switch Last.fm off" did not switch off the bulk of its traffic. Now that
+    access is metered, the toggle has to mean it.
+
+    ``enabled`` defaults to True so an existing install that only stored a key
+    (the pre-toggle shape) keeps working.
+    """
     try:
         from helpers.config_helpers import get_config
         cfg = get_config().get("api_integrations", {}).get("lastfm", {})
         api_key = cfg.get("api_key", "")
-        if api_key:
+        if api_key and cfg.get("enabled", True):
             from api_clients.lastfm import LastFmClient
             return LastFmClient(api_key)
     except Exception as exc:

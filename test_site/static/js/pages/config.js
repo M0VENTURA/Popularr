@@ -1345,7 +1345,14 @@
           cache_ttl_hours: parseInt(getValue('lastfm_cache_ttl', '24')) || 24,
           max_retries: parseInt(getValue('lastfm_max_retries', '3')) || 3,
           retry_backoff: parseFloat(getValue('lastfm_retry_backoff', '1.5')) || 1.5,
-          rate_limit_delay: parseFloat(getValue('lastfm_rate_limit', '0.5')) || 0.5
+          rate_limit_delay: parseFloat(getValue('lastfm_rate_limit', '0.5')) || 0.5,
+          // ⚠️ 0 is a MEANINGFUL value here ("unlimited"), so it must survive
+          // the `|| fallback` idiom every other field above uses.
+          daily_call_limit: (() => {
+            const raw = getValue('lastfm_daily_call_limit', '50000');
+            const parsed = parseInt(raw, 10);
+            return Number.isFinite(parsed) && parsed >= 0 ? parsed : 50000;
+          })()
         }
       ),
       filesystem: Object.assign(

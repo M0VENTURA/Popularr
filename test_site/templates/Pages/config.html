@@ -573,7 +573,23 @@
             </div>
             <label class="form-label form-label-sm" for="api_lastfm_api_key">API Key</label>
             <input type="text" class="form-control form-control-sm" id="api_lastfm_api_key" value="{{ config.get('api_integrations', {}).get('lastfm', {}).get('api_key', '') }}">
-            <small class="form-text text-muted">Shared application key. Personalized recommendations still use each user's Last.fm username above.</small>
+            {#
+              ⚠️ THE PAID-SUBSCRIPTION WARNING IS NOT DECORATION. Last.fm is
+              moving its API to metered/paid access; a user who enables this
+              without knowing that can be billed. Say so where the key is typed,
+              not in a changelog.
+            #}
+            <div class="alert alert-warning py-2 px-3 mt-2 mb-0" style="font-size:0.78rem;">
+              <i class="bi bi-exclamation-triangle-fill me-1"></i>
+              <strong>Requires a paid Last.fm API subscription.</strong>
+              Last.fm now charges for API access. Leaving this disabled is fully
+              supported: popularity is then scored from ListenBrainz, and genres
+              from MusicBrainz and Discogs. Every other provider works normally.
+            </div>
+            <small class="form-text text-muted d-block mt-2">Shared application key. Personalized recommendations still use each user's Last.fm username above.</small>
+            <label class="form-label form-label-sm mt-2" for="lastfm_daily_call_limit">Daily call limit</label>
+            <input type="number" min="0" step="1000" class="form-control form-control-sm" id="lastfm_daily_call_limit" value="{{ config.get('lastfm', {}).get('daily_call_limit', 50000) }}">
+            <small class="form-text text-muted">Hard ceiling on Last.fm calls per day, shared by every worker. Once reached, no further calls are made until midnight and stored counts are kept. <strong>0 = unlimited</strong> (not recommended on a metered plan).</small>
           </div>
         </div>
 

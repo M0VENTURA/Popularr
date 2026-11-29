@@ -2656,7 +2656,15 @@ def process_track(
                             from helpers.config_helpers import get_config
                             _lf_cfg = get_config().get("api_integrations", {}).get("lastfm", {})
                             _lf_api_key = _lf_cfg.get("api_key", "")
-                            if _lf_api_key:
+                            # ⚠️ THE ENABLED FLAG IS HONOURED HERE TOO. Every
+                            # other Last.fm caller (album_stage, genre
+                            # aggregation) already checked it; this block only
+                            # looked for a KEY. So switching Last.fm off in
+                            # Config still let the popularity scan keep calling
+                            # it — which, now that access is metered, is the one
+                            # place a "disable" must actually disable.
+                            _lf_enabled = _lf_cfg.get("enabled", True)
+                            if _lf_api_key and _lf_enabled:
                                 lf = LastFmClient(_lf_api_key)
                                 agg = get_aggregated_lastfm_popularity(
                                     artist,
@@ -3170,8 +3178,12 @@ def process_track(
             sd_lastfm_client = None
             try:
                 from helpers.config_helpers import get_config as _get_cfg
-                _lf_key = (_get_cfg().get("api_integrations", {}).get("lastfm", {}) or {}).get("api_key", "") or ""
-                if _lf_key:
+                _lf_block = (_get_cfg().get("api_integrations", {}).get("lastfm", {}) or {})
+                _lf_key = _lf_block.get("api_key", "") or ""
+                # Same rule as the popularity block above: a KEY alone is not
+                # consent. Single detection must stop calling Last.fm when it is
+                # switched off in Config.
+                if _lf_key and _lf_block.get("enabled", True):
                     sd_lastfm_client = LastFmClient(_lf_key)
             except Exception:
                 sd_lastfm_client = None
