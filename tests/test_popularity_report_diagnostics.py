@@ -203,6 +203,62 @@ class TestTheGenreDiagnostics:
         """CONTROL: the flags must not fire on the overwhelming majority."""
         assert svc._score_diagnostic(self._row()) == ""
 
+    # ── too_many_genres ────────────────────────────────────────────────
+    #
+    # ⭐⭐ THIS FLAG WAS DEAD CODE. It compared the CLAMPED pool, which
+    # ``playlist_pool_genres`` caps at MAX_POOL_GENRES (8), so ``len(pool) > 8``
+    # could never be true. A row carrying 25 stored genres produced no
+    # diagnostic at all — exactly the stale album-level blend (written before
+    # 968c10d1) the review wanted made findable when it asked for "a hard
+    # diagnostic threshold for more than eight final genres".
+    #
+    # The threshold now reads the RAW column. The clamp is a playlist-safety
+    # measure and must not also decide what "implausibly large" means.
+
+    _BLOATED = (
+        "Chiptune; Field Recording; Noisecore; Hip Hop; Electronic; Dungeon "
+        "Synth; Experimental; Free Improvisation; Non-Music; Jazz; Phonk; "
+        "Parody; Rock; Black Metal; Heavy; Energetic; Melodic"
+    )
+
+    def test_a_row_storing_more_than_eight_genres_is_flagged(self):
+        """The reported defect: 25 stored genres used to report NOTHING."""
+        assert "too_many_genres" in svc._score_diagnostic(
+            self._row(genres=self._BLOATED)
+        )
+
+    def test_the_threshold_is_the_stored_count_not_the_clamped_pool(self):
+        """WHY IT WAS DEAD: the pool is clamped to 8 before the comparison."""
+        from services.enrichment.genre_aggregation_service import (
+            MAX_POOL_GENRES,
+            playlist_pool_genres,
+        )
+
+        assert len(playlist_pool_genres(self._BLOATED)) <= MAX_POOL_GENRES, (
+            "the clamp is why a pool-based threshold can never exceed itself"
+        )
+        stored = [t for t in self._BLOATED.split(";") if t.strip()]
+        assert len(stored) > MAX_POOL_GENRES
+
+    def test_a_comma_separated_column_is_counted_too(self):
+        """Real exports carry both separators; the count must not miss one."""
+        assert "too_many_genres" in svc._score_diagnostic(
+            self._row(genres="Rock, Pop, Jazz, Blues, Soul, Funk, Disco, Ska, Punk")
+        )
+
+    def test_exactly_eight_genres_is_not_flagged(self):
+        """CONTROL: the boundary is MORE than eight, per the review."""
+        eight = "Rock; Pop; Jazz; Blues; Soul; Funk; Disco; Ska"
+        assert "too_many_genres" not in svc._score_diagnostic(
+            self._row(genres=eight)
+        )
+
+    def test_nine_genres_is_flagged(self):
+        """CONTROL: one past the boundary."""
+        assert "too_many_genres" in svc._score_diagnostic(
+            self._row(genres="Rock; Pop; Jazz; Blues; Soul; Funk; Disco; Ska; Punk")
+        )
+
     def test_a_row_without_the_column_is_not_accused_of_having_no_genres(self):
         """⚠️ A unit fixture that never set ``genres`` is not evidence.
 

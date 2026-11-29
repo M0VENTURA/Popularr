@@ -522,10 +522,29 @@ def _score_diagnostic(row: Any) -> str:
             pool = playlist_pool_genres(raw)
             if not pool:
                 problems.append("no_genres" if not raw else "markers_only")
-            elif len(pool) > MAX_POOL_GENRES:
-                # Unreachable while the pool clamps; kept so the flag still
-                # fires if the clamp is ever removed.
-                problems.append("too_many_genres")
+
+            # ⭐⭐ THE REVIEW ASKED FOR A THRESHOLD ON THE **STORED** COUNT.
+            #
+            #     "Add a hard diagnostic threshold for more than eight final
+            #      genres."
+            #
+            # The check above compares the CLAMPED pool, which
+            # ``playlist_pool_genres`` caps at ``MAX_POOL_GENRES`` (8) — so
+            # ``len(pool) > 8`` can never be true and ``too_many_genres`` was
+            # DEAD CODE. Verified: a row carrying 25 stored genres produced no
+            # diagnostic at all, which is precisely the stale album-level blend
+            # the review wanted made findable.
+            #
+            # This is why the threshold reads the RAW column instead. The clamp
+            # is a playlist-safety measure; it must not also decide what
+            # "implausibly large" means, or it hides the defect it guards
+            # against.
+            if raw:
+                stored = [
+                    token for token in re.split(r"[;,]", raw) if token.strip()
+                ]
+                if len(stored) > MAX_POOL_GENRES:
+                    problems.append("too_many_genres")
         except Exception:
             pass
 
