@@ -3179,6 +3179,39 @@ def _track_number_pairing_allowed(
     mb_duration: Any,
 ) -> bool:
     if _titles_agree_for_pairing(library_title, mb_title):
+        # ⚠️⚠️ A TITLE MATCH MUST NOT OUTRANK A CONTRADICTING LENGTH WHEN THE
+        # TITLES DIFFER ONLY BY A VERSION MARKER.
+        #
+        # ``Normalize_title_for_lookup`` STRIPS the parenthesised qualifier, so
+        #
+        #     "Wicked Witch (slow version)"  -> wicked witch
+        #     "Wicked Witch"                 -> wicked witch
+        #
+        # compare as an exact match and ``_title_adds_a_second_song`` says no,
+        # because "version"/"edit"/"mix" are listed as ignorable extension
+        # tokens. That is right for a title, and WRONG for an identity: on
+        # "Touched by the Crimson King" only the regular copy existed locally
+        # and the slow version was genuinely missing, and the matcher handed the
+        # regular file to the slow version's slot — then offered to rename and
+        # re-tag it. The user-visible result is "it tries to move the wrong one
+        # to take its place", and the track that really is missing is never
+        # reported.
+        #
+        # When the LOOKUP keys agree but the VERBATIM keys do not, the two
+        # titles differ by exactly such a marker. That is a different recording
+        # unless the release's own length confirms it, so the length decides.
+        lookup_same = (
+            Normalize_title_for_lookup(str(library_title or ""))
+            == Normalize_title_for_lookup(str(mb_title or ""))
+        )
+        verbatim_differs = (
+            Normalize_title_for_mbid_match(str(library_title or ""))
+            != Normalize_title_for_mbid_match(str(mb_title or ""))
+        )
+        if lookup_same and verbatim_differs:
+            lengths = _lengths_agree_for_pairing(library_duration, mb_duration)
+            if lengths is False:
+                return False
         return True
     lengths = _lengths_agree_for_pairing(library_duration, mb_duration)
     if lengths is None:
@@ -3235,6 +3268,14 @@ def _match_mb_tracks_to_library(
             row for row in remaining
             if mb_norm
             and Normalize_title_for_lookup(_matching_title(row)) == mb_norm
+            # ⚠️ THE LOOKUP KEY STRIPS A VERSION MARKER, so a bare "Wicked
+            # Witch" file also matches MB's "Wicked Witch (slow version)". When
+            # the release's own length contradicts the pairing, this row is a
+            # DIFFERENT recording: leave it for its own slot instead of moving
+            # it here. See ``_track_number_pairing_allowed``.
+            and _track_number_pairing_allowed(
+                row.get("title"), mb_title, row.get("duration"), mb_duration
+            )
         ]
         match = None
         if named:
