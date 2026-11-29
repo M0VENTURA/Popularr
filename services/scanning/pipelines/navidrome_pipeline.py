@@ -337,9 +337,30 @@ def run_navidrome_import_scan(
     try:
         # One authoritative import at a time. The progress file is the existing
         # cross-process signal (web workers + standalone queue worker).
+        #
+        # ⚠️⚠️ A STALE ROW MUST NOT BE ABLE TO BLOCK EVERY FUTURE IMPORT.
+        #
+        # This check reads the SAME state the import is about to write. When a
+        # server restart killed an import mid-flight, the row kept
+        # ``is_running=True``; ``reset_stale_scan_states`` clears that at
+        # startup, but if it did not run (a worker that booted before the row
+        # existed, a crash during shutdown, a row written by a process that then
+        # died) the stale flag survived — and then THIS guard refused every new
+        # import, forever, with "another import is already running". That is the
+        # reported "the navidrome import halted during a server restart, but it
+        # still thinks it's going to and won't allow a second one to start".
+        #
+        # The guard asks "is a DIFFERENT import running?", so it must verify the
+        # claim rather than trust a flag: a row whose owner process is gone is
+        # not an import. ``clear_stale_import_state`` does that check and clears
+        # the row when nothing is behind it.
         try:
-            from services.navidrome.import_gate import is_import_running_uncached
+            from services.navidrome.import_gate import (
+                clear_stale_import_state,
+                is_import_running_uncached,
+            )
 
+            clear_stale_import_state()
             if is_import_running_uncached():
                 logger.warning("Navidrome import already running — not starting a second")
                 log_unified("Navidrome Import - skipped (another import is already running)")

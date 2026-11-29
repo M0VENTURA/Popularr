@@ -188,3 +188,86 @@ def should_defer(endpoint: str) -> bool:
 def defer_reason() -> str:
     """Short human explanation for a log line when polling is deferred."""
     return "Navidrome import in progress — deferring incidental polling"
+
+
+#: How long an ``is_running`` row may go un-refreshed before it is treated as
+#: abandoned.
+#:
+#: The import rewrites its progress row as it walks artists and albums, so a live
+#: import refreshes this every few seconds. Fifteen minutes is far longer than any
+#: single artist should take and short enough that a dead import does not block
+#: the next one for long. It is NOT zero: a long album import may legitimately
+#: spend minutes between writes, and clearing a LIVE import's row would let a
+#: second one start alongside it — the exact double-import this gate prevents.
+_STALE_AFTER_SECONDS = 900.0
+
+
+def clear_stale_import_state(*, now: float | None = None) -> bool:
+    """Clear an ``is_running`` claim that nothing is behind. Returns True if cleared.
+
+    ⭐⭐ WHY THIS IS NEEDED. The import's own "is another one running?" guard read
+    the same row the import writes. When a server restart killed an import
+    mid-flight the row kept ``is_running=True``; ``reset_stale_scan_states``
+    normally clears that at startup, but when it did not run (a worker that
+    booted before the row was written, a crash during shutdown) the stale flag
+    survived and the guard then refused EVERY future import —
+
+        "the navidrome import halted during a server restart, but it still
+         thinks it's going to and won't allow a second one to start"
+
+    A flag alone cannot answer "is something running?" across processes, so this
+    verifies the CLAIM: a row that has not been refreshed since before
+    :data:`_STALE_AFTER_SECONDS` has no live writer.
+
+    ⚠️ DELIBERATELY NOT a process-liveness check. The import runs in a thread of
+    whichever hypercorn worker started it, and thread identity is meaningless in
+    any other process — a PID would only tell us about the WORKER, not the
+    import. The heartbeat interval is the portable signal.
+
+    NEVER RAISES: this runs on the import's start path, and a failure to clear
+    must degrade to the previous behaviour (the guard sees the stale row) rather
+    than stopping the import from trying at all.
+    """
+    try:
+        import datetime as _dt
+
+        from db.engine import db_session
+        from db.models import ScanState
+
+        moment = (
+            _dt.datetime.now(_dt.timezone.utc)
+            if now is None
+            else _dt.datetime.fromtimestamp(now, _dt.timezone.utc)
+        )
+        with db_session() as session:
+            row = session.query(ScanState).filter_by(scan_type="navidrome_scan").first()
+            if row is None or not bool(row.is_running):
+                return False
+
+            updated = row.updated_at
+            if updated is None:
+                # A running row with no timestamp cannot be shown to be alive.
+                fresh = False
+            else:
+                if updated.tzinfo is None:
+                    updated = updated.replace(tzinfo=_dt.timezone.utc)
+                age = (moment - updated).total_seconds()
+                fresh = age < _STALE_AFTER_SECONDS
+
+            if fresh:
+                return False
+
+            row.is_running = False
+            row.status = "interrupted"
+            row.stop_requested = False
+            session.commit()
+
+        reset_cache()
+        logger.warning(
+            "Cleared a stale Navidrome import state that was blocking new imports",
+            stale_after_seconds=_STALE_AFTER_SECONDS,
+        )
+        return True
+    except Exception as exc:
+        logger.debug("Could not evaluate stale import state", error=str(exc))
+        return False

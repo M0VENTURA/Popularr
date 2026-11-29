@@ -499,13 +499,16 @@
       return `
         <div class="mb-2">
           ${abandonedBanner(scan)}
-          <div class="d-flex justify-content-between align-items-center mb-1">
-            <span>
+          <div class="d-flex justify-content-between align-items-center mb-1 gap-2">
+            <span class="flex-grow-1 min-w-0">
               <i class="bi bi-activity me-1"></i>
               <strong>${esc(scanDisplayName(scan.scan_type))}</strong>${stage}${message}
               <span class="text-muted small">${esc(elapsed)}</span>
             </span>
-            <span class="small text-muted">${esc(String(scan.processed_items ?? 0))}/${esc(String(scan.total_items ?? '?'))}</span>
+            <span class="text-nowrap">
+              <span class="small text-muted me-2">${esc(String(scan.processed_items ?? 0))}/${esc(String(scan.total_items ?? '?'))}</span>
+              ${stopOneButton(scan)}
+            </span>
           </div>
           ${currentItem}
           <div class="progress" style="height:8px;" role="progressbar"
@@ -516,6 +519,68 @@
           </div>
         </div>`;
     }).join('');
+  }
+
+  /**
+   * The per-scan Stop control for one progress row.
+   *
+   * ⭐ WHY PER-ROW. "Stop all" was the only control, so stopping one of two
+   * running scans meant killing both. The scan_type is the identifier the
+   * RUNNING scan reads, so it goes straight into the endpoint.
+   *
+   * ⚠️ A STOP IS A GRACEFUL REQUEST. The scan checks the flag between items, so
+   * the row does not vanish immediately — the button is disabled and relabelled
+   * rather than removed, or the click would look like it did nothing.
+   */
+  function stopOneButton(scan) {
+    const scanType = String(scan.scan_type || '').trim();
+    if (!scanType) return '';
+    return `<button type="button"
+              class="btn btn-sm btn-outline-danger py-0 px-2"
+              style="font-size:0.72rem;"
+              data-scan-action="stop"
+              data-scan-type="${esc(scanType)}"
+              aria-label="Stop ${esc(scanDisplayName(scanType))}">
+              <i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Stop
+            </button>`;
+  }
+
+  /**
+   * Stop ONE scan, leaving everything else running.
+   *
+   * Delegated from the panel so a re-render (every poll) does not need to
+   * re-bind anything: the button markup is regenerated each tick.
+   */
+  async function stopSingleScan(button) {
+    const scanType = String(button && button.dataset ? button.dataset.scanType : '').trim();
+    if (!scanType) return;
+
+    const label = scanDisplayName(scanType);
+    const confirmFn = (global.ui && global.ui.confirm)
+      ? global.ui.confirm
+      : (opts) => Promise.resolve(global.confirm(opts.message));
+    const accepted = await confirmFn({
+      title: `Stop ${label}`,
+      message: `Stop ${label} only? Other scans keep running.`,
+      tone: 'danger',
+      confirmLabel: 'Stop',
+    });
+    if (!accepted) return;
+
+    button.disabled = true;
+    const original = button.innerHTML;
+    button.innerHTML = '<i class="bi bi-hourglass-split me-1" aria-hidden="true"></i>Stopping…';
+    try {
+      const data = await global.api.postJson('/scan/stop-one', { scan_type: scanType });
+      if (!data || data.success !== true) {
+        throw new Error((data && data.error) || 'Stop failed');
+      }
+      global.toast.success(`${label} stop requested`);
+    } catch (error) {
+      global.toast.error('Error: ' + error.message);
+      button.disabled = false;
+      button.innerHTML = original;
+    }
   }
 
   // ── Recent scans ────────────────────────────────────────────────────────
@@ -1353,6 +1418,17 @@
   // exporting it, because `dashboard.html`'s `onclick` would then fail at
   // CLICK time with a bare ReferenceError instead of at load time.
   global.stopAllScans = stopAllScans;
+  // Per-scan stop, delegated from the panel: the buttons are regenerated on
+  // every poll, so binding per button would leak a listener each tick.
+  global.stopSingleScan = stopSingleScan;
+  document.addEventListener('click', function (event) {
+    const button = event.target && event.target.closest
+      ? event.target.closest('[data-scan-action="stop"]')
+      : null;
+    if (!button) return;
+    event.preventDefault();
+    stopSingleScan(button);
+  });
   global.setUpcomingTableFilter = setUpcomingTableFilter;
   global.loadUpcomingReleasesTable = loadUpcomingReleasesTable;
 })(window);

@@ -236,17 +236,57 @@ async def scan_stop_singles() -> Any:
 # Stop all scans
 # -------------------------------------------------------------------------
 
-@scans_bp.route("/scan/stop-all", methods=["POST"])
-async def scan_stop_all() -> Any:
-    # ⚠️ Each entry must be the scan_type the RUNNING scan actually reads —
-    # not a prettier spelling of it. ``"library_scan"`` used to sit in this
-    # list while the library scan reads ``"library"``, so Stop All cleared
-    # nine scans and silently missed the tenth; the library scan then kept
-    # running alongside whatever the user started next, and the two scans
-    # deadlocked on ``tracks``. ``get_library_progress_path()`` is the
-    # canonical accessor for that name, so the reader and this writer cannot
-    # drift apart again.
-    scan_types = [
+@scans_bp.route("/scan/stop-one", methods=["POST"])
+async def scan_stop_one() -> Any:
+    """Stop ONE named scan, leaving the others running.
+
+    ⭐ WHY THIS EXISTS. ``/scan/stop-all`` was the only stop control, so with two
+    scans running the user had to kill both to stop one — and the dashboard
+    could not offer anything finer because no per-scan endpoint existed.
+
+    ``scan_type`` is the SAME identifier the running scan reads (``navidrome_scan``,
+    ``popularity_scan``, …), not a display name: a prettier spelling would set a
+    flag nobody reads. ``/scan/stop-all`` carries the full list; this validates
+    against it so a typo cannot silently do nothing.
+    """
+    payload = (await request.get_json(silent=True)) or {}
+    scan_type = str(
+        payload.get("scan_type") or request.form.get("scan_type") or ""
+    ).strip()
+
+    known = _stoppable_scan_types()
+    if not scan_type:
+        return jsonify({
+            "success": False,
+            "error": "scan_type is required",
+            "known_scan_types": sorted(known),
+        }), 400
+    if scan_type not in known:
+        # ⚠️ A REFUSED stop must say so. Reporting success for a name nothing
+        # reads is how a user concludes the button is broken.
+        return jsonify({
+            "success": False,
+            "error": f"{scan_type!r} is not a running scan we can stop",
+            "known_scan_types": sorted(known),
+        }), 404
+
+    with scan_lock:
+        request_scan_stop(get_scan_progress_path(scan_type))
+        # Clear runtime tracking so the next start is not blocked by a reference
+        # to the thread we just asked to finish (same cleanup stop-all does).
+        clear_runtime(scan_type.replace("_scan", ""))
+
+    logger.info("Stop requested for one scan", scan_type=scan_type)
+    return jsonify({"success": True, "scan_type": scan_type})
+
+
+def _stoppable_scan_types() -> set[str]:
+    """Every scan type a stop request can address.
+
+    Derived from the SAME functions the start routes and ``stop-all`` use, so a
+    scan that can be started cannot be un-stoppable by name.
+    """
+    return {
         "full_scan",
         "navidrome_scan",
         "popularity_scan",
@@ -257,7 +297,25 @@ async def scan_stop_all() -> Any:
         "mp3_import",
         get_library_progress_path(),
         "metadata_lookup_scan",
-    ]
+    }
+
+
+@scans_bp.route("/scan/stop-all", methods=["POST"])
+async def scan_stop_all() -> Any:
+    # ⚠️ Each entry must be the scan_type the RUNNING scan actually reads —
+    # not a prettier spelling of it. ``"library_scan"`` used to sit in this
+    # list while the library scan reads ``"library"``, so Stop All cleared
+    # nine scans and silently missed the tenth; the library scan then kept
+    # running alongside whatever the user started next, and the two scans
+    # deadlocked on ``tracks``. ``get_library_progress_path()`` is the
+    # canonical accessor for that name, so the reader and this writer cannot
+    # drift apart again.
+    #
+    # ⭐ ONE LIST, TWO ROUTES. ``_stoppable_scan_types()`` is shared with
+    # ``/scan/stop-one`` so a scan cannot be stoppable in bulk but unreachable
+    # individually (or vice versa) — the two lists drifting apart is precisely
+    # the bug the note above describes.
+    scan_types = sorted(_stoppable_scan_types())
     
     for scan_type in scan_types:
         request_scan_stop(get_scan_progress_path(scan_type))
