@@ -109,29 +109,46 @@ def should_use_cached_score(track):
 
 
 def popularity_sources_are_complete(track: dict[str, Any]) -> bool:
-    """True only when NEITHER popularity source is zero.
+    """True when every popularity source that is MISSING was actually ASKED.
 
-    A score cached while one source was zero freezes that source forever:
-    the OTHER source can be large enough to make the whole score look
-    credible (``_has_credible_data``), so ``should_use_cached_score`` alone
-    reuses the stale ``final_score`` and the zeroed source is never
-    re-queried. Reported as a track showing ``LB: 0.0`` on every scan despite
-    a healthy Last.fm listener count.
+    A score cached while one source was zero freezes that source forever: the
+    OTHER source can be large enough to make the whole score look credible
+    (``_has_credible_data``), so ``should_use_cached_score`` alone reuses the
+    stale ``final_score`` and the zeroed source is never re-queried. Reported as
+    a track showing ``LB: 0.0`` on every scan despite a healthy Last.fm count.
 
-    Treating a zero source as incomplete makes the cached path decline and
-    the fresh path re-fetch exactly the source that is zero — the same thing
-    the non-cached branch already does. A genuinely popular track that simply
-    has no ListenBrainz presence re-queries once per scan; that is the
-    intended trade so ``0`` can never be sticky.
+    ⚠️⚠️ "NEVER ASKED" AND "ASKED, GOT ZERO" ARE DIFFERENT, AND THE OLD TEST
+    COULD NOT TELL THEM APART.
+
+    It required ``lastfm_listeners > 0 AND listenbrainz_listens > 0``. A track
+    with no ListenBrainz presence can never satisfy that, so it was permanently
+    "incomplete", the cached path was always declined, and Last.fm was
+    re-queried for it on EVERY scan — forever, for a fact that cannot change.
+    Measured on the 66,127-track export: 20,624 tracks have no Last.fm count and
+    a large share also have none from ListenBrainz, and each re-query is 3–6 API
+    calls. That is the single largest avoidable Last.fm cost, and it is exactly
+    the kind of repeat spend that matters now the API is being metered.
+
+    Both stages stamp ``*_last_updated`` when the provider was consulted and
+    returned a result — including a genuine zero (``track_stage`` writes it when
+    the source did not error). So a missing source with a timestamp has been
+    ASKED and may be reused; a missing source with NO timestamp has never been
+    asked and must still be fetched.
 
     ``5`` and ``True`` coerce through ``int()`` like the scoring path, so a
     count stored as a string is judged the same way.
     """
     try:
-        return (
-            int(track.get("lastfm_listeners") or 0) > 0
-            and int(track.get("listenbrainz_listens") or 0) > 0
+        sources = (
+            ("lastfm_listeners", "lastfm_last_updated"),
+            ("listenbrainz_listens", "listenbrainz_last_updated"),
         )
+        for count_key, stamp_key in sources:
+            if int(track.get(count_key) or 0) > 0:
+                continue  # has evidence
+            if _as_datetime(track.get(stamp_key)) is None:
+                return False  # never asked -> must fetch
+        return True
     except (TypeError, ValueError):
         return False
 

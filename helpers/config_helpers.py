@@ -2603,6 +2603,11 @@ def get_lastfm_config() -> dict[str, Any]:
         "max_retries": int(lastfm_config.get("max_retries", 3)),
         "retry_backoff": float(lastfm_config.get("retry_backoff", 1.5)),
         "rate_limit_delay": float(lastfm_config.get("rate_limit_delay", 0.5)),
+        # ⚠️ THE DAILY CALL CEILING. Last.fm is moving to metered access; this is
+        # the number that stops a rescan spending an unbounded amount. ``0``
+        # disables the ceiling. Enforced in
+        # ``services.infrastructure.api_rate_limiter.throttle_lastfm``.
+        "daily_call_limit": int(lastfm_config.get("daily_call_limit", 50000)),
     }
 
 

@@ -30,22 +30,59 @@ _SIGNATURE_EXCLUDED_PARAMS = {"format", "callback"}
 
 _THROTTLE_LOCK = threading.Lock()
 _LAST_FM_REQUEST_TIME = 0.0
+_BUDGET_WARNED = False
 
 try:
-    from services.infrastructure.api_rate_limiter import get_rate_limiter
+    from services.infrastructure.api_rate_limiter import (
+        DailyBudgetExhausted,
+        get_rate_limiter,
+    )
     _rate_limiter = get_rate_limiter()
 except Exception:
+    # The limiter is optional (see ``_strict_throttle``), so a failure to build
+    # it must not make this module unimportable. ``DailyBudgetExhausted`` still
+    # has to be a real class for the ``except`` clause, so it is defined here
+    # rather than left as ``None``.
+    class DailyBudgetExhausted(RuntimeError):  # type: ignore[no-redef]
+        """Stand-in when the limiter module could not be imported."""
+
     _rate_limiter = None
 
 
+def _log_budget_exhausted(exc: BaseException) -> None:
+    """Warn ONCE per process that the daily Last.fm budget is gone.
+
+    A scan of 66,000 tracks would otherwise write the same warning tens of
+    thousands of times and bury the rest of the log.
+    """
+    global _BUDGET_WARNED
+    with _THROTTLE_LOCK:
+        if _BUDGET_WARNED:
+            return
+        _BUDGET_WARNED = True
+    logger.warning(
+        "Last.fm daily API budget exhausted — no further Last.fm calls today; "
+        "stored counts are kept and scoring falls back to ListenBrainz",
+        error=str(exc),
+    )
+
+
 def _strict_throttle() -> None:
-    """Thread-safe throttle without lock-blocking (approx 4 requests per second)."""
+    """Thread-safe throttle without lock-blocking (approx 4 requests per second).
+
+    ⚠️ ``DailyBudgetExhausted`` MUST PROPAGATE. The fallback below catches a
+    rate-limiter failure so a broken limiter can never stop the app, but a spent
+    DAILY BUDGET is not a limiter failure — it is the answer. Swallowing it would
+    keep issuing paid calls after the ceiling was reached.
+    """
     global _LAST_FM_REQUEST_TIME
 
     if _rate_limiter:
         try:
             _rate_limiter.throttle_lastfm()
             return
+        except DailyBudgetExhausted:
+            raise
         except Exception as exc:
             logger.debug("External Last.fm rate limiter failed, using local fallback", error=str(exc))
 
@@ -145,6 +182,12 @@ class LastFmHttpClient:
         try:
             response = self.request(method, timeout=timeout, retryable=retryable, **kwargs)
             return _parse_json_response(response, method)
+        except DailyBudgetExhausted as exc:
+            # The empty result is correct (callers keep the stored counts), but
+            # this is not a transient failure and must be visible — at WARNING
+            # once, not at debug on every remaining track of the scan.
+            _log_budget_exhausted(exc)
+            return {}
         except Exception as exc:
             logger.debug("Last.fm GET failed", method=method, error=str(exc))
             return {}

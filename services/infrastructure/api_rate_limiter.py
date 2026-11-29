@@ -46,6 +46,11 @@ logger = structlog.get_logger(__name__)
 SPOTIFY_RATE_LIMIT_PER_30S = 250
 SPOTIFY_DAILY_LIMIT = 500000
 LASTFM_RATE_LIMIT_PER_SECOND = 1.0
+#: Default daily ceiling for Last.fm calls. CONFIGURABLE via
+#: ``lastfm.daily_call_limit`` — Last.fm is moving to metered access, so the
+#: number that is free today will not be. ``0`` disables the ceiling (the
+#: previous behaviour). Read through :func:`lastfm_daily_limit` so a scan picks
+#: up a config change without a restart.
 LASTFM_DAILY_LIMIT = 50000
 MUSICBRAINZ_MIN_INTERVAL = 1.0
 LISTENBRAINZ_MIN_INTERVAL = 1.0
@@ -54,6 +59,22 @@ LISTENBRAINZ_DAILY_LIMIT = 50000
 # enforce that PER PROCESS, and the app + queue worker run as separate
 # processes — the shared slot makes the 1 req/s budget deployment-wide.
 DISCOGS_MIN_INTERVAL = 1.0
+
+
+def lastfm_daily_limit() -> int:
+    """The configured daily Last.fm call ceiling (``0`` = unlimited).
+
+    Read at call time rather than import time so an operator can lower the
+    ceiling while the app is running — which is the point of having one when the
+    provider starts charging.
+    """
+    try:
+        from helpers.config_helpers import get_lastfm_config
+
+        raw = get_lastfm_config().get("daily_call_limit", LASTFM_DAILY_LIMIT)
+        return max(0, int(raw))
+    except Exception:
+        return LASTFM_DAILY_LIMIT
 
 _shared_lock_warned = False
 
@@ -108,6 +129,27 @@ def _shared_state_lock(lock_path: str):
                     msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             with contextlib.suppress(Exception):
                 handle.close()
+
+
+class DailyBudgetExhausted(RuntimeError):
+    """The provider's daily call budget for today has been spent.
+
+    ⚠️ RAISED, NOT SWALLOWED, AND NOT A ``sleep``. A caller that waited for a
+    daily budget to refill would hang until midnight; a caller that silently
+    continued would keep spending. Raising lets each call site decide — the
+    Last.fm paths already treat a raise as "no evidence" and keep whatever the
+    database holds, which is exactly the behaviour wanted when the budget is
+    gone.
+    """
+
+    def __init__(self, provider: str, used: int, limit: int) -> None:
+        self.provider = provider
+        self.used = used
+        self.limit = limit
+        super().__init__(
+            f"{provider} daily API budget exhausted ({used}/{limit}); "
+            "no further calls will be made today"
+        )
 
 
 class APIRateLimiter:
@@ -196,7 +238,13 @@ class APIRateLimiter:
         except Exception as exc:
             logger.debug("Could not save API rate limiter state", error=str(exc))
 
-    def _reserve_shared_slot(self, provider: str, interval: float, count_key: str) -> float:
+    def _reserve_shared_slot(
+        self,
+        provider: str,
+        interval: float,
+        count_key: str,
+        daily_limit: int | None = None,
+    ) -> float:
         """Reserve the next *provider* slot ACROSS PROCESSES; return seconds to wait.
 
         THE BUG THIS FIXES: ``self.state`` is an in-memory copy loaded once at
@@ -233,6 +281,26 @@ class APIRateLimiter:
             state[f"{provider}_last_request"] = allowed_time
             state[count_key] = int(state.get(count_key) or 0) + 1
 
+            # ⚠️⚠️ THE DAILY BUDGET IS ENFORCED HERE, INSIDE THE CROSS-PROCESS
+            # LOCK, AND ONLY WHEN A LIMIT IS SUPPLIED.
+            #
+            # ``LASTFM_DAILY_LIMIT`` has always been DECLARED and reported in
+            # ``get_stats`` but nothing ever compared the counter against it, so
+            # a forced rescan spent the whole day's budget and then kept going.
+            # With Last.fm moving to paid access that is an unbounded bill.
+            #
+            # The check sits after the increment because the reservation IS the
+            # spending decision: a caller that reaches this point is about to
+            # make the request. On refusal the increment is undone so the stored
+            # count reflects calls actually made.
+            if daily_limit is not None and daily_limit > 0:
+                used = int(state.get(count_key) or 0)
+                if used > daily_limit:
+                    state[count_key] = used - 1
+                    self._write_state_to_disk(state)
+                    self.state.update(state)
+                    raise DailyBudgetExhausted(provider, used - 1, daily_limit)
+
             self._write_state_to_disk(state)
             self.state.update(state)
 
@@ -248,9 +316,19 @@ class APIRateLimiter:
             time.sleep(wait_time)
 
     def throttle_lastfm(self) -> None:
+        """Reserve a Last.fm slot, raising once the DAILY budget is spent.
+
+        ⚠️ The limit is passed here (and nowhere else) because Last.fm is the
+        provider moving to metered access. MusicBrainz and ListenBrainz are free
+        and their counters stay observational — enforcing a limit nobody
+        announced would break scans for no reason.
+        """
         with self._lastfm_lock:
             wait_time = self._reserve_shared_slot(
-                "lastfm", LASTFM_RATE_LIMIT_PER_SECOND, "lastfm_daily_count"
+                "lastfm",
+                LASTFM_RATE_LIMIT_PER_SECOND,
+                "lastfm_daily_count",
+                daily_limit=lastfm_daily_limit(),
             )
 
         if wait_time > 0:
@@ -293,11 +371,21 @@ class APIRateLimiter:
                 wait_time = allowed_time - now
 
                 if wait_time <= max_wait_seconds:
-                    state["lastfm_last_request"] = allowed_time
-                    state["lastfm_daily_count"] = int(state.get("lastfm_daily_count") or 0) + 1
-                    self._write_state_to_disk(state)
-                    self.state.update(state)
-                    should_wait = True
+                    # The daily budget applies here too. This is the
+                    # opportunistic path, so an exhausted budget returns False
+                    # ("no slot") rather than raising — the caller treats that
+                    # exactly like "too long a wait".
+                    used = int(state.get("lastfm_daily_count") or 0)
+                    limit = lastfm_daily_limit()
+                    if limit > 0 and used >= limit:
+                        should_wait = False
+                        wait_time = 0.0
+                    else:
+                        state["lastfm_last_request"] = allowed_time
+                        state["lastfm_daily_count"] = used + 1
+                        self._write_state_to_disk(state)
+                        self.state.update(state)
+                        should_wait = True
                 else:
                     should_wait = False
                     wait_time = 0.0
@@ -317,7 +405,7 @@ class APIRateLimiter:
             "spotify_recent_30s": len(recent_spotify),
             "spotify_30s_limit": SPOTIFY_RATE_LIMIT_PER_30S,
             "lastfm_daily_count": self.state.get("lastfm_daily_count", 0),
-            "lastfm_daily_limit": LASTFM_DAILY_LIMIT,
+            "lastfm_daily_limit": lastfm_daily_limit(),
             "musicbrainz_daily_count": self.state.get("musicbrainz_daily_count", 0),
             "listenbrainz_daily_count": self.state.get("listenbrainz_daily_count", 0),
             "listenbrainz_daily_limit": LISTENBRAINZ_DAILY_LIMIT,
