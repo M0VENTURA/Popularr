@@ -69,6 +69,7 @@ from services.scanning.reconciliation import (
 )
 from services.scanning.scan_state import is_stop_requested
 from services.scanning.payload_builder import build_track_payload
+from services.metadata.disc_number import disc_number_int
 
 # Compatibility name for tests/older callers: the emit target is the split
 # Navidrome import log, not the unified scan log.
@@ -1518,6 +1519,26 @@ def scan_artist_to_db(
             _seen_ids: list[str] = []
             _dirty_conflicts: list[tuple[str, list[str], dict[str, Any]]] = []
 
+            # ⭐ IS THIS ACTUALLY A MULTI-DISC RELEASE? ASK THE ALBUM, NOT THE FILE.
+            #
+            # ``build_track_payload`` decides whether to clear a "disc 1" using
+            # the ``disctotal`` TAG. A Soulseek rip of a single-disc album
+            # usually carries ``discnumber=1`` and NO ``disctotal`` at all, so
+            # the total came back 0, the "clear it" branch never ran, and every
+            # such album imported with a disc number of 1 on a one-disc release
+            # — which is what makes Navidrome mislabel it ("disc 1 and disc 0").
+            #
+            # The album's own track list settles it without guessing: if any
+            # track reports disc 2 or higher, the release really is multi-disc
+            # and a genuine "disc 1" must be kept. Otherwise disc 1 carries no
+            # information and is cleared, whether or not a tag said so.
+            _album_disc_numbers = {
+                disc_number_int(track.get("discNumber"))
+                for track in tracks
+                if track.get("discNumber") is not None
+            }
+            _album_multi_disc = any(n >= 2 for n in _album_disc_numbers)
+
             for track in tracks:
                 if not track.get("id"):
                     continue
@@ -1545,6 +1566,7 @@ def scan_artist_to_db(
                     # Record labels / release type / original dates: the
                     # album object carries them, the song children never do.
                     album_tags=extract_album_metadata(album),
+                    album_multi_disc=_album_multi_disc,
                 )
 
                 album_mbid = str(payload.get("musicbrainz_album_mbid") or "").strip()

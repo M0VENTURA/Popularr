@@ -225,6 +225,7 @@ def build_track_payload(
     album_mbid: str | None = None,
     album_tags: dict[str, Any] | None = None,
     album_track_count: int | None = None,
+    album_multi_disc: bool | None = None,
 ) -> dict[str, Any]:
     """Return a DB-ready payload for a Navidrome track.
 
@@ -252,6 +253,9 @@ def build_track_payload(
         album_track_count: How many tracks Navidrome returned for this album.
             Used ONLY to derive a provisional ``releasetype`` when neither the
             file nor AlbumID3 carried one.
+        album_multi_disc: Whether THIS album is a multi-disc release, judged by
+            the caller from the album's own track list. ``None`` means "not
+            known", and falls back to the ``disctotal`` tag.
     """
     album_context = album_context or {}
     extracted = extracted or extract_track_metadata(track, get_song=get_song)
@@ -313,7 +317,7 @@ def build_track_payload(
     # fingerprint compares the two sides the same way this writes them; three
     # inline copies of "what counts as a disc" is how the album cache stopped
     # ever skipping.
-    from services.metadata.disc_number import disc_total_int
+    from services.metadata.disc_number import disc_total_int, stored_disc_number
 
     _disc_total = disc_total_int(
         (extracted.get("disctotal") if extracted else None)
@@ -322,6 +326,30 @@ def build_track_payload(
     )
     if _disc_total == 1:
         payload["disc_number"] = None
+    elif album_multi_disc is not None:
+        # ⭐⭐ THE ALBUM'S OWN TRACK LIST OUTRANKS THE MISSING TAG.
+        #
+        # The `_disc_total == 1` check above only fires when a tag SAYS this is
+        # a one-disc release. A Soulseek rip of a single-disc album normally
+        # carries `discnumber=1` and NO `disctotal` at all, so the total came
+        # back 0, the branch never ran, and the album imported with a disc
+        # number of 1 on a one-disc release — the reported "albums with single
+        # disk releases are importing from soulseek with a disk number of one
+        # rather than clearing it".
+        #
+        # `album_multi_disc` is derived by the caller from every track's
+        # `discNumber` on THIS album, so it answers the question directly: a
+        # release with any disc 2+ is genuinely multi-disc, everything else
+        # treats disc 1 as the meaningless default position. One shared rule
+        # (see `services.metadata.disc_number`) decides the stored value.
+        payload["disc_number"] = (
+            stored_disc_number(
+                extracted.get("disc_number"),
+                disc_total=_disc_total,
+                multi_disc=album_multi_disc,
+            )
+            or None
+        )
 
     # ── MusicBrainz identity ───────────────────────────────────────────
     # Recording MBID → the canonical `recording_mbid` column every consumer

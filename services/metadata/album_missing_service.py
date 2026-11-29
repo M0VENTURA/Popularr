@@ -915,16 +915,31 @@ def find_duplicate_tracks(artist: str, album: str) -> dict[str, Any]:
     # Collapse by path first; the extra ROW is for the duplicate-row cleanup.
     scoped_rows = dedupe_track_rows_by_file_path(scoped_rows)
 
-    grouped: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for row in scoped_rows:
         title = str(row.get("title") or "").strip()
         if not title:
             continue
+        # ⚠️⚠️ THE POSITION IS NOT PART OF A DUPLICATE'S IDENTITY.
+        #
+        # The key used to be (title, artist, track_number, disc_number), so two
+        # copies of one song were only ever reported when they ALSO carried the
+        # same track number AND the same disc number — which is not how a second
+        # download arrives. A Soulseek re-download is normally renumbered, or the
+        # rip writes `disc 1` on one copy and nothing on the other (the disc
+        # defect this collection also reported), and in every one of those shapes
+        # the pair went unreported. That is the "not showing the recommended one
+        # to remove or add when there is a duplicate track".
+        #
+        # Two rows with the same title AND the same artist on one album are the
+        # same recording; the position is exactly what differs when something was
+        # downloaded twice, so keying on it hid the case it was meant to find.
+        # The `file_version_variant_key` guard below still keeps a genuine
+        # instrumental beside its vocal, which is the reason a title alone was
+        # not trusted before.
         key = (
             title,
             str(row.get("track_artist") or ""),
-            str(row.get("track_number") or "").strip(),
-            str(row.get("disc_number") or "").strip(),
         )
         grouped.setdefault(key, []).append(row)
 
@@ -951,7 +966,7 @@ def find_duplicate_tracks(artist: str, album: str) -> dict[str, Any]:
     except Exception as exc:
         logger.debug("Expected-duration lookup failed", error=str(exc))
 
-    for (title, track_artist, track_number, disc_number), tracks in grouped.items():
+    for (title, track_artist), tracks in grouped.items():
         if len(tracks) < 2:
             continue
         variant_keys = {file_version_variant_key(t.get("file_path")) for t in tracks}
@@ -959,11 +974,25 @@ def find_duplicate_tracks(artist: str, album: str) -> dict[str, Any]:
             # Different file-name variants (vocal vs instrumental, …): these
             # are different recordings of one title, not a double download.
             continue
+        # The POSITION is per-row now that it is not part of the key, so the
+        # group reports each copy's own number rather than one shared value.
+        # The first row's is kept for the badge and the sort, which predate the
+        # key change and still expect a single value.
+        _first = tracks[0]
         duplicates.append({
             "title": title,
             "track_artist": track_artist,
-            "track_number": track_number,
-            "disc_number": disc_number,
+            "track_number": str(_first.get("track_number") or "").strip(),
+            "disc_number": str(_first.get("disc_number") or "").strip(),
+            "positions": [
+                {
+                    "track_id": str(t.get("id") or ""),
+                    "track_number": str(t.get("track_number") or "").strip(),
+                    "disc_number": str(t.get("disc_number") or "").strip(),
+                    "duration": t.get("duration"),
+                }
+                for t in tracks
+            ],
             "count": len(tracks),
             "track_ids": [str(t.get("id") or "") for t in tracks],
             # WHICH copy to keep, and why. A duplicate badge that only says
