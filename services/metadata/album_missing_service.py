@@ -1225,11 +1225,22 @@ def import_csv_tracklist(artist: str, album: str, csv_text: str) -> dict[str, An
         })
     _lap("match")
 
+    # ⭐ THE TRACKS YOU ALREADY HAVE ARE COMPARED TOO, not just the ones you lack.
+    #
+    # Importing a tracklist only ever computed what was MISSING. A library row
+    # whose title or artist disagreed with the CSV was treated as "present" and
+    # silently kept — so a mislabelled track stayed mislabelled and the import
+    # reported success. The user's report: "it adds in missing tracks, but
+    # doesn't compare the artist and track names of the existing tracks".
+    mismatches = _compare_existing_to_csv(library_rows, rows, artist)
+    _lap("compare")
+
     _persist_missing_tracks(artist, album, missing)
     _lap("persist")
     logger.info(
         "Persisted missing tracks from uploaded CSV",
         artist=artist, album=album, rows_read=len(rows), missing=len(missing),
+        mismatches=len(mismatches),
         library_count=library_count, total_ms=sum(timings.values()), **timings,
     )
     return {
@@ -1237,10 +1248,128 @@ def import_csv_tracklist(artist: str, album: str, csv_text: str) -> dict[str, An
         "imported": len(missing),
         "missing_count": len(missing),
         "missing_tracks": missing,
+        # The existing rows that disagree with the CSV. REPORTED, never written:
+        # the CSV is a user-supplied list with no provenance, so silently
+        # renaming library rows from it would be unrecoverable if the file was
+        # the wrong one. The page offers these for review instead.
+        "mismatches": mismatches,
+        "mismatch_count": len(mismatches),
         "library_count": library_count,
         "rows_read": len(rows),
         "errors": errors,
     }
+
+
+def _fold_credit(value: Any) -> str:
+    """Case- and punctuation-folded credit text, KEEPING the guest part.
+
+    ``_artist_match_key`` deliberately drops a "feat." tail so the same song
+    pairs across spellings. That makes it useless for REPORTING that two credits
+    differ — every feat difference would read as equal. This keeps the whole
+    string so "feat. A" and "feat. B" are visibly different.
+    """
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+
+
+def _compare_existing_to_csv(
+    library_rows: list[dict[str, Any]],
+    csv_rows: list[dict[str, Any]],
+    album_artist: str,
+) -> list[dict[str, Any]]:
+    """Existing library rows whose title/artist disagree with the CSV.
+
+    Pairing is by POSITION first (disc, track number), then by title, because a
+    CSV is a tracklist: position is the strongest signal it carries, and a
+    renamed track keeps its number.
+
+    Only rows that can be paired at all are compared — an unpaired library row is
+    an EXTRA track (not this list's business), and an unpaired CSV row is a
+    MISSING one (already reported).
+
+    ⚠️ A blank CSV artist is not a mismatch. Many tracklists carry no artist
+    column, and comparing against "" would flag every row on the album.
+    """
+    if not library_rows or not csv_rows:
+        return []
+
+    def _pos(row: dict[str, Any]) -> tuple[int, str] | None:
+        tn = str(row.get("track_number") or "").strip()
+        if not tn:
+            return None
+        return (_disc_of(row.get("disc_number")), tn)
+
+    csv_by_pos: dict[tuple[int, str], dict[str, Any]] = {}
+    csv_by_title: dict[str, dict[str, Any]] = {}
+    for row in csv_rows:
+        title = str(row.get("title") or "").strip()
+        if not title:
+            continue
+        pos = _pos(row)
+        if pos:
+            csv_by_pos.setdefault(pos, row)
+        csv_by_title.setdefault(_title_match_key(title), row)
+
+    out: list[dict[str, Any]] = []
+    for lib in library_rows:
+        title = str(lib.get("title") or "").strip()
+        if not title:
+            continue
+        target = None
+        pos = _pos(lib)
+        if pos:
+            target = csv_by_pos.get(pos)
+        if target is None:
+            target = csv_by_title.get(_title_match_key(title))
+        if target is None:
+            continue
+
+        csv_title = str(target.get("title") or "").strip()
+        csv_artist = str(target.get("artist") or "").strip()
+        lib_artist = str(lib.get("artist") or "").strip()
+
+        title_differs = bool(csv_title) and (
+            _title_match_key(title) != _title_match_key(csv_title)
+        )
+        # ⚠️ THE ARTIST COMPARISON DOES **NOT** USE ``_artist_match_key``.
+        #
+        # That key strips a guest credit, which is exactly right for PAIRING (a
+        # row and a CSV line for the same song must match whether or not one of
+        # them spells out "feat. X"). It is wrong for REPORTING: the whole point
+        # is to surface "this row credits a different performer", and a
+        # feat-insensitive key answers "no difference" to every such case.
+        #
+        # Compared on case/punctuation-folded full text instead, and only when
+        # the CSV supplies an artist that is not simply the album artist — a CSV
+        # often repeats the album artist on every row, which is not evidence
+        # about a guest credit.
+        artist_differs = (
+            bool(csv_artist)
+            and bool(lib_artist)
+            and _fold_credit(csv_artist) != _fold_credit(lib_artist)
+            # NOT the feat-stripping key: "Stray Kids feat. Someone" DOES say
+            # something the album artist does not, whereas the stripped key would
+            # read it as "Stray Kids" and dismiss the very difference we are
+            # trying to report.
+            and _fold_credit(csv_artist) != _fold_credit(album_artist)
+        )
+
+        if not title_differs and not artist_differs:
+            continue
+
+        out.append({
+            "track_id": str(lib.get("id") or ""),
+            "track_number": str(lib.get("track_number") or ""),
+            "disc_number": str(lib.get("disc_number") or ""),
+            "field": "title" if title_differs else "artist",
+            "current_title": title,
+            "csv_title": csv_title,
+            "current_artist": lib_artist,
+            "csv_artist": csv_artist,
+            "title_differs": title_differs,
+            "artist_differs": artist_differs,
+            "matched_by": "position" if pos and csv_by_pos.get(pos) else "title",
+        })
+    return out
 
 
 _CSV_HEADER_CELLS = {

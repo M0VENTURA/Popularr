@@ -3494,6 +3494,58 @@
     });
   }
 
+  /**
+   * Show the existing library rows whose title or artist disagrees with the CSV.
+   *
+   * ⚠️ ADVISORY ONLY — nothing is renamed. A CSV is a user-supplied file with no
+   * provenance, so writing its values over the library would be unrecoverable if
+   * the wrong file was uploaded. The table says what differs and leaves the
+   * change to the normal track edit.
+   *
+   * Each row carries BOTH values so the user can judge which one is right; a
+   * name alone is not enough to tell a typo from a genuinely different edition.
+   */
+  function renderCsvMismatches(mismatches) {
+    const host = document.getElementById('albumCsvMismatches');
+    if (!host) return;
+    if (!Array.isArray(mismatches) || !mismatches.length) {
+      host.innerHTML = '';
+      host.classList.add('d-none');
+      return;
+    }
+
+    const rows = mismatches.map(function (m) {
+      const number = esc(String(m.track_number || '—'));
+      const current = esc(String(m.current_title || ''));
+      const csvTitle = esc(String(m.csv_title || ''));
+      const currentArtist = esc(String(m.current_artist || ''));
+      const csvArtist = esc(String(m.csv_artist || ''));
+
+      const cells = [];
+      if (m.title_differs) {
+        cells.push(
+          `<div><span class="text-muted">Title:</span> ${current}`
+          + ` <i class="bi bi-arrow-right" aria-hidden="true"></i> ${csvTitle}</div>`
+        );
+      }
+      if (m.artist_differs) {
+        cells.push(
+          `<div><span class="text-muted">Artist:</span> ${currentArtist}`
+          + ` <i class="bi bi-arrow-right" aria-hidden="true"></i> ${csvArtist}</div>`
+        );
+      }
+      return `<li class="mb-1"><span class="badge bg-secondary me-1">${number}</span>`
+        + `${cells.join('')}</li>`;
+    }).join('');
+
+    host.classList.remove('d-none');
+    host.innerHTML =
+      `<div class="alert alert-warning py-2 px-3 mb-2 small">`
+      + `<strong>${mismatches.length} existing track(s) differ from the CSV.</strong> `
+      + `Nothing has been changed — compare and edit the ones you want.`
+      + `<ul class="mb-0 mt-2 ps-3">${rows}</ul></div>`;
+  }
+
   /** Upload a CSV tracklist as this custom album's missing-track source. */
   async function uploadAlbumCsvTracklist(btn) {
     const fileInput = document.getElementById('albumCsvFile');
@@ -3529,7 +3581,20 @@
         if (data && data.success) {
           const n = Number(data.missing_count || 0);
           const read = Number(data.rows_read || 0);
-          status.innerHTML = `<span class="text-success">Tracklist imported — <strong>${n}</strong> track(s) missing from the library (of ${read} read). They are shown below and can be queued for download.</span>`;
+          const mismatches = Array.isArray(data.mismatches) ? data.mismatches : [];
+          // ⭐ THE EXISTING ROWS ARE COMPARED TOO. Reporting only what is
+          // MISSING said nothing about a track already in the library under the
+          // wrong title or artist — it stayed wrong and the import still read as
+          // a success.
+          let extra = '';
+          if (mismatches.length) {
+            extra = ` <span class="text-warning">${mismatches.length} existing `
+              + `track(s) differ from the CSV — review them below.</span>`;
+          }
+          status.innerHTML = `<span class="text-success">Tracklist imported — `
+            + `<strong>${n}</strong> track(s) missing from the library (of ${read} read). `
+            + `They are shown below and can be queued for download.</span>${extra}`;
+          renderCsvMismatches(mismatches);
           if (typeof loadAlbumMissingTracks === 'function') {
             loadAlbumMissingTracks();
           }
