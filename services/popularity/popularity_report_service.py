@@ -456,9 +456,15 @@ def _score_diagnostic(row: Any) -> str:
 
     Genre hygiene (added after the 65k-track review):
 
-    * ``no_genres`` — no musical genre at all. ~1.2% of a real collection, so
-      not a systemic failure, but the review's point stands: these should be
-      reviewable rather than silently ignored.
+    * ``no_genres`` — the ``genres`` column is empty. 775 of 66,127 tracks on
+      the reviewed collection (~1.2%), so not a systemic failure, but the
+      review's point stands: these should be reviewable rather than silently
+      ignored.
+    * ``markers_only`` — the column holds only markers (Cover, Live, Acoustic,
+      Christmas, Holiday), so the playlist pool is empty even though the
+      metadata is intact. A Christmas single stored as "Christmas; Cover" lands
+      here rather than in ``no_genres``: it has no *genre slot*, which is the
+      correct outcome, not a defect to repair.
     * ``too_many_genres`` — more than :data:`MAX_POOL_GENRES`, the signature of
       an album-level blend written onto a compilation track before that bug was
       fixed (968c10d1). The genre playlists clamp these; this reports them so
@@ -499,9 +505,23 @@ def _score_diagnostic(row: Any) -> str:
                 playlist_pool_genres,
             )
 
-            pool = playlist_pool_genres(_row_value(row, "genres"))
+            # ⚠️ AN EMPTY POOL IS NOT THE SAME AS AN EMPTY COLUMN.
+            #
+            # ``playlist_pool_genres`` drops markers — Cover, Live, Acoustic,
+            # Christmas, Holiday — because they are attributes, not genre slots.
+            # So a Christmas single legitimately stored as "Christmas; Cover"
+            # produces an empty pool while having perfectly good metadata. The
+            # first version of this flag reported all of those as ``no_genres``:
+            # 3,899 flagged rows against 775 with a genuinely empty column.
+            #
+            # Only a row that stored NOTHING, or stored nothing the vocabulary
+            # recognises as a genre, is a genre-less track. The marker-only case
+            # is reported separately so it stays reviewable without inflating
+            # the count the review asked for.
+            raw = str(_row_value(row, "genres") or "").strip()
+            pool = playlist_pool_genres(raw)
             if not pool:
-                problems.append("no_genres")
+                problems.append("no_genres" if not raw else "markers_only")
             elif len(pool) > MAX_POOL_GENRES:
                 # Unreachable while the pool clamps; kept so the flag still
                 # fires if the clamp is ever removed.

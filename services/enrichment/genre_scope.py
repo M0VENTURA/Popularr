@@ -193,8 +193,24 @@ def split_markers(
     by_display = {entry.display.casefold(): entry for entry in vocab.genres.values()}
     by_id = vocab.genres
 
-    for genre in selected or ():
+    def _entry_for(genre: str):
+        """The vocabulary entry for a selected value, by display OR by any alias.
+
+        ⚠️ DISPLAY ONLY MISSED ALIASES. A selected value can be an ALIAS of a
+        marker — ``Holiday`` resolves to the ``christmas`` genre whose display is
+        "Christmas". Looking up "holiday" in the display map found nothing, so it
+        was treated as a MUSICAL genre: it kept a slot it must never take, and
+        because both spellings then canonicalise to "Christmas" the final list
+        came out ``['Christmas', 'Christmas']``.
+        """
         entry = by_display.get(str(genre or "").casefold())
+        if entry is not None:
+            return entry
+        classification = vocab.classify(genre)
+        return by_id.get(classification.canonical or "")
+
+    for genre in selected or ():
+        entry = _entry_for(genre)
         if entry is None or not entry.scope.is_marker:
             musical.append(genre)
             continue

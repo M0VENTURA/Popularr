@@ -2765,8 +2765,22 @@ def select_album_or_track_genres(
     # redundancy stage is undone: the corroboration gate, the collection policy and
     # the root fallback have all already had their say.
     if not selected and settings.restore_parent_if_empty and _pre_condense_pool:
+        # ⚠️ THE RESTORE POOL IS PRE-SPLIT, SO IT STILL CONTAINS THE MARKERS.
+        #
+        # ``_pre_condense_pool`` is snapshotted BEFORE ``split_markers`` runs, so
+        # restoring from it verbatim puts a marker back into the SLOT pool — and
+        # a marker has already been appended to ``_pool_markers`` further down.
+        # The two copies canonicalise to the same display, so a Christmas track
+        # came out as ``['Christmas', 'Christmas']``. Remove them here; the
+        # markers are still appended once, from ``_pool_markers``.
+        _restore_pool = _pre_condense_pool
+        if _marker_displays:
+            _restore_pool = [
+                c for c in _restore_pool
+                if c.display not in _marker_displays
+            ]
         _restored, _restored_removed = trim_to_final(
-            _pre_condense_pool, settings=settings
+            _restore_pool, settings=settings
         )
         if _restored:
             logger.debug(

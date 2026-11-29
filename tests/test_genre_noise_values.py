@@ -55,6 +55,44 @@ class TestTheBlockIsParsed:
         assert vocab.is_noise_value("folk, world")
 
 
+class TestANoiseEntryNeverShadowsARealGenre:
+    """⚠️ The separator fragments collide with the genres they are made from.
+
+    ``noise_values`` lists "& country" and "alternative & punk" to stop Discogs'
+    compound "Folk, World, & Country" becoming three genres. Normalisation strips
+    the punctuation, so "& country" and the real genre "Country" share one key,
+    and a plain equality test deleted Country from every track that had it.
+    """
+
+    def test_the_bare_genre_name_is_not_noise(self) -> None:
+        vocab = _vocabulary(["& country"])
+        assert not vocab.is_noise_value("Country"), (
+            "'& country' is the Discogs fragment; 'Country' is the genre"
+        )
+        assert vocab.is_noise_value("& country")
+
+    def test_the_same_holds_for_alternative_punk(self) -> None:
+        vocab = _vocabulary(["alternative & punk"])
+        assert not vocab.is_noise_value("Alternative Punk")
+        assert vocab.is_noise_value("alternative & punk")
+
+    def test_a_real_country_track_keeps_its_genre(self) -> None:
+        vocab = _vocabulary(["& country", "folk, world, & country"])
+        result = select_album_or_track_genres(
+            {"musicbrainz@track": ["Country"], "discogs@track": ["Country", "Folk"]},
+            max_genres=3, vocab=vocab,
+        )
+        assert "Country" in result["genres"], (
+            f"Country is a real genre id; it must not be filtered. Got {result['genres']}"
+        )
+
+    def test_a_non_colliding_entry_is_unaffected(self) -> None:
+        """CONTROL: the punctuation rule must not weaken ordinary entries."""
+        vocab = _vocabulary(["1–4 wochen", "offizielle charts"])
+        assert vocab.is_noise_value("1-4 wochen")
+        assert vocab.is_noise_value("Offizielle Charts")
+
+
 class TestTheReportedValuesAreDropped:
     @pytest.mark.parametrize("value", SEPARATOR_NOISE)
     def test_a_listed_value_never_reaches_the_final_genres(self, value: str) -> None:

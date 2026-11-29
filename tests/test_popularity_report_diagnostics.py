@@ -180,10 +180,24 @@ class TestTheGenreDiagnostics:
         assert svc._score_diagnostic(self._row(genres="")) == "no_genres"
         assert svc._score_diagnostic(self._row(genres=None)) == "no_genres"
 
-    def test_performance_markers_alone_are_still_no_genres(self):
-        """CONTROL: "Cover, Live" is not a genre — the pool drops them, so a
-        track carrying only markers really has no genre."""
-        assert svc._score_diagnostic(self._row(genres="Cover, Live")) == "no_genres"
+    def test_performance_markers_alone_are_not_reported_as_genre_less(self):
+        """CONTROL: "Cover, Live" is not a genre, but it is not a MISSING genre.
+
+        The pool drops markers, so a markers-only row has an empty pool. Reporting
+        that as ``no_genres`` conflated it with a row whose column is genuinely
+        blank: on the reviewed collection it produced 3,899 flags against 775
+        empty columns, hiding the rows the review actually asked for in noise.
+        """
+        assert svc._score_diagnostic(self._row(genres="Cover, Live")) == "markers_only"
+        assert svc._score_diagnostic(
+            self._row(genres="Christmas; Cover; Holiday")
+        ) == "markers_only"
+
+    def test_an_empty_column_is_still_no_genres(self):
+        """The genuine case the review asked to review stays reported as such."""
+        assert svc._score_diagnostic(self._row(genres="")) == "no_genres"
+        assert svc._score_diagnostic(self._row(genres=None)) == "no_genres"
+        assert svc._score_diagnostic(self._row(genres="   ")) == "no_genres"
 
     def test_a_normal_track_is_not_flagged(self):
         """CONTROL: the flags must not fire on the overwhelming majority."""

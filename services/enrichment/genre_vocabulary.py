@@ -327,10 +327,37 @@ class Vocabulary:
         list and a provider's spelling ("1–4 wochen" vs "1-4 wochen") still
         matches. Only exact normalised equality counts: a substring test would
         drop "folk" because "folk, world" was listed.
+
+        ⚠️⚠️ A NOISE ENTRY MUST NOT SHADOW A REAL GENRE.
+
+        ``noise_values`` lists Discogs' compound fragments to drop — "& country",
+        "alternative & punk", "folk, world, & country". Those exist because the
+        provider's "Folk, World, & Country" must not become three genres. But
+        normalisation strips punctuation, so "& country" normalises to the SAME
+        key as the real genre "Country" (id ``country``), and "alternative & punk"
+        to the same key as ``alternative_punk``.
+
+        A plain normalised-equality test therefore deleted the genres themselves:
+        every track whose provider said "Country" lost it, and the surviving
+        columns showed Country tracks with only Folk. Measured on the reviewed
+        collection: 95 rows carried a real "Country" in their final genres and
+        318 rows still carried noise fragments, i.e. the filter was misfiring in
+        both directions.
+
+        The discriminator is the punctuation that makes the entry noise in the
+        first place. A colliding entry matches ONLY when the raw value actually
+        carries a separator ("& country"); a clean genre name ("Country") does
+        not, and classifies normally.
         """
         if not self.noise_values:
             return False
-        return normalize_token(raw) in self.noise_values
+        key = normalize_token(raw)
+        if key not in self.noise_values:
+            return False
+        if key in self.genre_lookup:
+            # Only the punctuated artifact is noise; the bare name is the genre.
+            return bool(re.search(r"[^A-Za-z0-9\s]", str(raw)))
+        return True
 
     def classify(self, raw: Any) -> Classification:
         """Classify one raw value.
