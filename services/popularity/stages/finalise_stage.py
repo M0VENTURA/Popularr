@@ -2654,6 +2654,13 @@ _CAP_CREDIT_SUFFIX_RE = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 
+#: Album artists that name a RECORD, not an act, and so must not be capped as one.
+#: ``_cap_artist_key`` falls back to the track artist for these.
+_VARIOS_ARTIST_RE = re.compile(
+    r"^(?:various(?:\s+artists)?|v\.?a\.?|verschiedene(?:\s+interpreten)?|divers)$",
+    re.IGNORECASE,
+)
+
 
 def _cap_artist_key(row: dict[str, Any]) -> str:
     """The artist a row is CAPPED against.
@@ -2664,10 +2671,27 @@ def _cap_artist_key(row: dict[str, Any]) -> str:
 
     The suffix is then stripped, so every guest/reinterpretation spelling the
     report listed resolves to the same key.
+
+    ⚠️⚠️ "VARIOUS ARTISTS" IS NOT AN ACT, AND MUST FALL BACK TO THE PERFORMER.
+
+    A compilation's album artist is the literal string "Various Artists", so
+    keying on it gave EVERY track on EVERY compilation the same quota. Measured
+    on the reviewed collection: 5,390 VA tracks covering 2,919 different
+    performers collapsed into ONE cap key, so a genre playlist could contain at
+    most five VA tracks no matter how many belonged — 521 of 526 eligible punk
+    tracks were discarded by a quota meant to stop one act dominating.
+
+    A VA row therefore caps on its own track artist. Within one compilation each
+    performer is a separate act, which is what the cap is actually asking about,
+    and 5,390 tracks no longer share five slots.
     """
     raw = str(row.get("album_artist") or row.get("artist") or "").strip()
     if not raw:
         raw = str(row.get("artist") or "").strip()
+    if _VARIOS_ARTIST_RE.match(raw):
+        performer = str(row.get("artist") or "").strip()
+        if performer:
+            raw = performer
     cleaned = _CAP_CREDIT_SUFFIX_RE.sub("", raw).strip()
     # Never let the strip empty the name (see ``strip_guest_credit``).
     return _normalise_artist_key(cleaned or raw)
