@@ -10,20 +10,22 @@
   "View all" link pointed at `/downloads/monitor` — a DOWNLOADS page, which
   shows none of the three. This is the destination that link should have had.
 
-  WHAT IS DIFFERENT FROM THE CARD, DELIBERATELY
-  ---------------------------------------------
-  The card TABS the three feeds because it has room for one. This page STACKS
-  them, because "view all" means the user wants to scan everything at once
-  rather than click through three tabs to see what changed. The headers carry
-  the counts so the page is scannable without scrolling each section.
+  ⚠️ TABS, NOT A STACK. An earlier version stacked the three feeds because
+  "view all" was read as "show everything at once". In practice that made a very
+  long page where the third section was several screens down and the counts were
+  the only way to know it existed. The three feeds are INDEPENDENT work queues —
+  nothing is gained by comparing them side by side — so they are tabs now, with
+  the count on each tab label. That also matches the dashboard card, so the two
+  views no longer disagree about how the same data is presented.
 
   The two feeds that need a request (scans, reviews) render into their own
   containers via `services/activity-feed.js` — the SAME module the dashboard
   card uses, so a scan cannot render one way here and another way there.
   Recently Added is server-rendered, because it already arrives in the payload.
 
-  ⚠️ REBUILT-TREE ONLY. The route redirects to the dashboard when the cutover is
-  off, so this template is never asked for on the live UI.
+  ⚠️ THE TAB IS RESTORED FROM THE URL HASH, so a link to `#activityReviewPane`
+  (the review queue is the one people share) opens on that tab, and a reload
+  keeps the tab you were on.
 #}
 
 {% block title %}Activity · Popularr{% endblock %}
@@ -40,80 +42,125 @@
     </a>
   </div>
 
-  {# ── Recently Added ──────────────────────────────────────────────────── #}
-  <section class="card shadow-sm mb-3" id="activityRecentSection">
-    <div class="card-header py-2 border-secondary d-flex justify-content-between align-items-center">
-      <h2 class="h6 mb-0 d-flex align-items-center gap-2">
-        <i class="bi bi-music-note-beamed text-primary" aria-hidden="true"></i>
+  <ul class="nav nav-pills nav-segmented flex-wrap gap-1 mb-3" id="activityTabs" role="tablist">
+    <li class="nav-item" role="presentation">
+      <button type="button" class="nav-link active" id="activityRecentTab"
+              data-bs-toggle="pill" data-bs-target="#activityRecentPane"
+              role="tab" aria-controls="activityRecentPane" aria-selected="true">
+        <i class="bi bi-music-note-beamed text-primary me-1" aria-hidden="true"></i>
         Recently Added
-        <span class="badge bg-secondary" id="activityRecentCount">{{ recent_albums|length }}</span>
-      </h2>
-      <small class="text-muted">Last 30 days</small>
-    </div>
-    {% if recent_albums %}
-    <div class="list-group list-group-flush" id="activityRecentList">
-      {% for al in recent_albums %}
-        {{ recent_album_row(al) }}
-      {% endfor %}
-    </div>
-    {% else %}
-    <div class="card-body text-center text-muted py-4 small">
-      <i class="bi bi-inbox fs-3 d-block mb-2"></i>
-      No albums added in the last 30 days.
-    </div>
-    {% endif %}
-  </section>
-
-  {# ── Recent Scans ────────────────────────────────────────────────────── #}
-  <section class="card shadow-sm mb-3" id="activityScansSection">
-    <div class="card-header py-2 border-secondary d-flex justify-content-between align-items-center">
-      <h2 class="h6 mb-0 d-flex align-items-center gap-2">
-        <i class="bi bi-clock-history text-warning" aria-hidden="true"></i>
+        <span class="badge bg-secondary ms-1" id="activityRecentCount">{{ recent_albums|length }}</span>
+      </button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button type="button" class="nav-link" id="activityScansTab"
+              data-bs-toggle="pill" data-bs-target="#activityScansPane"
+              role="tab" aria-controls="activityScansPane" aria-selected="false">
+        <i class="bi bi-clock-history text-warning me-1" aria-hidden="true"></i>
         Recent Scans
-        <span class="badge bg-secondary" id="activityScansCount">…</span>
-      </h2>
-      <small class="text-muted">Latest first · one row per album</small>
-    </div>
-    <div class="card-body p-0">
-      <div id="activity-scans-body">
-        <div class="text-center py-3 text-muted small">
-          <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
-          Loading scan history…
-        </div>
-      </div>
-    </div>
-  </section>
-
-  {# ── Needs Review ────────────────────────────────────────────────────── #}
-  {#
-    ⚠️ THIS SECTION ALWAYS RENDERS, unlike the dashboard's tab which hides at
-    zero. A tab that appears and disappears on a page the user opened to see
-    everything would make the page change shape as they read it, and here an
-    empty review list is a fact worth stating ("nothing needs your attention")
-    rather than a nag to suppress.
-
-    The list is a WORK QUEUE, not a log: an album leaves it on its own once its
-    review is saved or discarded, because both paths clear the stash the scan
-    wrote. Nothing here keeps "approved" bookkeeping in sync.
-  #}
-  <section class="card shadow-sm mb-3" id="activityReviewSection">
-    <div class="card-header py-2 border-secondary d-flex justify-content-between align-items-center">
-      <h2 class="h6 mb-0 d-flex align-items-center gap-2">
-        <i class="bi bi-clipboard-check text-info" aria-hidden="true"></i>
+        <span class="badge bg-secondary ms-1" id="activityScansCount">…</span>
+      </button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button type="button" class="nav-link" id="activityReviewTab"
+              data-bs-toggle="pill" data-bs-target="#activityReviewPane"
+              role="tab" aria-controls="activityReviewPane" aria-selected="false">
+        <i class="bi bi-clipboard-check text-info me-1" aria-hidden="true"></i>
         Needs Review
-        <span class="badge bg-secondary" id="activityReviewCount">…</span>
-      </h2>
-      <small class="text-muted">Scan recommendations awaiting a decision</small>
-    </div>
-    <div class="card-body p-0">
-      <div id="activity-review-body">
-        <div class="text-center py-3 text-muted small">
-          <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
-          Loading recommendations…
+        <span class="badge bg-secondary ms-1" id="activityReviewCount">…</span>
+      </button>
+    </li>
+  </ul>
+
+  <div class="tab-content" id="activityTabContent">
+
+    {# ── Recently Added ────────────────────────────────────────────────── #}
+    <div class="tab-pane fade show active" id="activityRecentPane"
+         role="tabpanel" aria-labelledby="activityRecentTab">
+      <section class="card shadow-sm" id="activityRecentSection">
+        <div class="card-header py-2 border-secondary d-flex justify-content-between align-items-center">
+          <h2 class="h6 mb-0">Recently Added</h2>
+          <small class="text-muted">Last 30 days</small>
         </div>
-      </div>
+        {% if recent_albums %}
+        <div class="list-group list-group-flush" id="activityRecentList">
+          {% for al in recent_albums %}
+            {{ recent_album_row(al) }}
+          {% endfor %}
+        </div>
+        {% else %}
+        <div class="card-body text-center text-muted py-4 small">
+          <i class="bi bi-inbox fs-3 d-block mb-2"></i>
+          No albums added in the last 30 days.
+        </div>
+        {% endif %}
+      </section>
     </div>
-  </section>
+
+    {# ── Recent Scans ──────────────────────────────────────────────────── #}
+    <div class="tab-pane fade" id="activityScansPane"
+         role="tabpanel" aria-labelledby="activityScansTab">
+      <section class="card shadow-sm" id="activityScansSection">
+        <div class="card-header py-2 border-secondary d-flex justify-content-between align-items-center">
+          <h2 class="h6 mb-0">Recent Scans</h2>
+          <small class="text-muted">Latest first · one row per album</small>
+        </div>
+        <div class="card-body p-0">
+          <div id="activity-scans-body">
+            <div class="text-center py-3 text-muted small">
+              <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
+              Loading scan history…
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    {# ── Needs Review ──────────────────────────────────────────────────── #}
+    {#
+      ⚠️ THIS PANE ALWAYS RENDERS, unlike the dashboard's tab which hides at
+      zero. A tab that appears and disappears on a page the user opened to see
+      everything would make the page change shape as they read it, and here an
+      empty review list is a fact worth stating ("nothing needs your attention")
+      rather than a nag to suppress.
+
+      The list is a WORK QUEUE, not a log: an album leaves it on its own once its
+      review is saved or discarded, because both paths clear the stash the scan
+      wrote. Nothing here keeps "approved" bookkeeping in sync.
+    #}
+    <div class="tab-pane fade" id="activityReviewPane"
+         role="tabpanel" aria-labelledby="activityReviewTab">
+      <section class="card shadow-sm" id="activityReviewSection">
+        <div class="card-header py-2 border-secondary d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <h2 class="h6 mb-0">Needs Review</h2>
+          {#
+            ⭐ RECHECK EXISTING ALBUMS.
+
+            Many of these were stashed before the auto-save rules existed, so
+            they sit here waiting for a decision the app can now make for
+            itself. Recheck re-runs the comparison, auto-saves what now clears
+            the bar, and leaves only genuine problems — a track count that
+            cannot match the release, or a lot of missing tracks.
+          #}
+          <button type="button" class="btn btn-sm btn-outline-info"
+                  id="activityRecheckBtn"
+                  title="Re-run the comparison for every album here and auto-save the ones that now match cleanly">
+            <i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i> Recheck all
+          </button>
+        </div>
+        <div class="card-body p-0">
+          <div id="activity-recheck-result" class="d-none px-3 pt-2"></div>
+          <div id="activity-review-body">
+            <div class="text-center py-3 text-muted small">
+              <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
+              Loading recommendations…
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+  </div>
 
 </div>
 {% endblock %}

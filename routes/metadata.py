@@ -31,6 +31,40 @@ metadata_bp = Blueprint("metadata", __name__)
 # Pending recommendations (the dashboard's "needs approval" panel)
 # ---------------------------------------------------------------------------
 
+@metadata_bp.route("/api/metadata/recheck-pending", methods=["POST"])
+async def api_recheck_pending() -> Any:
+    """Re-compare every album in "Needs Review" and save the ones that now pass.
+
+    ⭐ WHY THIS EXISTS. Albums stashed BEFORE the auto-save rules existed have
+    been sitting in the queue ever since, waiting for a decision the app can now
+    make by itself. This re-runs the comparison and saves the clean ones.
+
+    ⚠️ IT IS NOT "ACCEPT EVERYTHING". An album whose track count cannot match the
+    release, or that is missing a lot of non-bonus tracks, stays in the queue and
+    comes back in ``reasons`` with the reason why. See
+    ``services.metadata.recheck_service`` for the thresholds.
+
+    ⚠️ OFFLOADED AND LONG. One MusicBrainz comparison and one save per album;
+    on the event loop with a full queue this would stall the worker for minutes.
+    """
+    import asyncio
+
+    try:
+        limit = min(max(request.args.get("limit", 200, type=int), 1), 500)
+    except (TypeError, ValueError):
+        limit = 200
+
+    try:
+        from services.metadata.recheck_service import recheck_pending_albums
+
+        result = await asyncio.to_thread(recheck_pending_albums, limit=limit)
+    except Exception as exc:
+        logger.error("Recheck of pending albums failed", error=str(exc))
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+    return jsonify(result)
+
+
 @metadata_bp.route("/api/metadata/pending-recommendations", methods=["GET"])
 async def api_pending_recommendations() -> Any:
     """Albums whose stashed MusicBrainz recommendations await a decision.

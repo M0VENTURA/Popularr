@@ -50,6 +50,134 @@
     if (el) el.textContent = String(n);
   }
 
+  // ── Tabs ────────────────────────────────────────────────────────────────
+
+  /**
+   * Open the tab named by the URL hash, and keep the URL in step as tabs change.
+   *
+   * A link to `#activityReviewPane` (the review queue is the one worth sharing)
+   * must open there, and a reload must not drop the user back on Recently
+   * Added. Bootstrap's pill events fire on the BUTTON, so the handler is
+   * delegated rather than bound per tab.
+   */
+  function activateTabFromHash() {
+    if (!global.location) return;
+    const targetId = String(global.location.hash || '').replace('#', '');
+    if (!targetId) return;
+    const trigger = document.querySelector(`[data-bs-target="#${targetId}"]`);
+    if (!trigger || !global.bootstrap || !global.bootstrap.Tab) return;
+    global.bootstrap.Tab.getOrCreateInstance(trigger).show();
+  }
+
+  function rememberActiveTab(event) {
+    const trigger = event && event.target;
+    if (!trigger || !trigger.dataset || !trigger.dataset.bsTarget) return;
+    const paneId = String(trigger.dataset.bsTarget).replace('#', '');
+    if (!paneId || !global.history || !global.history.replaceState) return;
+    // replaceState, not `location.hash = …`: assigning the hash would fire a
+    // hashchange and re-enter activateTabFromHash for the tab already shown.
+    global.history.replaceState(null, '', `#${paneId}`);
+  }
+
+  // ── Needs Review: recheck ───────────────────────────────────────────────
+
+  /**
+   * Re-run the comparison for every stashed album and auto-save the clean ones.
+   *
+   * ⭐ WHY THIS EXISTS. Many of the entries in this queue were stashed BEFORE the
+   * auto-save rules existed, so they are waiting for a decision the app can now
+   * make by itself. The server decides; this only drives the button and reports
+   * what happened.
+   *
+   * ⚠️ THE SERVER OWNS THE THRESHOLD. "Recheck" must not mean "auto-accept
+   * everything": an album whose track count cannot match the release, or that is
+   * missing a lot of non-bonus tracks, still needs a human. Those come back in
+   * `needs_review` and stay in the queue.
+   */
+  async function recheckPending() {
+    const button = byId('activityRecheckBtn');
+    const resultBox = byId('activity-recheck-result');
+    if (!button) return;
+
+    const confirmed = global.ui && global.ui.confirm
+      ? await global.ui.confirm({
+        title: 'Recheck all albums awaiting review',
+        message: 'Re-run the comparison for every album in this list?',
+        detail:
+          'Albums that now match their release cleanly are saved automatically. '
+          + 'Anything with a track-count mismatch or a lot of missing tracks '
+          + 'stays here for you.',
+        confirmLabel: 'Recheck',
+      })
+      : true;
+    if (!confirmed) return;
+
+    const original = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML =
+      '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Rechecking…';
+
+    try {
+      const data = await global.api.postJson(
+        '/api/metadata/recheck-pending', {}, { timeoutMs: 300000 }
+      );
+      if (!data || data.success !== true) {
+        throw new Error((data && data.error) || 'Recheck failed');
+      }
+      showRecheckResult(resultBox, data);
+      // The queue changed, so reload it rather than guessing which rows went.
+      reviewPayload = null;
+      await loadApprovals();
+    } catch (error) {
+      showRecheckResult(resultBox, { error: error.message });
+    } finally {
+      button.disabled = false;
+      button.innerHTML = original;
+    }
+  }
+
+  function showRecheckResult(box, data) {
+    if (!box) return;
+    box.classList.remove('d-none');
+
+    if (data && data.error) {
+      box.innerHTML =
+        `<div class="alert alert-danger py-2 px-3 mb-2 small">${escapeHtml(data.error)}</div>`;
+      return;
+    }
+
+    const checked = Number(data.checked || 0);
+    const saved = Number(data.saved || 0);
+    const kept = Number(data.needs_review || 0);
+    const failed = Number(data.failed || 0);
+
+    let message =
+      `Checked <strong>${checked}</strong> album(s): `
+      + `<strong>${saved}</strong> saved automatically`;
+    if (kept) message += `, <strong>${kept}</strong> still need${kept === 1 ? 's' : ''} review`;
+    if (failed) message += `, <strong>${failed}</strong> could not be checked`;
+    message += '.';
+
+    const tone = failed ? 'warning' : (kept ? 'info' : 'success');
+    // Reasons matter: "still needs review" with no reason is a nag. The server
+    // returns one line per album that stayed.
+    const details = (data.reasons || []).slice(0, 12).map(function (item) {
+      return `<li>${escapeHtml(item.album || '')} — ${escapeHtml(item.reason || '')}</li>`;
+    }).join('');
+
+    box.innerHTML =
+      `<div class="alert alert-${tone} py-2 px-3 mb-2 small">${message}`
+      + (details ? `<ul class="mb-0 mt-1 ps-3">${details}</ul>` : '')
+      + `<button type="button" class="btn btn-sm btn-link p-0 ms-1"
+                data-action="dismiss-recheck">Dismiss</button></div>`;
+  }
+
+  function escapeHtml(value) {
+    return global.escapeHtml
+      ? global.escapeHtml(value)
+      : String(value == null ? '' : value);
+  }
+
   // ── Recent Scans ────────────────────────────────────────────────────────
 
   async function loadScans() {
@@ -112,6 +240,31 @@
   }
 
   document.addEventListener('DOMContentLoaded', function () {
+    // Restore the tab BEFORE the first poll so a `#…Pane` link never flashes
+    // the default tab first.
+    activateTabFromHash();
+    global.addEventListener('hashchange', activateTabFromHash);
+
+    // Keep the URL in step with the visible tab (delegated — pill events fire on
+    // the button, and the buttons are server-rendered).
+    const tabs = byId('activityTabs');
+    if (tabs) tabs.addEventListener('shown.bs.tab', rememberActiveTab);
+
+    const recheck = byId('activityRecheckBtn');
+    if (recheck) recheck.addEventListener('click', recheckPending);
+
+    // The result box's Dismiss control is created by showRecheckResult, so it
+    // is delegated to the box rather than bound to a button that did not exist.
+    const resultBox = byId('activity-recheck-result');
+    if (resultBox) {
+      resultBox.addEventListener('click', function (event) {
+        const button = event.target.closest('[data-action="dismiss-recheck"]');
+        if (!button) return;
+        resultBox.classList.add('d-none');
+        resultBox.innerHTML = '';
+      });
+    }
+
     refreshAll();
 
     // ⚠️ A managed poller, not a bare setInterval: this module has no other
@@ -131,5 +284,7 @@
     refreshAll,
     loadScans,
     loadApprovals,
+    recheckPending,
+    activateTabFromHash,
   };
 })(window);
