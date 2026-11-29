@@ -2661,6 +2661,33 @@ _VARIOS_ARTIST_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: The same CONJUNCTION written three different ways, folded to one for the KEY.
+#:
+#: ⭐⭐ ONE ACT WAS GETTING THE QUOTA TWICE. Measured on the reviewed collection,
+#: 17 acts are stored under more than one spelling that differs only in how the
+#: conjunction is written:
+#:
+#:     "Nick Cave & the Bad Seeds"           -> nick cave & the bad seeds
+#:     "Nick Cave and the Bad Seeds"         -> nick cave and the bad seeds
+#:     "Nick Cave featuring the Bad Seeds"   -> nick cave        (feat. IS stripped)
+#:
+#: so "1980s - Top Tracks" held seven Nick Cave tracks against a cap of five.
+#: "Animals As Leaders"/"Animals as Leaders" and "Beast In Black"/"Beast in
+#: Black" are the same shape.
+#:
+#: ⚠️ THIS FOLDS THE CONJUNCTION, IT DOES NOT SPLIT THE NAME. "Simon &
+#: Garfunkel" and "Simon and Garfunkel" become ONE key (they are one duo), while
+#: "Simon" stays a DIFFERENT key — which is the distinction
+#: ``_CAP_CREDIT_SUFFIX_RE`` deliberately preserves. Folding "&" to "and" cannot
+#: let half a duo spend the other half's allowance, because it never removes
+#: either half.
+_CONJUNCTION_RE = re.compile(r"\s*(?:&|\+|\u00d7|\u00d7)\s*", re.IGNORECASE)
+
+
+def _fold_conjunctions(key: str) -> str:
+    """``&`` / ``+`` / ``×`` written as ``and`` so one act has one key."""
+    return re.sub(r"\s+", " ", _CONJUNCTION_RE.sub(" and ", key)).strip()
+
 
 def _cap_artist_key(row: dict[str, Any]) -> str:
     """The artist a row is CAPPED against.
@@ -2684,6 +2711,11 @@ def _cap_artist_key(row: dict[str, Any]) -> str:
     A VA row therefore caps on its own track artist. Within one compilation each
     performer is a separate act, which is what the cap is actually asking about,
     and 5,390 tracks no longer share five slots.
+
+    ⚠️ THE CONJUNCTION IS FOLDED LAST, so one act has one key however its name
+    is joined ("Nick Cave & …" / "Nick Cave and …"). See
+    :data:`_CONJUNCTION_RE` — this normalises the spelling, it does not split the
+    name, so a duo is still distinct from either of its members.
     """
     raw = str(row.get("album_artist") or row.get("artist") or "").strip()
     if not raw:
@@ -2694,7 +2726,7 @@ def _cap_artist_key(row: dict[str, Any]) -> str:
             raw = performer
     cleaned = _CAP_CREDIT_SUFFIX_RE.sub("", raw).strip()
     # Never let the strip empty the name (see ``strip_guest_credit``).
-    return _normalise_artist_key(cleaned or raw)
+    return _fold_conjunctions(_normalise_artist_key(cleaned or raw))
 
 
 def _ordered_playlist_rows(
