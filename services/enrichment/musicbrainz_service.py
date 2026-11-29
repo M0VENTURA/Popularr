@@ -3147,6 +3147,40 @@ _TITLE_EXTENSION_TOKENS = frozenset({
 
 _CREDIT_LEAD_TOKENS = frozenset({"feat", "featuring", "ft"})
 
+#: Words that NAME a version of a song rather than the song itself.
+#:
+#: ⚠️ ``_TITLE_EXTENSION_TOKENS`` treats these as ignorable so that
+#: "Song (Remastered)" and "Song" compare equal. That is right for deciding
+#: whether two titles are the SAME SONG, and wrong for deciding WHICH VERSION a
+#: file is. On a remix EP every file collapses to one lookup key, so the matcher
+#: has to be able to tell them apart — which is what this set is for.
+_VERSION_MARKER_TOKENS = frozenset({
+    "sleigh", "sway", "sped", "speed", "up", "slow", "fast",
+    "instrumental", "acoustic", "live", "remix", "remixed", "mix",
+    "edit", "version", "ver", "demo", "orchestral", "symphonic",
+    "karaoke", "acapella", "cappella", "extended", "radio",
+    "mono", "stereo", "rehearsal", "alternate", "alt",
+    "remaster", "remastered", "a", "b", "part", "pt",
+})
+
+#: Filler that carries no identity: articles and the "version"/"ver" suffix.
+_VERSION_MARKER_NOISE = frozenset({"a", "b", "part", "pt", "ver", "version"})
+
+
+def _version_marker_tokens(title: Any) -> frozenset[str]:
+    """The version-defining words a title carries, e.g. ``{sleigh, ver}``.
+
+    Used to keep two DIFFERENT versions of one song apart when their names
+    collapse to the same lookup key. "Walkin On Water (Sleigh Ver.)" yields
+    ``{sleigh}`` and the plain "Walkin On Water" yields ``{}`` — so the plain
+    release track can no longer be paired with the Sleigh file.
+    """
+    text = Normalize_title_for_mbid_match(str(title or ""))
+    return frozenset(
+        token for token in text.split()
+        if token in _VERSION_MARKER_TOKENS and token not in _VERSION_MARKER_NOISE
+    )
+
 
 def _title_adds_a_second_song(norm_a: str, norm_b: str) -> bool:
     tokens_a = set(norm_a.split())
@@ -3264,44 +3298,84 @@ def _match_mb_tracks_to_library(
         if mb_duration is None:
             mb_duration = mb_track.get("duration")
 
-        named = [
+        # ⚠️⚠️ WHICH CANDIDATES ARE EVEN ALLOWED — AND IN WHAT ORDER.
+        #
+        # ``Normalize_title_for_lookup`` strips the parenthesised qualifier, so
+        # every version of one song shares a lookup key:
+        #
+        #     "Walkin On Water (Sleigh Ver.)"   -> walkin on water
+        #     "Walkin On Water (Sway Ver.)"     -> walkin on water
+        #     "Walkin On Water (Sped Up Ver.)"  -> walkin on water
+        #     "Walkin On Water (Instrumental)"  -> walkin on water
+        #
+        # Filtering that list by the length guard BEFORE preferring the verbatim
+        # match loses the one file that actually names this version. Sway (228s)
+        # and the plain track and the Instrumental are all 228s, so the guard
+        # rejects nothing between them and the FIRST eligible row wins:
+        # "Walkin On Water" was paired with the Sway file, then Sway with the
+        # Instrumental, and the Instrumental was left unmatched — the reported
+        # "keep trying to rename these".
+        #
+        # So rank FIRST: a row whose title matches INCLUDING the marker is the
+        # right file for that slot, whatever the lengths say. Only when no row
+        # names the marker does the length guard get to exclude anything.
+        named: list[dict[str, Any]] = [
             row for row in remaining
             if mb_norm
             and Normalize_title_for_lookup(_matching_title(row)) == mb_norm
-            # ⚠️ THE LOOKUP KEY STRIPS A VERSION MARKER, so a bare "Wicked
-            # Witch" file also matches MB's "Wicked Witch (slow version)". When
-            # the release's own length contradicts the pairing, this row is a
-            # DIFFERENT recording: leave it for its own slot instead of moving
-            # it here. See ``_track_number_pairing_allowed``.
-            and _track_number_pairing_allowed(
-                row.get("title"), mb_title, row.get("duration"), mb_duration
-            )
         ]
+        mb_verbatim = Normalize_title_for_mbid_match(mb_title)
+        named_verbatim = (
+            [
+                row for row in named
+                if mb_verbatim
+                and Normalize_title_for_mbid_match(_matching_title(row)) == mb_verbatim
+            ]
+            if named
+            else []
+        )
         match = None
-        if named:
-            mb_verbatim = Normalize_title_for_mbid_match(mb_title)
-            exact = (
-                [
-                    row for row in named
-                    if mb_verbatim
-                    and Normalize_title_for_mbid_match(_matching_title(row))
-                    == mb_verbatim
-                ]
-                or named
-            )
-            positioned = (
-                [
-                    row for row in exact
+        if named_verbatim:
+            # The file names this exact version. Nothing else outranks that —
+            # except the POSITION, when several rows spell the title the same
+            # way. Twin rows ("My Mind's Eye" at 2 and at 10) are identical
+            # verbatim, so only the number can tell them apart.
+            positioned = [
+                row for row in named_verbatim
+                if mb_number
+                and _disc_of(row) == mb_disc
+                and _track_num_of(row) == mb_number
+            ]
+            match = (positioned or named_verbatim)[0]
+        else:
+            # ⭐ NO FILE SPELLS THIS VERSION, SO COMPARE THE MARKERS.
+            #
+            # Length alone cannot separate these: on the "Walkin On Water"
+            # remix EP the plain track, the Sway version and the Instrumental
+            # were all 228s, so the length guard rejected nothing and the FIRST
+            # eligible row won. The plain release track was paired with the Sway
+            # file, Sway with the Instrumental, and the Instrumental was left
+            # unmatched — so the page kept offering to rename correct files.
+            #
+            # A row that carries a DIFFERENT set of version words is a different
+            # recording, whatever its length. Only rows whose markers match (or
+            # which carry none) may take this slot.
+            mb_markers = _version_marker_tokens(mb_title)
+            allowed = [
+                row for row in named
+                if _version_marker_tokens(_matching_title(row)) in (mb_markers, frozenset())
+                and _track_number_pairing_allowed(
+                    row.get("title"), mb_title, row.get("duration"), mb_duration
+                )
+            ]
+            if allowed:
+                positioned = [
+                    row for row in allowed
                     if mb_number
                     and _disc_of(row) == mb_disc
                     and _track_num_of(row) == mb_number
-                    and _track_number_pairing_allowed(
-                        row.get("title"), mb_title, row.get("duration"), mb_duration
-                    )
                 ]
-                or exact
-            )
-            match = positioned[0]
+                match = (positioned or allowed)[0]
 
         if match is None and mb_number:
             for row in remaining:
