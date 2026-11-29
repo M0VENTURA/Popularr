@@ -1478,6 +1478,47 @@ def _normalise_track_key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", (str(value or "").lower()))
 
 
+#: Form-field id -> the ``tracks`` COLUMN it is stored in.
+#:
+#: "Lookup MBID for selected" reuses the album-level proposal engine, which
+#: speaks in FORM FIELD ids (``album_recordlabel``). Writing those as SQL column
+#: names would fail, so the translation lives here rather than being duplicated
+#: at the call site. Only the fields a release actually owns are listed; the
+#: identity ids are written explicitly and deliberately omitted from this map.
+_MB_ALBUM_FIELD_COLUMNS: dict[str, str] = {
+    "album_title": "album",
+    "album_artist": "album_artist",
+    "album_release_title": "release_title",
+    "album_originalyear": "originalyear",
+    "release_year": "release_year",
+    "album_type": "releasetype",
+    "album_recordlabel": "recordlabel",
+    "album_catalognumber": "catalognumber",
+    "album_barcode": "barcode",
+    "album_releasedate": "releasedate",
+    "album_media": "media",
+    "album_disctotal": "disctotal",
+    "album_tracktotal": "tracktotal",
+    "album_releasecountry": "releasecountry",
+    "album_releasestatus": "releasestatus",
+    "album_originaldate": "originaldate",
+    "album_script": "script",
+    "album_asin": "asin",
+    "album_language": "language",
+    "album_discsubtitle": "discsubtitle",
+    "album_genres": "genres",
+    # ⚠️ ``artist_mbid`` IS DELIBERATELY ABSENT. It maps to
+    # ``musicbrainz_albumartistid``, which is an IDENTITY column: a metadata read
+    # must never re-point a row's album-artist id. The caller writes the ids it
+    # was asked to apply, explicitly, and nothing else touches them.
+}
+
+
+def _mb_album_column_map() -> dict[str, str]:
+    """Form field id -> ``tracks`` column, for the album-level apply."""
+    return dict(_MB_ALBUM_FIELD_COLUMNS)
+
+
 def _match_release_tracklist(
     local_tracks: list[dict[str, Any]],
     mb_tracks: list[dict[str, Any]],
@@ -1584,12 +1625,14 @@ async def api_link_album_mbids() -> Any:
     mb_tracks: list[dict[str, Any]] = []
     release_title = album
     media: list[Any] = []
+    release_detail: dict[str, Any] = {}
     if release_id and re.fullmatch(MUSICBRAINZ_UUID_RE, release_id):
         try:
             release = _get_mb_client().get_release(release_id, inc="recordings", timeout=15)
         except Exception as exc:
             logger.warning("Could not fetch release for MBID linking", release_id=release_id, error=str(exc))
             release = {}
+        release_detail = release or {}
         release_title = str(release.get("title") or album)
         media = list(release.get("media") or [])
         for medium in media:
@@ -1656,6 +1699,54 @@ async def api_link_album_mbids() -> Any:
 
     matched: list[dict[str, Any]] = []
     linked = 0
+    # ⭐⭐ THE SELECTION GETS THE RELEASE'S ALBUM-LEVEL FIELDS TOO.
+    #
+    # This used to write the recording id, title, track/disc number and the
+    # three MBIDs — and nothing else. "Lookup MBID for selected" therefore bound
+    # the rows to a release while leaving year, release type, label, catalogue
+    # number, barcode and genres as they were, so the page still looked wrong
+    # after a successful match. The user's report: "while this selects the
+    # release and assigns the MBID, it should also add all metadata from that
+    # release to the tracks that are selected".
+    #
+    # The album-level values come from the SAME proposal engine the album page
+    # uses (``propose_album_metadata``), so a selection and a full-album apply
+    # can never disagree about what a release's metadata is.
+    _album_level_updates: dict[str, Any] = {}
+    if apply_metadata:
+        try:
+            from services.metadata.metadata_proposal_service import (
+                album_level_values_from_release,
+            )
+
+            _values = album_level_values_from_release(
+                artist, album, release_id or release_group_id,
+                release_group_mbid=release_group_id,
+            )
+            _columns = _mb_album_column_map()
+            for form_field, value in (_values or {}).items():
+                column = _columns.get(str(form_field))
+                if not column:
+                    continue
+                # ⚠️ NEVER write the identity ids here. They are set explicitly
+                # above from the ids the caller chose; letting a metadata read
+                # overwrite them would silently re-point the selection.
+                if column in {
+                    "musicbrainz_albumid", "musicbrainz_album_mbid",
+                    "musicbrainz_releasegroupid", "musicbrainz_albumartistid",
+                }:
+                    continue
+                # An empty value means "MusicBrainz says nothing", which must not
+                # blank a field the user already has.
+                if value is None or str(value).strip() == "":
+                    continue
+                _album_level_updates[column] = value
+        except Exception as exc:
+            logger.debug(
+                "Selected-track album-level metadata unavailable",
+                artist=artist, album=album, error=str(exc),
+            )
+
     try:
         with db_session() as session:
             for track in _match_release_tracklist(candidates, mb_tracks):
@@ -1693,6 +1784,11 @@ async def api_link_album_mbids() -> Any:
                     if release_group_id:
                         assigns.append("musicbrainz_releasegroupid = :release_group_id")
                         params["release_group_id"] = release_group_id
+                    # Album-level fields, scoped to the same selection.
+                    for column, value in _album_level_updates.items():
+                        key = f"al_{column}"
+                        assigns.append(f"{column} = :{key}")
+                        params[key] = value
                 session.execute(
                     text(
                         f"UPDATE tracks SET {', '.join(assigns)} WHERE id = :id"

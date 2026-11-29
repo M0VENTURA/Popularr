@@ -710,6 +710,12 @@ async def api_album_musicbrainz_propose() -> Any:
     artist = (data.get("artist") or "").strip()
     album = (data.get("album") or "").strip()
     release_mbid = (data.get("release_mbid") or "").strip()
+    # ⚠️ THE PAGE'S RELEASE GROUP SCOPES THE LOCAL READ. A split album (two
+    # groups under one artist+album) must not take its "current" values from
+    # the half the page is not showing.
+    release_group_mbid = (
+        data.get("release_group_mbid") or ""
+    ).strip()
 
     if not artist or not album or not release_mbid:
         return jsonify({
@@ -722,7 +728,10 @@ async def api_album_musicbrainz_propose() -> Any:
     from services.metadata.metadata_proposal_service import propose_album_metadata
 
     try:
-        result = propose_album_metadata(artist, album, release_mbid)
+        result = propose_album_metadata(
+            artist, album, release_mbid,
+            release_group_mbid=release_group_mbid,
+        )
     except Exception as exc:
         logger.error(
             "Album metadata proposal failed",

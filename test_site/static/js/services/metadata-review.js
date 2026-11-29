@@ -115,6 +115,26 @@
     return global._pageData ? global._pageData.albumName : '';
   }
 
+  /**
+   * The release GROUP this page is showing, or '' when unlinked.
+   *
+   * ⚠️ A split album hosts two release groups under one artist+album. The page
+   * renders one of them; this is what tells the server which. Read from the
+   * template's page data, falling back to the merge button's data attribute so
+   * an older template still works.
+   */
+  function pageReleaseGroupMbid() {
+    const fromData = global._pageData
+      ? (global._pageData.albumReleaseGroupMbid || global._pageData.albumRgMbid)
+      : '';
+    const value = String(fromData || '').trim();
+    if (value) return value;
+    const button = document.getElementById('mergeReleasesBtn');
+    return button
+      ? String(button.getAttribute('data-release-group-mbid') || '').trim()
+      : '';
+  }
+
   function markDirty() {
     if (typeof global.markFormDirty === 'function') {
       global.markFormDirty('albumMetadataForm');
@@ -535,6 +555,11 @@
         artist: pageArtist(),
         album: pageAlbum(),
         release_mbid: mbid,
+        // ⚠️ THE PAGE'S RELEASE GROUP, SO A SPLIT ALBUM IS READ ONLY FOR THE
+        // HALF BEING VIEWED. Without it the server reads both groups' rows and
+        // takes "current" values from whichever sorts first, so a correct page
+        // can look wrong and an update can inherit the sibling release's fields.
+        release_group_mbid: pageReleaseGroupMbid(),
       });
     } catch (error) {
       notify('Could not load MusicBrainz metadata: ' + error.message, 'error');

@@ -1115,8 +1115,10 @@
 <script src="{{ versioned_static('js/ui/scan-modal.js') }}"></script>
 <script id="page-data" type="application/json">
 {{ {
-    "artistName": artist_name, 
-    "albumName": album_name
+    "artistName": artist_name,
+    "albumName": album_name,
+    "albumReleaseGroupMbid": album_rg_mbid or "",
+    "albumReleaseMbid": album_mbid or ""
 } | tojson | safe }}
 </script>
 <script>

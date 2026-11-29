@@ -336,7 +336,11 @@ class TestTheProposeRouteStashes:
         monkeypatch.setattr(
             proposal_svc,
             "propose_album_metadata",
-            lambda artist, album, release_mbid, comparison_result=None: {
+            # ⚠️ ``**kwargs`` because the route now also passes the page's
+            # release group, so a split album is read only for the half being
+            # viewed. A fixed signature here would make the route's call raise
+            # TypeError and fail this test for the wrong reason.
+            lambda artist, album, release_mbid, comparison_result=None, **kwargs: {
                 "success": True,
                 "release_mbid": release_mbid,
                 "album_changes": [{"field": "album_title", "label": "Album Title",

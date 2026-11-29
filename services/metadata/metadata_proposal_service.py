@@ -133,6 +133,40 @@ _LOCAL_TRACKS_SQL = """
     ORDER BY COALESCE(disc_number, '1'), COALESCE(track_number, '999')
 """
 
+#: The same read, restricted to ONE release group.
+#:
+#: ⭐⭐ A SPLIT ALBUM IS TWO RELEASES HOUSED UNDER ONE NAME.
+#:
+#: When a folder holds two editions of the same title (two release groups), the
+#: album page renders ONE of them and warns that others exist. Every metadata
+#: operation — lookup, compare, recommend — must then read only the rows the
+#: page is showing. The unscoped query above reads BOTH halves, which is why
+#: "current" values were taken from whichever half happened to sort first:
+#:
+#:   * the album-level panel showed the OTHER release's year/label/type, so a
+#:     correct page looked wrong;
+#:   * applying an update could write fields derived from the sibling release;
+#:   * and the page's own "matches" verdict compared against the wrong half.
+#:
+#: The two halves are only meant to merge when the user presses "Merge … into
+#: this release", which is a separate, explicit action
+#: (``album_release_unify_service``). Until then the groups stay independent.
+#:
+#: ⚠️ Rows with a NULL/empty group are INCLUDED when scoping to a group: a
+#: never-linked track still belongs to the folder being edited, and excluding it
+#: would make it invisible to every repair.
+_LOCAL_TRACKS_SCOPED_SQL = """
+    SELECT *
+    FROM tracks
+    WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist)
+      AND LOWER(COALESCE(album, '')) = LOWER(:album)
+      AND (
+        LOWER(COALESCE(musicbrainz_releasegroupid, '')) = LOWER(:release_group)
+        OR COALESCE(musicbrainz_releasegroupid, '') = ''
+      )
+    ORDER BY COALESCE(disc_number, '1'), COALESCE(track_number, '999')
+"""
+
 
 def _as_text(value: Any) -> str:
     """Normalise any scalar to a trimmed string (``None`` -> ``""``)."""
@@ -360,17 +394,40 @@ def _cover_verdict(mb_track: dict[str, Any], current: str, proposed: str) -> str
     return ""
 
 
-def _load_local_tracks(artist: str, album: str) -> list[dict[str, Any]]:
-    """Read the album's local tracks (the only DB access in this module)."""
+def _load_local_tracks(
+    artist: str,
+    album: str,
+    release_group_mbid: str = "",
+) -> list[dict[str, Any]]:
+    """Read the album's local tracks (the only DB access in this module).
+
+    ⚠️ ``release_group_mbid`` SCOPES THE READ TO THE PAGE'S RELEASE.
+
+    Without it a split album (two release groups under one artist+album) hands
+    the proposal engine BOTH halves, so every "current" value — and therefore
+    every proposed change — can be derived from the sibling release the page is
+    not showing. See ``_LOCAL_TRACKS_SCOPED_SQL``.
+
+    An empty ``release_group_mbid`` keeps the old unscoped behaviour, which is
+    correct for a normal album and for callers that have no page context.
+    """
+    group = str(release_group_mbid or "").strip()
     try:
         with db_session() as session:
-            rows = session.execute(
-                text(_LOCAL_TRACKS_SQL), {"artist": artist, "album": album}
-            ).fetchall()
+            if group:
+                rows = session.execute(
+                    text(_LOCAL_TRACKS_SCOPED_SQL),
+                    {"artist": artist, "album": album, "release_group": group},
+                ).fetchall()
+            else:
+                rows = session.execute(
+                    text(_LOCAL_TRACKS_SQL), {"artist": artist, "album": album}
+                ).fetchall()
     except Exception as exc:
         logger.warning(
             "Metadata proposal: local track read failed",
-            artist=artist, album=album, error=str(exc),
+            artist=artist, album=album,
+            release_group_mbid=group, error=str(exc),
         )
         return []
     return [dict(row._mapping) for row in rows or []]
@@ -1017,6 +1074,55 @@ def _track_proposals(
     return proposals
 
 
+def album_level_values_from_release(
+    artist: str,
+    album: str,
+    release_mbid: str,
+    *,
+    release_group_mbid: str = "",
+) -> dict[str, str]:
+    """Every album-level value a release HAS, whether or not it differs.
+
+    ⚠️ ``propose_album_metadata`` answers a different question: it returns only
+    the fields whose proposed value DIFFERS from what is stored, because it backs
+    a review screen where unchanged rows are noise. A caller APPLYING a release
+    to a selection needs the release's values themselves — a field that already
+    matches still has to be written to rows that were on a different release.
+
+    Keys are the same form-field ids as ``_ALBUM_FIELD_SPECS`` plus
+    ``album_genres``, so both paths speak one vocabulary. Empty values are
+    omitted: a release that says nothing about the label must not blank it.
+    """
+    from services.enrichment.musicbrainz_service import (
+        fetch_musicbrainz_release_metadata,
+    )
+
+    try:
+        metadata = fetch_musicbrainz_release_metadata(release_mbid) or {}
+    except Exception as exc:
+        logger.debug(
+            "Album-level release metadata unavailable",
+            release_mbid=release_mbid, error=str(exc),
+        )
+        return {}
+    if not metadata:
+        return {}
+
+    out: dict[str, str] = {}
+    for form_field, _label, mb_key in _ALBUM_FIELD_SPECS:
+        value = _as_text(metadata.get(mb_key))
+        if value:
+            out[form_field] = value
+    if not out.get("album_title"):
+        title = _as_text(metadata.get("release_title"))
+        if title:
+            out["album_title"] = title
+    genres = _album_genres(metadata)
+    if genres:
+        out["album_genres"] = genres
+    return out
+
+
 def propose_album_metadata(
     artist: str,
     album: str,
@@ -1024,6 +1130,7 @@ def propose_album_metadata(
     comparison_result: dict[str, Any] | None = None,
     *,
     include_disc_clear: bool = True,
+    release_group_mbid: str = "",
 ) -> dict[str, Any]:
     """Return the metadata a MusicBrainz import WOULD write for this album.
 
@@ -1072,7 +1179,7 @@ def propose_album_metadata(
             "counts": {"album_changes": 0, "tracks_changed": 0, "track_changes": 0},
         }
 
-    local_tracks = _load_local_tracks(artist, album)
+    local_tracks = _load_local_tracks(artist, album, release_group_mbid)
     if not local_tracks:
         return {
             "success": False,
