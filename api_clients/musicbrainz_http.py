@@ -213,6 +213,33 @@ class MusicBrainzHttpClient:
     #: retries at all once MusicBrainz is clearly down.
     _PER_ATTEMPT_TIMEOUT_SECONDS = 10.0
 
+    #: How long a payload may be served from the ETag cache WITHOUT asking
+    #: MusicBrainz to revalidate it.
+    #:
+    #: ⚠️⚠️ THE CONDITIONAL-GET LAYER WAS COSTING A THROTTLE SLOT EVERY TIME.
+    #:
+    #: MusicBrainz honours ``If-None-Match``, so the existing code sends a
+    #: revalidation and gets a ~300-byte 304 instead of the whole body. That
+    #: saves BANDWIDTH but not the two costs that actually bound a scan:
+    #:
+    #:   * a request, which must claim the shared 1-req/s slot (4 workers +
+    #:     queue worker share one budget = 3,600 requests/hour ceiling), and
+    #:   * a network round trip that can sit through ``read_timeout``.
+    #:
+    #: A release group's tracklist does not change minute to minute, and a scan
+    #: re-reads the same release many times (the album type search, the release
+    #: fetch, the comparison, the missing-track pass all resolve the same MBIDs).
+    #: Revalidating each of those spends slots to be told "unchanged".
+    #:
+    #: Inside this window the cached payload is returned with NO request and NO
+    #: throttle. Outside it, the old revalidate-and-refresh behaviour resumes, so
+    #: a genuinely edited release is still picked up on the next pass.
+    #:
+    #: One hour is chosen against the scan cadence: a periodic scan runs every few
+    #: hours, so this collapses the repeat lookups WITHIN one run (the expensive
+    #: part) without ever hiding a change across runs.
+    _ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS = 3600.0
+
     def get(self, endpoint: str, *, params: dict[str, Any] | None = None,
             timeout: float | None = None) -> dict[str, Any]:
         global _CIRCUIT_OPEN_UNTIL
@@ -231,14 +258,42 @@ class MusicBrainzHttpClient:
         url = f"{self.base_url}{endpoint.lstrip('/')}"
         query_params = params or {}
 
-        # Conditional-GET (audit G7): revalidate an identical cross-process
-        # request with If-None-Match instead of re-downloading the body.
+        # ⭐ SERVE A RECENTLY-CONFIRMED PAYLOAD WITHOUT A REQUEST.
+        #
+        # The conditional-GET layer below saves bandwidth but NOT the two costs
+        # that bound a scan: the shared 1-req/s throttle slot and the round trip
+        # (which can sit through ``read_timeout``). A scan re-reads the same
+        # release many times — the album-type search, the release fetch, the
+        # comparison and the missing-track pass all resolve the same MBIDs — so
+        # every one of those was spending a slot to be told "unchanged".
+        #
+        # Inside ``_ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS`` the payload is
+        # returned immediately. Outside it the original revalidate-and-refresh
+        # path runs, so a genuinely edited release is still picked up.
         _etag_key = _etag_cache_key(endpoint, query_params)
         _cached_entry = _ETAG_CACHE.get(_etag_key)
+        if isinstance(_cached_entry, list) and len(_cached_entry) == 3:
+            _cached_at = float(_cached_entry[2] or 0.0)
+            if (
+                _cached_at
+                and (time.monotonic() - _cached_at)
+                < self._ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS
+            ):
+                logger.debug(
+                    "MusicBrainz served from cache without revalidating",
+                    endpoint=endpoint,
+                )
+                _fresh_payload = _cached_entry[1]
+                return _fresh_payload if isinstance(_fresh_payload, dict) else {}
+
+        # Conditional-GET (audit G7): revalidate an identical request with
+        # If-None-Match instead of re-downloading the body. The cache entry is a
+        # 3-tuple [etag, payload, cached_at]; a legacy 2-tuple is still accepted
+        # so an entry written before the timestamp existed keeps working.
         _req_headers = self.headers
         if (
             isinstance(_cached_entry, (list, tuple))
-            and len(_cached_entry) == 2
+            and len(_cached_entry) >= 2
             and str(_cached_entry[0] or "").strip()
         ):
             _req_headers = {**self.headers, "If-None-Match": str(_cached_entry[0])}
@@ -262,12 +317,25 @@ class MusicBrainzHttpClient:
                 # returned {} (discarding the cached payload it existed to
                 # reuse).
                 if response.status_code == 304:
-                    if isinstance(_cached_entry, (list, tuple)):
+                    if isinstance(_cached_entry, (list, tuple)) and len(_cached_entry) >= 2:
                         logger.debug(
                             "MusicBrainz conditional GET hit (304)",
                             endpoint=endpoint,
                         )
                         _fresh_payload = _cached_entry[1]
+                        # ⭐ REFRESH THE TIMESTAMP. A revalidation that comes back
+                        # 304 has just CONFIRMED the payload is still current, so
+                        # the next lookup should be served straight from cache
+                        # rather than paying another throttle slot to re-check.
+                        if isinstance(_fresh_payload, dict):
+                            _ETAG_CACHE.set(
+                                _etag_key,
+                                [
+                                    str(_cached_entry[0] or ""),
+                                    _fresh_payload,
+                                    time.monotonic(),
+                                ],
+                            )
                         return _fresh_payload if isinstance(_fresh_payload, dict) else {}
                     # A 304 with no cached body is unusable and cannot be
                     # recovered by retrying; return before raise_for_status()
@@ -291,7 +359,9 @@ class MusicBrainzHttpClient:
                 payload = response.json()
                 _etag = str(response.headers.get("etag") or "").strip()
                 if _etag and isinstance(payload, dict):
-                    _ETAG_CACHE.set(_etag_key, [_etag, payload])
+                    # The third element is WHEN this was confirmed, so the
+                    # fresh-serve check above can skip the next revalidation.
+                    _ETAG_CACHE.set(_etag_key, [_etag, payload, time.monotonic()])
                 return payload if isinstance(payload, dict) else {}
                 
             except httpx.HTTPStatusError as exc:

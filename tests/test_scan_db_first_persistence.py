@@ -222,35 +222,85 @@ class TestConditionalGets:
         assert "If-None-Match" not in session.requests[0]["headers"]
 
     def test_the_identical_request_revalidates_and_serves_the_cached_body(self):
+        """⚠️ THE ENTRY IS EXPIRED FIRST, DELIBERATELY.
+
+        A payload confirmed moments ago is now served from cache WITHOUT a
+        request (``_ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS``), so an immediate
+        second call would never reach the 304 path this test guards. A zero
+        window restores revalidate-every-time; the contract under test — a 304
+        returns the cached body, not {} — is unchanged.
+        """
+        import api_clients.musicbrainz_http as mbhttp
+
+        original = mbhttp.MusicBrainzHttpClient._ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS
+        mbhttp.MusicBrainzHttpClient._ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS = 0.0
+        try:
+            session = _FakeSession([
+                _FakeResponse(200, {"x": 1}, etag='"abc"'),
+                # 304 has NO body: json() raises if it is ever called.
+                _FakeResponse(304),
+            ])
+            client = _client(session)
+
+            client.get("recording/abc", params={"fmt": "json"})
+            result = client.get("recording/abc", params={"fmt": "json"})
+
+            assert result == {"x": 1}, "the cached payload is served on 304"
+            assert session.requests[1]["headers"].get("If-None-Match") == '"abc"'
+        finally:
+            mbhttp.MusicBrainzHttpClient._ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS = original
+
+    def test_a_fresh_entry_needs_no_request(self):
+        """⭐ THE NEW BEHAVIOUR: inside the window the repeat is free."""
         session = _FakeSession([
             _FakeResponse(200, {"x": 1}, etag='"abc"'),
-            # 304 has NO body: json() raises if it is ever called.
-            _FakeResponse(304),
         ])
         client = _client(session)
 
-        client.get("recording/abc", params={"fmt": "json"})
-        result = client.get("recording/abc", params={"fmt": "json"})
+        first = client.get("recording/abc", params={"fmt": "json"})
+        second = client.get("recording/abc", params={"fmt": "json"})
 
-        assert result == {"x": 1}, "the cached payload is served on 304"
-        assert session.requests[1]["headers"].get("If-None-Match") == '"abc"'
+        assert first == second == {"x": 1}
+        assert len(session.requests) == 1, (
+            "a fresh cache entry must not spend a shared throttle slot to be "
+            "told the payload is unchanged"
+        )
 
     def test_different_params_never_share_a_validator(self):
+        """A different query must be a FRESH request, never a 304 of another.
+
+        ⚠️ THE THIRD CALL IS NOW SERVED FROM CACHE, NOT REVALIDATED.
+
+        This test used to make three calls (inc=a, inc=b, inc=a) and assert the
+        third carried inc=a's validator. With the fresh-serve window the third
+        call never reaches the network at all — which is better, and makes the
+        original third assertion untestable. The property that matters is in the
+        SECOND call: it must go out fresh rather than reusing inc=a's etag.
+        """
         session = _FakeSession([
             _FakeResponse(200, {"inc": "a"}, etag='"a"'),
             _FakeResponse(200, {"inc": "b"}, etag='"b"'),
-            _FakeResponse(200, {"inc": "a"}, etag='"a"'),
         ])
         client = _client(session)
 
         client.get("recording/abc", params={"fmt": "json", "inc": "a"})
         client.get("recording/abc", params={"fmt": "json", "inc": "b"})
-        # The inc=a revalidation carries ONLY inc=a's etag.
-        client.get("recording/abc", params={"fmt": "json", "inc": "a"})
+
         assert "If-None-Match" not in session.requests[1]["headers"], (
             "a different query must be a fresh request, never a 304 of another"
         )
-        assert session.requests[2]["headers"].get("If-None-Match") == '"a"'
+        assert len(session.requests) == 2
+
+    def test_a_repeated_query_is_served_without_a_request(self):
+        """CONTROL for the change above: the repeat is now free, and correct."""
+        session = _FakeSession([_FakeResponse(200, {"inc": "a"}, etag='"a"')])
+        client = _client(session)
+
+        first = client.get("recording/abc", params={"fmt": "json", "inc": "a"})
+        second = client.get("recording/abc", params={"fmt": "json", "inc": "a"})
+
+        assert first == second
+        assert len(session.requests) == 1
 
     def test_an_untagged_response_is_not_cached(self):
         session = _FakeSession([

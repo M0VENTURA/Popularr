@@ -70,8 +70,25 @@ def _spy_logger(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_304_returns_the_cached_payload_not_a_failure(monkeypatch) -> None:
-    """First call stores the ETag; the second (304) returns the SAME body."""
+    """First call stores the ETag; the second (304) returns the SAME body.
+
+    ⚠️ THE ENTRY IS EXPIRED FIRST, DELIBERATELY.
+
+    A payload confirmed moments ago is now served from cache WITHOUT a request
+    (see ``_ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS``) — so a second immediate
+    call would never exercise the 304 path this test exists to guard. Setting
+    the window to zero restores the revalidate-every-time behaviour and keeps the
+    original contract under test: when MusicBrainz answers 304, return the cached
+    body rather than {} (the reported bug).
+    """
     calls: list[httpx.Request] = []
+    from api_clients import musicbrainz_http as mbhttp
+
+    monkeypatch.setattr(
+        mbhttp.MusicBrainzHttpClient,
+        "_ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS",
+        0.0,
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
@@ -94,6 +111,31 @@ def test_304_returns_the_cached_payload_not_a_failure(monkeypatch) -> None:
     assert calls[1].headers.get("if-none-match") == ETAG
     # And it must not be logged as a failure.
     assert not any("failed permanently" in e for e in events)
+
+
+def test_a_fresh_entry_makes_no_request_at_all(monkeypatch) -> None:
+    """⭐ THE NEW BEHAVIOUR: within the window, repeats cost nothing.
+
+    A scan re-reads the same release several times; each repeat that is answered
+    from cache is one shared throttle slot returned to the scan.
+    """
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json=BODY, headers={"etag": ETAG})
+
+    client = _client(handler, monkeypatch)
+
+    first = client.get("release-group/rg-1", params={"fmt": "json"})
+    second = client.get("release-group/rg-1", params={"fmt": "json"})
+    third = client.get("release-group/rg-1", params={"fmt": "json"})
+
+    assert first == second == third == BODY
+    assert len(calls) == 1, (
+        f"3 identical lookups made {len(calls)} requests; a fresh cache entry "
+        f"must answer without touching the network"
+    )
 
 
 def test_304_is_not_logged_as_a_permanent_failure(monkeypatch) -> None:
