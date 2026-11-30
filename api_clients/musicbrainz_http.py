@@ -184,12 +184,45 @@ class MusicBrainzHttpClient:
     def is_available(self) -> bool:
         return time.monotonic() >= _CIRCUIT_OPEN_UNTIL
 
-    def get(self, endpoint: str, *, params: dict[str, Any] | None = None, timeout: float = 30.0) -> dict[str, Any]:
+    #: Per-ATTEMPT read timeout for one MusicBrainz request.
+    #:
+    #: ⚠️⚠️ 30s WAS MORE THAN A WHOLE ALBUM'S BUDGET, AND THAT IS WHY SCANS STALLED.
+    #:
+    #: ``api_clients.session`` is a ``create_retry_client(retries=3)``, so ONE
+    #: logical call is FOUR HTTP attempts. The old 30s per attempt therefore cost
+    #: up to 120s for a single call — and the per-album budget
+    #: (``popularity.track_timeout_seconds``, default 30s) applied to the
+    #: ``enrich_album`` phase is also 30s:
+    #:
+    #:     MusicBrainz call, fully retried : 4 x 30s = 120s
+    #:     enrich_album budget            :        30s
+    #:
+    #: Measured in the reported log: every album consumed its whole budget inside
+    #: MusicBrainz timeouts and was then abandoned —
+    #:
+    #:     [SCAN] section abandoned (timeout) section='enrich_album'
+    #:         elapsed_s=120.009 budget_seconds=120.0
+    #:
+    #: — at roughly two minutes per album across 5,393 albums (~180 hours), while
+    #: the log filled with ``[MB] call still running`` every 30 seconds.
+    #:
+    #: MusicBrainz is a metadata service; a healthy response is well under a
+    #: second and p95 is a few seconds. 10s is generous for a real answer and
+    #: caps a fully-retried call at ~40s — still enough to abandon one album, but
+    #: four times less damage per album, and the circuit breaker now stops the
+    #: retries at all once MusicBrainz is clearly down.
+    _PER_ATTEMPT_TIMEOUT_SECONDS = 10.0
+
+    def get(self, endpoint: str, *, params: dict[str, Any] | None = None,
+            timeout: float | None = None) -> dict[str, Any]:
         global _CIRCUIT_OPEN_UNTIL
 
         if not self.enabled:
             return {}
-            
+
+        if timeout is None:
+            timeout = self._PER_ATTEMPT_TIMEOUT_SECONDS
+
         with _CIRCUIT_LOCK:
             if time.monotonic() < _CIRCUIT_OPEN_UNTIL:
                 logger.warning("Circuit breaker open: dropping request to MusicBrainz", endpoint=endpoint)
@@ -263,20 +296,31 @@ class MusicBrainzHttpClient:
                 
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code in (502, 503, 504):
-                    if attempt < max_retries - 1:
-                        backoff = 2 ** (attempt + 1)
-                        logger.debug("MusicBrainz 5xx received, retrying...", endpoint=endpoint, backoff=backoff)
-                        time.sleep(backoff)
-                        continue
-                    else:
-                        with _CIRCUIT_LOCK:
-                            _CIRCUIT_OPEN_UNTIL = time.monotonic() + 60.0
-                        logger.warning(
-                            "MusicBrainz overloaded (5xx). Circuit breaker open for 60s.",
-                            endpoint=endpoint,
-                            status_code=exc.response.status_code,
-                        )
-                        return {}
+                    # ⚠️⚠️ DO NOT RETRY HERE — THE SHARED SESSION ALREADY DID.
+                    #
+                    # ``api_clients.session`` is built by ``create_retry_client``
+                    # with ``retries=3`` (four attempts) and 503 in its
+                    # ``status_forcelist``. A 503 reaching this handler therefore
+                    # means FOUR attempts have already failed. Looping here again
+                    # multiplied the cost by 3x (12 requests) and, worse, each of
+                    # those inner attempts can itself sit through a
+                    # ``read_timeout=30s`` — so ONE call could burn ~90s of an
+                    # album's 120s budget and still fail:
+                    #
+                    #     [SCAN] section abandoned (timeout)
+                    #         section='enrich_album' budget_seconds=120.0
+                    #
+                    # A 5xx from MusicBrainz means the server is overloaded. The
+                    # answer is to STOP ASKING, which is what the circuit breaker
+                    # below does — not to ask three more times.
+                    with _CIRCUIT_LOCK:
+                        _CIRCUIT_OPEN_UNTIL = time.monotonic() + 60.0
+                    logger.warning(
+                        "MusicBrainz overloaded (5xx). Circuit breaker open for 60s.",
+                        endpoint=endpoint,
+                        status_code=exc.response.status_code,
+                    )
+                    return {}
                     
                 if exc.response.status_code in (400, 404):
                     logger.debug(
@@ -363,7 +407,7 @@ class MusicBrainzHttpClient:
         except Exception:
             return ""
 
-    def get_release(self, release_mbid: str, inc: str | None = None, timeout: float = 30.0) -> dict[str, Any]:
+    def get_release(self, release_mbid: str, inc: str | None = None, timeout: float | None = None) -> dict[str, Any]:
         if not _is_valid_mbid(release_mbid):
             return {}
 
@@ -383,7 +427,7 @@ class MusicBrainzHttpClient:
             _RELEASE_DETAIL_CACHE.set(cache_key, data)
         return data
 
-    def get_release_group(self, release_group_mbid: str, inc: str = "", timeout: float = 30.0) -> dict[str, Any]:
+    def get_release_group(self, release_group_mbid: str, inc: str = "", timeout: float | None = None) -> dict[str, Any]:
         if not _is_valid_mbid(release_group_mbid):
             return {}
         params: dict[str, Any] = {"fmt": "json"}
@@ -391,7 +435,7 @@ class MusicBrainzHttpClient:
             params["inc"] = inc
         return self.get(f"release-group/{release_group_mbid}", params=params, timeout=timeout)
 
-    def get_recording(self, recording_mbid: str, inc: str | None = None, timeout: float = 30.0) -> dict[str, Any]:
+    def get_recording(self, recording_mbid: str, inc: str | None = None, timeout: float | None = None) -> dict[str, Any]:
         """One recording, fetched ONCE per process for every covered include.
 
         Any ``inc`` whose parts all lie inside ``_RECORDING_INC_SUPERSET`` is
@@ -419,7 +463,7 @@ class MusicBrainzHttpClient:
             _RECORDING_DETAIL_CACHE.set(cache_key, data)
         return data
 
-    def get_work(self, work_mbid: str, inc: str = _WORK_INC_DEFAULT, timeout: float = 30.0) -> dict[str, Any]:
+    def get_work(self, work_mbid: str, inc: str = _WORK_INC_DEFAULT, timeout: float | None = None) -> dict[str, Any]:
         """One work (song), cached. Used for writer credits.
 
         Did not exist on this client, so the cover detector's writer fallback
@@ -444,7 +488,7 @@ class MusicBrainzHttpClient:
         self,
         recording_mbids: list[str],
         inc: str = "",
-        timeout: float = 30.0,
+        timeout: float | None = None,
         *,
         release_mbid: str | None = None,
     ) -> dict[str, Any]:
@@ -516,7 +560,7 @@ class MusicBrainzHttpClient:
         return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
 
     def _release_recording_relations(
-        self, release_mbid: str, timeout: float = 30.0
+        self, release_mbid: str, timeout: float | None = None
     ) -> dict[str, list[dict[str, Any]]]:
         """``{recording_id: relations}`` for every track of one release."""
         release = self.get_release(release_mbid, inc=_RELEASE_RELATIONS_INC, timeout=timeout)
@@ -530,7 +574,7 @@ class MusicBrainzHttpClient:
                     out[rid] = rels
         return out
 
-    def get_artist(self, artist_mbid: str, inc: str = "", timeout: float = 30.0) -> dict[str, Any]:
+    def get_artist(self, artist_mbid: str, inc: str = "", timeout: float | None = None) -> dict[str, Any]:
         if not _is_valid_mbid(artist_mbid):
             return {}
         params = {"fmt": "json"}
@@ -538,7 +582,7 @@ class MusicBrainzHttpClient:
             params["inc"] = inc
         return self.get(f"artist/{artist_mbid}", params=params, timeout=timeout)
 
-    def get_artist_members(self, artist_mbid: str, timeout: float = 30.0) -> list[dict[str, Any]]:
+    def get_artist_members(self, artist_mbid: str, timeout: float | None = None) -> list[dict[str, Any]]:
         if not self.enabled or not artist_mbid:
             return []
         try:

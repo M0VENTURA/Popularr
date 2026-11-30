@@ -28,14 +28,22 @@ def warn_once_per_bad_regex(exc: Exception, pattern: str) -> None:
     a working one: the ``re.search`` call was wrapped in a bare
     ``except Exception: pass``, so intro/interlude exclusion silently never
     fired. The only visible symptom was the wrong stats.
+
+    ⚠️ THE FILTER IS NOT DISABLED — IT FALLS BACK TO THE BUILT-IN PATTERN.
+
+    An earlier version of this warning said "exclusion is DISABLED until it is
+    fixed", which was true then and is misleading now: the caller degrades to
+    ``_INTRO_INTERLUDE_TITLE_RE`` so exclusion keeps working. What the operator
+    needs to know is that their VALUE is being ignored, not that the feature is
+    off — those are different repair jobs.
     """
     key = str(pattern or "")
     if key in _WARNED_BAD_REGEX:
         return
     _WARNED_BAD_REGEX.add(key)
     logger.warning(
-        "filters.exclude_title_regex is not a valid regex — intro/interlude "
-        "exclusion is DISABLED until it is fixed",
+        "filters.exclude_title_regex is not a valid regex — the configured value "
+        "is IGNORED and the built-in intro/interlude pattern is used instead",
         pattern=key,
         error=str(exc),
     )
@@ -43,8 +51,8 @@ def warn_once_per_bad_regex(exc: Exception, pattern: str) -> None:
         from helpers.logging_config import log_unified
 
         log_unified(
-            f"[CLASSIFY] filters.exclude_title_regex is invalid ({exc}) — "
-            f"intro/interlude exclusion is disabled. Pattern: {key}"
+            f"[CLASSIFY] filters.exclude_title_regex is invalid ({exc}) — using "
+            f"the built-in intro/interlude pattern instead. Pattern: {key}"
         )
     except Exception:
         pass
@@ -253,14 +261,30 @@ def should_exclude_track_from_stats(
                 if re.search(exclude_title_regex, title, re.IGNORECASE):
                     return True
         except re.error as exc:
-            # ⚠️ LOUD, because this silently disabled the whole filter.
+            # ⚠️ A BROKEN PATTERN MUST NOT DISABLE THE FILTER FOR EVER.
             #
-            # The reported config was `(?i)(...\(intro\|[untitled]))` — one ")"
-            # short, and `[untitled]` is a character class rather than the word.
-            # `re.search` raised on EVERY title and the bare `except` swallowed
-            # it, so intro/interlude exclusion never fired for anybody, with no
-            # symptom anywhere except "interludes still pollute the stats".
+            # The reported config compiled to
+            #   (?i)(^intro$|\x08intro$|interlude|\[intro\]|\(intro\|[untitled]))
+            # — corrupted twice: ``\b`` (word boundary) had become a literal
+            # ``\x08`` BACKSPACE byte, and a ``)`` was unbalanced. ``re.search``
+            # then raised on EVERY title, so intro/interlude exclusion never ran.
+            #
+            # Only warning was not enough: the effect of the user's broken value
+            # was that spoken-word intros kept cratering the album median, with
+            # nothing visible except wrong statistics. Falling back to the
+            # BUILT-IN pattern keeps the filter working while still reporting the
+            # mistake — a bad value degrades to the default, it does not switch
+            # the feature off.
             warn_once_per_bad_regex(exc, exclude_title_regex)
+            try:
+                from services.popularity.popularity_config import (
+                    _INTRO_INTERLUDE_TITLE_RE,
+                )
+
+                if re.search(_INTRO_INTERLUDE_TITLE_RE, title, re.IGNORECASE):
+                    return True
+            except Exception:
+                pass
         except Exception:
             pass
 
