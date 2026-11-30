@@ -15,6 +15,7 @@ import shutil
 import stat
 import tempfile
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, Any, TYPE_CHECKING, cast
 
@@ -148,6 +149,32 @@ def _as_image_bytes(value: Any, file_path: str = "") -> bytes | None:
 # changes. Serialising per resolved path makes the second writer start from the
 # first one's result. Locks are per file, so different files still write in
 # parallel (the album save's 4-way pool is unaffected).
+#
+# ⚠️⚠️ ACQUISITION IS BOUNDED. THIS USED TO BE AN UNBOUNDED ``with lock:`` AND
+# IT COULD WEDGE A WHOLE SCAN FOREVER.
+#
+# Reported: a metadata scan sat on album 7 of 5417 for over three hours, logging
+# "Still checking 7/5417 albums … Abney Park — Dark Christmas" every 15 seconds
+# until it was killed. The last real work line was cover detection's
+# "writing tags for 6 cover(s)…"; the next one — "clearing 4 unconfirmed cover
+# verdict(s)…" — did not appear for 3h05m, and the scan never advanced.
+#
+# Six files cannot take three hours. What happened is that nothing RELEASED the
+# lock: every write in ``_write_tags_atomic`` (``shutil.copy2``, the mutagen
+# rewrite, ``filecmp`` and ``os.replace``) is ordinary blocking I/O with NO
+# timeout, on what is a network music volume in the reported deployment. A
+# single ``copy2`` of a large FLAC over a stalled SMB/NFS mount blocks
+# indefinitely, and because the lock is held for that whole span, any other
+# writer of the same file waits forever behind it. The scan's own heartbeat then
+# reports "still checking" for as long as the process lives, because the stall
+# detector only LOGS — it never aborts.
+#
+# A bounded acquire turns "deadlocked forever" into "this one write was skipped,
+# the scan moves on, the next pass retries". Skipping is the correct trade: the
+# DB row is already written by the caller, and the tag is re-derived on the next
+# scan. Blocking for ever produces no result at all.
+_WRITE_LOCK_TIMEOUT_SECONDS = 120.0
+
 _PATH_LOCKS: dict[str, threading.Lock] = {}
 _PATH_LOCKS_GUARD = threading.Lock()
 
@@ -160,6 +187,40 @@ def _path_lock(file_path: str) -> threading.Lock:
             lock = threading.Lock()
             _PATH_LOCKS[key] = lock
         return lock
+
+
+@contextmanager
+def _write_lock(file_path: str, timeout: float | None = None):
+    """Hold this file's write lock, but never wait longer than *timeout*.
+
+    Yields ``True`` when the lock was taken and ``False`` when it timed out.
+
+    ⚠️ CALLERS MUST HANDLE ``False``. A timed-out acquire means ANOTHER writer
+    holds this file and has not finished — typically because its I/O is blocked
+    on a network mount. Proceeding anyway would let two writers copy the original
+    and have the second swap silently discard the first's change, which is the
+    exact corruption the lock exists to prevent. Skipping and retrying on the
+    next pass is the safe answer.
+
+    ``timeout`` defaults to ``_WRITE_LOCK_TIMEOUT_SECONDS``; passing ``None``
+    explicitly waits for ever, which only tests should do.
+    """
+    wait_for = _WRITE_LOCK_TIMEOUT_SECONDS if timeout is None else timeout
+    lock = _path_lock(file_path)
+    acquired = lock.acquire(timeout=wait_for)
+    if not acquired:
+        logger.warning(
+            "[TAG] Timed out after %.0fs waiting for the write lock on %s — "
+            "another writer is stuck; skipping this write and leaving the tag "
+            "for the next pass",
+            wait_for,
+            file_path,
+        )
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            lock.release()
 
 
 # =============================================================================
@@ -503,7 +564,15 @@ def _write_tags_to_file_impl(
         logger.warning("Unsupported file format: %s", suffix)
         return False
 
-    with _path_lock(file_path):
+    with _write_lock(file_path) as acquired:
+        if not acquired:
+            # ⚠️ SKIP, do not force. Another writer has held this file for the
+            # whole timeout — its I/O is stuck, almost certainly on a network
+            # mount. Copying the original now and swapping it in would discard
+            # whatever that writer eventually lands. The DB is already updated by
+            # the caller and the next scan re-derives the tag, so skipping loses
+            # nothing but one pass. See ``_WRITE_LOCK_TIMEOUT_SECONDS``.
+            return False
         # ⭐ BAIL OUT BEFORE THE EXPENSIVE PART. A genre resync re-derives every
         # track's genres, and the overwhelming majority are unchanged; the
         # copy+rewrite+compare below would spend 3-4 whole-file passes proving

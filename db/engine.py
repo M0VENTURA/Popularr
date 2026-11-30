@@ -188,9 +188,39 @@ def _build_connect_args(url: str) -> dict[str, Any]:
     scan started: X" then never advanced after a backend crash-restart).
     SQLite (test/dev in-memory DB) does not accept ``connect_timeout``, so
     it is omitted for non-postgres URLs.
+
+    ⚠️⚠️ ``options`` ALSO SETS SERVER-SIDE LOCK AND STATEMENT TIMEOUTS.
+
+    ``connect_timeout`` bounds only the TCP handshake. Once connected, a plain
+    ``UPDATE`` that hits a row another transaction still holds waits for that
+    transaction — with NO limit, for as long as it lives. That is the reported
+    three-hour scan stall: album 7 of 5417 logged "Still checking … Dark
+    Christmas" 802 times over 3h22m and never advanced, while nothing in the log
+    reported an error, because a blocked statement is not an error — it is a
+    wait that never ends.
+
+    The cover-detection batch writer is exactly the shape that gets caught: it
+    opens ONE transaction and runs a SELECT + several UPDATEs per track, so its
+    row locks are held far longer than a single statement needs, and any other
+    writer touching those rows queues behind it.
+
+    * ``lock_timeout`` (15s) makes a blocked LOCK fail loudly with a
+      ``LockNotAvailable`` error instead of hanging. The caller's existing retry
+      path then gets a chance to re-run it.
+    * ``statement_timeout`` (120s) is the backstop for a query that is simply
+      slow — a runaway join or a seq scan on a table that grew. It is well above
+      any legitimate single statement here (the slowest observed are sub-second)
+      so it cannot cut a healthy query short.
+
+    ⚠️ KEEP THESE ABOVE the values the app expects to tolerate. A timeout that
+    fires during normal work would turn a slow scan into a failing one, which is
+    a worse outcome than the wait it prevents.
     """
     if str(url).startswith("postgresql"):
-        return {"connect_timeout": 10}
+        return {
+            "connect_timeout": 10,
+            "options": "-c lock_timeout=15000 -c statement_timeout=120000",
+        }
     return {}
 
 
