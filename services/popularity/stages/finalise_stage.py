@@ -2724,6 +2724,35 @@ def _cap_artist_key(row: dict[str, Any]) -> str:
         performer = str(row.get("artist") or "").strip()
         if performer:
             raw = performer
+
+    # ⭐ AN ALIAS THE USER REGISTERED WINS OVER THE HEURISTIC BELOW.
+    #
+    # The suffix strip and the conjunction fold are guesses about how a credit
+    # is WRITTEN. They cannot tell a genuine band name from a guest list:
+    #
+    #     Nick Cave & the Bad Seeds          -> nick cave and the bad seeds
+    #     Nick Cave featuring the Bad Seeds  -> nick cave        <- WRONG
+    #
+    # The second is the same act, but "featuring …" is a guest-credit form, so
+    # the strip leaves the front man alone — and his solo catalogue then shares
+    # one allowance with the band's. No regex can resolve that: "featuring" really
+    # does introduce a guest in the general case ("Bloodywood feat. BABYMETAL").
+    #
+    # ``artist_aliases`` is where the user states the answer. ⚠️ IT IS LOOKED UP
+    # ON THE **RAW** NAME, before the strip — the alias the user registers is the
+    # spelling they SEE, which is the full credit, not the remainder after our
+    # own heuristic has removed half of it. Unregistered names are untouched, so
+    # a library that never uses the feature behaves exactly as before.
+    try:
+        from services.metadata.artist_alias_service import resolve_artist_alias
+
+        canonical = resolve_artist_alias(raw)
+        if canonical and canonical != raw:
+            return _fold_conjunctions(_normalise_artist_key(canonical))
+    except Exception:
+        # A missing alias table (pre-bootstrap) must not break a playlist build.
+        pass
+
     cleaned = _CAP_CREDIT_SUFFIX_RE.sub("", raw).strip()
     # Never let the strip empty the name (see ``strip_guest_credit``).
     return _fold_conjunctions(_normalise_artist_key(cleaned or raw))
