@@ -18,6 +18,7 @@ from helpers.config_export import build_config_export
 from helpers.config_schema import (
     _PLAYLIST_FIELDS,
     fields_for_group,
+    groups,
     schema_defaults,
     validate_schema_config,
 )
@@ -161,6 +162,9 @@ class TestTheRealPageRendersTheSchema:
             schema_playlists_global=fields_for_group("global", {}),
             schema_playlists_genre_enabled=fields_for_group("genre_enabled", {})[0],
             schema_playlists_genre=fields_for_group("genre", {}),
+            schema_playlists={
+                group: fields_for_group(group, {}) for group in groups()
+            },
         )
         missing = [
             field.id for field in _PLAYLIST_FIELDS if f'id="{field.id}"' not in html

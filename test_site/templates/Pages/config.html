@@ -3820,71 +3820,15 @@
       </div>
 
       {# Weekly shuffle: master, with the per-type switches NESTED under it. #}
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_weekly_shuffle">Shuffle The Order Weekly</label>
-          <p class="setting-description">Reorders each generated playlist <strong>once per ISO week</strong>, after ranking and the cap, so the SAME tracks are kept and only their order changes. This is the master switch.</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_weekly_shuffle" {% if config.get('playlists', {}).get('weekly_shuffle_enabled', True) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.shuffle_master[0]) }}
       <div class="setting-subgroup" data-playlists-depends-on="playlists_weekly_shuffle">
-        <div class="setting-card mb-2">
-          <div class="setting-info">
-            <label class="setting-title" for="playlists_shuffle_genre">Shuffle Top Tracks Playlists</label>
-            <p class="setting-description">Genre charts rotate so a chart does not look stale when nothing about the music changed.</p>
-          </div>
-          <div class="setting-control">
-            <div class="form-check form-switch m-0">
-              <input class="form-check-input" type="checkbox" id="playlists_shuffle_genre" {% if config.get('playlists', {}).get('weekly_shuffle_genre_top_tracks', True) %}checked{% endif %}>
-            </div>
-          </div>
-        </div>
-        <div class="setting-card mb-2">
-          <div class="setting-info">
-            <label class="setting-title" for="playlists_shuffle_new_music">Shuffle New Music</label>
-            <p class="setting-description">The New Music discovery feed rotates so recent arrivals do not always sit in the same sequence.</p>
-          </div>
-          <div class="setting-control">
-            <div class="form-check form-switch m-0">
-              <input class="form-check-input" type="checkbox" id="playlists_shuffle_new_music" {% if config.get('playlists', {}).get('weekly_shuffle_new_music', True) %}checked{% endif %}>
-            </div>
-          </div>
-        </div>
-        <div class="setting-card mb-2">
-          <div class="setting-info">
-            <label class="setting-title" for="playlists_shuffle_essential">Shuffle Essential Artist Collections</label>
-            <p class="setting-description">An Essential collection is a ranked best-of for one artist, so shuffling throws that ranking away. Off by default.</p>
-          </div>
-          <div class="setting-control">
-            <div class="form-check form-switch m-0">
-              <input class="form-check-input" type="checkbox" id="playlists_shuffle_essential" {% if config.get('playlists', {}).get('weekly_shuffle_essential', False) %}checked{% endif %}>
-            </div>
-          </div>
-        </div>
+        {% for field in schema_playlists.shuffle %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
       {# Christmas: toggle, with the marker NESTED under it. #}
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_exclude_christmas">Exclude Christmas From Playlists</label>
-          <p class="setting-description">Keeps Christmas music out of every generated playlist <strong>except</strong> those whose name contains the marker below. A track counts as Christmas when its title, album or genres say so (<code>Holiday</code>, <code>Xmas</code>, <code>Noel</code>…).</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_exclude_christmas" {% if config.get('playlists', {}).get('exclude_christmas_from_playlists', True) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.christmas_master[0]) }}
       <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_exclude_christmas">
-        <div class="input-card">
-          <label for="playlists_christmas_marker">Christmas Playlist Marker</label>
-          <input type="text" class="form-control form-control-sm" id="playlists_christmas_marker" placeholder="christmas" value="{{ config.get('playlists', {}).get('christmas_playlist_marker', 'christmas') }}">
-          <span class="help-text">A playlist whose <em>name</em> contains this text may hold Christmas tracks. Default: <strong>christmas</strong></span>
-        </div>
+        {% for field in schema_playlists.christmas %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
       {# Excluded artists. #}
@@ -3914,111 +3858,26 @@
 
       {# ═══ ARTIST COLLECTIONS ═══════════════════════════════════════════ #}
       <h6 class="mb-2 mt-4"><i class="bi bi-person-badge"></i> Artist Collections</h6>
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_essential_enabled">Create Essential Playlists During Scans</label>
-          <p class="setting-description">Per-artist highlight playlists written into the Playlists folder during popularity scans.</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_essential_enabled" {% if config.get('playlists', {}).get('essential_playlists_enabled', True) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.essential_master[0]) }}
       <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_essential_enabled">
         <div class="thresholds-grid mb-2">
-          <div class="input-card">
-            <label for="playlists_essential_max_tracks">Essential Playlist Max Tracks</label>
-            <input type="number" step="1" min="1" max="500" class="form-control form-control-sm" id="playlists_essential_max_tracks" placeholder="50" value="{{ config.get('playlists', {}).get('essential_max_tracks', 50) }}">
-            <span class="help-text">Cap on tracks in each artist's Essential Collection, applied after ordering. Default: <strong>50</strong></span>
-          </div>
-          <div class="input-card">
-            <label for="playlists_essential_name_template">Essential Playlist Name Template</label>
-            <input type="text" class="form-control form-control-sm" id="playlists_essential_name_template" placeholder="{artist} - Essential Collection" value="{{ config.get('playlists', {}).get('essential_name_template', '{artist} - Essential Collection') }}">
-            <span class="help-text">Supports the <code>{artist}</code> placeholder. Default: <strong>{artist} - Essential Collection</strong></span>
-          </div>
+          {% for field in schema_playlists.essential if field.layout == 'grid' %}{{ render_config_field(field) }}{% endfor %}
         </div>
-        <div class="setting-card mb-2">
-          <div class="setting-info">
-            <label class="setting-title" for="playlists_essential_include_featured">Include Featured Appearances</label>
-            <p class="setting-description">A 4★/5★ track like "Powerwolf feat. Unleash The Archers" also lands on Unleash The Archers' Essential Collection.</p>
-          </div>
-          <div class="setting-control">
-            <div class="form-check form-switch m-0">
-              <input class="form-check-input" type="checkbox" id="playlists_essential_include_featured" {% if config.get('playlists', {}).get('essential_include_featured', True) %}checked{% endif %}>
-            </div>
-          </div>
-        </div>
+        {% for field in schema_playlists.essential if field.layout != 'grid' %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
       {# Vocalist collections — nested under their own toggle. #}
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_essential_vocalists_enabled">Create Essential Vocalist Collections</label>
-          <p class="setting-description">Cross-project best-ofs for a vocalist: their own releases plus guest appearances (e.g. "Melissa Bonny - Essential Vocalist Collection").</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_essential_vocalists_enabled" {% if config.get('playlists', {}).get('essential_vocalists_enabled', True) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.vocalists_master[0]) }}
       <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_essential_vocalists_enabled">
         <div class="thresholds-grid mb-2">
-          <div class="input-card">
-            <label for="playlists_essential_vocalists_max_tracks">Vocalist Playlist Max Tracks</label>
-            <input type="number" step="1" min="1" max="500" class="form-control form-control-sm" id="playlists_essential_vocalists_max_tracks" placeholder="50" value="{{ config.get('playlists', {}).get('essential_vocalists_max_tracks', 50) }}">
-            <span class="help-text">Cap on tracks in each vocalist's collection, applied after ordering and spreading. Default: <strong>50</strong></span>
-          </div>
-          <div class="input-card">
-            <label for="playlists_essential_vocalists_name_template">Vocalist Collection Name Template</label>
-            <input type="text" class="form-control form-control-sm" id="playlists_essential_vocalists_name_template" placeholder="{artist} - Essential Vocalist Collection" value="{{ config.get('playlists', {}).get('essential_vocalists_name_template', '{artist} - Essential Vocalist Collection') }}">
-            <span class="help-text">Supports the <code>{artist}</code> placeholder. Default: <strong>{artist} - Essential Vocalist Collection</strong></span>
-          </div>
+          {% for field in schema_playlists.vocalists if field.layout == 'grid' %}{{ render_config_field(field) }}{% endfor %}
         </div>
-        <div class="setting-card mb-2">
-          <div class="setting-info">
-            <label class="setting-title" for="playlists_essential_vocalists_include_featured">Vocalist: Include Guest Appearances</label>
-            <p class="setting-description">Include 4★/5★ tracks where the vocalist is a featured guest on another artist's release.</p>
-          </div>
-          <div class="setting-control">
-            <div class="form-check form-switch m-0">
-              <input class="form-check-input" type="checkbox" id="playlists_essential_vocalists_include_featured" {% if config.get('playlists', {}).get('essential_vocalists_include_featured', True) %}checked{% endif %}>
-            </div>
-          </div>
-        </div>
-        {# The seven threshold rules are advanced: folded away by default. #}
+        {% for field in schema_playlists.vocalists if field.layout != 'grid' %}{{ render_config_field(field) }}{% endfor %}
+        {# The threshold rules are advanced: folded away by default. #}
         <details class="input-card">
           <summary class="fw-semibold" style="cursor:pointer;">Advanced vocalist thresholds</summary>
           <div class="thresholds-grid mt-2">
-            <div class="input-card">
-              <label for="playlists_essential_vocalists_min_tracks">Min Qualifying Tracks</label>
-              <input type="number" step="1" min="1" max="500" class="form-control form-control-sm" id="playlists_essential_vocalists_min_tracks" placeholder="15" value="{{ config.get('playlists', {}).get('essential_vocalists_min_tracks', 15) }}">
-            </div>
-            <div class="input-card">
-              <label for="playlists_essential_vocalists_min_release_groups">Min Release Groups</label>
-              <input type="number" step="1" min="1" max="100" class="form-control form-control-sm" id="playlists_essential_vocalists_min_release_groups" placeholder="4" value="{{ config.get('playlists', {}).get('essential_vocalists_min_release_groups', 4) }}">
-            </div>
-            <div class="input-card">
-              <label for="playlists_essential_vocalists_min_projects_with_five">Projects With N Tracks</label>
-              <input type="number" step="1" min="1" max="20" class="form-control form-control-sm" id="playlists_essential_vocalists_min_projects_with_five" placeholder="2" value="{{ config.get('playlists', {}).get('essential_vocalists_min_projects_with_five', 2) }}">
-            </div>
-            <div class="input-card">
-              <label for="playlists_essential_vocalists_min_project_tracks">Tracks Per Project</label>
-              <input type="number" step="1" min="1" max="100" class="form-control form-control-sm" id="playlists_essential_vocalists_min_project_tracks" placeholder="5" value="{{ config.get('playlists', {}).get('essential_vocalists_min_project_tracks', 5) }}">
-            </div>
-            <div class="input-card">
-              <label for="playlists_essential_vocalists_min_projects">Min Projects (alternative)</label>
-              <input type="number" step="1" min="1" max="20" class="form-control form-control-sm" id="playlists_essential_vocalists_min_projects" placeholder="3" value="{{ config.get('playlists', {}).get('essential_vocalists_min_projects', 3) }}">
-            </div>
-            <div class="input-card">
-              <label for="playlists_essential_vocalists_min_outside_dominant">Min Tracks Outside Dominant Project</label>
-              <input type="number" step="1" min="1" max="500" class="form-control form-control-sm" id="playlists_essential_vocalists_min_outside_dominant" placeholder="5" value="{{ config.get('playlists', {}).get('essential_vocalists_min_outside_dominant', 5) }}">
-            </div>
-            <div class="input-card">
-              <label for="playlists_essential_vocalists_min_outside_ratio">Min Share Outside Dominant Project</label>
-              <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="playlists_essential_vocalists_min_outside_ratio" placeholder="0.25" value="{{ config.get('playlists', {}).get('essential_vocalists_min_outside_ratio', 0.25) }}">
-            </div>
+            {% for field in schema_playlists.vocalists_advanced %}{{ render_config_field(field) }}{% endfor %}
           </div>
         </details>
       </div>
@@ -4027,264 +3886,69 @@
       <h6 class="mb-2 mt-4"><i class="bi bi-collection"></i> Library Playlists</h6>
       <small class="text-muted d-block mb-3">Each row is one playlist: switch it on, name it, and set its size. Limits only apply while it is on.</small>
 
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_new_music_enabled">New Music</label>
-          <p class="setting-description">The most recently added 4★/5★ tracks, newest first — a rolling discovery feed. Created once {{ 25 }} tracks qualify; fixed cap of 100.</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_new_music_enabled" {% if config.get('playlists', {}).get('new_music_playlist_enabled', True) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.new_music_master[0]) }}
 
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_new_releases_enabled">New Releases</label>
-          <p class="setting-description">4★/5★ tracks released in the current or previous calendar year (distinct from New Music, which tracks recently imported files).</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_new_releases_enabled" {% if config.get('playlists', {}).get('new_releases_playlist_enabled', False) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.new_releases_master[0]) }}
       <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_new_releases_enabled">
         <div class="thresholds-grid">
-          <div class="input-card">
-            <label for="playlists_new_releases_name">Playlist Name</label>
-            <input type="text" class="form-control form-control-sm" id="playlists_new_releases_name" placeholder="New Releases" value="{{ config.get('playlists', {}).get('new_releases_playlist_name', 'New Releases') }}">
-          </div>
-          <div class="input-card">
-            <label for="playlists_new_releases_max_tracks">Max Tracks</label>
-            <input type="number" step="1" min="10" max="5000" class="form-control form-control-sm" id="playlists_new_releases_max_tracks" placeholder="100" value="{{ config.get('playlists', {}).get('new_releases_max_tracks', 100) }}">
-            <span class="help-text">Default: <strong>100</strong></span>
-          </div>
+          {% for field in schema_playlists.new_releases %}{{ render_config_field(field) }}{% endfor %}
         </div>
       </div>
 
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_hit_singles_enabled">Hit Singles</label>
-          <p class="setting-description">Verified 4★/5★ singles across the collection, deduplicated to studio recordings and spread across artists.</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_hit_singles_enabled" {% if config.get('playlists', {}).get('hit_singles_playlist_enabled', True) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.hit_singles_master[0]) }}
       <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_hit_singles_enabled">
         <div class="thresholds-grid">
-          <div class="input-card">
-            <label for="playlists_hit_singles_name">Playlist Name</label>
-            <input type="text" class="form-control form-control-sm" id="playlists_hit_singles_name" placeholder="Hit Singles" value="{{ config.get('playlists', {}).get('hit_singles_playlist_name', 'Hit Singles') }}">
-          </div>
-          <div class="input-card">
-            <label for="playlists_hit_singles_max_tracks">Max Tracks</label>
-            <input type="number" step="1" min="10" max="5000" class="form-control form-control-sm" id="playlists_hit_singles_max_tracks" placeholder="250" value="{{ config.get('playlists', {}).get('hit_singles_max_tracks', 250) }}">
-            <span class="help-text">Default: <strong>250</strong></span>
-          </div>
+          {% for field in schema_playlists.hit_singles %}{{ render_config_field(field) }}{% endfor %}
         </div>
       </div>
 
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_hidden_gems_enabled">Hidden Gems &amp; Deep Cuts</label>
-          <p class="setting-description">4★/5★ studio album tracks that were never released as singles.</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_hidden_gems_enabled" {% if config.get('playlists', {}).get('hidden_gems_playlist_enabled', False) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.hidden_gems_master[0]) }}
       <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_hidden_gems_enabled">
         <div class="thresholds-grid">
-          <div class="input-card">
-            <label for="playlists_hidden_gems_name">Playlist Name</label>
-            <input type="text" class="form-control form-control-sm" id="playlists_hidden_gems_name" placeholder="Hidden Gems" value="{{ config.get('playlists', {}).get('hidden_gems_playlist_name', 'Hidden Gems') }}">
-          </div>
-          <div class="input-card">
-            <label for="playlists_hidden_gems_max_tracks">Max Tracks</label>
-            <input type="number" step="1" min="10" max="5000" class="form-control form-control-sm" id="playlists_hidden_gems_max_tracks" placeholder="200" value="{{ config.get('playlists', {}).get('hidden_gems_max_tracks', 200) }}">
-            <span class="help-text">Default: <strong>200</strong></span>
-          </div>
+          {% for field in schema_playlists.hidden_gems %}{{ render_config_field(field) }}{% endfor %}
         </div>
       </div>
 
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_decade_enabled">Decades</label>
-          <p class="setting-description">Top tracks grouped by original release year (e.g. <code>1980s - Top Tracks</code>), spread across artists.</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_decade_enabled" {% if config.get('playlists', {}).get('decade_playlists_enabled', True) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.decade_master[0]) }}
       <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_decade_enabled">
         <div class="thresholds-grid">
-          <div class="input-card">
-            <label for="playlists_decade_name_template">Name Template</label>
-            <input type="text" class="form-control form-control-sm" id="playlists_decade_name_template" placeholder="{decade}s - Top Tracks" value="{{ config.get('playlists', {}).get('decade_playlists_name_template', '{decade}s - Top Tracks') }}">
-            <span class="help-text">Supports <code>{decade}</code>. Default: <strong>{decade}s - Top Tracks</strong></span>
-          </div>
-          <div class="input-card">
-            <label for="playlists_decade_min_tracks">Min Tracks</label>
-            <input type="number" step="1" min="5" max="1000" class="form-control form-control-sm" id="playlists_decade_min_tracks" placeholder="50" value="{{ config.get('playlists', {}).get('decade_playlists_min_tracks', 50) }}">
-            <span class="help-text">Default: <strong>50</strong></span>
-          </div>
-          <div class="input-card">
-            <label for="playlists_decade_max_tracks">Max Tracks</label>
-            <input type="number" step="1" min="10" max="5000" class="form-control form-control-sm" id="playlists_decade_max_tracks" placeholder="200" value="{{ config.get('playlists', {}).get('decade_playlists_max_tracks', 200) }}">
-            <span class="help-text">Default: <strong>200</strong></span>
-          </div>
+          {% for field in schema_playlists.decade %}{{ render_config_field(field) }}{% endfor %}
         </div>
       </div>
 
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_acoustic_enabled">Acoustic &amp; Unplugged</label>
-          <p class="setting-description">4★/5★ acoustic, unplugged and stripped-back recordings.</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_acoustic_enabled" {% if config.get('playlists', {}).get('acoustic_playlist_enabled', False) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.acoustic_master[0]) }}
       <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_acoustic_enabled">
         <div class="thresholds-grid">
-          <div class="input-card">
-            <label for="playlists_acoustic_name">Playlist Name</label>
-            <input type="text" class="form-control form-control-sm" id="playlists_acoustic_name" placeholder="Acoustic Essentials" value="{{ config.get('playlists', {}).get('acoustic_playlist_name', 'Acoustic Essentials') }}">
-          </div>
-          <div class="input-card">
-            <label for="playlists_acoustic_max_tracks">Max Tracks</label>
-            <input type="number" step="1" min="10" max="5000" class="form-control form-control-sm" id="playlists_acoustic_max_tracks" placeholder="150" value="{{ config.get('playlists', {}).get('acoustic_max_tracks', 150) }}">
-            <span class="help-text">Default: <strong>150</strong></span>
-          </div>
+          {% for field in schema_playlists.acoustic %}{{ render_config_field(field) }}{% endfor %}
         </div>
       </div>
 
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_high_energy_enabled">High Energy &amp; Upbeat</label>
-          <p class="setting-description">4★/5★ tracks selected by high danceability &amp; BPM (<code>danceability &gt;= 0.65</code> and <code>bpm &gt;= 115</code>; fixed thresholds) or energetic/upbeat mood and genre tags.</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_high_energy_enabled" {% if config.get('playlists', {}).get('high_energy_playlist_enabled', False) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.high_energy_master[0]) }}
       <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_high_energy_enabled">
         <div class="thresholds-grid">
-          <div class="input-card">
-            <label for="playlists_high_energy_name">Playlist Name</label>
-            <input type="text" class="form-control form-control-sm" id="playlists_high_energy_name" placeholder="High Energy &amp; Upbeat" value="{{ config.get('playlists', {}).get('high_energy_playlist_name', 'High Energy & Upbeat') }}">
-          </div>
-          <div class="input-card">
-            <label for="playlists_high_energy_max_tracks">Max Tracks</label>
-            <input type="number" step="1" min="10" max="5000" class="form-control form-control-sm" id="playlists_high_energy_max_tracks" placeholder="200" value="{{ config.get('playlists', {}).get('high_energy_max_tracks', 200) }}">
-            <span class="help-text">Default: <strong>200</strong></span>
-          </div>
+          {% for field in schema_playlists.high_energy %}{{ render_config_field(field) }}{% endfor %}
         </div>
       </div>
 
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_mood_enabled">Mood Mixes</label>
-          <p class="setting-description"><code>{Mood} - Mix</code> playlists grouped by Essentia / mood tags, built whenever a mood reaches the minimum track count.</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_mood_enabled" {% if config.get('playlists', {}).get('mood_playlists_enabled', False) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.mood_master[0]) }}
       <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_mood_enabled">
         <div class="thresholds-grid">
-          <div class="input-card">
-            <label for="playlists_mood_name_template">Name Template</label>
-            <input type="text" class="form-control form-control-sm" id="playlists_mood_name_template" placeholder="{mood} - Mix" value="{{ config.get('playlists', {}).get('mood_playlists_name_template', '{mood} - Mix') }}">
-            <span class="help-text">Supports <code>{mood}</code>. Default: <strong>{mood} - Mix</strong></span>
-          </div>
-          <div class="input-card">
-            <label for="playlists_mood_min_tracks">Min Tracks</label>
-            <input type="number" step="1" min="5" max="1000" class="form-control form-control-sm" id="playlists_mood_min_tracks" placeholder="40" value="{{ config.get('playlists', {}).get('mood_playlists_min_tracks', 40) }}">
-            <span class="help-text">Default: <strong>40</strong></span>
-          </div>
-          <div class="input-card">
-            <label for="playlists_mood_max_tracks">Max Tracks</label>
-            <input type="number" step="1" min="10" max="5000" class="form-control form-control-sm" id="playlists_mood_max_tracks" placeholder="150" value="{{ config.get('playlists', {}).get('mood_playlists_max_tracks', 150) }}">
-            <span class="help-text">Default: <strong>150</strong></span>
-          </div>
+          {% for field in schema_playlists.mood %}{{ render_config_field(field) }}{% endfor %}
         </div>
       </div>
 
       {# ═══ COVERS ═══════════════════════════════════════════════════════ #}
       <h6 class="mb-2 mt-4"><i class="bi bi-disc"></i> Covers</h6>
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_covers_enabled">Create Great Covers Playlist</label>
-          <p class="setting-description">3★–5★ tracks identified by cover detection, ranked by global popularity.</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_covers_enabled" {% if config.get('playlists', {}).get('covers_playlist_enabled', False) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.covers_master[0]) }}
       <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_covers_enabled">
         <div class="thresholds-grid mb-2">
-          <div class="input-card">
-            <label for="playlists_covers_name">Playlist Name</label>
-            <input type="text" class="form-control form-control-sm" id="playlists_covers_name" placeholder="Great Covers" value="{{ config.get('playlists', {}).get('covers_playlist_name', 'Great Covers') }}">
-          </div>
-          <div class="input-card">
-            <label for="playlists_covers_max_tracks">Max Tracks</label>
-            <input type="number" step="1" min="10" max="5000" class="form-control form-control-sm" id="playlists_covers_max_tracks" placeholder="150" value="{{ config.get('playlists', {}).get('covers_max_tracks', 150) }}">
-            <span class="help-text">Default: <strong>150</strong></span>
-          </div>
-          <div class="input-card">
-            <label for="playlists_covers_min_stars">Minimum Stars</label>
-            <input type="number" step="1" min="0" max="5" class="form-control form-control-sm" id="playlists_covers_min_stars" placeholder="4" value="{{ config.get('playlists', {}).get('covers_min_stars', 4) }}">
-            <span class="help-text">A cover must reach this rating to be considered. <strong>0</strong> disables the floor. Default: <strong>4</strong></span>
-          </div>
+          {% for field in schema_playlists.covers %}{{ render_config_field(field) }}{% endfor %}
         </div>
 
-        <div class="setting-card mb-2">
-          <div class="setting-info">
-            <label class="setting-title" for="playlists_covers_genre_enabled">Split Great Covers by Main Genre</label>
-            <p class="setting-description">One playlist per <strong>main genre</strong> (Rock, Pop, Punk, Metal…). Subgenres fold into their family, so <code>Nu Metal</code> lands in Metal.</p>
-          </div>
-          <div class="setting-control">
-            <div class="form-check form-switch m-0">
-              <input class="form-check-input" type="checkbox" id="playlists_covers_genre_enabled" {% if config.get('playlists', {}).get('covers_genre_playlists_enabled', False) %}checked{% endif %}>
-            </div>
-          </div>
-        </div>
+        {{ render_config_field(schema_playlists.covers_genre_master[0]) }}
         <div class="setting-subgroup" data-playlists-depends-on="playlists_covers_genre_enabled">
           <div class="thresholds-grid mb-2">
-            <div class="input-card">
-              <label for="playlists_covers_genre_name_template">Name Template</label>
-              <input type="text" class="form-control form-control-sm" id="playlists_covers_genre_name_template" placeholder="{genre} - Great Covers" value="{{ config.get('playlists', {}).get('covers_genre_playlists_name_template', '{genre} - Great Covers') }}">
-              <span class="help-text">Supports <code>{genre}</code>. Default: <strong>{genre} - Great Covers</strong></span>
-            </div>
-            <div class="input-card">
-              <label for="playlists_covers_genre_min_tracks">Min Tracks</label>
-              <input type="number" step="1" min="1" max="5000" class="form-control form-control-sm" id="playlists_covers_genre_min_tracks" placeholder="12" value="{{ config.get('playlists', {}).get('covers_genre_playlists_min_tracks', 12) }}">
-              <span class="help-text">Below this the genre playlist is removed. Default: <strong>12</strong></span>
-            </div>
-            <div class="input-card">
-              <label for="playlists_covers_genre_max_tracks">Max Tracks</label>
-              <input type="number" step="1" min="10" max="5000" class="form-control form-control-sm" id="playlists_covers_genre_max_tracks" placeholder="100" value="{{ config.get('playlists', {}).get('covers_genre_playlists_max_tracks', 100) }}">
-              <span class="help-text">Default: <strong>100</strong></span>
-            </div>
+            {% for field in schema_playlists.covers_genre %}{{ render_config_field(field) }}{% endfor %}
           </div>
           <div class="input-card">
             <label class="setting-title">Main Genres</label>
@@ -4306,72 +3970,18 @@
 
       {# ═══ PER-USER FAVOURITES ══════════════════════════════════════════ #}
       <h6 class="mb-2 mt-4"><i class="bi bi-star"></i> Per-User Favourites</h6>
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_favourite_enabled">Favourite Playlists</label>
-          <p class="setting-description">Build a <strong>Favourite Artists</strong> and a <strong>Favourite Albums</strong> playlist for each Navidrome user, from that user's own stars.</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_favourite_enabled" {% if config.get('playlists', {}).get('favourite_playlists_enabled', true) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.favourites_master[0]) }}
       <div class="setting-subgroup" data-playlists-depends-on="playlists_favourite_enabled">
         <div class="thresholds-grid">
-          <div class="input-card">
-            <label for="playlists_favourite_min_stars">Minimum Stars</label>
-            <input type="number" step="1" min="1" max="5" class="form-control form-control-sm" id="playlists_favourite_min_stars" placeholder="4" value="{{ config.get('playlists', {}).get('favourite_min_stars', 4) }}">
-            <span class="help-text">Default: <strong>4</strong></span>
-          </div>
-          <div class="input-card">
-            <label for="playlists_favourite_artists_name">Artists Playlist Name</label>
-            <input type="text" class="form-control form-control-sm" id="playlists_favourite_artists_name" placeholder="Favourite Artists" value="{{ config.get('playlists', {}).get('favourite_artists_name', 'Favourite Artists') }}">
-          </div>
-          <div class="input-card">
-            <label for="playlists_favourite_albums_name">Albums Playlist Name</label>
-            <input type="text" class="form-control form-control-sm" id="playlists_favourite_albums_name" placeholder="Favourite Albums" value="{{ config.get('playlists', {}).get('favourite_albums_name', 'Favourite Albums') }}">
-          </div>
-          <div class="input-card">
-            <label for="playlists_favourite_sync">Sync Favourites At Scan End</label>
-            <div class="form-check form-switch">
-              <input class="form-check-input" type="checkbox" id="playlists_favourite_sync" {% if config.get('playlists', {}).get('sync_favourites_from_navidrome', false) %}checked{% endif %}>
-            </div>
-            <span class="help-text">Pull each user's stars from Navidrome before building. Off = use locally stored stars only. Default: <strong>off</strong></span>
-          </div>
+          {% for field in schema_playlists.favourites %}{{ render_config_field(field) }}{% endfor %}
         </div>
       </div>
 
       {# ═══ ARTWORK ══════════════════════════════════════════════════════ #}
       <h6 class="mb-2 mt-4"><i class="bi bi-image"></i> Artwork</h6>
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_genre_ai_cover_enabled">AI Genre Covers</label>
-          <p class="setting-description">Generate AI cover artwork for each <strong>Top Genre</strong> playlist (needs the Gemini key on the Integrations tab). Artist / Essential playlists are unaffected.</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_genre_ai_cover_enabled" {% if config.get('playlists', {}).get('genre_playlist_ai_cover_enabled', true) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists.ai_master[0]) }}
       <div class="setting-subgroup" data-playlists-depends-on="playlists_genre_ai_cover_enabled">
-        <div class="setting-card mb-2">
-          <div class="setting-info">
-            <label class="setting-title" for="playlists_genre_ai_cover_regenerate">Regenerate AI Covers</label>
-            <p class="setting-description">Replace covers already generated with the same prompt. Leave off to generate each cover once.</p>
-          </div>
-          <div class="setting-control">
-            <div class="form-check form-switch m-0">
-              <input class="form-check-input" type="checkbox" id="playlists_genre_ai_cover_regenerate" {% if config.get('playlists', {}).get('genre_playlist_ai_cover_regenerate', false) %}checked{% endif %}>
-            </div>
-          </div>
-        </div>
-        <div class="input-card">
-          <label for="playlists_genre_ai_cover_prompt">AI Cover Prompt</label>
-          <textarea class="form-control form-control-sm" id="playlists_genre_ai_cover_prompt" rows="3" placeholder="Leave blank for the built-in prompt">{{ config.get('playlists', {}).get('genre_playlist_ai_cover_prompt', '') }}</textarea>
-          <span class="help-text">Prompt sent to the image model. <strong>{genre}</strong> is replaced with the genre name. Blank uses the built-in prompt.</span>
-        </div>
+        {% for field in schema_playlists.ai %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
     </div>

@@ -299,6 +299,20 @@ class TestTheRenderedToggleMatchesTheEffectiveDefault:
         from helpers.config_helpers import get_playlists_config
 
         effective = get_playlists_config()[config_key]
+
+        # Migrated fields declare their default in the schema, not in template
+        # markup. The check is the same: the rendered default must equal the
+        # value the getter actually uses.
+        from helpers.config_schema import _PLAYLIST_FIELDS
+
+        field = next((f for f in _PLAYLIST_FIELDS if f.id == input_id), None)
+        if field is not None:
+            assert field.default is effective, (
+                f"{input_id}: schema default {field.default!r} but the getter "
+                f"returns {effective!r}"
+            )
+            return
+
         template, _js = TREES[tree]
         text = template.read_text(encoding="utf-8")
         block = text[text.index(f'id="{input_id}"'):]

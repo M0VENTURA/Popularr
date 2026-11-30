@@ -4855,13 +4855,19 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
     declared default.
     """
     try:
-        from helpers.config_schema import fields_for_group
+        from helpers.config_schema import fields_for_group, groups
 
         genre_enabled = fields_for_group("genre_enabled", config)
         return {
             "schema_playlists_global": fields_for_group("global", config),
             "schema_playlists_genre_enabled": genre_enabled[0] if genre_enabled else None,
             "schema_playlists_genre": fields_for_group("genre", config),
+            # Every declared group, keyed by group name. The rest of the tab
+            # (collections, library playlists, covers, favourites, artwork) reads
+            # its fields from here.
+            "schema_playlists": {
+                group: fields_for_group(group, config) for group in groups()
+            },
         }
     except Exception as exc:
         logger.debug("Config schema context unavailable", error=str(exc))
@@ -4869,6 +4875,7 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
             "schema_playlists_global": [],
             "schema_playlists_genre_enabled": None,
             "schema_playlists_genre": [],
+            "schema_playlists": {},
         }
 
 

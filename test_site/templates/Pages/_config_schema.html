@@ -49,6 +49,9 @@
                id="{{ field.id }}"
                placeholder="{{ field.default }}"
                value="{{ field.value }}">
+      {% elif field.kind == 'textarea' %}
+        <textarea class="form-control form-control-sm" id="{{ field.id }}" rows="3"
+                  placeholder="{{ field.default }}">{{ field.value }}</textarea>
       {% else %}
         <input type="text" class="form-control form-control-sm" id="{{ field.id }}"
                placeholder="{{ field.default }}" value="{{ field.value }}">

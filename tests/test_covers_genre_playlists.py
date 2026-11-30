@@ -290,14 +290,23 @@ class TestConfigSurface:
 
     def test_template_exposes_every_setting(self):
         html = CONFIG_TEMPLATE.read_text(encoding="utf-8")
+        # These four are schema-rendered now: they are declared in
+        # helpers/config_schema.py and appear in the FINAL page, not as literal
+        # template markup. The genre checkboxes remain hand-written.
+        from helpers.config_schema import _PLAYLIST_FIELDS
+
+        schema_ids = {field.id for field in _PLAYLIST_FIELDS}
         for element_id in (
             "playlists_covers_genre_enabled",
             "playlists_covers_genre_min_tracks",
             "playlists_covers_genre_max_tracks",
             "playlists_covers_genre_name_template",
         ):
-            assert f'id="{element_id}"' in html, element_id
+            assert (
+                f'id="{element_id}"' in html or element_id in schema_ids
+            ), element_id
         assert "playlist-cover-genre" in html
+        assert "schema_playlists.covers_genre" in html
 
     def test_js_collects_every_setting(self):
         js = CONFIG_JS.read_text(encoding="utf-8")

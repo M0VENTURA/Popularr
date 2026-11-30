@@ -215,6 +215,433 @@ _PLAYLIST_FIELDS: tuple[ConfigField, ...] = (
     ),
 )
 
+#: The rest of the Playlists tab. Groups map to one card (or a card + its
+#: dependent subgroup); the route exposes them as ``schema_playlists[group]``.
+_PLAYLIST_FIELDS = _PLAYLIST_FIELDS + (
+    # ── Weekly shuffle ───────────────────────────────────────────────────
+    ConfigField(
+        key="weekly_shuffle_enabled", id="playlists_weekly_shuffle",
+        label="Shuffle The Order Weekly", kind="bool", default=True,
+        group="shuffle_master", layout="setting",
+        help="Reorders each generated playlist <strong>once per ISO week</strong>, after "
+             "ranking and the cap, so the SAME tracks are kept and only their order changes. "
+             "This is the master switch.",
+    ),
+    ConfigField(
+        key="weekly_shuffle_genre_top_tracks", id="playlists_shuffle_genre",
+        label="Shuffle Top Tracks Playlists", kind="bool", default=True,
+        group="shuffle", layout="setting",
+        help="Genre charts rotate so a chart does not look stale when nothing about the "
+             "music changed.",
+    ),
+    ConfigField(
+        key="weekly_shuffle_new_music", id="playlists_shuffle_new_music",
+        label="Shuffle New Music", kind="bool", default=True,
+        group="shuffle", layout="setting",
+        help="The New Music discovery feed rotates so recent arrivals do not always sit in "
+             "the same sequence.",
+    ),
+    ConfigField(
+        key="weekly_shuffle_essential", id="playlists_shuffle_essential",
+        label="Shuffle Essential Artist Collections", kind="bool", default=False,
+        group="shuffle", layout="setting",
+        help="An Essential collection is a ranked best-of for one artist, so shuffling "
+             "throws that ranking away. Off by default.",
+    ),
+    # ── Christmas ────────────────────────────────────────────────────────
+    ConfigField(
+        key="exclude_christmas_from_playlists", id="playlists_exclude_christmas",
+        label="Exclude Christmas From Playlists", kind="bool", default=True,
+        group="christmas_master", layout="setting",
+        help="Keeps Christmas music out of every generated playlist <strong>except</strong> "
+             "those whose name contains the marker below. A track counts as Christmas when "
+             "its title, album or genres say so (<code>Holiday</code>, <code>Xmas</code>, "
+             "<code>Noel</code>…).",
+    ),
+    ConfigField(
+        key="christmas_playlist_marker", id="playlists_christmas_marker",
+        label="Christmas Playlist Marker", kind="text", default="christmas",
+        group="christmas", layout="grid",
+        help="A playlist whose <em>name</em> contains this text may hold Christmas tracks. "
+             "Default: <strong>christmas</strong>",
+    ),
+    # ── Essential artist collections ─────────────────────────────────────
+    ConfigField(
+        key="essential_playlists_enabled", id="playlists_essential_enabled",
+        label="Create Essential Playlists During Scans", kind="bool", default=True,
+        group="essential_master", layout="setting",
+        help="Per-artist highlight playlists written into the Playlists folder during "
+             "popularity scans.",
+    ),
+    ConfigField(
+        key="essential_max_tracks", id="playlists_essential_max_tracks",
+        label="Essential Playlist Max Tracks", kind="number", default=50,
+        min=1, max=500, step=1, group="essential",
+        help="Cap on tracks in each artist's Essential Collection, applied after ordering. "
+             "Default: <strong>50</strong>",
+    ),
+    ConfigField(
+        key="essential_name_template", id="playlists_essential_name_template",
+        label="Essential Playlist Name Template", kind="text",
+        default="{artist} - Essential Collection", group="essential",
+        help="Supports the <code>{artist}</code> placeholder. Default: "
+             "<strong>{artist} - Essential Collection</strong>",
+    ),
+    ConfigField(
+        key="essential_include_featured", id="playlists_essential_include_featured",
+        label="Include Featured Appearances", kind="bool", default=True,
+        group="essential", layout="setting",
+        help="A 4★/5★ track like \"Powerwolf feat. Unleash The Archers\" also lands on "
+             "Unleash The Archers' Essential Collection.",
+    ),
+    # ── Essential vocalist collections ───────────────────────────────────
+    ConfigField(
+        key="essential_vocalists_enabled", id="playlists_essential_vocalists_enabled",
+        label="Create Essential Vocalist Collections", kind="bool", default=True,
+        group="vocalists_master", layout="setting",
+        help="Cross-project best-ofs for a vocalist: their own releases plus guest "
+             "appearances (e.g. \"Melissa Bonny - Essential Vocalist Collection\").",
+    ),
+    ConfigField(
+        key="essential_vocalists_max_tracks", id="playlists_essential_vocalists_max_tracks",
+        label="Vocalist Playlist Max Tracks", kind="number", default=50,
+        min=1, max=500, step=1, group="vocalists",
+        help="Cap on tracks in each vocalist's collection, applied after ordering and "
+             "spreading. Default: <strong>50</strong>",
+    ),
+    ConfigField(
+        key="essential_vocalists_name_template", id="playlists_essential_vocalists_name_template",
+        label="Vocalist Collection Name Template", kind="text",
+        default="{artist} - Essential Vocalist Collection", group="vocalists",
+        help="Supports the <code>{artist}</code> placeholder. Default: "
+             "<strong>{artist} - Essential Vocalist Collection</strong>",
+    ),
+    ConfigField(
+        key="essential_vocalists_include_featured",
+        id="playlists_essential_vocalists_include_featured",
+        label="Vocalist: Include Guest Appearances", kind="bool", default=True,
+        group="vocalists", layout="setting",
+        help="Include 4★/5★ tracks where the vocalist is a featured guest on another "
+             "artist's release.",
+    ),
+    ConfigField(
+        key="essential_vocalists_min_tracks",
+        id="playlists_essential_vocalists_min_tracks",
+        label="Min Qualifying Tracks", kind="number", default=15,
+        min=1, max=500, step=1, group="vocalists_advanced",
+        help="Minimum qualifying tracks for a vocalist collection.",
+    ),
+    ConfigField(
+        key="essential_vocalists_min_release_groups",
+        id="playlists_essential_vocalists_min_release_groups",
+        label="Min Release Groups", kind="number", default=4,
+        min=1, max=100, step=1, group="vocalists_advanced",
+        help="Minimum distinct release groups.",
+    ),
+    ConfigField(
+        key="essential_vocalists_min_projects_with_five",
+        id="playlists_essential_vocalists_min_projects_with_five",
+        label="Projects With N Tracks", kind="number", default=2,
+        min=1, max=20, step=1, group="vocalists_advanced",
+        help="How many projects must carry at least the per-project track count.",
+    ),
+    ConfigField(
+        key="essential_vocalists_min_project_tracks",
+        id="playlists_essential_vocalists_min_project_tracks",
+        label="Tracks Per Project", kind="number", default=5,
+        min=1, max=100, step=1, group="vocalists_advanced",
+        help="Tracks needed in a project to count toward the rule above.",
+    ),
+    ConfigField(
+        key="essential_vocalists_min_projects",
+        id="playlists_essential_vocalists_min_projects",
+        label="Min Projects (alternative)", kind="number", default=3,
+        min=1, max=20, step=1, group="vocalists_advanced",
+        help="Alternative project-count threshold.",
+    ),
+    ConfigField(
+        key="essential_vocalists_min_outside_dominant",
+        id="playlists_essential_vocalists_min_outside_dominant",
+        label="Min Tracks Outside Dominant Project", kind="number", default=5,
+        min=1, max=500, step=1, group="vocalists_advanced",
+        help="Tracks required outside the vocalist's biggest project.",
+    ),
+    ConfigField(
+        key="essential_vocalists_min_outside_ratio",
+        id="playlists_essential_vocalists_min_outside_ratio",
+        label="Min Share Outside Dominant Project", kind="number", default=0.25,
+        min=0, max=1, step=0.01, group="vocalists_advanced",
+        help="Share of the collection that must come from other projects (0–1).",
+    ),
+    # ── Library playlists ────────────────────────────────────────────────
+    ConfigField(
+        key="new_music_playlist_enabled", id="playlists_new_music_enabled",
+        label="New Music", kind="bool", default=True,
+        group="new_music_master", layout="setting",
+        help="The most recently added 4★/5★ tracks, newest first — a rolling discovery "
+             "feed. Created once 25 tracks qualify; fixed cap of 100.",
+    ),
+    ConfigField(
+        key="new_releases_playlist_enabled", id="playlists_new_releases_enabled",
+        label="New Releases", kind="bool", default=False,
+        group="new_releases_master", layout="setting",
+        help="4★/5★ tracks released in the current or previous calendar year (distinct "
+             "from New Music, which tracks recently imported files).",
+    ),
+    ConfigField(
+        key="new_releases_playlist_name", id="playlists_new_releases_name",
+        label="Playlist Name", kind="text", default="New Releases",
+        group="new_releases", help="Name of the generated playlist.",
+    ),
+    ConfigField(
+        key="new_releases_max_tracks", id="playlists_new_releases_max_tracks",
+        label="Max Tracks", kind="number", default=100,
+        min=10, max=5000, step=1, group="new_releases",
+        help="Default: <strong>100</strong>",
+    ),
+    ConfigField(
+        key="hit_singles_playlist_enabled", id="playlists_hit_singles_enabled",
+        label="Hit Singles", kind="bool", default=True,
+        group="hit_singles_master", layout="setting",
+        help="Verified 4★/5★ singles across the collection, deduplicated to studio "
+             "recordings and spread across artists.",
+    ),
+    ConfigField(
+        key="hit_singles_playlist_name", id="playlists_hit_singles_name",
+        label="Playlist Name", kind="text", default="Hit Singles",
+        group="hit_singles", help="Name of the generated playlist.",
+    ),
+    ConfigField(
+        key="hit_singles_max_tracks", id="playlists_hit_singles_max_tracks",
+        label="Max Tracks", kind="number", default=250,
+        min=10, max=5000, step=1, group="hit_singles",
+        help="Default: <strong>250</strong>",
+    ),
+    ConfigField(
+        key="hidden_gems_playlist_enabled", id="playlists_hidden_gems_enabled",
+        label="Hidden Gems &amp; Deep Cuts", kind="bool", default=False,
+        group="hidden_gems_master", layout="setting",
+        help="4★/5★ studio album tracks that were never released as singles.",
+    ),
+    ConfigField(
+        key="hidden_gems_playlist_name", id="playlists_hidden_gems_name",
+        label="Playlist Name", kind="text", default="Hidden Gems",
+        group="hidden_gems", help="Name of the generated playlist.",
+    ),
+    ConfigField(
+        key="hidden_gems_max_tracks", id="playlists_hidden_gems_max_tracks",
+        label="Max Tracks", kind="number", default=200,
+        min=10, max=5000, step=1, group="hidden_gems",
+        help="Default: <strong>200</strong>",
+    ),
+    ConfigField(
+        key="decade_playlists_enabled", id="playlists_decade_enabled",
+        label="Decades", kind="bool", default=True,
+        group="decade_master", layout="setting",
+        help="Top tracks grouped by original release year (e.g. "
+             "<code>1980s - Top Tracks</code>), spread across artists.",
+    ),
+    ConfigField(
+        key="decade_playlists_name_template", id="playlists_decade_name_template",
+        label="Name Template", kind="text", default="{decade}s - Top Tracks",
+        group="decade",
+        help="Supports <code>{decade}</code>. Default: "
+             "<strong>{decade}s - Top Tracks</strong>",
+    ),
+    ConfigField(
+        key="decade_playlists_min_tracks", id="playlists_decade_min_tracks",
+        label="Min Tracks", kind="number", default=50,
+        min=5, max=1000, step=1, group="decade",
+        help="Default: <strong>50</strong>",
+    ),
+    ConfigField(
+        key="decade_playlists_max_tracks", id="playlists_decade_max_tracks",
+        label="Max Tracks", kind="number", default=200,
+        min=10, max=5000, step=1, group="decade",
+        help="Default: <strong>200</strong>",
+    ),
+    ConfigField(
+        key="acoustic_playlist_enabled", id="playlists_acoustic_enabled",
+        label="Acoustic &amp; Unplugged", kind="bool", default=False,
+        group="acoustic_master", layout="setting",
+        help="4★/5★ acoustic, unplugged and stripped-back recordings.",
+    ),
+    ConfigField(
+        key="acoustic_playlist_name", id="playlists_acoustic_name",
+        label="Playlist Name", kind="text", default="Acoustic Essentials",
+        group="acoustic", help="Name of the generated playlist.",
+    ),
+    ConfigField(
+        key="acoustic_max_tracks", id="playlists_acoustic_max_tracks",
+        label="Max Tracks", kind="number", default=150,
+        min=10, max=5000, step=1, group="acoustic",
+        help="Default: <strong>150</strong>",
+    ),
+    ConfigField(
+        key="high_energy_playlist_enabled", id="playlists_high_energy_enabled",
+        label="High Energy &amp; Upbeat", kind="bool", default=False,
+        group="high_energy_master", layout="setting",
+        help="4★/5★ tracks selected by high danceability &amp; BPM "
+             "(<code>danceability &gt;= 0.65</code> and <code>bpm &gt;= 115</code>; fixed "
+             "thresholds) or energetic/upbeat mood and genre tags.",
+    ),
+    ConfigField(
+        key="high_energy_playlist_name", id="playlists_high_energy_name",
+        label="Playlist Name", kind="text", default="High Energy & Upbeat",
+        group="high_energy", help="Name of the generated playlist.",
+    ),
+    ConfigField(
+        key="high_energy_max_tracks", id="playlists_high_energy_max_tracks",
+        label="Max Tracks", kind="number", default=200,
+        min=10, max=5000, step=1, group="high_energy",
+        help="Default: <strong>200</strong>",
+    ),
+    ConfigField(
+        key="mood_playlists_enabled", id="playlists_mood_enabled",
+        label="Mood Mixes", kind="bool", default=False,
+        group="mood_master", layout="setting",
+        help="<code>{Mood} - Mix</code> playlists grouped by Essentia / mood tags, built "
+             "whenever a mood reaches the minimum track count.",
+    ),
+    ConfigField(
+        key="mood_playlists_name_template", id="playlists_mood_name_template",
+        label="Name Template", kind="text", default="{mood} - Mix",
+        group="mood",
+        help="Supports <code>{mood}</code>. Default: <strong>{mood} - Mix</strong>",
+    ),
+    ConfigField(
+        key="mood_playlists_min_tracks", id="playlists_mood_min_tracks",
+        label="Min Tracks", kind="number", default=40,
+        min=5, max=1000, step=1, group="mood",
+        help="Default: <strong>40</strong>",
+    ),
+    ConfigField(
+        key="mood_playlists_max_tracks", id="playlists_mood_max_tracks",
+        label="Max Tracks", kind="number", default=150,
+        min=10, max=5000, step=1, group="mood",
+        help="Default: <strong>150</strong>",
+    ),
+    # ── Covers ───────────────────────────────────────────────────────────
+    ConfigField(
+        key="covers_playlist_enabled", id="playlists_covers_enabled",
+        label="Create Great Covers Playlist", kind="bool", default=False,
+        group="covers_master", layout="setting",
+        help="3★–5★ tracks identified by cover detection, ranked by global popularity.",
+    ),
+    ConfigField(
+        key="covers_playlist_name", id="playlists_covers_name",
+        label="Playlist Name", kind="text", default="Great Covers",
+        group="covers", help="Name of the library-wide covers playlist.",
+    ),
+    ConfigField(
+        key="covers_max_tracks", id="playlists_covers_max_tracks",
+        label="Max Tracks", kind="number", default=150,
+        min=10, max=5000, step=1, group="covers",
+        help="Default: <strong>150</strong>",
+    ),
+    ConfigField(
+        key="covers_min_stars", id="playlists_covers_min_stars",
+        label="Minimum Stars", kind="number", default=4,
+        min=0, max=5, step=1, group="covers",
+        help="A cover must reach this rating to be considered. <strong>0</strong> disables "
+             "the floor. Default: <strong>4</strong>",
+    ),
+    ConfigField(
+        key="covers_genre_playlists_enabled", id="playlists_covers_genre_enabled",
+        label="Split Great Covers by Main Genre", kind="bool", default=False,
+        group="covers_genre_master", layout="setting",
+        help="One playlist per <strong>main genre</strong> (Rock, Pop, Punk, Metal…). "
+             "Subgenres fold into their family, so <code>Nu Metal</code> lands in Metal.",
+    ),
+    ConfigField(
+        key="covers_genre_playlists_name_template",
+        id="playlists_covers_genre_name_template",
+        label="Name Template", kind="text", default="{genre} - Great Covers",
+        group="covers_genre",
+        help="Supports <code>{genre}</code>. Default: "
+             "<strong>{genre} - Great Covers</strong>",
+    ),
+    ConfigField(
+        key="covers_genre_playlists_min_tracks",
+        id="playlists_covers_genre_min_tracks",
+        label="Min Tracks", kind="number", default=12,
+        min=1, max=5000, step=1, group="covers_genre",
+        help="Below this the genre playlist is removed. Default: <strong>12</strong>",
+    ),
+    ConfigField(
+        key="covers_genre_playlists_max_tracks",
+        id="playlists_covers_genre_max_tracks",
+        label="Max Tracks", kind="number", default=100,
+        min=10, max=5000, step=1, group="covers_genre",
+        help="Default: <strong>100</strong>",
+    ),
+    # ── Per-user favourites ──────────────────────────────────────────────
+    ConfigField(
+        key="favourite_playlists_enabled", id="playlists_favourite_enabled",
+        label="Favourite Playlists", kind="bool", default=True,
+        group="favourites_master", layout="setting",
+        help="Build a <strong>Favourite Artists</strong> and a <strong>Favourite Albums</strong> "
+             "playlist for each Navidrome user, from that user's own stars.",
+    ),
+    ConfigField(
+        key="favourite_min_stars", id="playlists_favourite_min_stars",
+        label="Minimum Stars", kind="number", default=4,
+        min=1, max=5, step=1, group="favourites",
+        help="Default: <strong>4</strong>",
+    ),
+    ConfigField(
+        key="favourite_artists_name", id="playlists_favourite_artists_name",
+        label="Artists Playlist Name", kind="text", default="Favourite Artists",
+        group="favourites", help="Name of the per-user artists playlist.",
+    ),
+    ConfigField(
+        key="favourite_albums_name", id="playlists_favourite_albums_name",
+        label="Albums Playlist Name", kind="text", default="Favourite Albums",
+        group="favourites", help="Name of the per-user albums playlist.",
+    ),
+    ConfigField(
+        key="sync_favourites_from_navidrome", id="playlists_favourite_sync",
+        label="Sync Favourites At Scan End", kind="bool", default=False,
+        group="favourites", layout="grid-switch",
+        help="Pull each user's stars from Navidrome before building. Off = use locally "
+             "stored stars only. Default: <strong>off</strong>",
+    ),
+    # ── AI artwork ───────────────────────────────────────────────────────
+    ConfigField(
+        key="genre_playlist_ai_cover_enabled", id="playlists_genre_ai_cover_enabled",
+        label="AI Genre Covers", kind="bool", default=True,
+        group="ai_master", layout="setting",
+        help="Generate AI cover artwork for each <strong>Top Genre</strong> playlist (needs "
+             "the Gemini key on the Integrations tab). Artist / Essential playlists are "
+             "unaffected.",
+    ),
+    ConfigField(
+        key="genre_playlist_ai_cover_regenerate",
+        id="playlists_genre_ai_cover_regenerate",
+        label="Regenerate AI Covers", kind="bool", default=False,
+        group="ai", layout="setting",
+        help="Replace covers already generated with the same prompt. Leave off to generate "
+             "each cover once.",
+    ),
+    ConfigField(
+        key="genre_playlist_ai_cover_prompt", id="playlists_genre_ai_cover_prompt",
+        label="AI Cover Prompt", kind="textarea", default="",
+        group="ai", layout="row",
+        help="Prompt sent to the image model. <strong>{genre}</strong> is replaced with the "
+             "genre name. Blank uses the built-in prompt.",
+    ),
+)
+
+
+def groups() -> list[str]:
+    """Every declared group, in field order."""
+    seen: list[str] = []
+    for field in _PLAYLIST_FIELDS:
+        if field.group not in seen:
+            seen.append(field.group)
+    return seen
+
+
 #: Every field declared in this module, by section. The export/validation use
 #: this; the template asks for one GROUP at a time.
 SCHEMA: dict[str, tuple[ConfigField, ...]] = {"playlists": _PLAYLIST_FIELDS}
