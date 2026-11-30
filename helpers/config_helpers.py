@@ -449,6 +449,60 @@ def read_config_from_disk() -> dict[str, Any]:
         return {}
 
 
+def _reject_invalid_regexes(config_data: dict) -> str | None:
+    """Validate the config's regex fields before they are written.
+
+    Returns an error message, or ``None`` when every pattern is usable.
+
+    ⭐⭐ WHY VALIDATE ON SAVE INSTEAD OF JUST AT READ TIME.
+
+    A reported installation had ``filters.exclude_title_regex`` stored as
+
+        (?i)(^intro$|\\x08intro$|interlude|\\[intro\\]|\\(intro\\|[untitled]))
+
+    which is corrupted twice — ``\\b`` (word boundary) had been round-tripped into
+    a literal backslash-x-0-8 BACKSPACE, and the parentheses do not balance.
+    ``re.search`` therefore raised on EVERY title and intro/interlude exclusion
+    silently never ran, which dragged the album median down and inflated every
+    ordinary track's score.
+
+    Reading is now defensive (the classifier falls back to the built-in pattern),
+    but that only HIDES the mistake. The value itself is still wrong, and the
+    user has no way to discover that except by reading this code. Refusing the
+    save — with the reason and the position — is what turns a silent wrong result
+    into something the config page can report.
+    """
+    filters = config_data.get("filters")
+    if not isinstance(filters, dict):
+        return None
+
+    pattern = filters.get("exclude_title_regex")
+    if not isinstance(pattern, str) or not pattern.strip():
+        # Empty means "use the built-in default", which is always valid.
+        return None
+
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        return (
+            f"filters.exclude_title_regex is not a valid regular expression "
+            f"({exc}). Fix or clear the pattern — an invalid value would silently "
+            f"disable intro/interlude exclusion."
+        )
+    return None
+
+
+def validate_config_before_save(config_data: dict) -> str | None:
+    """Public wrapper: the reason a save would be refused, or ``None``.
+
+    ``save_config`` can only say True/False, so the route rendered a generic
+    "Failed to save config" and the operator had no way to learn that the
+    problem was their regex. Callers that CAN surface a message should call this
+    first and show what it returns.
+    """
+    return _reject_invalid_regexes(config_data)
+
+
 def save_config(config_data: dict) -> bool:
     """Persist a config dict back to the YAML file and clear the cache.
 
@@ -458,6 +512,10 @@ def save_config(config_data: dict) -> bool:
     Returns:
         True on success, False on failure.
     """
+    invalid = _reject_invalid_regexes(config_data)
+    if invalid:
+        _log_config_error("save_config rejected", _CONFIG_PATH, ValueError(invalid))
+        return False
     try:
         os.makedirs(os.path.dirname(_CONFIG_PATH), exist_ok=True)
         with open(_CONFIG_PATH, "w", encoding="utf-8") as f:

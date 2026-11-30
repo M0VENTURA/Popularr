@@ -84,7 +84,17 @@ def match_folder_group_with_musicbrainz(
 
     try:
         service = MusicBrainzService(enabled=True)
-        groups = service.search_releasegroup_matches(artist, album, limit=5)
+        # ⚠️ ``force_refresh=True``: this is an INTERACTIVE lookup.
+        #
+        # The scan remembers a confirmed "MusicBrainz has no release group for
+        # this album" to stop re-spending two requests on it every pass. That is
+        # the right trade for a scheduled scan, but wrong here — a user watching
+        # a spinner may be retrying precisely because the album was recently
+        # added to MusicBrainz, and serving them a cached "no" would look like a
+        # broken button.
+        groups = service.search_releasegroup_matches(
+            artist, album, limit=5, force_refresh=True
+        )
         candidates = []
         for group in groups:
             candidates.append(

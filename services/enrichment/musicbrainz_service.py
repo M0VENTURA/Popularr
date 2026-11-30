@@ -771,6 +771,80 @@ _BEST_RELEASE_LOCK = threading.Lock()
 _BEST_RELEASE_CACHE: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
 _BEST_RELEASE_CACHE_MAX = 500
 
+#: Negative results for the release-group text search, keyed on
+#: ``artist|album`` (casefolded, as used in the query).
+#:
+#: ⭐⭐ A CONFIRMED "NO MATCH" IS THE MOST EXPENSIVE THING TO KEEP RE-ASKING.
+#:
+#: ``search_releasegroup_matches`` runs the single most costly MusicBrainz call
+#: in the scan — a Lucene release-group query, and when the exact form returns
+#: nothing it pays for a SECOND, looser query too. For a custom album (a bootleg,
+#: a local tape rip, a self-made compilation) neither will ever match, so every
+#: scan re-spends two requests, each claiming a slot from the shared 1-req/s
+#: budget that all four workers and the queue worker divide between them.
+#:
+#: ⚠️ ONLY A SUCCESSFUL SEARCH MAY POPULATE THIS — NEVER A FAILURE.
+#:
+#: The distinction is the whole correctness of the thing. "MusicBrainz has no
+#: release group for this artist/album" is a fact that stays true; "the request
+#: timed out / the breaker was open / we got a 503" is a TRANSIENT condition that
+#: must not be remembered, or one bad minute would permanently blind the scan to
+#: an album that MusicBrainz knows perfectly well. Both end up as ``[]`` from
+#: ``search_releasegroup_matches``, so the decision has to be made at the call
+#: site where the failure is still visible.
+#:
+#: Bounded and time-limited:
+#:   * ``_RELEASE_GROUP_MISS_CACHE_MAX`` entries, LRU — a large library has many
+#:     unmatched albums and this must not grow with it;
+#:   * ``_RELEASE_GROUP_MISS_TTL_SECONDS`` — a custom album that later gets added
+#:     to MusicBrainz is picked up on the next scan after the window, and
+#:     ``clear_release_caches()`` drops the lot immediately.
+_RELEASE_GROUP_MISS_LOCK = threading.Lock()
+_RELEASE_GROUP_MISS_CACHE: "OrderedDict[str, float]" = OrderedDict()
+_RELEASE_GROUP_MISS_CACHE_MAX = 1000
+_RELEASE_GROUP_MISS_TTL_SECONDS = 6 * 60 * 60  # six hours
+
+
+def _release_group_miss_key(artist: str, album: str) -> str:
+    return f"{str(artist or '').casefold().strip()}|{str(album or '').casefold().strip()}"
+
+
+def _release_group_miss_is_cached(artist: str, album: str) -> bool:
+    """True when we have recently CONFIRMED MusicBrainz has no match for this."""
+    key = _release_group_miss_key(artist, album)
+    if not key.strip("|"):
+        return False
+    now = time.monotonic()
+    with _RELEASE_GROUP_MISS_LOCK:
+        recorded = _RELEASE_GROUP_MISS_CACHE.get(key)
+        if recorded is None:
+            return False
+        if (now - recorded) >= _RELEASE_GROUP_MISS_TTL_SECONDS:
+            _RELEASE_GROUP_MISS_CACHE.pop(key, None)
+            return False
+        _RELEASE_GROUP_MISS_CACHE.move_to_end(key)
+        return True
+
+
+def _release_group_miss_remember(artist: str, album: str) -> None:
+    key = _release_group_miss_key(artist, album)
+    if not key.strip("|"):
+        return
+    with _RELEASE_GROUP_MISS_LOCK:
+        _RELEASE_GROUP_MISS_CACHE[key] = time.monotonic()
+        _RELEASE_GROUP_MISS_CACHE.move_to_end(key)
+        while len(_RELEASE_GROUP_MISS_CACHE) > _RELEASE_GROUP_MISS_CACHE_MAX:
+            _RELEASE_GROUP_MISS_CACHE.popitem(last=False)
+
+
+def _release_group_miss_forget(artist: str, album: str) -> None:
+    """Drop a remembered miss — called when a match IS found, so a stale
+    negative can never shadow a real answer."""
+    key = _release_group_miss_key(artist, album)
+    with _RELEASE_GROUP_MISS_LOCK:
+        _RELEASE_GROUP_MISS_CACHE.pop(key, None)
+
+
 def _best_release_cache_get(key: str) -> dict[str, Any] | None:
     with _BEST_RELEASE_LOCK:
         if key not in _BEST_RELEASE_CACHE:
@@ -788,6 +862,8 @@ def _best_release_cache_set(key: str, value: dict[str, Any]) -> None:
 def clear_release_caches() -> None:
     with _BEST_RELEASE_LOCK:
         _BEST_RELEASE_CACHE.clear()
+    with _RELEASE_GROUP_MISS_LOCK:
+        _RELEASE_GROUP_MISS_CACHE.clear()
 
 
 class _BoundedDict(dict):
@@ -1722,6 +1798,33 @@ class MusicBrainzService:
         if not self.enabled or not artist_name or not album_name:
             return []
 
+        # ⭐ A RECENTLY CONFIRMED MISS SHORT-CIRCUITS BOTH QUERIES.
+        #
+        # This is the most expensive MusicBrainz call the scan makes, and an
+        # album MusicBrainz does not have will never match — so without this
+        # every scan paid two requests to re-learn the same "no". See
+        # ``_RELEASE_GROUP_MISS_CACHE`` for why only a SUCCESSFUL search may
+        # write to it.
+        #
+        # ⚠️ ``force_refresh=True`` SKIPS THE NEGATIVE CACHE, AND INTERACTIVE
+        # CALLERS MUST PASS IT.
+        #
+        # A scan re-walks the same albums on a schedule, so a remembered miss is
+        # pure saving. A USER asking for release candidates is different: they
+        # are watching a spinner and may be retrying precisely BECAUSE the album
+        # was recently added to MusicBrainz. Serving them a six-hour-old "no"
+        # would look like a broken button. The parameter only bypasses the
+        # negative cache — the positive ETag cache is still used, since a payload
+        # that WAS found does not become wrong.
+        if not kwargs.get("force_refresh") and _release_group_miss_is_cached(
+            artist_name, album_name
+        ):
+            Logger.debug(
+                "Release-group search skipped — a miss is cached for this album",
+                **context,
+            )
+            return []
+
         expected_count = _get_local_track_count(artist_name, album_name) or None
         clean_album = Strip_search_keywords(album_name)
         escaped_artist = Escape_lucene_special_chars(artist_name)
@@ -1729,6 +1832,12 @@ class MusicBrainzService:
             f'artist:"{escaped_artist}" '
             f'AND releasegroup:"{Escape_lucene_special_chars(clean_album)}"'
         )
+        # ⚠️ THESE FLAGS ARE THE WHOLE CORRECTNESS OF THE NEGATIVE CACHE.
+        #
+        # ``search_ok`` records that MusicBrainz actually ANSWERED. An exception
+        # (timeout, open circuit breaker, 503) must leave it False, because the
+        # resulting ``[]`` is "we do not know" — not "there is nothing there".
+        search_ok = False
         try:
             groups = _call_with_heartbeat(
                 "release_group.exact_search",
@@ -1737,6 +1846,7 @@ class MusicBrainzService:
                 limit=limit,
                 log_context={**context, "query": exact_query},
             ) or []
+            search_ok = True
         except Exception:
             groups = []
 
@@ -1752,6 +1862,9 @@ class MusicBrainzService:
                         limit=limit,
                         log_context={**context, "query": fallback_query},
                     ) or []
+                    # The looser query ANSWERED too; an empty result from it is
+                    # still a confirmed miss.
+                    search_ok = True
                 except Exception:
                     groups = []
 
@@ -1844,6 +1957,27 @@ class MusicBrainzService:
             match["match_score"] = round(float(match.get("match_score") or 0.0), 3)
 
         matches.sort(key=lambda item: item.get("match_score", 0.0), reverse=True)
+
+        # ⭐ REMEMBER THE MISS — BUT ONLY A CONFIRMED ONE.
+        #
+        # ``search_ok`` is False when either query raised (timeout, open circuit
+        # breaker, 5xx). In that case the empty result means "we could not ask",
+        # and caching it would blind the scan to this album for the whole TTL
+        # over one bad minute. MusicBrainz genuinely having no release group is
+        # the only outcome worth remembering.
+        #
+        # A hit clears any remembered miss for the same album, so a stale
+        # negative can never shadow a real answer.
+        if matches:
+            _release_group_miss_forget(artist_name, album_name)
+        elif search_ok:
+            _release_group_miss_remember(artist_name, album_name)
+            Logger.debug(
+                "Release-group search confirmed no match — remembered so the "
+                "next scan does not re-ask",
+                **context,
+            )
+
         return matches
 
     @staticmethod

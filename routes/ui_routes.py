@@ -4944,6 +4944,21 @@ async def config_save_json() -> Any:
         except Exception:
             logger.debug("Config section carry-forward skipped")
 
+    # ⚠️ VALIDATE FIRST SO THE USER IS TOLD WHAT IS WRONG.
+    #
+    # ``save_config`` can only answer True/False, so an invalid regex used to
+    # render a bare "Failed to save config" — indistinguishable from a disk or
+    # permissions error, and no hint that the pattern itself was the problem.
+    # 400 rather than 500: the request is malformed, the server is fine.
+    try:
+        from helpers.config_helpers import validate_config_before_save
+
+        _invalid = validate_config_before_save(data)
+    except Exception:
+        _invalid = None
+    if _invalid:
+        return jsonify({"success": False, "error": _invalid}), 400
+
     success = save_config(data)
     if success:
         try:

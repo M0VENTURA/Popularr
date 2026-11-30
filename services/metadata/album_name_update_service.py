@@ -87,7 +87,12 @@ def _release_title_for_album(artist: str, album: str) -> str | None:
         svc = get_shared_mb_service()
         if not svc.enabled:
             return None
-        matches = svc.search_releasegroup_matches(artist, album, limit=5) or []
+        # ⚠️ ``force_refresh=True``: a rename is an interactive decision. The
+        # scan's remembered "no release group for this album" must not suppress
+        # the search the user is waiting on.
+        matches = svc.search_releasegroup_matches(
+            artist, album, limit=5, force_refresh=True
+        ) or []
         if not matches:
             return None
         best = matches[0]

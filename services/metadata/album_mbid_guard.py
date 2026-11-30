@@ -473,12 +473,17 @@ def text_search_candidates(artist: str, album: str, limit: int = 5) -> list[dict
 
     This is the same search the album page's picker uses, so a refused ID still
     leaves the user one click from the right album instead of a dead end.
+
+    ⚠️ ``force_refresh=True``: this runs while a user is waiting on the album
+    page. The scan remembers a confirmed "MusicBrainz has no release group for
+    this album" to stop re-spending two requests every pass, but serving that
+    memory here would hide an album the user may have just added to MusicBrainz.
     """
     try:
         from services.enrichment.musicbrainz_service import get_shared_mb_service
 
         return get_shared_mb_service().search_releasegroup_matches(
-            artist_name=artist, album_name=album, limit=limit,
+            artist_name=artist, album_name=album, limit=limit, force_refresh=True,
         ) or []
     except Exception as exc:
         logger.debug("[MB-GUARD] text fallback search failed", artist=artist, album=album, error=str(exc))
