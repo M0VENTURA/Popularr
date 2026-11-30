@@ -16,6 +16,7 @@ import pytest
 
 from helpers.config_export import build_config_export
 from helpers.config_schema import (
+    SCHEMA,
     _PLAYLIST_FIELDS,
     fields_for_group,
     groups,
@@ -165,11 +166,49 @@ class TestTheRealPageRendersTheSchema:
             schema_playlists={
                 group: fields_for_group(group, {}) for group in groups()
             },
+            schema_single_detection={
+                group: fields_for_group(group, {}, section="single_detection")
+                for group in groups("single_detection")
+            },
         )
+        all_fields = [field for fields in SCHEMA.values() for field in fields]
         missing = [
-            field.id for field in _PLAYLIST_FIELDS if f'id="{field.id}"' not in html
+            field.id for field in all_fields if f'id="{field.id}"' not in html
         ]
         assert not missing, f"rendered page is missing {missing}"
+
+
+class TestSingleDetectionDefaults:
+    """Star Ratings defaults are the GETTERS' defaults, not placeholders."""
+
+    def test_the_schema_matches_the_standout_getter(self):
+        from helpers.config_helpers import get_standout_config
+
+        effective = get_standout_config()
+        for field in SCHEMA["single_detection"]:
+            if field.key in effective:
+                assert field.default == effective[field.key], (
+                    f"{field.key}: schema {field.default!r} vs getter "
+                    f"{effective[field.key]!r}"
+                )
+
+    def test_the_confidence_boundaries_are_the_documented_values(self):
+        by_key = {f.key: f for f in SCHEMA["single_detection"]}
+        assert by_key["zscore_high_threshold"].default == 1.0
+        assert by_key["zscore_medium_threshold"].default == 0.6
+
+    def test_the_export_reports_single_detection_drift(self):
+        changed = build_config_export(
+            {"single_detection": {"zscore_high_threshold": 0.8}},
+            defaults=schema_defaults(),
+        )["changed_from_default"]
+        assert changed == {"single_detection.zscore_high_threshold": 0.8}
+
+    def test_validation_uses_the_same_bounds(self):
+        error = validate_schema_config(
+            {"single_detection": {"zscore_high_threshold": 9}}
+        )
+        assert error and "High↔Medium" in error and "maximum" in error
 
 
 class TestTheMacroRenders:

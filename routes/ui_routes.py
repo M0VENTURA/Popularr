@@ -4868,6 +4868,11 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
             "schema_playlists": {
                 group: fields_for_group(group, config) for group in groups()
             },
+            # Star Ratings → Single Detection (the migrated slice so far).
+            "schema_single_detection": {
+                group: fields_for_group(group, config, section="single_detection")
+                for group in groups("single_detection")
+            },
         }
     except Exception as exc:
         logger.debug("Config schema context unavailable", error=str(exc))
@@ -4876,6 +4881,7 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
             "schema_playlists_genre_enabled": None,
             "schema_playlists_genre": [],
             "schema_playlists": {},
+            "schema_single_detection": {},
         }
 
 

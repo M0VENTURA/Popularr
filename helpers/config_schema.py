@@ -633,10 +633,93 @@ _PLAYLIST_FIELDS = _PLAYLIST_FIELDS + (
 )
 
 
-def groups() -> list[str]:
-    """Every declared group, in field order."""
+#: Star Ratings → Single Detection. The template placeholders had drifted from
+#: the code (the large-catalogue threshold and percentile variants in
+#: particular), so the defaults below are the GETTERS' defaults.
+_SINGLE_DETECTION_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="zscore_high_threshold", id="zscore_high_threshold",
+        label="High↔Medium Confidence Boundary", kind="number", default=1.0,
+        min=0.1, max=3.0, step=0.1, group="sd_confidence", section="single_detection",
+        layout="row",
+        help="Album z-score at/above which a track is a <strong>high</strong>-confidence "
+             "single. Default: <strong>1.0</strong>",
+    ),
+    ConfigField(
+        key="zscore_medium_threshold", id="zscore_medium_threshold",
+        label="Medium↔Low Confidence Boundary", kind="number", default=0.6,
+        min=0.1, max=3.0, step=0.1, group="sd_confidence", section="single_detection",
+        layout="row",
+        help="Album z-score at/above which a track is a <strong>medium</strong>-confidence "
+             "single. Default: <strong>0.6</strong>",
+    ),
+    ConfigField(
+        key="star_epsilon_score_points", id="star_epsilon_score_points",
+        label="Star Tier Epsilon Buffer (score pts)", kind="number", default=0.5,
+        min=0, max=2, step=0.05, group="sd_confidence", section="single_detection",
+        layout="row",
+        help="Tracks within this many final score points of the next star tier's boundary "
+             "share the higher tier, preventing single-scrobble boundary splits. "
+             "Default: <strong>0.5</strong>",
+    ),
+    ConfigField(
+        key="artist_top_percentile", id="sd_artist_pct",
+        label="Artist Top %", kind="number", default=0.10,
+        min=0.01, max=1, step=0.01, group="sd_standout", section="single_detection",
+        layout="row",
+        help="Fraction of the artist's catalogue considered \"top\" for popularity "
+             "marking. Tracks here earn 5★ without a single-detection source. "
+             "Default: <strong>0.10</strong>",
+    ),
+    ConfigField(
+        key="artist_top_percentile_large", id="sd_artist_pct_large",
+        label="Large-Catalogue Top %", kind="number", default=0.25,
+        min=0.01, max=1, step=0.01, group="sd_standout", section="single_detection",
+        layout="row",
+        help="Top band for artists with MORE than the Large-Catalogue Threshold of scored "
+             "tracks. Default: <strong>0.25</strong>",
+    ),
+    ConfigField(
+        key="artist_catalog_large_threshold", id="sd_artist_pct_large_threshold",
+        label="Large-Catalogue Threshold", kind="number", default=30,
+        min=2, max=1000, step=1, group="sd_standout", section="single_detection",
+        layout="row",
+        help="Artists with MORE than this many scored tracks use the Large-Catalogue Top %; "
+             "artists at or below it use the Artist Top %. Default: <strong>30</strong>",
+    ),
+    ConfigField(
+        key="artist_medium_bump_percentile", id="sd_artist_medium_pct",
+        label="Medium-Bump Top %", kind="number", default=0.20,
+        min=0.01, max=1, step=0.01, group="sd_standout", section="single_detection",
+        layout="row",
+        help="Widened marking band (default <strong>0.20</strong>): a track here with a "
+             "MEDIUM-confidence single source is bumped to HIGH → 5★. Popularity alone "
+             "below the top band never marks.",
+    ),
+    ConfigField(
+        key="artist_top_percentile_force_5_star", id="sd_force_5star_pct",
+        label="Force 5★ Top % (raw listens)", kind="number", default=0.03,
+        min=0, max=1, step=0.01, group="sd_standout", section="single_detection",
+        layout="row",
+        help="Failsafe vs within-album normalization: a track in the artist's absolute "
+             "top-% by raw Last.fm listeners is forced to 5★, bypassing album_z gating. "
+             "Default: <strong>0.03</strong> (top 3%). <code>0</code> disables.",
+    ),
+    ConfigField(
+        key="artist_top_percentile_force_4_star", id="sd_force_4star_pct",
+        label="Force 4★ Top % (raw listens)", kind="number", default=0.10,
+        min=0, max=1, step=0.01, group="sd_standout", section="single_detection",
+        layout="row",
+        help="A track in the artist's absolute top-% by raw listeners is forced to at "
+             "least 4★. Default: <strong>0.10</strong> (top 10%). <code>0</code> disables.",
+    ),
+)
+
+
+def groups(section: str = "playlists") -> list[str]:
+    """Every declared group in *section*, in field order."""
     seen: list[str] = []
-    for field in _PLAYLIST_FIELDS:
+    for field in SCHEMA.get(section, ()):
         if field.group not in seen:
             seen.append(field.group)
     return seen
@@ -644,7 +727,10 @@ def groups() -> list[str]:
 
 #: Every field declared in this module, by section. The export/validation use
 #: this; the template asks for one GROUP at a time.
-SCHEMA: dict[str, tuple[ConfigField, ...]] = {"playlists": _PLAYLIST_FIELDS}
+SCHEMA: dict[str, tuple[ConfigField, ...]] = {
+    "playlists": _PLAYLIST_FIELDS,
+    "single_detection": _SINGLE_DETECTION_FIELDS,
+}
 
 
 def _section_block(config: dict[str, Any] | None, section: str) -> dict[str, Any]:
@@ -676,11 +762,15 @@ def _as_field_dict(field: ConfigField, config: dict[str, Any] | None) -> dict[st
     }
 
 
-def fields_for_group(group: str, config: dict[str, Any] | None) -> list[dict[str, Any]]:
+def fields_for_group(
+    group: str,
+    config: dict[str, Any] | None,
+    section: str = "playlists",
+) -> list[dict[str, Any]]:
     """Rendered field dictionaries (current value resolved) for one card group."""
     return [
         _as_field_dict(field, config)
-        for field in _PLAYLIST_FIELDS
+        for field in SCHEMA.get(section, ())
         if field.group == group
     ]
 
