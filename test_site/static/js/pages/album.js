@@ -247,6 +247,10 @@
   // the old #editTrackId + #editTrackCurrentField pairing.
 
   async function saveEditedTrack(btn) {
+    // Resolve the button when the caller passes nothing, so an inline handler
+    // that omits `this` still gets its spinner rather than saving silently.
+    btn = btn || document.getElementById('simpleEditTrackSaveBtn') || null;
+
     const idEl = document.getElementById('simpleEditTrackId')
       || document.getElementById('editTrackId');
     const fieldEl = document.getElementById('editTrackCurrentField');
@@ -267,7 +271,16 @@
     const payload = { track_id: trackId, sync_to_file: true };
     payload[field] = value;
 
-    return global.buttonState.withBusy(btn, 'Saving…', async () => {
+    // ⚠️ SAME DEFENSIVE LOOKUP AS saveComprehensiveEditedTrack. This handler has
+    // the identical silent-failure shape: `global.buttonState.withBusy` is read
+    // UNCONDITIONALLY, so if button-state.js did not load this threw before the
+    // request — no save, no message, modal still open. And `global.toast.warning`
+    // was unguarded below, which threw AFTER a successful write.
+    const withBusy = (global.buttonState && typeof global.buttonState.withBusy === 'function')
+      ? global.buttonState.withBusy
+      : async (_target, _label, fn) => fn();
+
+    return withBusy(btn, 'Saving…', async () => {
       try {
         const data = await global.api.postJson('/api/track/update-metadata', payload);
         if (!data.success) {
@@ -276,9 +289,13 @@
         }
 
         if (data.file_synced === false) {
-          global.toast.warning(
-            'Saved to database, but file tags were not updated. Check file permissions and the logs.'
-          );
+          if (global.toast && global.toast.warning) {
+            global.toast.warning(
+              'Saved to database, but file tags were not updated. Check file permissions and the logs.'
+            );
+          } else {
+            notifySuccess('Track metadata updated (database only — file tags were not updated)');
+          }
         } else {
           notifySuccess('Track metadata updated (database + file tags)');
         }
@@ -559,9 +576,39 @@
     }
   }
 
-  /** Save handler for #editTrackModal's "Save Changes" button. */
+  /**
+   * Save handler for #editTrackModal's "Save Changes" button.
+   *
+   * ⚠️⚠️ THIS REVIEWER-VISIBLE BUG: "doesn't show that it's saving or disappear
+   * once saving has completed".
+   *
+   * The button used to call ``saveComprehensiveEditedTrack()`` with NO argument,
+   * so ``btn`` was undefined. ``withBusy(undefined, …)`` still runs the save
+   * (``resolveButton`` returns null and ``setBusy`` no-ops), so the write really
+   * happened — but the button never entered its busy state. The user saw a
+   * motionless button, concluded nothing had happened, and clicked again.
+   *
+   * Three independent fixes, because one would still leave a silent path:
+   *
+   *   1. The button now passes ``this`` and has an id, so a caller that forgets
+   *      the argument still resolves it from the DOM.
+   *   2. ``withBusy`` is looked up defensively and given a plain-call fallback:
+   *      if ``button-state.js`` did not load, calling it unconditionally threw
+   *      BEFORE the save, so nothing happened at all and the modal stayed open.
+   *   3. The modal closes on success, and only on success. A throw AFTER a
+   *      successful write used to leave it open over already-saved data, so the
+   *      obvious next action was saving again; a FAILURE must keep it open so
+   *      the user's edits survive to retry.
+   */
   function saveComprehensiveEditedTrack(btn) {
-    const trackId = document.getElementById('editTrackId').value;
+    // Resolve the button even when the caller passes nothing (an older inline
+    // handler, or a future one that copies this pattern).
+    const saveBtn = btn
+      || document.getElementById('editTrackSaveBtn')
+      || null;
+
+    const trackIdEl = document.getElementById('editTrackId');
+    const trackId = trackIdEl ? trackIdEl.value : '';
     if (!trackId) {
       notifyError('No track ID');
       return;
@@ -584,22 +631,44 @@
       return;
     }
 
-    return global.buttonState.withBusy(btn, 'Saving…', async () => {
+    // ⚠️ ``withBusy`` is optional here: if button-state.js did not load, calling
+    // it would throw BEFORE the save and the modal would never close. Falling
+    // back to a plain call keeps the operation working.
+    const withBusy = (global.buttonState && typeof global.buttonState.withBusy === 'function')
+      ? global.buttonState.withBusy
+      : async (_target, _label, fn) => fn();
+
+    return withBusy(saveBtn, 'Saving…', async () => {
+      let saved = false;
       try {
         const data = await global.api.postJson('/api/track/update-metadata', payload);
-        if (!data.success) {
-          notifyError(data.error || 'Failed to update');
+        if (!data || !data.success) {
+          notifyError((data && data.error) || 'Failed to update');
           return;
         }
+        saved = true;
         if (data.file_synced === false) {
-          global.toast.warning('Saved to database, but file tags were not updated. Check file permissions and the logs.');
+          // ⚠️ Guarded: the unguarded call was a SECOND silent path — if
+          // toast.js did not load this threw AFTER a successful write, so the
+          // save landed but the modal never closed and nothing was reported.
+          if (global.toast && global.toast.warning) {
+            global.toast.warning('Saved to database, but file tags were not updated. Check file permissions and the logs.');
+          } else {
+            notifySuccess('Track metadata updated (database only — file tags were not updated)');
+          }
         } else {
           notifySuccess('Track metadata updated (database + file tags)');
         }
-        global.modal.hide('editTrackModal');
-        setTimeout(() => global.location.reload(), 500);
       } catch (error) {
         notifyError('Error: ' + error.message);
+      } finally {
+        // ⚠️ CLOSE ON SUCCESS ONLY. On failure the modal must STAY OPEN with the
+        // user's edits intact — closing it would discard their typing and they
+        // would have to redo it to retry.
+        if (saved) {
+          if (global.modal) global.modal.hide('editTrackModal');
+          setTimeout(() => global.location.reload(), 500);
+        }
       }
     });
   }

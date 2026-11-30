@@ -62,8 +62,12 @@
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                {# saveEditedTrack() — implemented in pages/album.js (see header). #}
-                <button type="button" class="btn btn-primary" onclick="saveEditedTrack()">
+                {# ⚠️ Pass `this`. Without it the handler's `btn` was undefined and
+                   withBusy resolved no button, so the quick edit saved with NO
+                   spinner and NO disabled state — the silent-save shape fixed in
+                   the comprehensive modal below. #}
+                <button type="button" class="btn btn-primary" id="simpleEditTrackSaveBtn"
+                        onclick="saveEditedTrack(this)">
                     <i class="bi bi-check-circle"></i> Save
                 </button>
             </div>
@@ -266,7 +270,8 @@
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                <button type="button" class="btn btn-primary" onclick="saveComprehensiveEditedTrack()">
+                <button type="button" class="btn btn-primary" id="editTrackSaveBtn"
+                        onclick="saveComprehensiveEditedTrack(this)">
                     <i class="bi bi-check-circle"></i> Save Changes
                 </button>
             </div>

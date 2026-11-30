@@ -353,7 +353,34 @@ def classify_compilation_category(
     if len(artists) >= 4 and (artist or "").lower() not in artists:
         return "va"
 
-    if is_compilation_type_tag or detect_greatest_hits_album(album, artist):
+    # ⭐⭐ A DEFINITIVE MUSICBRAINZ ANSWER BEATS THE NAME HEURISTIC.
+    #
+    # ``detect_greatest_hits_album`` is a bare substring match on the album
+    # TITLE, so it fires on studio albums whose names merely contain a token:
+    #
+    #     "Best of Both Worlds"  -> matched "best of"   (a real studio album)
+    #     "The Best of Me"       -> matched "best of"   (a real studio album)
+    #     "Collection"           -> matched "collection"
+    #
+    # When MusicBrainz has already classified the release, guessing from the name
+    # is strictly worse: MusicBrainz models compilation as a secondary TYPE on
+    # the release group, decided by editors with the whole release in front of
+    # them. Previously the two were OR'd together, so the heuristic could never
+    # be contradicted — a wrong name guess won even against a definitive
+    # "plain Album".
+    #
+    # ⚠️ SO THE ORDER IS: type tag first, name heuristic only when there is NO
+    # type evidence at all. The name check still earns its place as the fallback
+    # for an unenriched album (no MB lookup yet), which is the case it was
+    # written for.
+    #
+    # Presence of a TYPE, not the word "compilation" in it: "live" and "remix"
+    # are also definitive answers, and seeing "album" alone is itself the
+    # statement "not a compilation".
+    if type_text_lower.strip():
+        return "single_artist" if is_compilation_type_tag else ""
+
+    if detect_greatest_hits_album(album, artist):
         return "single_artist"
 
     return ""
