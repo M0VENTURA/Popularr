@@ -287,16 +287,24 @@ class TestNegativeSinglesVerdictsAreCacheable:
 
     def test_an_expired_timestamp_is_not_fresh(self):
         from services.popularity.popularity_cache_policy import (
+            _SINGLE_NEGATIVE_TTL_MULTIPLIER,
+            get_cache_duration_hours,
             singles_detection_is_fresh,
         )
 
         now = datetime.now(timezone.utc)
-        # 2010 release -> get_cache_duration_hours returns 168h (7 days), and
-        # a definitive NEGATIVE verdict is multiplied by
-        # _SINGLE_NEGATIVE_TTL_MULTIPLIER (3x = 21 days) — so "expired" for a
-        # not-a-single row means past the MULTIPLIED window. The class's
-        # contract (expiry works at all) is unchanged.
-        track = self._track(single_detection_last_updated=now - timedelta(days=25))
+        # ⚠️ DERIVE the expiry from the policy, do not hardcode it.
+        #
+        # This used to say "2010 release -> 168h (7 days) * 3 = 21 days", so it
+        # broke the moment the mature band moved to 30 days — the CODE was right
+        # and the arithmetic in the comment had gone stale. The contract being
+        # tested is "expiry works at all", which is independent of the number.
+        window_days = (
+            get_cache_duration_hours(2010) * _SINGLE_NEGATIVE_TTL_MULTIPLIER / 24
+        )
+        track = self._track(
+            single_detection_last_updated=now - timedelta(days=window_days + 2)
+        )
 
         assert singles_detection_is_fresh(track, now=now) is False
 

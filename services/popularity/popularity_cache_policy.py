@@ -95,15 +95,29 @@ def should_use_cached_score(track):
     """Return True when a cached score is fresh enough to reuse.
 
     Spotify lookups were removed from the popularity pipeline, so the legacy
-    ``last_spotify_lookup`` column is never written.  This now checks the real
+    ``last_spotify_lookup`` column is never written. This checks the real
     per-source freshness timestamps (``lastfm_last_updated`` /
     ``listenbrainz_last_updated``) that ``track_stage`` writes, and treats the
-    whole score as reusable when either source was refreshed within 7 days.
+    whole score as reusable when either source was refreshed inside the window
+    ``get_cache_duration_hours`` allows for a release of that age.
+
+    ⚠️⚠️ THE WINDOW IS AGE-BASED, AND USED TO BE A HARDCODED 7 DAYS.
+
+    ``get_cache_duration_hours`` existed, documented three age bands, and had no
+    caller on this path — so a 25-year-old album and last week's single were both
+    re-queried weekly. Measured on the reviewed collection the overwhelming
+    majority of the library is 3+ years old, which made that the largest block of
+    repeat spend, and the Last.fm API is moving to paid.
+
+    Reading the policy here makes the two agree by construction: the documented
+    bands are now the bands actually applied, and a future change to them lands
+    in one place.
     """
     now = datetime.now().astimezone()
+    window = timedelta(hours=get_cache_duration_hours(track.get("year")))
     for key in ("lastfm_last_updated", "listenbrainz_last_updated"):
         ts = _as_datetime(track.get(key))
-        if ts is not None and (now - ts) < timedelta(days=7):
+        if ts is not None and (now - ts) < window:
             return True
     return False
 
@@ -153,26 +167,52 @@ def popularity_sources_are_complete(track: dict[str, Any]) -> bool:
         return False
 
 
+#: How long a popularity verdict may be reused, by how old the RELEASE is.
+#:
+#: Longer for older material because the underlying numbers move slower: a
+#: 1998 album's Last.fm listener count shifts by a rounding error in a month,
+#: while last week's single can double. Costs are now metered (the Last.fm API
+#: is moving to paid), so re-asking a static back catalogue weekly was spending
+#: the daily budget to re-learn a number that had not moved.
+#:
+#: ⚠️ THIS IS ONLY SAFE BECAUSE ``popularity_sources_are_complete`` IS CHECKED
+#: SEPARATELY. A cached score with a source that was NEVER ASKED is refused
+#: regardless of age, so a longer window cannot freeze a stale zero — the
+#: failure mode a naive TTL increase would introduce.
+#:
+#: Mature (>3y):  720h = 30 days. A back-catalogue track is re-read about once
+#:                a month, which is still far more often than it changes.
+#: Middling (1-3y): 168h = 7 days. Still moving, but not fast.
+#: New (<1y or unknown): 24h. A new release can move daily; an unknown year gets
+#:                the conservative answer because there is no evidence to relax it.
+_MATURE_CACHE_HOURS = 720
+_RECENT_CACHE_HOURS = 168
+_UNKNOWN_CACHE_HOURS = 24
+
+
 def get_cache_duration_hours(track_year: int | None = None) -> int:
     """Return cache TTL in hours based on track release age.
 
     Older releases change less frequently, so they can be cached longer:
-    - 3+ years old: 168 hours (7 days)
-    - 1-3 years old: 72 hours (3 days)
+    - 3+ years old: 720 hours (30 days)
+    - 1-3 years old: 168 hours (7 days)
     - < 1 year or unknown: 24 hours (conservative)
+
+    See the ``_*_CACHE_HOURS`` constants for why the mature window is 30 days
+    rather than 7, and why that is safe.
     """
     if not track_year:
-        return 24
+        return _UNKNOWN_CACHE_HOURS
     try:
         age_years = datetime.now().year - int(track_year)
         if age_years >= 3:
-            return 168
+            return _MATURE_CACHE_HOURS
         elif age_years >= 1:
-            return 72
+            return _RECENT_CACHE_HOURS
         else:
-            return 24
+            return _UNKNOWN_CACHE_HOURS
     except (ValueError, TypeError):
-        return 24
+        return _UNKNOWN_CACHE_HOURS
 
 
 def singles_detection_is_fresh(track: dict[str, Any], *, now: datetime | None = None) -> bool:
