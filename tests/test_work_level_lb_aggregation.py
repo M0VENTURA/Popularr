@@ -13,6 +13,20 @@ from __future__ import annotations
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _clear_work_recording_cache():
+    """``get_work_level_listenbrainz_popularity`` memoises a work's recording
+    list keyed on ``(id(mb_client), work_mbid)``. Each test builds a throwaway
+    fake client, and CPython recycles ``id()`` values, so a cache entry left by
+    an earlier test can answer a later test's browse with the WRONG recording
+    set. Clear it between tests so each one browses its own fake."""
+    from services.popularity import popularity_sources as ps
+
+    ps._work_recordings_cache.clear()
+    yield
+    ps._work_recordings_cache.clear()
+
+
 class _FakeMBClient:
     """Stands in for MusicBrainzHttpClient with a seeded recording + Work."""
 
@@ -164,7 +178,7 @@ def test_isrc_seeds_work_lookup_when_no_recording_mbid(monkeypatch):
     monkeypatch.setattr(
         ps,
         "resolve_isrc_recording",
-        lambda isrc, title="", artist="", mb_client=None: {
+        lambda isrc, title="", artist="", mb_client=None, **kwargs: {
             "recording_mbid": "rec-isrc-rec",
             "title": "Judith",
             "artist": "A Perfect Circle",

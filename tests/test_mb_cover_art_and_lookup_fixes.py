@@ -16,63 +16,90 @@ Covers:
 from __future__ import annotations
 
 
-class TestApplyMbidToAlbumEmbedsCover:
-    def test_cover_bytes_embedded_into_every_file(self, monkeypatch):
-        from services.metadata import album_service as asvc
+class TestAlbumArtAppliedToEveryTrack:
+    def test_cover_bytes_embedded_into_every_file(self, monkeypatch, tmp_path):
+        """The reported "MB lookup doesn't update cover art".
+
+        RE-BASELINED: ``album_service.apply_mbid_to_album`` /
+        ``update_file_tags`` no longer exist. The embed lives in
+        ``services.enrichment.album_art_service.apply_album_art_to_tracks``
+        (which resolves every file of the album and writes the picture into
+        each); the id fan-out across an album's rows lives in
+        ``album_service.update_album_ids``. This drives the EMBED function with
+        fakes — the intent is unchanged: the cover bytes reach EVERY file.
+        """
+        import contextlib
+
+        from services.enrichment import album_art_service as aas
+        from services.metadata import tag_file_service as tfs
 
         fake_cover = b"\xff\xd8fakejpegdata"
+        files = [tmp_path / "s1.mp3", tmp_path / "s2.mp3"]
+        for f in files:
+            f.write_bytes(b"fake-audio-bytes")
 
-        monkeypatch.setattr(asvc, "update_album_mbid_fields", lambda **kw: 2)
-        written = []
+        class _Row:
+            """Mirrors a SQLAlchemy row: ``_mapping`` plus tuple indexing."""
 
-        def _fake_update_file_tags(path, tags):
-            written.append((path, tags))
-            return True
+            def __init__(self, row_id, file_path):
+                self._mapping = {"id": row_id, "file_path": file_path}
+                self._tuple = (row_id, file_path)
 
-        monkeypatch.setattr(asvc, "update_file_tags", _fake_update_file_tags)
-        monkeypatch.setattr(
-            asvc, "resolve_music_file_path", lambda p: p if p.startswith("/music/") else f"/music/{p}"
-        )
+            def __len__(self):
+                return 2
 
-        class _FakeResult:
+            def __getitem__(self, index):
+                return self._tuple[index]
+
+        class _Result:
             def fetchall(self):
-                return [("/music/A/s1.mp3",), ("/music/A/s2.mp3",)]
+                return [
+                    _Row(str(i), str(f)) for i, f in enumerate(files, start=1)
+                ]
 
         class _FakeSession:
             def execute(self, *a, **k):
-                return _FakeResult()
-
-        import contextlib
+                return _Result()
 
         @contextlib.contextmanager
         def _fake_db_session(*a, **k):
             yield _FakeSession()
 
-        monkeypatch.setattr(asvc, "_db_session", _fake_db_session)
+        monkeypatch.setattr(aas, "db_session", _fake_db_session)
+        # ``tag_file_service`` is imported LAZILY inside the function, so the
+        # fakes are patched on that module, not on album_art_service.
+        monkeypatch.setattr(tfs, "resolve_music_file_path", lambda p: p)
 
-        # Patch the CAA image fetchers to return bytes.
-        monkeypatch.setattr(
-            "api_clients.coverartarchive.get_release_front_image_bytes",
-            lambda mbid, size="500": fake_cover,
-        )
-        monkeypatch.setattr(
-            "api_clients.coverartarchive.get_release_group_front_image_bytes",
-            lambda rg, size="500": None,
-        )
-        # Album-art DB save + track embed are non-fatal.
-        monkeypatch.setattr(asvc, "save_album_art_to_db", lambda *a, **k: True)
-        monkeypatch.setattr(asvc, "apply_album_art_to_tracks", lambda *a, **k: 2)
+        written = []
 
-        result = asvc.apply_mbid_to_album(
-            artist="Artist", album="Album",
-            mbid="rel-1", rg_mbid="rg-1", cover_url="",
+        def _fake_write_tags_to_file(path, tags):
+            written.append((path, tags))
+            return True
+
+        monkeypatch.setattr(tfs, "write_tags_to_file", _fake_write_tags_to_file)
+
+        applied = aas.apply_album_art_to_tracks(
+            "Artist", "Album", fake_cover, "image/jpeg"
         )
-        assert result["success"] is True
-        assert result["cover_art_applied"] is True
+
+        assert applied == 2
+        assert {p for p, _tags in written} == {str(f) for f in files}, (
+            "the cover must be written to EVERY file of the album"
+        )
         for _path, tags in written:
             assert tags.get("cover_art_data") == fake_cover
             assert tags.get("cover_art_mime") == "image/jpeg"
-            assert tags.get("musicbrainz_albumid") == "rel-1"
+
+    def test_a_run_without_album_art_writes_nothing(self, monkeypatch):
+        """No bytes → nothing to embed, and no DB work at all."""
+        from services.enrichment import album_art_service as aas
+
+        called = []
+        monkeypatch.setattr(
+            aas, "db_session", lambda *a, **k: called.append("db")
+        )
+        assert aas.apply_album_art_to_tracks("Artist", "Album", b"") == 0
+        assert called == []
 
 
 class TestFetchMusicbrainzReleaseMetadataChecklist:
@@ -179,14 +206,17 @@ class _FakeMbClient:
 
 
 class TestMbSearchAlbumRelevanceFallback:
-    def test_artist_fallback_keeps_album_relevance(self, monkeypatch):
+    async def test_artist_fallback_keeps_album_relevance(self, monkeypatch, client):
         """When the strict artist+album query returns 0 groups, the
         artist-only fallback must filter by fuzzy album-title similarity so
         the user doesn't see ALL the artist's releases (the reported "only
-        artist used" bug)."""
-        import json
+        artist used" bug).
 
-        from routes.musicbrainz_routes import api_musicbrainz_search
+        Driven through the app's test ``client``: the Quart route reads the
+        request through the framework's context locals, so a monkeypatched
+        module-level ``request`` raises "Not within an app context".
+        """
+        from routes import musicbrainz_routes as mb_routes
 
         groups = [
             {"id": "rg-1", "title": "Utopie", "artist-credit": [{"name": "Aephanemer"}], "first-release-date": "2025-05-16", "primary-type": "Album"},
@@ -196,37 +226,22 @@ class TestMbSearchAlbumRelevanceFallback:
 
         class _FakeClient:
             def get(self, endpoint, **kwargs):
-                # First call = strict artist+album (returns empty), second =
-                # artist-only fallback (returns all groups).
+                # First call = strict artist+album (returns empty), the
+                # releasegroup fallback also returns empty, then the
+                # artist-only fallback returns the whole catalogue.
                 query = kwargs["params"]["query"]
                 if "releasegroup" in query:
                     return {"release-groups": []}
                 return {"release-groups": groups}
 
-        monkeypatch.setattr(
-            "routes.musicbrainz_routes._get_mb_client",
-            lambda: _FakeClient(),
+        monkeypatch.setattr(mb_routes, "_get_mb_client", lambda: _FakeClient())
+
+        resp = await client.post(
+            "/api/musicbrainz/search",
+            json={"artist": "Aephanemer", "album": "Utopie"},
         )
-
-        class _FakeRequest:
-            def __init__(self, payload):
-                self._payload = payload
-
-            async def get_json(self, *a, **k):
-                return self._payload
-
-        monkeypatch.setattr("routes.musicbrainz_routes.request", _FakeRequest({
-            "artist": "Aephanemer", "album": "Utopie",
-        }))
-
-        async def _run():
-            return await api_musicbrainz_search()
-
-        # The route returns a Quart Response; grab its JSON.
-        import asyncio
-        resp = asyncio.run(_run())
-        # The route returns jsonify(...) — convert via get_json().
-        data = resp.get_json()
+        assert resp.status_code == 200
+        data = await resp.get_json()
         assert data["success"] is True
         titles = [r["title"] for r in data["releases"]]
         assert "Utopie" in titles

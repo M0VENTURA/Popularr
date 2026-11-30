@@ -168,10 +168,32 @@ class TestWorkFirstPositive:
         assert results[0]["is_cover"] is True
         assert results[0]["original_artist"] == "The Original"
         assert results[0]["original_year"] == 1969
+
         # The expensive re-derivation must NOT run when the work answered.
-        assert fake.calls == [("browse_work_recordings", "work-1", "artist-credits+releases")], (
-            "the ISRC / recording-relation / writer fan-out ran anyway, so the "
-            "work-first path did not engage"
+        #
+        # What the work-first path costs now: ONE browse of the work (with
+        # work-rels so it can read cover flags) plus a per-recording detail
+        # fetch for the recordings it is actually comparing — the performer's
+        # own performance and the candidate original. That is work-scoped
+        # evidence, not the deep fan-out.
+        browses = [c for c in fake.calls if c[0] == "browse_work_recordings"]
+        assert browses == [
+            ("browse_work_recordings", "work-1", "artist-credits+releases+work-rels")
+        ], f"the work must be browsed exactly once: {fake.calls}"
+
+        detail_fetches = [c for c in fake.calls if c[0] == "get_recording"]
+        assert {c[1] for c in detail_fetches} <= {"rec-self", "rec-orig"}, (
+            "the work-first path may only inspect recordings that are ON the "
+            f"work, not re-derive anything else: {fake.calls}"
+        )
+
+        # THE REGRESSION INTENT: none of the deep, network-heavy settlors ran.
+        assert not any(c[0] == "lookup_by_isrc" for c in fake.calls), (
+            "the ISRC fan-out ran even though the work answered"
+        )
+        assert not any(c[0] == "search_recordings" for c in fake.calls), (
+            "the writer / title-search fan-out ran even though the work answered "
+            "— the work-first path did not engage"
         )
 
     def test_the_tracks_own_recording_is_never_the_original(self):

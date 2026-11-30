@@ -520,6 +520,26 @@ def _track_phase_is_incomplete(result: Any) -> bool:
     return not isinstance(result, list)
 
 
+def _track_failure_ratio(results: Any) -> float:
+    """Fraction of an album's track jobs that returned ``None``.
+
+    ⚠️ A CHEAP EARLY-OUT, NOT A REPLACEMENT FOR THE BUDGET.
+
+    ``process_track`` returns ``None`` when a worker crashed. A provider outage
+    already fails fast through the client circuit breaker/host cooldown, so the
+    ratio is rarely high for that reason. A mass failure from a NON-provider
+    cause (DB errors, a bad payload) is different: the bounded post-singles phase
+    would still spend its whole budget reaching the same conclusion. This check
+    costs one pass over the results and skips the expensive enrichment/cover work
+    when most of the album could not be processed. The budget bound stays in
+    place for the slow-but-healthy case.
+    """
+    if not isinstance(results, list) or not results:
+        return 0.0
+    failed = sum(1 for result in results if result is None)
+    return failed / len(results)
+
+
 def _zero_track_summary(abandoned_albums: int, skipped_albums: int) -> str:
     """The honest summary for a scan that processed NO tracks.
 
@@ -4335,10 +4355,32 @@ def run_scan(
                 # -------------------------------------------------------------
                 # Post-singles enrichment (covers, genres, artist metadata).
                 # -------------------------------------------------------------
+                # ⭐ CHEAP FAILURE-RATIO PRE-CHECK (alongside the budget bound).
+                #
+                # If most of this album's track workers returned ``None``, the
+                # expensive enrichment and deep cover pass will spend the whole
+                # budget re-confirming that the album could not be processed.
+                # Skip them and move on; the budget still bounds a healthy but
+                # slow album, so this replaces nothing — it is an early-out.
+                _failed_track_jobs = sum(
+                    1 for _r in (_track_results_ordered or []) if _r is None
+                )
+                _track_job_count = len(_track_results_ordered or [])
+                _failure_ratio = _track_failure_ratio(_track_results_ordered)
+                _skip_post_singles = (
+                    _track_job_count > 0 and _failure_ratio >= 0.5
+                )
+                if _skip_post_singles:
+                    log_unified(
+                        f"[POPULARITY] Skipping post-singles enrichment for "
+                        f"'{artist} - {album}': {_failed_track_jobs}/"
+                        f"{_track_job_count} track workers failed"
+                    )
+
                 # Album-wide enrichment is skipped for a TRACK-scoped scan:
                 # similar artists / artist bio / album extras are not part of
                 # one track's score, and re-fetching them defeats the purpose.
-                if (_full_pass or _mode_meta) and not _track_scoped:
+                if (_full_pass or _mode_meta) and not _track_scoped and not _skip_post_singles:
                     def _post_singles_enrichment_work() -> None:
                         try:
                             _extra_ctx, _extra_similar, _extra_meta = enrich_album_extras(
@@ -4428,6 +4470,13 @@ def run_scan(
                 if _track_scoped:
                     # Cover detection is an album-wide deep pass. A track scan
                     # leaves cover verdicts to the album/artist scan.
+                    _cover_title_ids: set[str] = set()
+                elif _skip_post_singles:
+                    log_unified(
+                        f"[POPULARITY] Skipping cover detection for "
+                        f"'{artist} - {album}': {_failed_track_jobs}/"
+                        f"{_track_job_count} track workers failed"
+                    )
                     _cover_title_ids: set[str] = set()
                 else:
                     _cover_title_ids = _run_album_cover_detection(

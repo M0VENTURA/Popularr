@@ -44,49 +44,50 @@ def _discogs_release_payload(release_id=1234567):
 
 
 class TestRouteCoercesPayloadToStr:
-    def test_numeric_release_id_does_not_crash(self, monkeypatch):
-        # Directly exercise the route's coercion logic: numeric release_id
-        # (Discogs) must become a string, not raise AttributeError.
+    async def test_numeric_release_id_does_not_crash(self, monkeypatch, client):
+        """Numeric release_id (Discogs) must become a string, not raise
+        AttributeError: 'int' object has no attribute 'strip'.
+
+        Driven through the app's test ``client`` rather than a hand-made
+        request: the route ends in ``jsonify(...)``, which needs a real
+        application context.
+        """
         from routes import artist_routes as ar
 
         calls = {}
 
-        class _FakePayload:
-            def get(self, key, default=None):
-                # Simulates JSON: release_id is an int, artist/title are str.
-                return {"artist": "Stray Kids", "release_id": 1234567, "title": "NOEASY"}.get(key, default)
-
-        async def _fake_json():
-            return _FakePayload()
-
-        async def _fake_import(artist, release_id, title):
+        # The route calls ``scan_import_release`` SYNCHRONOUSLY (it is a plain
+        # function), so the fake must not be a coroutine.
+        def _fake_import(artist, release_id, title):
             calls["artist"] = artist
             calls["release_id"] = release_id
             calls["title"] = title
             return {"success": True}, 200
 
-        import types
+        monkeypatch.setattr(ar, "scan_import_release", _fake_import, raising=False)
 
-        # Patch the request context with a fake request + route dependencies.
-        async def _run():
-            fake_req = types.SimpleNamespace(get_json=_fake_json)
-            monkeypatch.setattr(ar, "request", fake_req)
-            monkeypatch.setattr(ar, "scan_import_release", _fake_import)
-            return await ar.api_import_release()
-
-        import asyncio
-        resp = asyncio.run(_run())
+        resp = await client.post(
+            "/api/artist/import-release",
+            json={"artist": "Stray Kids", "release_id": 1234567, "title": "NOEASY"},
+        )
 
         assert isinstance(calls["release_id"], str)
         assert calls["release_id"] == "1234567"
         assert calls["artist"] == "Stray Kids"
         assert calls["title"] == "NOEASY"
-        assert resp[1] == 200
+        assert resp.status_code == 200
+        assert (await resp.get_json())["success"] is True
 
 
 class TestImportReleaseRouting:
     def _patch_save(self, monkeypatch):
-        import services.metadata.artist_scan_service as svc
+        """Patch ``save_to_db`` where ``import_release`` actually gets it.
+
+        The service imports it LAZILY (``from db.repositories.popularity_repository
+        import save_to_db``) inside the function, so the service module never
+        holds a module-level binding to patch.
+        """
+        import db.repositories.popularity_repository as repo
 
         saved = []
 
@@ -94,14 +95,21 @@ class TestImportReleaseRouting:
             saved.append(track_record)
             return True
 
-        monkeypatch.setattr(svc, "save_to_db", fake_save)
+        monkeypatch.setattr(repo, "save_to_db", fake_save, raising=False)
         return saved
+
+    def _patch_mb(self, monkeypatch, fake_client):
+        """The service reaches MusicBrainz through ``get_shared_mb_client()``,
+        not by instantiating ``MusicBrainzHttpClient`` itself."""
+        import services.metadata.artist_scan_service as svc
+
+        monkeypatch.setattr(svc, "get_shared_mb_client", lambda: fake_client)
+        monkeypatch.setattr(svc, "_musicbrainz_available", lambda: True)
 
     def test_musicbrainz_uuid_imports_tracks_with_ids(self, monkeypatch):
         import services.metadata.artist_scan_service as svc
 
         saved = self._patch_save(monkeypatch)
-        from api_clients import musicbrainz_http as mbh
 
         class _FakeMB:
             def get_release(self, release_id, inc="recordings"):
@@ -110,7 +118,7 @@ class TestImportReleaseRouting:
             def get(self, endpoint, **kwargs):
                 return {}
 
-        monkeypatch.setattr(mbh, "MusicBrainzHttpClient", _FakeMB)
+        self._patch_mb(monkeypatch, _FakeMB())
 
         result, code = svc.import_release("Stray Kids", "11111111-2222-3333-4444-555555555555", "NOEASY")
 
@@ -129,7 +137,6 @@ class TestImportReleaseRouting:
         import services.metadata.artist_scan_service as svc
 
         saved = self._patch_save(monkeypatch)
-        from api_clients import musicbrainz_http as mbh
 
         rg_mbid = "99999999-8888-7777-6666-555555555555"
         release_mbid = "11111111-2222-3333-4444-555555555555"
@@ -145,7 +152,7 @@ class TestImportReleaseRouting:
             def get(self, endpoint, **kwargs):
                 return {"releases": [{"id": release_mbid}]}
 
-        monkeypatch.setattr(mbh, "MusicBrainzHttpClient", _FakeMB)
+        self._patch_mb(monkeypatch, _FakeMB())
 
         result, code = svc.import_release("Stray Kids", rg_mbid, "NOEASY")
 

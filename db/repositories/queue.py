@@ -243,7 +243,14 @@ def insert_queue_item(
             return existing_row
 
         _status = str(kwargs.get("status") or "queued")
-        if str(kwargs.get("source") or "soulseek").lower() in ("local", "discovered"):
+        # ⚠️ ``source`` IS A NAMED PARAMETER, NOT A ``kwargs`` ENTRY.
+        #
+        # Reading ``kwargs.get("source")`` always yielded the default, so a
+        # local/discovered row could be inserted with the caller's "queued"
+        # status and promoted into the active search queue — exactly what the
+        # passive-source guard exists to prevent. Every caller passes
+        # ``source=`` positionally/by name, so the guard never fired.
+        if str(source or "soulseek").lower() in ("local", "discovered"):
             _status = "unmatched"
 
         # ⭐ ``metadata`` carries row-scoped INTENT that has no column of its own.

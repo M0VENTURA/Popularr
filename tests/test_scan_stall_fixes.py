@@ -212,8 +212,13 @@ class TestScanRunnerStallGuards:
     pool connection and a rate-limiter slot, so a scan accumulated zombies and
     starved the pool. The guard is now the ALBUM phase budget: exceed it, skip
     the album, drain the abandoned worker, and let the next run retry the album.
-    The post-singles failure-ratio skip was likewise replaced by a bounded
-    phase. These tests pin the current design, including its trade-off.
+
+    On top of that budget there is a CHEAP EARLY-OUT: when most of the album's
+    track workers returned ``None`` (``_track_failure_ratio`` >= 0.5), the
+    post-singles enrichment and the deep cover pass are skipped outright — they
+    would only spend the budget reaching the same conclusion. The two tests
+    below pin the budget bound and the early-out separately; neither replaces
+    the other.
     """
 
     def test_track_phase_is_bounded_per_album(self):
@@ -229,15 +234,40 @@ class TestScanRunnerStallGuards:
         # The deliberate removal is documented at the worker definition.
         assert "Removed timeouts to prevent zombie thread leaks" in source
 
-    def test_post_singles_enrichment_is_bounded(self):
-        """Enrichment + cover work runs under the album budget, not an
-        arbitrary failure ratio. The phase is skippable via abandonment."""
+    def test_post_singles_enrichment_is_bounded_and_skips_on_mass_failure(self):
+        """Two independent guards, both required.
+
+        1. The BUDGET: enrichment + cover work runs under ``_bounded_album_phase``
+           with the album budget, so a slow-but-healthy album is abandoned
+           rather than allowed to stall the scan.
+        2. The RATIO EARLY-OUT: ``_track_failure_ratio`` >= 0.5 sets
+           ``_skip_post_singles`` and both phases are skipped with a log line
+           naming why. It exists because a mass failure (DB errors, a bad
+           payload — not a provider outage, which the circuit breaker already
+           fails fast) would otherwise burn the whole budget to learn nothing.
+        """
         import services.popularity.scan_stage_runner as srr
 
         source = open(srr.__file__, encoding="utf-8").read()
+        # --- guard 1: the bounded phase ---
         assert "_post_singles_enrichment_work" in source
         assert "section=\"post_singles_enrichment\"" in source
         assert "seconds=_album_budget" in source
+        # --- guard 2: the cheap failure-ratio early-out ---
+        assert "def _track_failure_ratio(" in source
+        assert "_failure_ratio = _track_failure_ratio(_track_results_ordered)" in source
+        skip_at = source.index("_skip_post_singles = (")
+        skip_block = source[skip_at: skip_at + 200]
+        assert "_track_job_count > 0" in skip_block
+        assert "_failure_ratio >= 0.5" in skip_block, (
+            "the early-out threshold must stay at half the album's workers"
+        )
+        # Both consumers honour the flag, and say so in the scan log.
+        assert "not _skip_post_singles" in source, (
+            "the enrichment pass must be gated on the skip flag"
+        )
+        assert "Skipping post-singles enrichment" in source
+        assert "Skipping cover detection" in source
 
     def test_album_stall_heartbeat_present(self):
         """The scan heartbeat reports the live album/position so a stalled
@@ -248,6 +278,38 @@ class TestScanRunnerStallGuards:
         assert "ScanHeartbeat(" in source
         assert ".touch()" in source
         assert "set_activity(" in source
+
+
+class TestTrackFailureRatio:
+    """``_track_failure_ratio`` — the cheap early-out's arithmetic.
+
+    ``process_track`` returns ``None`` when a worker crashed; anything else
+    (including an empty dict) counts as a result. The non-list / empty cases
+    return 0.0 on purpose: the phase produced no results at all, which is the
+    caller's "abandoned" path, not a mass failure — skipping there would double
+    the budget logic with a wrong reason.
+    """
+
+    @staticmethod
+    def _ratio(results):
+        from services.popularity.scan_stage_runner import _track_failure_ratio
+
+        return _track_failure_ratio(results)
+
+    def test_empty_and_non_list_report_no_failures(self):
+        assert self._ratio([]) == 0.0
+        assert self._ratio(None) == 0.0
+        assert self._ratio({}) == 0.0
+        assert self._ratio("not a list") == 0.0
+
+    def test_half_none_is_a_half(self):
+        assert self._ratio([None, {}, {}, None]) == 0.5
+
+    def test_all_none_is_everything(self):
+        assert self._ratio([None, None, None]) == 1.0
+
+    def test_a_healthy_album_is_zero(self):
+        assert self._ratio([{}, {"ok": True}, {"track_id": "t"}]) == 0.0
 
 
 # ---------------------------------------------------------------------------

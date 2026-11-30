@@ -24,6 +24,8 @@ user rejected has ``ignored = TRUE``. Both of those must survive.
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 from sqlalchemy import text
 
@@ -39,42 +41,58 @@ _TRACKS_DDL = """
     )
 """
 
+#: ⚠️ SELF-OWNED DDL. ``CREATE TABLE IF NOT EXISTS`` is NON-AUTHORITATIVE on the
+#: shared in-memory SQLite DB: another module creates ``missing_album_tracks``
+#: without ``is_bonus`` and with ``NOT NULL`` columns / no AUTOINCREMENT, and an
+#: ``IF NOT EXISTS`` here would then silently keep THAT shape. The table is
+#: dropped and rebuilt in the PRODUCTION shape, matching
+#: ``tests/test_album_missing_queue_status_on_load.py``.
 _BADGES_DDL = """
     CREATE TABLE IF NOT EXISTS missing_album_tracks (
-        id INTEGER PRIMARY KEY, artist_name TEXT, album_name TEXT, title TEXT,
-        track_number TEXT, disc_number TEXT, track_artist TEXT, year TEXT,
-        release_id TEXT, recording_mbid TEXT, duration REAL, ignored BOOLEAN,
-        is_bonus BOOLEAN
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        artist_name TEXT NOT NULL, album_name TEXT NOT NULL,
+        title TEXT NOT NULL, track_number TEXT, disc_number INTEGER DEFAULT 1,
+        track_artist TEXT, year TEXT, release_id TEXT, recording_mbid TEXT,
+        duration INTEGER, ignored BOOLEAN NOT NULL DEFAULT 0,
+        is_bonus BOOLEAN NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
 """
 
 
 @pytest.fixture()
 def album_with_badges(db_session):
+    db_session.execute(text("DROP TABLE IF EXISTS missing_album_tracks"))
     db_session.execute(text(_TRACKS_DDL))
     db_session.execute(text(_BADGES_DDL))
+
+    track_id = uuid.uuid4().hex
     db_session.execute(
         text(
             "INSERT INTO tracks (id, title, artist, album, album_artist, "
-            "musicbrainz_album_mbid) VALUES ('t1', 'Track', :ar, :al, :ar, :re)"
+            "musicbrainz_album_mbid) VALUES (:tid, 'Track', :ar, :al, :ar, :re) "
+            "ON CONFLICT DO NOTHING"
         ),
-        {"ar": ARTIST, "al": ALBUM, "re": RELEASE},
+        {"tid": track_id, "ar": ARTIST, "al": ALBUM, "re": RELEASE},
     )
     db_session.execute(
         text(
             "INSERT INTO missing_album_tracks (artist_name, album_name, title, "
             "track_number, disc_number, release_id, ignored) VALUES "
-            "(:ar, :al, 'MB Missing 1', '3', '1', :re, FALSE), "
-            "(:ar, :al, 'MB Missing 2', '6', '1', :re, FALSE), "
-            "(:ar, :al, 'CSV Row', '7', '1', NULL, FALSE), "
-            "(:ar, :al, 'User Rejected', '8', '1', :re, TRUE)"
+            "(:ar, :al, 'MB Missing 1', '3', 1, :re, FALSE), "
+            "(:ar, :al, 'MB Missing 2', '6', 1, :re, FALSE), "
+            "(:ar, :al, 'CSV Row', '7', 1, NULL, FALSE), "
+            "(:ar, :al, 'User Rejected', '8', 1, :re, TRUE) "
+            "ON CONFLICT DO NOTHING"
         ),
         {"ar": ARTIST, "al": ALBUM, "re": RELEASE},
     )
     db_session.commit()
     yield
-    db_session.execute(text("DELETE FROM missing_album_tracks"))
-    db_session.execute(text("DELETE FROM tracks"))
+    db_session.execute(
+        text("DELETE FROM missing_album_tracks WHERE artist_name = :ar"), {"ar": ARTIST}
+    )
+    db_session.execute(text("DELETE FROM tracks WHERE id = :tid"), {"tid": track_id})
     db_session.commit()
 
 

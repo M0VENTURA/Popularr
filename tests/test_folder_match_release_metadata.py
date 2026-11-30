@@ -338,7 +338,9 @@ def folder_env(tmp_path, monkeypatch):
     monkeypatch.setattr(dfs, "resolve_downloads_dir", lambda: str(downloads))
     monkeypatch.setattr(dfs, "resolve_original_archive_dir", lambda: str(tmp_path / "orig"))
     monkeypatch.setattr(dfs, "_assert_single_album_folder", lambda *a, **k: None)
-    monkeypatch.setattr(dfs, "is_path_under_directory", lambda p, d: True)
+    # The old helper was replaced by ``_is_safe_to_operate`` (realpath +
+    # allowed/forbidden roots). Stub the current boundary check.
+    monkeypatch.setattr(dfs, "_is_safe_to_operate", lambda p: True)
     monkeypatch.setattr(dfs, "_resolve_release", lambda client, mb_id: ({"id": MBID}, MBID))
 
     # ``MusicBrainzHttpClient`` is imported INSIDE match_folder_to_release, so
@@ -406,7 +408,7 @@ class TestMatchFolderToReleaseAppliesMbMetadata:
         monkeypatch.setattr(
             "services.downloads.download_organize_helpers.move_track_to_library", _fake_move
         )
-        monkeypatch.setattr(dfs, "_link_moved_file_to_queue_item", lambda **k: True)
+        monkeypatch.setattr(dfs, "_link_moved_file_to_queue_item", lambda **k: (True, None))
 
         result = dfs.match_folder_to_release(str(folder), MBID)
 
@@ -452,7 +454,7 @@ class TestMatchFolderToReleaseAppliesMbMetadata:
         monkeypatch.setattr(
             "services.downloads.download_organize_helpers.move_track_to_library", _fake_move
         )
-        monkeypatch.setattr(dfs, "_link_moved_file_to_queue_item", lambda **k: True)
+        monkeypatch.setattr(dfs, "_link_moved_file_to_queue_item", lambda **k: (True, None))
 
         result = dfs.match_folder_to_release(str(folder), MBID)
         assert result["success"] is True
@@ -476,7 +478,7 @@ class TestMatchFolderToReleaseAppliesMbMetadata:
                 "success": True, "target_path": "/music/x.flac"
             },
         )
-        monkeypatch.setattr(dfs, "_link_moved_file_to_queue_item", lambda **k: True)
+        monkeypatch.setattr(dfs, "_link_moved_file_to_queue_item", lambda **k: (True, None))
 
         result = dfs.match_folder_to_release(str(folder), MBID)
         assert result["success"] is True

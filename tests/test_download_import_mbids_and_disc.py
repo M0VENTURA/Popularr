@@ -353,12 +353,19 @@ class TestAlbumMbidsComeFromTheLibrary:
         )
 
     def test_the_refresh_now_runs_as_the_last_step(self):
-        """CONTROL — ordering is the fix: library first, MusicBrainz after."""
+        """CONTROL — ordering is the fix: library first, MusicBrainz after.
+
+        The sibling inheritance is the block guarded by ``_missing_album_cols``
+        (it only runs when something is still unresolved); the MusicBrainz
+        refresh is the ``fetch_musicbrainz_release_metadata(release_mbid)`` call
+        at the end of the same function. Inheriting after the refresh would
+        still spend the MB call first — which is the report.
+        """
         import inspect
 
         source = inspect.getsource(dcs._resolve_album_level_metadata)
-        inherit = source.index("inherit from the album's OWN rows")
-        refresh = source.index("refresh from MusicBrainz")
+        inherit = source.index("_missing_album_cols")
+        refresh = source.index("fetch_musicbrainz_release_metadata(release_mbid)")
         assert inherit < refresh, (
             "inheriting after the refresh would still spend the MB call first"
         )
@@ -375,9 +382,16 @@ class TestTheAlbumLevelIsResolvedOnce:
 
         source = inspect.getsource(dcs._apply_stored_metadata)
         resolved = source.index("_album_level = _resolve_album_level_metadata(item)")
-        disc = source.index("_disc_raw = item.get(\"disc_number\")")
+        # The disc decision is the shared ``stored_disc_number`` rule, which is
+        # handed the album level's ``disctotal``.
+        disc = source.index("stored_disc_number(")
         assert resolved < disc, (
             "disctotal decides the disc behaviour, so it must be resolved first"
+        )
+        disc_call = source[disc: disc + 200]
+        assert 'item.get("disc_number")' in disc_call
+        assert 'disc_total=_album_level.get("disctotal")' in disc_call, (
+            "the disc rule must be fed the resolved album level"
         )
         assert source.count("_resolve_album_level_metadata(item)") == 1, (
             "resolving twice would repeat the MusicBrainz call per track"
@@ -403,18 +417,36 @@ class TestNoLibraryRowNoMusicBrainzStillImports:
             "with the fields it has rather than failing"
         )
 
-    def test_the_missing_release_group_is_warned_about(
-        self, no_siblings, mb_down, capture
+    def test_the_missing_release_group_is_reported_in_the_source_map(
+        self, no_siblings, mb_down, capture, monkeypatch
     ):
-        """The silent split must be diagnosable — it used to log NOTHING."""
-        from structlog.testing import capture_logs
+        """The split must be diagnosable — it used to log NOTHING.
 
-        with capture_logs() as logs:
-            run_import(make_item(1, None))
+        The explicit "no release-group MBID" warning was replaced by the album
+        SOURCE MAP (``_describe_album_source_map``): one ``[QUEUE] album
+        metadata sources stored=[…] sibling=[…] MusicBrainz=[…] missing=[…]``
+        line per import, which names every unresolved album-level column —
+        ``musicbrainz_releasegroupid`` among them.
+        """
+        import helpers.logging_config as logging_config
 
-        messages = [
-            str(entry.get("event") or entry.get("message") or "") for entry in logs
-        ]
-        assert any("no release-group MBID" in m for m in messages), (
-            f"expected the warning; captured: {logs}"
+        lines: list[str] = []
+        monkeypatch.setattr(
+            logging_config,
+            "log_unified",
+            lambda message, **kwargs: lines.append(message),
         )
+
+        run_import(make_item(1, None))
+
+        maps = [line for line in lines if "[QUEUE] album metadata sources" in line]
+        assert maps, f"expected the source map; captured: {lines}"
+        line = maps[0]
+        for group in ("stored=[", "sibling=[", "MusicBrainz=[", "missing=["):
+            assert group in line, f"the source map lost its {group} group: {line}"
+        missing = line.split("missing=[", 1)[1].split("]", 1)[0].split()
+        assert "musicbrainz_releasegroupid" in missing, (
+            f"the unresolved release group must be named as missing: {line}"
+        )
+        # Nothing was resolvable here, so every source group is empty.
+        assert "stored=[-]" in line and "sibling=[-]" in line

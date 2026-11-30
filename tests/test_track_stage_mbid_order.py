@@ -76,7 +76,10 @@ def test_automatic_resolution_uses_length_and_title_intent():
         Path(__file__).resolve().parents[1]
         / "services/enrichment/musicbrainz_service.py"
     ).read_text(encoding="utf-8")
-    assert "duration_seconds=kwargs.get(\"duration_seconds\")" in source
+    # The lookup reads the caller's duration once and forwards it to the
+    # automatic resolver, where it becomes the length component of the rank.
+    assert 'duration_seconds = kwargs.get("duration_seconds")' in source
+    assert "duration_seconds=duration_seconds" in source
     assert "_length_rank" in source
     assert "Normalize_core_title" in source
     assert "_unrequested_variants" in source

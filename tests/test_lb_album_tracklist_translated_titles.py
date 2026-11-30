@@ -92,23 +92,31 @@ def test_korean_title_matches_by_position_and_length(monkeypatch):
                     "position": 1,
                     "number": 1,
                     "length": 180000,
+                    "artist-credit": [
+                        {"name": "Stray Kids", "artist": {"name": "Stray Kids"}}
+                    ],
                     "recording": {"id": "rec-other"},
                 },
                 {
                     # MusicBrainz / ListenBrainz list the track under the
                     # Korean name; the local library stores the English title.
+                    # The credit must corroborate the local artist — the
+                    # position alias is refused without it.
                     "title": "삐처리",
                     "position": 2,
                     "number": 2,
                     "length": 200000,
+                    "artist-credit": [
+                        {"name": "Stray Kids", "artist": {"name": "Stray Kids"}}
+                    ],
                     "recording": {"id": "rec-bleep-kr"},
                 },
             ],
         }
     ]
     local_tracks = [
-        {"title": "CEREMONY", "track_number": "1", "disc_number": "1", "duration": 180.0},
-        {"title": "BLEEP", "track_number": "2", "disc_number": "1", "duration": 200.0},
+        {"title": "CEREMONY", "artist": "Stray Kids", "track_number": "1", "disc_number": "1", "duration": 180.0},
+        {"title": "BLEEP", "artist": "Stray Kids", "track_number": "2", "disc_number": "1", "duration": 200.0},
     ]
     result = _run_tracklist(monkeypatch, media, local_tracks)
 

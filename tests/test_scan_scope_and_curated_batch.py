@@ -150,8 +150,28 @@ class TestScanScopeWiring:
 
         window = src[src.index('get_feature("run_essentia"'):]
         window = window[: window.index("save_artist_scan_checkpoint")]
-        assert "if _essentia_enabled:" in window, (
-            "the artist pipeline must not run Essentia when the feature is off"
+        # The flag comes from the feature registry, defaults OFF, and stays off
+        # if the config read raises.
+        # (the window starts at the ``get_feature`` call itself)
+        assert 'get_feature("run_essentia", False))' in window
+        assert "_essentia_enabled = False" in window
+        # …and it GATES the pass: the scan call sits inside the branch that
+        # requires the flag (plus the per-scan ``skip_essentia`` escape), with
+        # an explicit skip log on the other branch.
+        gate = window.index("if _essentia_enabled and not bool(")
+        call = window.index("run_essentia_mood_scan(")
+        assert gate < call, (
+            "the artist pipeline must not reach Essentia when the feature is off"
+        )
+        branch = window[gate: call]
+        assert "skip_essentia" in branch, (
+            "the operator's per-scan skip must also gate the pass"
+        )
+        assert window.count("run_essentia_mood_scan(") == 1, (
+            "a second, ungated call would run Essentia regardless of the flag"
+        )
+        assert "Essentia skipped" in window, (
+            "the off branch must say so in the scan log"
         )
 
 

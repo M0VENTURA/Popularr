@@ -42,6 +42,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 
 import pytest
 
@@ -59,26 +60,38 @@ class TestTheMissCallbackIsThreaded:
             encoding="utf-8"
         )
         idx = src.index("def get_suggested_mbid(")
-        # The method continues past 4000 chars to the _record_mbid call; slice
-        # to the last get_suggested_mbid occurrence (the miss-record sits after
-        # the search loop).
         end = src.find("    def lookup_recording_metadata(", idx)
         window = src[idx: end if end > idx else idx + 9000]
-        assert "on_miss" in window, (
+        assert 'on_miss = kwargs.get("on_miss")' in window, (
             "the search must expose a callback so the CALLER can persist the "
             "durable miss stamp at the exact moment the negative is confirmed"
         )
-        # Fired in the miss branch AND the negative-cache-hit branch — never
-        # on an exception (the except arm must not reference it).
-        miss_idx = window.index("self._record_mbid(cache_key, \"\", 0.0)")
-        after_miss = window[miss_idx: miss_idx + 260]
-        assert "on_miss()" in after_miss
-        except_idx = window.index("except Exception as exc:")
-        except_window = window[except_idx: except_idx + 250]
-        assert "on_miss" not in except_window, (
-            "a transient error must NOT stamp a terminal miss, or the album "
-            "skip would swallow a search that might succeed next time"
+        # Fired in the miss branch, immediately after the negative is cached.
+        miss_idx = window.index('self._record_mbid(cache_key, "", 0.0)')
+        after_miss = window[miss_idx: miss_idx + 200]
+        assert "on_miss()" in after_miss, (
+            "the confirmed-miss branch must fire the callback"
         )
+        # …and in the negative-CACHE-HIT branch — exactly two fire sites.
+        assert window.count("on_miss()") == 2, (
+            "expected one fire in the confirmed-miss branch and one on a "
+            "negative cache hit"
+        )
+        # ⚠️ Every fire is wrapped in its OWN ``try/except Exception: pass``.
+        # The method's outer ``except Exception:`` (which returns an empty
+        # result) must never stamp a terminal miss: a transient error would
+        # then be swallowed by the album skip that might succeed next run.
+        pos = 0
+        while True:
+            fire = window.find("on_miss()", pos)
+            if fire == -1:
+                break
+            guard = window[fire: fire + 120]
+            assert "except Exception:" in guard and "pass" in guard, (
+                "a bare on_miss() fire is not guarded — a raising callback "
+                f"would escape the search loop: {guard!r}"
+            )
+            pos = fire + 1
 
     def test_lookup_recording_metadata_forwards_on_miss(self) -> None:
         src = (REPO_ROOT / "services" / "enrichment" / "musicbrainz_service.py").read_text(
@@ -87,23 +100,40 @@ class TestTheMissCallbackIsThreaded:
         idx = src.index("def lookup_recording_metadata(")
         window = src[idx: idx + 3500]
         assert "on_miss = kwargs.get(\"on_miss\")" in window
-        # Both internal get_suggested_mbid calls forward it.
-        assert window.count("on_miss=on_miss") == 2
+        # THREE forward sites: the initial search, the retry after a failed
+        # recording.get, and the video-recording retry (a stored video MBID is
+        # discarded and re-resolved through the filtered search).
+        assert window.count("on_miss=on_miss") == 3, (
+            "every internal get_suggested_mbid call must forward the callback"
+        )
 
     def test_track_stage_stamps_via_the_callback(self) -> None:
         src = (REPO_ROOT / "services" / "popularity" / "stages" / "track_stage.py").read_text(
             encoding="utf-8"
         )
-        # The metadata resolution path.
-        idx = src.index("def _resolve_track_mb_metadata(")
-        window = src[idx: idx + 5200]
-        assert "on_miss=_stamp_recording_mbid_miss" in window
-        assert 'payload["recording_mbid_checked_at"]' in window
-        # The ListenBrainz-search path.
-        lb_idx = src.index("_stamp_lb_mbid_miss")
-        assert lb_idx > idx
-        assert 'update_payload["recording_mbid_checked_at"]' in src[lb_idx: lb_idx + 700]
-        assert "on_miss=_stamp_lb_mbid_miss" in src[lb_idx: lb_idx + 1500]
+        # The metadata resolution path. Anchored DIRECTLY on the literal: a
+        # character window around ``_resolve_track_mb_metadata`` no longer
+        # reaches the call, and a "somewhere nearby" assertion is exactly the
+        # shape a refactor breaks silently.
+        stamp_idx = src.index("def _stamp_recording_mbid_miss(")
+        cb_idx = src.index("on_miss=_stamp_recording_mbid_miss")
+        assert stamp_idx < cb_idx, (
+            "the helper must be defined before it is handed to the search"
+        )
+        window = src[stamp_idx: cb_idx]
+        assert 'payload["recording_mbid_checked_at"]' in window, (
+            "the miss callback must write the durable column into the payload "
+            "the stage persists"
+        )
+        # The ListenBrainz-search path has its own helper/payload/callback.
+        lb_idx = src.index("def _stamp_lb_mbid_miss(")
+        lb_cb_idx = src.index("on_miss=_stamp_lb_mbid_miss")
+        assert lb_idx > cb_idx, "the LB path is a separate helper"
+        assert lb_idx < lb_cb_idx
+        assert (
+            'update_payload["recording_mbid_checked_at"]'
+            in src[lb_idx: lb_cb_idx]
+        )
 
 
 class TestTheMissStampHelper:
@@ -368,10 +398,24 @@ class TestTheRunnerScopesTheSync:
             encoding="utf-8"
         )
         idx = src.index("_TAG_FILE_COLUMNS = (")
-        block = src[idx: idx + 300]
-        # The file-tag columns mirror what _db_tag_candidates reads.
-        for col in ("title", "artist", "genres", "recording_mbid", "isrc"):
-            assert col in block, f"{col} must be a tag-relevant column"
+        # Slice to the tuple's CLOSING paren, found as a line-initial ``)`` —
+        # a fixed character window (or a bare ``src.index(")")``, which lands
+        # on the ``file):`` inside one of the tuple's comments) cuts mid-tuple
+        # and silently stops asserting on the members after the cut.
+        close = re.search(r"^[ \t]*\)", src[idx:], re.MULTILINE)
+        assert close is not None, "could not find the tuple's closing paren"
+        block = src[idx: idx + close.start()]
+        # The file-tag columns mirror what the file pass writes; a column whose
+        # change is invisible here means that change never reaches the file.
+        for col in (
+            "title", "artist", "album", "composer", "lyricist",
+            "recording_mbid", "isrc", "musicbrainz_genres",
+        ):
+            assert f'"{col}"' in block, f"{col} must be a tag-relevant column"
+        # ``genres`` is deliberately absent: the stage writes its own 2-genre
+        # list and the album sync replaces it, so it would flag nearly every
+        # track on every scan. ``musicbrainz_genres`` carries the signal.
+        assert '"genres"' not in block
         assert '"tag_changed": _tag_changed' in src
 
     def test_the_runner_passes_changed_ids_to_the_sync(self) -> None:
@@ -381,19 +425,26 @@ class TestTheRunnerScopesTheSync:
         # The collection must define the set BEFORE reading it — the first
         # draft read `_corrected_title_ids` before its own assignment and
         # crashed every scan with UnboundLocalError on the first album.
-        idx = src.index("_album_changed_track_ids: set[str] = set()")
-        block = src[idx: idx + 700]
+        collect_idx = src.index("_album_changed_track_ids: set[str] = set()")
+        block = src[collect_idx: collect_idx + 700]
         assert 'bool(_res.get("tag_changed"))' in block
         assert "_album_changed_track_ids.add(_rid)" in block
-        # And the collection must sit BEFORE the sync call consumes it.
-        collect_idx = src.index("_album_changed_track_ids: set[str] = set()")
-        sync_idx = src.index("changed_track_ids=_album_changed_track_ids")
+        # The scope handed to the sync: changed ids UNION the title rewrites,
+        # because a corrected title must be rewritten even when nothing else
+        # moved. ``None`` (sync everything) survives only for a track stage
+        # that predates ``tag_changed`` — an empty set would wrongly mean
+        # "nothing changed".
+        sync_idx = src.index("sync_album_file_tags(", collect_idx)
         assert collect_idx < sync_idx, (
             "the changed-ids set must be collected before sync_album_file_tags "
             "reads it, or the first album raises UnboundLocalError"
         )
-        sync_call = src[sync_idx - 200: sync_idx + 80]
-        assert "changed_track_ids=_album_changed_track_ids" in sync_call
+        sync_call = src[sync_idx: sync_idx + 600]
+        assert "changed_track_ids=(" in sync_call
+        assert "(_album_changed_track_ids | _title_rewrite_ids)" in sync_call
+        assert "if _tag_changed_known" in sync_call
+        assert "else None" in sync_call
+        assert "corrected_title_ids=_title_rewrite_ids or None" in sync_call
 
 
 # ---------------------------------------------------------------------------

@@ -280,13 +280,35 @@ class TestTheWaitsAreBounded:
         ) in source, "the MusicBrainz backfill lost its deadline"
 
     def test_the_inline_disk_phase_is_under_a_budget(self):
+        """The wait is bounded by the COMPUTED budget, not a fixed literal.
+
+        ``_disk_budget = max(_INLINE_DISK_MIN_SECONDS, min(_INLINE_DISK_BUDGET_SECONDS,
+        _SAVE_TOTAL_BUDGET_SECONDS - elapsed))`` — what is LEFT of the total save
+        budget, floor-ed so a slow DB phase cannot starve tagging entirely, and
+        capped so it never becomes the whole window. Asserted structurally: the
+        ``timeout=`` argument must be that computed name (a literal would drift
+        from the computation), and the computation must keep both its floor and
+        its cap.
+        """
         source = _raw(UI_ROUTES)
         assert (
             "await asyncio.wait_for(\n"
             "                    asyncio.to_thread(_run_album_file_sync_phases, _file_payload),\n"
-            "                    timeout=_INLINE_DISK_BUDGET_SECONDS,\n"
+            "                    timeout=_disk_budget,\n"
             "                )"
-        ) in source, "the inline disk phase is unbounded"
+        ) in source, "the inline disk phase is unbounded (or not using the budget)"
+        # The budget is computed from the remaining total, floored and capped.
+        compute = source[source.index("_disk_budget = max("):]
+        compute = compute[: compute.index(")\n") + 1]
+        assert "_INLINE_DISK_MIN_SECONDS" in compute, (
+            "the floor is what stops a slow DB phase from abandoning tagging instantly"
+        )
+        assert "min(\n" in compute and "_INLINE_DISK_BUDGET_SECONDS" in compute, (
+            "the cap is what stops the disk phase from taking the whole window"
+        )
+        assert "_SAVE_TOTAL_BUDGET_SECONDS - (time.monotonic() - _save_started)" in compute, (
+            "the budget must be what is LEFT of the total save budget"
+        )
 
     def test_the_budget_leaves_room_for_everything_before_it(self):
         """The budget is only meaningful against the 100s origin window.

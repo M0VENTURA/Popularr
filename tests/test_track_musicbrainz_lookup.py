@@ -133,8 +133,9 @@ class TestTheModalSearchesTheCurrentTrackThenAllowsAdjustment:
         assert "Adjust the artist or title above and search again" in src
 
     def test_the_current_recording_id_is_only_a_fallback(self):
-        """Searching always uses the text fields; the stored MBID is sent only
-        when there is no text at all (e.g. an empty form)."""
+        """Searching always uses the text fields (plus the track duration, which
+        the ranking uses to disambiguate same-titled recordings); the stored
+        MBID is sent only when there is no text at all (e.g. an empty form)."""
         src = self._source()
-        assert "const payload = { title, artist };" in src
+        assert "const payload = { title, artist, duration: trackDuration };" in src
         assert "if (fallbackMbid) payload.mbid = fallbackMbid;" in src

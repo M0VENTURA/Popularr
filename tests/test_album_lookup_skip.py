@@ -54,6 +54,43 @@ def _seed_track(session, track_id: str, *, title: str, artist: str = "Test Artis
 # 1. The helper service — album-wide read + fan-out write
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _ensure_missing_album_tracks():
+    """Create ``missing_album_tracks`` for EVERY test in this module.
+
+    ⚠️ NOT ONLY THE CSV CLASS. ``set_album_lookup_skip`` runs the
+    release-derived cleanup, which DELETEs from this table. On the shared
+    in-memory SQLite, a missing table raises and ``db_session`` DISPOSES the
+    engine — erasing ``tracks`` too, so the following read in the same test
+    failed with "no such table: tracks". Creating it up front prevents the
+    transient error (and the cascade) for every class here.
+    """
+    from db.engine import get_engine
+
+    engine = get_engine()
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE IF EXISTS missing_album_tracks"))
+        conn.execute(text(
+            "CREATE TABLE missing_album_tracks ("
+            " id INTEGER PRIMARY KEY, artist_name TEXT NOT NULL, "
+            " album_name TEXT NOT NULL, title TEXT NOT NULL, "
+            " track_number TEXT, track_artist TEXT, year TEXT, "
+            " release_id TEXT, recording_mbid TEXT, duration INTEGER, "
+            " disc_number INTEGER DEFAULT 1, ignored BOOLEAN DEFAULT 0, "
+            " is_bonus BOOLEAN DEFAULT 0, "
+            " created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
+            " CONSTRAINT uq_missing_album_tracks "
+            "  UNIQUE (artist_name, album_name, title, disc_number))"
+        ))
+        conn.execute(text(
+            "CREATE TABLE IF NOT EXISTS download_queue ("
+            " id INTEGER PRIMARY KEY, artist TEXT, album_artist TEXT, "
+            " title TEXT, album TEXT, track_number TEXT, disc_number TEXT, "
+            " status TEXT DEFAULT 'queued')"
+        ))
+    yield
+
+
 class TestAlbumLookupSkipHelper:
 
     def test_unflagged_album_reads_false(self, db_session):
@@ -169,6 +206,9 @@ class TestImportCsvTracklist:
                 " track_number TEXT, track_artist TEXT, year TEXT, "
                 " release_id TEXT, recording_mbid TEXT, duration INTEGER, "
                 " disc_number INTEGER DEFAULT 1, ignored BOOLEAN DEFAULT 0, "
+                # The reader selects COALESCE(is_bonus, FALSE); without the
+                # column every read of this table raises on the shared DB.
+                " is_bonus BOOLEAN DEFAULT 0, "
                 " created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
                 " CONSTRAINT uq_missing_album_tracks "
                 "  UNIQUE (artist_name, album_name, title, disc_number))"
@@ -309,13 +349,20 @@ class TestWiring:
 
     def test_runner_missing_refresh_is_gated(self):
         src = (REPO_ROOT / "services" / "popularity" / "scan_stage_runner.py").read_text(encoding="utf-8")
-        idx = src.index("if not options.get(\"popularity_only\") and not options.get(\"singles_detection_only\") and not _mode_finalise:")
-        window = src[idx: idx + 1600]
+        # Anchor on the lookup itself: there are several similarly-shaped mode
+        # gates in the runner, and only the one guarding this lookup matters.
+        idx = src.index(
+            "from services.metadata.album_lookup_skip_service import album_lookup_skip"
+        )
+        window = src[max(0, idx - 2000): idx + 1200]
         assert "album_lookup_skip" in window, (
             "the per-album missing-track refresh must skip albums marked "
             "do-not-search (their list is CSV-sourced)"
         )
         assert "get_missing_tracks(artist=artist, album=album)" in window
+        assert "not _track_scoped" in window
+        assert "not options.get(\"popularity_only\")" in window
+        assert "not _mode_finalise" in window
 
     def test_save_writes_the_flag_album_wide(self):
         src = (REPO_ROOT / "routes" / "ui_routes.py").read_text(encoding="utf-8")

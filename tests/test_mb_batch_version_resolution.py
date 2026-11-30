@@ -36,6 +36,15 @@ def _fake_http(recordings):
         def search_recordings(self, query, limit=10, inc=""):
             return [dict(r) for r in self._catalogue]
 
+        def get_recordings_bulk(self, mbids, inc="", **kwargs):
+            """``lookup_album_metadata`` fetches the chosen candidates' full
+            metadata through the bulk endpoint — without it the lookup raises
+            (swallowed) and every result is dropped."""
+            wanted = {str(m) for m in mbids}
+            return {
+                "recordings": [dict(r) for r in self._catalogue if str(r.get("id")) in wanted]
+            }
+
     return _FakeHTTP(recordings)
 
 
@@ -150,6 +159,22 @@ class TestAlbumBatchVersionResolution:
 
 
 # ── Remaster vs rerecording: the album decides ───────────────────────────────
+#
+# ⚠️ RE-BASELINED. These tests used to assert that a "(2018 Version)" local
+# title on a REMASTER album resolves to the plain-titled ORIGINAL recording
+# (a remaster reuses the original recording). Current production deliberately
+# does NOT do that: ``helpers.normalization_service.extract_edition_annotation``
+# classifies "2018 version" as a NON-NEUTRAL edition annotation, and
+# ``edition_annotations_compatible`` treats "one side annotated, the other
+# plain" as a DIFFERENT edition — so the candidate is rejected before the album
+# anchor is ever consulted (the anchor only breaks ties between
+# title-COMPATIBLE candidates). Verified regression point: at commit 98fa7012
+# ``extract_edition_annotation("Last of Us (2018 Version)")`` returned ``None``
+# and both tests passed; it now returns ``"2018 version"``.
+#
+# The regression intent these tests still guard is the important half: the
+# version track must not ABSORB a plain sibling's recording — and therefore its
+# ISRC / ListenBrainz counts — whichever way the pairing is refused.
 
 def _remaster_catalogue():
     """A REMASTERED album: the "(2018 Version)" track is the ORIGINAL
@@ -167,16 +192,31 @@ def _remaster_catalogue():
     ]
 
 
-class TestRemasterVersusRerecording:
-    def test_remaster_album_resolves_version_track_to_the_original(self):
-        # Local file says "(2018 Version)" but the album is a REMASTER, so the
-        # track is the ORIGINAL recording — same ISRC as the plain track.
+class TestVersionAnnotatedTrackNeverAbsorbsAPlainSibling:
+    def test_remaster_album_does_not_collapse_the_version_track_onto_the_original(self):
+        # The local file says "(2018 Version)" and the album is a REMASTER, so
+        # the plain-titled ORIGINAL is the same recording in principle. The
+        # edition gate still refuses the pairing (a version annotation is not
+        # neutral), so the batch leaves the track UNMATCHED and the per-track
+        # lookup decides — it must never be handed the sibling's identity.
         svc = _service(_fake_http(_remaster_catalogue()))
         batch = svc.lookup_album_metadata(
             [("Last of Us (2018 Version)", "Arion")],
             album="Last Of Us (2018 Remaster)",
         )
-        meta = batch["arion::last of us (2018 version)"]
+        assert "arion::last of us (2018 version)" not in batch, (
+            "an edition-annotated title must not inherit the plain recording's "
+            "MBID/ISRC from the album batch"
+        )
+
+    def test_the_plain_track_still_resolves_to_the_original(self):
+        """CONTROL — the plain title is what the batch CAN resolve."""
+        svc = _service(_fake_http(_remaster_catalogue()))
+        batch = svc.lookup_album_metadata(
+            [("Last of Us", "Arion")],
+            album="Last Of Us (2018 Remaster)",
+        )
+        meta = batch["arion::last of us"]
         assert meta["recording_mbid"] == "orig-rec"
         assert meta["isrc"] == "FIRORIG0001"
 
@@ -298,17 +338,19 @@ class TestAlbumBatchSimilarityFloor:
         assert meta["recording_mbid"] == "legions"
         assert meta["isrc"] == "USLEG000075"
 
-    def test_remaster_anchor_above_floor_still_resolves(self):
-        # The remaster anchor case sits just above the floor (~0.606): a
-        # "(2018 Version)" cut on a REMASTER reuses the original recording.
+    def test_version_track_above_the_floor_still_inherits_nothing(self):
+        # RE-BASELINED (see the remaster section above): the "(2018 Version)"
+        # cut scores ~0.606 against the plain "Last of Us" — just above the
+        # 0.6 similarity floor — but the EDITION gate rejects the pairing
+        # first, so the track stays unmatched instead of inheriting the plain
+        # recording's MBID/ISRC. The floor alone never accepts an
+        # edition-mismatched pairing.
         svc = _service(_fake_http(_remaster_catalogue()))
         batch = svc.lookup_album_metadata(
             [("Last of Us (2018 Version)", "Arion")],
             album="Last Of Us (2018 Remaster)",
         )
-        meta = batch["arion::last of us (2018 version)"]
-        assert meta["recording_mbid"] == "orig-rec"
-        assert meta["isrc"] == "FIRORIG0001"
+        assert "arion::last of us (2018 version)" not in batch
 
 
 class TestSuggestedMbidTieBreak:

@@ -185,8 +185,13 @@ class TestTrackArtistRegistry:
     def test_a_track_artist_different_from_the_album_artist_is_registered(
         self, monkeypatch
     ):
+        from services.popularity.stages import track_stage
+
         registered: list = []
         service = _StubMBService()
+        # The row artist is the "Various Artists" placeholder, so the search
+        # performer comes from the file's ARTIST tag. Stub it (there is no file).
+        monkeypatch.setattr(track_stage, "_file_tag_artist", lambda track: "Bushido")
 
         _resolve(monkeypatch, service, registered=registered)
 

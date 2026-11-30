@@ -27,6 +27,18 @@ def _make_engine():
     return create_engine(f"sqlite:///{os.path.join(tmp, 'test.db')}")
 
 
+@pytest.fixture(autouse=True)
+def _clear_mb_release_caches():
+    """The best-release / release-group hit and miss caches are process-wide and
+    keyed on (artist, album) — every test here uses the same names, so a cached
+    answer from one test would decide the next one's outcome."""
+    import services.enrichment.musicbrainz_service as svc
+
+    svc.clear_release_caches()
+    yield
+    svc.clear_release_caches()
+
+
 @pytest.fixture()
 def mb_env(monkeypatch):
     """Point the MB service's DB reads at a fresh SQLite tracks table and
@@ -48,7 +60,8 @@ def mb_env(monkeypatch):
                 mbid TEXT,
                 file_path TEXT,
                 duration TEXT,
-                mb_ignored_fields TEXT
+                mb_ignored_fields TEXT,
+                is_cover INTEGER
             )
         """))
 

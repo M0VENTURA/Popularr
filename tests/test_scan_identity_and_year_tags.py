@@ -283,19 +283,51 @@ class TestCoverFlagIsCleared:
         assert "Rock" in str(result.get("musicbrainz_genres") or "")
 
     def test_the_wording_is_still_stripped_from_the_title(self):
-        """The legitimate half of the branch must keep working."""
+        """The legitimate half of the branch must keep working.
+
+        Driven down the UNCONFIRMED path (no stored verdict, so the quick
+        check cannot take its "already_confirmed" shortcut).
+
+        ⚠️ The title handed to the stage is the one ``prepare_track_context``
+        produced: it strips "(X Cover)" IN PLACE before the stage runs, and
+        sets ``title_had_cover_wording`` so the stage re-runs the cover block.
+        That is what makes the strip branch reachable at all — if the RAW
+        title reached ``detect_cover_song``, the annotation check would answer
+        "cover" first (``title_annotation``) and the suffix would be left to
+        the deep pass by design. With the prepared title the detector answers
+        ``no_match``, so the stage must CLAIM the cleaned title (``title`` is in
+        ``_STALE_PROTECTED_COLUMNS`` and is dropped otherwise) while leaving the
+        verdict and the "Cover" genre untouched.
+        """
+        from helpers.normalization_service import normalise_scan_track_identity
+
+        identity = normalise_scan_track_identity(
+            artist="Artist", title="Song (Disturbed Cover)", album_artist="Artist"
+        )
+        assert identity["title"] == "Song"
+        assert identity["title_had_cover_wording"] is True
+
         sink = self._Sink()
         result = self._run(
             {
-                "is_cover": 1,
-                "original_cover_artist": "Disturbed",
+                "title": identity["title"],
                 "title_had_cover_wording": True,
             },
             sink,
         )
         assert result.get("title") == "Song", (
-            "the '(Disturbed Cover)' suffix must still be removed from the title"
+            "the cleaned title must be CLAIMED by the stage, or the stale-title "
+            "guard drops it and the suffix comes back"
         )
+        # The strip must never clear the verdict or the "Cover" genre — only
+        # the deep detection pass decides those.
+        assert result.get("is_cover") in (None, 0, False), (
+            "the stage must not invent a cover verdict from a shallow check"
+        )
+        assert "Cover" in str(result.get("musicbrainz_genres") or ""), (
+            "the stored Cover genre must survive the title strip"
+        )
+        assert "Rock" in str(result.get("musicbrainz_genres") or "")
 
     def test_a_manual_override_is_never_cleared(self):
         sink = self._Sink()

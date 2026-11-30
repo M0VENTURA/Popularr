@@ -35,12 +35,19 @@ WHAT CHANGED
 from __future__ import annotations
 
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
+
+# The negative-cache TTL is 7 days (``_MBID_NEGATIVE_TTL_SECONDS``), so a
+# hard-coded stamp inevitably ages out of the "recently checked" window. These
+# are relative to NOW so the fixture keeps meaning what it says.
+FRESH_CHECKED_AT = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+STALE_CHECKED_AT = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
 
 
 def _complete_track(**overrides) -> dict:
@@ -318,7 +325,7 @@ class TestTheExternalIdsAreGatedOnFillability:
         """
         incomplete, reason = _incomplete(_complete_track(
             recording_mbid="",
-            recording_mbid_checked_at="2026-10-13T09:00:00+00:00",
+            recording_mbid_checked_at=FRESH_CHECKED_AT,
             mbid="",
         ))
         assert incomplete is False, (
@@ -327,10 +334,9 @@ class TestTheExternalIdsAreGatedOnFillability:
 
     def test_a_stale_recording_search_miss_is_re_searchable(self):
         """Once the stamp ages past the negative-cache TTL, re-search applies."""
-        old = "2026-01-01T09:00:00+00:00"
         incomplete, reason = _incomplete(_complete_track(
             recording_mbid="",
-            recording_mbid_checked_at=old,
+            recording_mbid_checked_at=STALE_CHECKED_AT,
             mbid="",
         ))
         assert incomplete is True
@@ -347,7 +353,7 @@ class TestTheExternalIdsAreGatedOnFillability:
             artist="Various Artists",
             file_path="/music/Various Artists/Comp/01 - The One.mp3",
             recording_mbid="",
-            recording_mbid_checked_at="2026-10-13T09:00:00+00:00",
+            recording_mbid_checked_at=FRESH_CHECKED_AT,
             mbid="",
         ))
         assert incomplete is True
@@ -359,7 +365,7 @@ class TestTheExternalIdsAreGatedOnFillability:
             artist="Mothica",
             file_path="/music/Mothica/Album/01 - The One.mp3",
             recording_mbid="",
-            recording_mbid_checked_at="2026-10-13T09:00:00+00:00",
+            recording_mbid_checked_at=FRESH_CHECKED_AT,
             mbid="",
         ))
         assert incomplete is False, reason
@@ -368,7 +374,7 @@ class TestTheExternalIdsAreGatedOnFillability:
         """CONTROL — the relief is scoped to the MBID, not the whole track."""
         incomplete, reason = _incomplete(_complete_track(
             recording_mbid="",
-            recording_mbid_checked_at="2026-10-13T09:00:00+00:00",
+            recording_mbid_checked_at=FRESH_CHECKED_AT,
             mbid="",
             final_score=None,
         ))

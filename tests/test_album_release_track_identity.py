@@ -183,8 +183,16 @@ class TestPositionIdentityIsEmittedWithoutListens:
         assert _identity(out, "Helden X Hymnen", 1)["recording_mbid"] == HELDEN_STUDIO
         assert _identity(out, "Helden X Hymnen", 15)["recording_mbid"] == HELDEN_UNPLUGGED
 
-    def test_the_title_keyed_entry_is_left_alone(self, monkeypatch):
-        """The alias is additive — listen-count semantics must not change."""
+    def test_a_duplicated_title_publishes_no_plain_title_key(self, monkeypatch):
+        """Both rows are titled "Helden X Hymnen" (positions 1 and 15), so a
+        plain, title-keyed entry cannot name ONE recording — a consumer would
+        silently pick whichever the index reached first. Production therefore
+        publishes NO title key for a duplicated title, only the position
+        aliases that separate the two performances.
+
+        (Listen counts do not change that: the title key stays absent even
+        when one of the two recordings has listens.)
+        """
         ps = self._patch(monkeypatch)
         monkeypatch.setattr(
             ps, "lb_get_recording_popularity_batch",
@@ -194,8 +202,18 @@ class TestPositionIdentityIsEmittedWithoutListens:
         out, _release = ps.get_listenbrainz_album_tracklist_with_release(
             "DArtagnan", "Helden X Hymnen", LOCAL_TRACKS
         )
-        # The plain, title-keyed entry is what it always was.
-        assert out["helden x hymnen"]["listenbrainz_listens"] == 42
+
+        # The plain title key must NOT exist — it is ambiguous.
+        assert "helden x hymnen" not in out, (
+            "a duplicated title must not be published under its title key: "
+            "the consumer would pick one of the two recordings at random"
+        )
+        # The position aliases are what carries the identity for these rows.
+        studio = _identity(out, "Helden X Hymnen", 1)
+        assert studio["recording_mbid"] == HELDEN_STUDIO
+        assert studio["listenbrainz_listens"] == 42
+        unplugged = _identity(out, "Helden X Hymnen", 15)
+        assert unplugged["recording_mbid"] == HELDEN_UNPLUGGED
 
     def test_failed_count_lookup_does_not_lose_the_identity(self, monkeypatch):
         ps = self._patch(monkeypatch)
