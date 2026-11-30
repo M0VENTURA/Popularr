@@ -2011,7 +2011,18 @@
           // key the page does not render (keep_together / conditional_keep, which
           // are list-shaped and awkward in a form) survives a save instead of
           // being dropped.
-          selection: collectGenreSelectionConfig()
+          selection: collectGenreSelectionConfig(),
+          // The genre RE-EVALUATION / Playlist Resync file behaviour. Read by
+          // ``genre_resync_service._resync_tag_options``. Only changed files are
+          // retagged; the rescan is a normal (quick) Navidrome scan.
+          resync: Object.assign(
+            {},
+            (global.pageConfig && global.pageConfig.genres && global.pageConfig.genres.resync) || {},
+            {
+              write_file_tags: getChecked('genre_resync_write_file_tags', true),
+              sync_navidrome: getChecked('genre_resync_sync_navidrome', true),
+            }
+          )
         }
       ),
       // ⚠️ MERGED over pageConfig, per service. ``save_config`` replaces the

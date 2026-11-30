@@ -2960,7 +2960,9 @@
           Recomputes each track's final genres from the genre evidence already stored in the database
           (MusicBrainz, ListenBrainz, Last.fm, Discogs, Spotify, Navidrome, AudioDB, Essentia, Wikidata and manual).
           No provider calls. Only files whose genres actually change are retagged; a Navidrome rescan is requested so it
-          picks them up. Run this after changing the genre vocabulary or selection thresholds; Preview first.
+          picks them up. File retagging and the Navidrome rescan follow the two switches in
+          <strong>Playlists &rarr; Genre &rarr; Playlist Resync</strong>.
+          Run this after changing the genre vocabulary or selection thresholds; Preview first.
         </p>
         <div class="row g-3 mb-3">
           <div class="col-12 col-sm-6 col-lg-3">
@@ -3750,11 +3752,32 @@
         manual) and reports what that would change — per track and per genre playlist. <strong>Apply</strong> then
         writes the genres and rebuilds the playlists in the background. No provider calls.
       </p>
+      {% set _genre_resync_cfg = config.get('genres', {}).get('resync', {}) %}
       <div class="row g-3 mb-3">
         <div class="col-12 col-sm-6 col-lg-3">
           <label class="form-label form-label-sm" for="genre_playlist_resync_limit">Limit Tracks (0 = all)</label>
           <input type="number" step="1" min="0" class="form-control form-control-sm" id="genre_playlist_resync_limit" placeholder="0" value="0">
           <small class="form-text text-muted">Use a small number for a first run. 0 = every track.</small>
+        </div>
+        <div class="col-12 col-sm-6 col-lg-3">
+          <div class="form-check form-switch mt-4">
+            <input class="form-check-input" type="checkbox" id="genre_resync_write_file_tags" {% if _genre_resync_cfg.get('write_file_tags', True) %}checked{% endif %}>
+            <label class="form-check-label form-label-sm" for="genre_resync_write_file_tags">Retag changed files</label>
+          </div>
+          <small class="form-text text-muted">
+            Writes the new genre into the audio file only where the genre actually changed. Off = database only.
+            Default: <strong>ON</strong>
+          </small>
+        </div>
+        <div class="col-12 col-sm-6 col-lg-3">
+          <div class="form-check form-switch mt-4">
+            <input class="form-check-input" type="checkbox" id="genre_resync_sync_navidrome" {% if _genre_resync_cfg.get('sync_navidrome', True) %}checked{% endif %}>
+            <label class="form-check-label form-label-sm" for="genre_resync_sync_navidrome">Request Navidrome rescan</label>
+          </div>
+          <small class="form-text text-muted">
+            Navidrome only reads the files on a scan. This requests one quick scan (library-wide); it re-reads changed
+            files only. Default: <strong>ON</strong>
+          </small>
         </div>
         <div class="col-12">
           <button type="button" class="btn btn-outline-secondary btn-sm" id="genre_playlist_resync_preview_btn">1 &middot; Preview Changes</button>

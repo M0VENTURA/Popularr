@@ -467,6 +467,37 @@ class TestStaleProgressRows:
         assert gpr.is_resync_running() is False
 
 
+class TestGenreResyncFileToggles:
+    """The file/Navidrome switches must be visible AND actually read."""
+
+    def test_the_config_page_exposes_both_switches(self):
+        html = (REPO_ROOT / "test_site/templates/Pages/config.html").read_text(
+            encoding="utf-8"
+        )
+        assert 'id="genre_resync_write_file_tags"' in html
+        assert 'id="genre_resync_sync_navidrome"' in html
+
+    def test_the_page_saves_both_switches(self):
+        js = (REPO_ROOT / "test_site/static/js/pages/config.js").read_text(
+            encoding="utf-8"
+        )
+        assert "write_file_tags: getChecked('genre_resync_write_file_tags', true)" in js
+        assert "sync_navidrome: getChecked('genre_resync_sync_navidrome', true)" in js
+
+    def test_the_defaults_are_on(self, monkeypatch):
+        monkeypatch.setattr("helpers.config_helpers.get_config", lambda: {})
+        assert svc._resync_tag_options() == (True, True)
+
+    def test_the_switches_are_read_from_config(self, monkeypatch):
+        monkeypatch.setattr(
+            "helpers.config_helpers.get_config",
+            lambda: {"genres": {"resync": {
+                "write_file_tags": False, "sync_navidrome": False,
+            }}},
+        )
+        assert svc._resync_tag_options() == (False, False)
+
+
 class TestWiring:
     def test_the_route_exists_and_offloads(self):
         source = (REPO_ROOT / "routes" / "misc_routes.py").read_text(encoding="utf-8")
