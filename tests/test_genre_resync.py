@@ -506,20 +506,22 @@ class TestWiring:
         body = source[start:start + 2000]
         assert "asyncio.to_thread" in body
 
-    @pytest.mark.parametrize(
-        "rel",
-        ["test_site/templates/Pages/config.html", "test_site/templates/Pages/config.html"],
-    )
-    def test_config_page_has_the_controls(self, rel):
-        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        assert "genre_resync_preview_btn" in text
-        assert "genre_resync_apply_btn" in text
+    def test_config_page_has_one_genre_action(self):
+        """The genre re-evaluation action lives ONLY on the Playlists card."""
+        text = (
+            REPO_ROOT / "test_site/templates/Pages/config.html"
+        ).read_text(encoding="utf-8")
+        assert 'id="genre_playlist_resync_preview_btn"' in text
+        assert 'id="genre_playlist_resync_apply_btn"' in text
+        # The duplicate action was removed; re-adding it would let the two drift.
+        assert 'id="genre_resync_preview_btn"' not in text
+        assert 'id="genre_resync_apply_btn"' not in text
 
-    @pytest.mark.parametrize(
-        "rel",
-        ["test_site/static/js/pages/config.js", "test_site/static/js/pages/config.js"],
-    )
-    def test_js_calls_the_endpoint(self, rel):
-        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        assert "runGenreResync" in text
-        assert "/api/genres/resync" in text
+    def test_js_calls_the_consolidated_endpoint(self):
+        text = (
+            REPO_ROOT / "test_site/static/js/pages/config.js"
+        ).read_text(encoding="utf-8")
+        assert "runGenrePlaylistPreview" in text
+        assert "runGenrePlaylistApply" in text
+        assert "/api/genres/playlist-resync/" in text
+        assert "runGenreResync" not in text
