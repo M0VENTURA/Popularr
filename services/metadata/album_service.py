@@ -44,6 +44,7 @@ from services.enrichment.album_art_service import (
     get_or_fetch_album_art as _fetch_art_canonical,
 )
 from services.enrichment.musicbrainz_service import get_shared_mb_client
+from helpers.normalization_service import normalize_string
 from services.metadata.album_mbid_guard import (
     guard_album_mbid,
     is_album_mbid_guard_enabled,
@@ -488,8 +489,11 @@ def match_album_tracklist(artist: str, album: str) -> dict[str, Any]:
             }
 
         all_artist_rows = fetch_album_tracklist(artist=artist, album="")
+        # ⭐ Case/typography/ACCENT-INSENSITIVE, so a curly apostrophe or a
+        # diacritic does not read as a different song. The comparison below is
+        # an exact-match lookup, so the key has to carry all the folding.
         library_tracks = {
-            str(r.get("title") if hasattr(r, "get") else r[1]).lower().strip(): True 
+            normalize_string(str(r.get("title") if hasattr(r, "get") else r[1])): True
             for r in all_artist_rows
             if (r.get("title") if hasattr(r, "get") else r[1])
         }
@@ -533,7 +537,15 @@ def match_album_tracklist(artist: str, album: str) -> dict[str, Any]:
                         continue
 
                     entry = {"title": track_title}
-                    if track_title.lower().strip() in library_tracks:
+                    # ⚠️ FOLD BOTH SIDES THE SAME WAY. The old key was just
+                    # ``.lower().strip()``, so a curly apostrophe (Don’t vs
+                    # Don't) or an umlaut (Sich Öffnen vs Sich Offnen) read as a
+                    # different song and the track was reported UNMATCHED even
+                    # though the library holds it. ``normalize_string`` folds
+                    # typography, diacritics and Latin look-alikes — but NOT
+                    # version markers, so a live take still does not match the
+                    # studio track.
+                    if normalize_string(track_title) in library_tracks:
                         mb_matched.append(entry)
                     else:
                         mb_unmatched.append(entry)
