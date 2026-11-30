@@ -804,6 +804,60 @@ _RELEASE_GROUP_MISS_CACHE: "OrderedDict[str, float]" = OrderedDict()
 _RELEASE_GROUP_MISS_CACHE_MAX = 1000
 _RELEASE_GROUP_MISS_TTL_SECONDS = 6 * 60 * 60  # six hours
 
+#: ⭐ POSITIVE RESULTS ARE CACHED TOO — ONLY MISSES USED TO BE.
+#:
+#: ``search_releasegroup_matches`` is the most expensive scan call, and a
+#: remembered miss saved nothing for the albums that DID match: every rescan
+#: re-ran the exact and fallback Lucene queries for them. The hit cache is keyed
+#: by ``artist|album|limit`` (a smaller limit is a different answer) and holds
+#: the scored candidates for the same window. ``force_refresh`` bypasses it, as
+#: it bypasses the miss cache.
+_RELEASE_GROUP_HIT_LOCK = threading.Lock()
+_RELEASE_GROUP_HIT_CACHE: "OrderedDict[str, tuple[float, list[dict[str, Any]]]]" = OrderedDict()
+_RELEASE_GROUP_HIT_CACHE_MAX = 1000
+_RELEASE_GROUP_HIT_TTL_SECONDS = 6 * 60 * 60  # six hours
+
+
+def _release_group_hit_key(artist: str, album: str, limit: int) -> str:
+    return (
+        f"{str(artist or '').casefold().strip()}|"
+        f"{str(album or '').casefold().strip()}|{int(limit)}"
+    )
+
+
+def _release_group_hit_get(
+    artist: str, album: str, limit: int
+) -> list[dict[str, Any]] | None:
+    key = _release_group_hit_key(artist, album, limit)
+    if not key.strip("|"):
+        return None
+    now = time.monotonic()
+    with _RELEASE_GROUP_HIT_LOCK:
+        entry = _RELEASE_GROUP_HIT_CACHE.get(key)
+        if entry is None:
+            return None
+        recorded, payload = entry
+        if (now - recorded) >= _RELEASE_GROUP_HIT_TTL_SECONDS:
+            _RELEASE_GROUP_HIT_CACHE.pop(key, None)
+            return None
+        _RELEASE_GROUP_HIT_CACHE.move_to_end(key)
+    return [dict(item) for item in payload]
+
+
+def _release_group_hit_remember(
+    artist: str, album: str, limit: int, matches: list[dict[str, Any]]
+) -> None:
+    if not matches:
+        return
+    key = _release_group_hit_key(artist, album, limit)
+    if not key.strip("|"):
+        return
+    with _RELEASE_GROUP_HIT_LOCK:
+        _RELEASE_GROUP_HIT_CACHE[key] = (time.monotonic(), [dict(m) for m in matches])
+        _RELEASE_GROUP_HIT_CACHE.move_to_end(key)
+        while len(_RELEASE_GROUP_HIT_CACHE) > _RELEASE_GROUP_HIT_CACHE_MAX:
+            _RELEASE_GROUP_HIT_CACHE.popitem(last=False)
+
 
 def _release_group_miss_key(artist: str, album: str) -> str:
     return f"{str(artist or '').casefold().strip()}|{str(album or '').casefold().strip()}"
@@ -864,6 +918,8 @@ def clear_release_caches() -> None:
         _BEST_RELEASE_CACHE.clear()
     with _RELEASE_GROUP_MISS_LOCK:
         _RELEASE_GROUP_MISS_CACHE.clear()
+    with _RELEASE_GROUP_HIT_LOCK:
+        _RELEASE_GROUP_HIT_CACHE.clear()
 
 
 class _BoundedDict(dict):
@@ -1360,6 +1416,50 @@ class MusicBrainzService:
         except Exception:
             return {}
 
+    def recording_metadata_from_release_track(
+        self,
+        release: dict[str, Any],
+        track: dict[str, Any],
+        *,
+        album_name: str | None = None,
+        confidence: float = 1.0,
+    ) -> dict[str, Any]:
+        """Metadata for one track of a release already fetched.
+
+        ⭐ THE ALBUM IS THE SOURCE, SO IT MUST NOT BE LOOKED UP AGAIN.
+
+        ``_recording_to_metadata`` reads the release a recording belongs to from
+        ``recording["releases"]``, which a release lookup does not return (that
+        would recurse). Rather than a SECOND per-recording request to obtain those
+        releases, the release already in hand is attached as the recording's release
+        context and the same extraction authority is used — so writer/composer/
+        lyricist, genres, ISRC, work and remix fields are produced by exactly one
+        code path, whichever way the recording was obtained.
+        """
+        recording = dict((track or {}).get("recording") or {})
+        mbid = str(
+            recording.get("id") or (track or {}).get("recording_mbid") or ""
+        ).strip()
+        if not mbid or not isinstance(release, dict):
+            return {}
+        recording["id"] = mbid
+        group = release.get("release-group")
+        recording["releases"] = [{
+            "id": release.get("id"),
+            "title": release.get("title"),
+            "date": release.get("date"),
+            "country": release.get("country"),
+            "status": release.get("status"),
+            "artist-credit": release.get("artist-credit") or [],
+            "release-group": group if isinstance(group, dict) else {},
+        }]
+        try:
+            return self._recording_to_metadata(
+                recording, mbid, confidence, album_name=album_name
+            )
+        except Exception:
+            return {}
+
     def _recording_to_metadata(self, recording: dict[str, Any], mbid: str, confidence: float, *, album_name: str | None = None, original_release_year: int | None = None, **kwargs: Any) -> dict[str, Any]:
         credits = recording.get("artist-credit") or []
         full_artist_string = build_artist_credit_string(credits)
@@ -1816,14 +1916,22 @@ class MusicBrainzService:
         # would look like a broken button. The parameter only bypasses the
         # negative cache — the positive ETag cache is still used, since a payload
         # that WAS found does not become wrong.
-        if not kwargs.get("force_refresh") and _release_group_miss_is_cached(
-            artist_name, album_name
-        ):
-            Logger.debug(
-                "Release-group search skipped — a miss is cached for this album",
-                **context,
+        if not kwargs.get("force_refresh"):
+            if _release_group_miss_is_cached(artist_name, album_name):
+                Logger.debug(
+                    "Release-group search skipped — a miss is cached for this album",
+                    **context,
+                )
+                return []
+            _cached_matches = _release_group_hit_get(
+                artist_name, album_name, limit
             )
-            return []
+            if _cached_matches is not None:
+                Logger.debug(
+                    "Release-group search served from the hit cache",
+                    **context,
+                )
+                return _cached_matches
 
         expected_count = _get_local_track_count(artist_name, album_name) or None
         clean_album = Strip_search_keywords(album_name)
@@ -1970,6 +2078,7 @@ class MusicBrainzService:
         # negative can never shadow a real answer.
         if matches:
             _release_group_miss_forget(artist_name, album_name)
+            _release_group_hit_remember(artist_name, album_name, limit, matches)
         elif search_ok:
             _release_group_miss_remember(artist_name, album_name)
             Logger.debug(

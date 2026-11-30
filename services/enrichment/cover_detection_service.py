@@ -33,6 +33,7 @@ Rebuilt with the following corrections:
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any
 
 import structlog
@@ -610,6 +611,25 @@ def detect_covers_for_album(
         return []
 
 
+#: ⭐ ONE QUICK-CHECK DETECTOR PER WORKER THREAD.
+#:
+#: ``detect_cover_song`` used to construct a fresh ``CoverDetector`` for every
+#: track's work-first check. A new instance has EMPTY caches, so the same work
+#: (a cover album often repeats one writer/work) was browsed once per track and
+#: the band/artist caches never warmed. The track pool is created per album, so a
+#: thread-local detector lives for one album's tracks and dies with the pool —
+#: reuse without unbounded growth.
+_QUICK_DETECTORS = threading.local()
+
+
+def _quick_detector() -> "CoverDetector":
+    detector = getattr(_QUICK_DETECTORS, "detector", None)
+    if detector is None:
+        detector = CoverDetector()
+        _QUICK_DETECTORS.detector = detector
+    return detector
+
+
 def detect_cover_song(
     title: str,
     artist: str,
@@ -681,7 +701,7 @@ def detect_cover_song(
             from helpers.normalization_service import is_track_artist_placeholder
 
             if not is_track_artist_placeholder(artist):
-                original = CoverDetector()._detect_via_work_id(
+                original = _quick_detector()._detect_via_work_id(
                     work_mbid=work_mbid,
                     performer=artist,
                     exclude_mbid=str(

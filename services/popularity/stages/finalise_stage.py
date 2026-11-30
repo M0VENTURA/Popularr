@@ -2888,25 +2888,30 @@ def _weekly_shuffle(
     return shuffled
 
 
-def _resolve_max_per_artist(cfg: dict[str, Any]) -> int | None:
+def _resolve_max_per_artist(
+    cfg: dict[str, Any], default: int = 4,
+) -> int | None:
     """Per-artist track cap for a generated playlist.
 
-    ⚠️ THE SHIPPED DEFAULT IS 4, NOT 25.
+    ``default`` is CALLER-SPECIFIC because the cap answers different questions:
 
-    The collection's rule is "select five-star songs first, enforcing the chosen
-    cap of 3 or 4". 25 was shipped as the default, which is high enough to be
-    indistinguishable from "no cap" on a normal library — the reported "the
-    artist limit is not 3 or 4 ... All three look consistent with a five-track
-    limit per exact artist credit".
+    * a CURATED list (New Music, Covers, Essential) is a selection — the
+      collection's "five-star songs first, cap 3 or 4" rule belongs here, so the
+      default is 4;
+    * a GENRE Top Tracks list is a CHART across the whole genre. Reusing the
+      curated default capped every act at four songs, which is why a genre with
+      800+ eligible four-star tracks shipped ~96 tracks (roughly 4 × the number
+      of artists). The genre builder therefore defaults to UNLIMITED and relies
+      on ``genre_playlists_max_tracks`` for the length; an explicit config value
+      still wins everywhere.
 
-    ``0`` still means unlimited, and an explicit config value always wins, so an
-    existing install that deliberately raised it keeps its setting.
+    ``0`` means unlimited.
     """
-    raw = cfg.get("genre_playlists_max_per_artist", 4)
+    raw = cfg.get("genre_playlists_max_per_artist", default)
     try:
         value = int(raw)
     except (TypeError, ValueError):
-        return 4
+        return default if default > 0 else None
     return None if value <= 0 else value
 
 
@@ -6080,7 +6085,9 @@ def _create_genre_top_track_playlists(
     # Top Tracks list ranks by listener REACH (one cross-artist number), not by
     # the album-relative score that switch selects between. The switch still
     # governs the cross-artist *curated* builders, where it is meaningful.
-    max_per_artist = _resolve_max_per_artist(cfg)
+    # ⭐ A GENRE CHART IS NOT A CURATED SELECTION: default to NO per-artist cap.
+    # The length is governed by ``genre_playlists_max_tracks``.
+    max_per_artist = _resolve_max_per_artist(cfg, default=0)
     interleave_artists = bool(cfg.get("playlist_interleave_artists", True))
 
     create_enabled = _genre_playlists_enabled()

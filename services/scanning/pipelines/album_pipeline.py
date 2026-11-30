@@ -13,6 +13,7 @@ small while preserving the original workflow:
 from __future__ import annotations
 
 import threading
+from typing import Any
 
 import structlog
 

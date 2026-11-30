@@ -38,7 +38,9 @@ async def api_listenbrainz_rss_sync() -> Any:
     data = (await request.get_json()) or {}
     app_username = session.get("username", "default_user")
     lb_username = (data.get("listenbrainz_username") or app_username or "").strip()
-    result = await asyncio.to_thread(sync_rss_playlists_for_user, app_username, lb_username)
+    result = await asyncio.to_thread(
+        sync_rss_playlists_for_user, app_username, lb_username, force=True
+    )
     return jsonify(result), (200 if result.get("success") else 500)
 
 
@@ -64,7 +66,9 @@ async def api_listenbrainz_sync_now() -> Any:
     data = (await request.get_json()) or {}
     app_username = session.get("username", "default_user")
     lb_username = (data.get("listenbrainz_username") or app_username or "").strip()
-    result = await asyncio.to_thread(sync_rss_playlists_for_user, app_username, lb_username)
+    result = await asyncio.to_thread(
+        sync_rss_playlists_for_user, app_username, lb_username, force=True
+    )
     return jsonify(result), (200 if result.get("success") else 500)
 
 
@@ -118,7 +122,9 @@ async def api_listenbrainz_create_playlist() -> Any:
 
     rec_type = (data.get("type") or "weekly_jams").strip()
     lb_username = (data.get("username") or app_username or "").strip()
-    await asyncio.to_thread(sync_rss_playlists_for_user, app_username, lb_username)
+    await asyncio.to_thread(
+        sync_rss_playlists_for_user, app_username, lb_username, force=True
+    )
     playlists = (get_playlists_for_user(app_username) or {}).get("playlists", {})
     recommendations = playlists.get(rec_type) or []
     
@@ -376,7 +382,9 @@ async def api_weekly_sync_trigger() -> Any:
     data = (await request.get_json(silent=True)) or {}
     app_username = session.get("username", "default_user")
     lb_username = (data.get("username") or app_username or "").strip()
-    result = await asyncio.to_thread(sync_rss_playlists_for_user, app_username, lb_username)
+    result = await asyncio.to_thread(
+        sync_rss_playlists_for_user, app_username, lb_username, force=True
+    )
     return jsonify(result), (200 if result.get("success") else 500)
 
 
@@ -392,5 +400,7 @@ def api_weekly_sync_status() -> Any:
 async def api_weekly_sync_hourly_update() -> Any:
     """Manually trigger the hourly playlist update job."""
     app_username = session.get("username", "default_user")
-    result = await asyncio.to_thread(sync_rss_playlists_for_user, app_username, app_username)
+    result = await asyncio.to_thread(
+        sync_rss_playlists_for_user, app_username, app_username, force=True
+    )
     return jsonify(result), (200 if result.get("success") else 500)

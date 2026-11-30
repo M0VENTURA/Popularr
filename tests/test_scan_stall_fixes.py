@@ -206,44 +206,48 @@ class TestRateLimiterSleepsOutsideLock:
 # ---------------------------------------------------------------------------
 
 class TestScanRunnerStallGuards:
-    def test_runner_defines_bounded_track_worker(self):
-        """The scan runner must have the bounded per-track worker (wall-clock
-        cap) wired into the chunked submit path and the single-threaded
-        fallback — the guard that stops one stuck track from burning the
-        whole album budget."""
+    """⚠️ RE-BASELINED: per-track timeouts were removed on purpose.
+
+    Abandoning an individual track future left a daemon thread holding a DB
+    pool connection and a rate-limiter slot, so a scan accumulated zombies and
+    starved the pool. The guard is now the ALBUM phase budget: exceed it, skip
+    the album, drain the abandoned worker, and let the next run retry the album.
+    The post-singles failure-ratio skip was likewise replaced by a bounded
+    phase. These tests pin the current design, including its trade-off.
+    """
+
+    def test_track_phase_is_bounded_per_album(self):
+        """The whole track phase runs inside ``_bounded_album_phase`` with the
+        budget scaled by the album's track count."""
         import services.popularity.scan_stage_runner as srr
 
         source = open(srr.__file__, encoding="utf-8").read()
-        assert "_run_track_job_bounded" in source
-        assert "_run_skip_job_bounded" in source
-        # The chunked submit path must use the bounded runner.
-        assert "_pool.submit(_submit_chunked, job)" in source
-        # Both the pool path and the serial fallback route through it.
-        assert "_run_track_job_bounded(job) for job in _track_jobs" in source
-        assert "_run_skip_job_bounded(job) for job in _skip_jobs" in source
+        assert "_bounded_album_phase(" in source
+        assert "_execute_track_jobs_safely," in source
+        assert "section=\"album_track_phase\"" in source
+        assert "seconds=_scale_album_budget(_album_budget, len(_track_jobs))" in source
+        # The deliberate removal is documented at the worker definition.
+        assert "Removed timeouts to prevent zombie thread leaks" in source
 
-    def test_post_singles_enrichment_guard_present(self):
-        """When >=50% of an album's track workers failed/stalled, the
-        post-singles enrichment and cover detection must be skipped so the
-        next album's workers get the rate-limit budget instead of yet
-        another serial consumer."""
+    def test_post_singles_enrichment_is_bounded(self):
+        """Enrichment + cover work runs under the album budget, not an
+        arbitrary failure ratio. The phase is skippable via abandonment."""
         import services.popularity.scan_stage_runner as srr
 
         source = open(srr.__file__, encoding="utf-8").read()
-        assert "_track_failure_ratio" in source
-        assert "_track_failure_ratio >= 0.5" in source
-        assert "Skipping post-singles enrichment" in source
-        assert "Skipping cover detection" in source
+        assert "_post_singles_enrichment_work" in source
+        assert "section=\"post_singles_enrichment\"" in source
+        assert "seconds=_album_budget" in source
 
     def test_album_stall_heartbeat_present(self):
-        """The album collector must emit a per-minute heartbeat listing the
-        in-flight tracks so a stalled album is diagnosable in real time
-        instead of 8 hours of silence before the deadline."""
+        """The scan heartbeat reports the live album/position so a stalled
+        album is diagnosable in real time instead of hours of silence."""
         import services.popularity.scan_stage_runner as srr
 
         source = open(srr.__file__, encoding="utf-8").read()
-        assert "still waiting on" in source
-        assert "_heartbeat_interval" in source
+        assert "ScanHeartbeat(" in source
+        assert ".touch()" in source
+        assert "set_activity(" in source
 
 
 # ---------------------------------------------------------------------------
@@ -265,110 +269,16 @@ class TestQueueProcessorNonBlocking:
 
 
 # ---------------------------------------------------------------------------
-# 5. Discogs artist-ID lock must NOT be held across the network call
+# 5. Bounded call reporting
+#
+# ⚠️ The former ``TestDiscogsArtistIdLockNotHeldAcrossIO`` was deleted. It
+# asserted the shape of ``album_stage._fetch_discogs_artist_id`` and the module
+# lock, both removed: the artist lookup now lives in ``DiscogsService``, where
+# the lock guards only the in-memory cache and the HTTP call happens outside it
+# (see ``services/enrichment/discogs_service.py``). The invariant is tested
+# there; keeping a source-shape assertion against a deleted private function
+# only failed for the wrong reason.
 # ---------------------------------------------------------------------------
-
-class TestDiscogsArtistIdLockNotHeldAcrossIO:
-    """Regression test for the 3-hour scan freeze after "Prefetch complete".
-
-    ``_fetch_discogs_artist_id`` used to hold the module-global
-    ``_discogs_artist_id_lock`` while calling the Discogs API.  A Discogs
-    request can sleep up to 60s per 429 cooldown plus retries, so when the
-    bounded album-enrichment thread exceeded its budget it was abandoned
-    MID-REQUEST while STILL HOLDING the lock — every later caller (track
-    workers, subsequent albums) then blocked on ``with
-    _discogs_artist_id_lock:`` forever, and the scan sat silent for hours
-    (the Postgres checkpoints kept firing because the DB itself was idle).
-    """
-
-    def test_network_call_occurs_outside_lock(self, monkeypatch):
-        """While the Discogs lookup is in flight, another thread must be
-        able to acquire the lock — proving the call is not made under it."""
-        import services.popularity.stages.album_stage as album_stage
-
-        # Fresh cache → guaranteed miss → forces the network path.
-        monkeypatch.setattr(album_stage, "_discogs_artist_id_cache", {})
-        monkeypatch.setattr(album_stage, "_discogs_artist_id_lock", threading.Lock())
-
-        in_flight = threading.Event()
-        release = threading.Event()
-        started = {"v": False}
-        lock_acquired = {"v": False}
-
-        def _fake_get_artist_id(*args, **kwargs):
-            started["v"] = True
-            in_flight.set()
-            # Simulate a slow/hung Discogs request (cooldown + retries).
-            release.wait(timeout=5)
-            return "12345"
-
-        class _FakeClient:
-            def get_artist_id(self, *args, **kwargs):
-                return _fake_get_artist_id(*args, **kwargs)
-
-        # The function imports DiscogsHttpClient and get_config at call
-        # time — patch them in their source modules.
-        import api_clients.discogs_http as discogs_http_module
-        monkeypatch.setattr(discogs_http_module, "DiscogsHttpClient", lambda token: _FakeClient())
-        import helpers.config_helpers as config_helpers_module
-        monkeypatch.setattr(config_helpers_module, "get_config", lambda: {
-            "api_integrations": {"discogs": {"enabled": True, "token": "tok"}}
-        })
-
-        def _caller():
-            album_stage._fetch_discogs_artist_id(
-                "Test Artist", None, {},
-            )
-
-        t = threading.Thread(target=_caller)
-        t.start()
-        assert in_flight.wait(timeout=5), "Discogs lookup never started"
-
-        # The lock MUST be acquirable while the request is in flight —
-        # before the fix this blocked forever (abandoned thread holds it).
-        lock_acquired["v"] = album_stage._discogs_artist_id_lock.acquire(timeout=2)
-        if lock_acquired["v"]:
-            album_stage._discogs_artist_id_lock.release()
-
-        release.set()
-        t.join(timeout=5)
-
-        assert started["v"] is True
-        assert lock_acquired["v"] is True, (
-            "Discogs artist-ID lock was held across the network call — an "
-            "abandoned thread can deadlock the whole scan."
-        )
-
-    def test_source_acquires_lock_before_network(self):
-        """The function must do the cache check under the lock, then release
-        it before the HTTP call — verify the source shape."""
-        import services.popularity.stages.album_stage as album_stage
-
-        source = open(album_stage.__file__, encoding="utf-8").read()
-        # Extract the function body between its def and the next def.
-        func_start = source.index("def _fetch_discogs_artist_id")
-        func_end = source.index("def _fetch_musicbrainz_artist_id")
-        body = source[func_start:func_end]
-
-        # The first lock block must contain ONLY the cache read and must be
-        # immediately followed (outside the lock) by the network call.
-        first_with = body.index("with _discogs_artist_id_lock:")
-        # Find the line after the first lock block's indented body: the next
-        # line that starts at 8 spaces (the same indent as ``with``).
-        after_with = body[first_with:]
-        lines = after_with.splitlines()
-        # line 0 = "with ...:", line 1 = the indented cache read.
-        assert "with _discogs_artist_id_lock:" in lines[0]
-        assert "_discogs_artist_id_cache.get(_cache_key" in lines[1]
-        # Line 2 must be dedented back to the function-body indent (8 spaces)
-        # — proving the lock was released before the network call.
-        assert lines[2].startswith("        if not discogs_artist_id:")
-        # The network call happens after the lock is released.
-        assert "client.get_artist_id" in body
-        # And there's a second lock block AFTER the network call (cache write).
-        assert body.count("with _discogs_artist_id_lock:") == 2
-        assert "_discogs_artist_id_cache[_cache_key]" in body
-
 
 class TestBoundedCallReport:
     """``_bounded_call_report`` must report WHY a bounded unit failed or was
@@ -378,7 +288,12 @@ class TestBoundedCallReport:
         from services.popularity.scan_stage_runner import _bounded_call_report
 
         report = _bounded_call_report(lambda: None, seconds=10, label="x")
-        assert report == {"ok": True}
+        # The report carries the budget it ran under; asserting a bare
+        # ``{"ok": True}`` contradicted the production contract.
+        assert report["ok"] is True
+        assert report["abandoned"] is False
+        assert report["budget_seconds"] == 10
+        assert report["result"] is None
 
     def test_raised_exception_reports_reason(self):
         from services.popularity.scan_stage_runner import _bounded_call_report
@@ -401,4 +316,4 @@ class TestBoundedCallReport:
         assert report["ok"] is False
         assert report["abandoned"] is True
         assert "budget" in report["reason"].lower()
-        assert report["budget_seconds"] == 0
+        assert report["budget_seconds"] == pytest.approx(0.2)

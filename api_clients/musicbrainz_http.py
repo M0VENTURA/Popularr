@@ -88,8 +88,28 @@ _RELEASE_RELATIONS_INC = (
 
 #: Include set for work lookups (composer/lyricist/writer relations).
 _WORK_INC_DEFAULT = "artist-rels"
+#: Every work include the cover detector asks for. It requests ``work-rels`` in
+#: one pass and ``artist-rels`` in another for the SAME work, which used to be
+#: two rate-limited fetches; subsets now fold onto this union.
+_WORK_INC_FULL = "artist-rels+work-rels"
+_WORK_INC_TOKENS = frozenset(_WORK_INC_FULL.split("+"))
 _ISRC_INC_SUPERSET = "artist-credits+releases+work-rels"
-_RELEASE_INC_SUPERSET = "recordings+artist-credits+media+release-groups+labels+work-rels+recording-rels+genres"
+#: Every include any album-release caller needs, in ONE request.
+#:
+#: The tracklist pass, the album batch, missing tracks, the proposal builder and the
+#: cover check each asked for a different subset of these. Because the detail cache is
+#: keyed on ``mbid::inc``, that meant the same release was downloaded two to four times
+#: per scan (and again for its recording relations). ``get_release`` now folds any
+#: subset of these tokens onto this canonical set, so every caller shares one cache
+#: entry and one wire request.
+_RELEASE_INC_FULL = (
+    "recordings+artist-credits+release-groups+media+labels+work-rels"
+    "+recording-level-rels+work-level-rels+artist-rels+genres+isrcs+recording-rels"
+)
+_RELEASE_INC_TOKENS = frozenset(_RELEASE_INC_FULL.split("+"))
+#: Historical default include. Kept as the name external code imports; it is a subset
+#: of ``_RELEASE_INC_FULL`` and therefore resolves to the same cached request.
+_RELEASE_INC_SUPERSET = _RELEASE_INC_FULL
 
 
 class _LruCache:
@@ -123,6 +143,10 @@ class _LruCache:
 _RECORDING_DETAIL_CACHE = _LruCache(max_size=4000)
 _ISRC_LOOKUP_CACHE = _LruCache(max_size=2000)
 _RELEASE_DETAIL_CACHE = _LruCache(max_size=2000)
+_RELEASE_GROUP_DETAIL_CACHE = _LruCache(max_size=2000)
+#: Browse-by-release-group pages. `resolve_release_id`, the edition picker and the
+#: missing-track pass all browse the SAME group; without this each paid a request.
+_RELEASE_BROWSE_CACHE = _LruCache(max_size=1000)
 _WORK_DETAIL_CACHE = _LruCache(max_size=4000)
 #: A work's recordings (the cover detector's candidate set for the original).
 #: Several covers of one song in one scan used to browse it once each.
@@ -177,6 +201,8 @@ class MusicBrainzHttpClient:
         _RECORDING_DETAIL_CACHE.clear()
         _ISRC_LOOKUP_CACHE.clear()
         _RELEASE_DETAIL_CACHE.clear()
+        _RELEASE_GROUP_DETAIL_CACHE.clear()
+        _RELEASE_BROWSE_CACHE.clear()
         _WORK_DETAIL_CACHE.clear()
         _WORK_RECORDINGS_CACHE.clear()
         _ETAG_CACHE.clear()
@@ -206,9 +232,10 @@ class MusicBrainzHttpClient:
     #: ⚠️⚠️⚠️ AND THEN A FLAT 10s BROKE MUSICBRAINZ ENTIRELY — DO NOT REPEAT THIS.
     #:
     #: Cutting every request to a flat 10s assumed all MusicBrainz calls are alike.
-    #: They are not. A release fetch carries up to NINE includes
-    #: (``_RELEASE_INC_SUPERSET``: recordings + artist-credits + media +
-    #: release-groups + labels + work-rels + recording-rels + genres + isrcs) and
+    #: They are not. A release fetch carries up to TWELVE includes
+    #: (``_RELEASE_INC_FULL``: recordings + artist-credits + release-groups + media
+    #: + labels + work-rels + recording-level-rels + work-level-rels + artist-rels
+    #: + genres + isrcs + recording-rels) and
     #: returns a very large payload that MusicBrainz legitimately takes 20-40s to
     #: assemble. At 10s EVERY such fetch timed out on all four attempts, which is
     #: the reported "musicbrainz is no longer connecting at all" — the whole
@@ -223,8 +250,10 @@ class MusicBrainzHttpClient:
     #: Extra allowance per ``inc=`` include. A release fetch is the expensive
     #: case; each relation/genre/ISRC bundle adds real server-side assembly work.
     _TIMEOUT_PER_INCLUDE_SECONDS = 3.0
-    #: Ceiling. ``_RELEASE_INC_SUPERSET`` has 9 includes, so a full release fetch
-    #: lands exactly on 30s — the value that was known to work before.
+    #: Ceiling. ``_RELEASE_INC_FULL`` has 12 includes, so the arithmetic
+    #: (10 + 12×3) would allow 46s; the ceiling keeps a release fetch at the 30s
+    #: that was known to work before. This is the value that must NOT grow — a
+    #: longer per-attempt timeout re-opens the original stall.
     _MAX_TIMEOUT_SECONDS = 30.0
 
     @classmethod
@@ -506,10 +535,25 @@ class MusicBrainzHttpClient:
             return ""
 
     def get_release(self, release_mbid: str, inc: str | None = None, timeout: float | None = None) -> dict[str, Any]:
+        """One release, fetched ONCE per process for every covered include.
+
+        Mirrors ``get_recording``: any ``inc`` whose tokens all lie inside
+        ``_RELEASE_INC_FULL`` is answered from a single canonical fetch. Callers
+        that use different include sets for the same release used to each pay a
+        separate rate-limited request; the tracklist, the album batch, the
+        missing-track pass and the proposal builder now share one.
+
+        An EMPTY ``inc`` is not folded: ``resolve_release_id`` uses it purely as an
+        existence check and must not download the full payload to answer it.
+        """
         if not _is_valid_mbid(release_mbid):
             return {}
 
-        actual_inc = _RELEASE_INC_SUPERSET if inc is None else inc
+        requested = _RELEASE_INC_FULL if inc is None else str(inc or "")
+        tokens = {t for t in requested.split("+") if t}
+        actual_inc = (
+            _RELEASE_INC_FULL if tokens and tokens <= _RELEASE_INC_TOKENS else requested
+        )
         cache_key = f"{release_mbid}::{actual_inc}"
 
         cached = _RELEASE_DETAIL_CACHE.get(cache_key)
@@ -526,12 +570,26 @@ class MusicBrainzHttpClient:
         return data
 
     def get_release_group(self, release_group_mbid: str, inc: str = "", timeout: float | None = None) -> dict[str, Any]:
+        """One release group, cached per include set.
+
+        The track stage asks for ``genres+tags`` once per release group with no
+        client-level cache behind it, so a genre pass paid one request per group
+        every scan. The ETag layer would revalidate; this avoids the request.
+        """
         if not _is_valid_mbid(release_group_mbid):
             return {}
+        actual_inc = str(inc or "")
+        cache_key = f"{release_group_mbid}::{actual_inc}"
+        cached = _RELEASE_GROUP_DETAIL_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
         params: dict[str, Any] = {"fmt": "json"}
-        if inc:
-            params["inc"] = inc
-        return self.get(f"release-group/{release_group_mbid}", params=params, timeout=timeout)
+        if actual_inc:
+            params["inc"] = actual_inc
+        data = self.get(f"release-group/{release_group_mbid}", params=params, timeout=timeout)
+        if data:
+            _RELEASE_GROUP_DETAIL_CACHE.set(cache_key, data)
+        return data
 
     def get_recording(self, recording_mbid: str, inc: str | None = None, timeout: float | None = None) -> dict[str, Any]:
         """One recording, fetched ONCE per process for every covered include.
@@ -569,7 +627,11 @@ class MusicBrainzHttpClient:
         """
         if not _is_valid_mbid(work_mbid):
             return {}
-        actual_inc = inc if inc is not None else _WORK_INC_DEFAULT
+        requested = inc if inc is not None else _WORK_INC_DEFAULT
+        tokens = {t for t in requested.split("+") if t}
+        actual_inc = (
+            _WORK_INC_FULL if tokens and tokens <= _WORK_INC_TOKENS else requested
+        )
         cache_key = f"{work_mbid}::{actual_inc}"
         cached = _WORK_DETAIL_CACHE.get(cache_key)
         if cached is not None:
@@ -708,8 +770,25 @@ class MusicBrainzHttpClient:
             return []
 
     def browse_releases_for_group(self, release_group_mbid: str, inc: str = "media", limit: int = 50) -> list[dict[str, Any]]:
+        """One page of a group's releases, cached.
+
+        ⭐ THIS HAD NO CACHE AT ALL, AND TWO CALLERS BYPASSED THE SERVICE ONE.
+
+        ``resolve_release_id`` and ``get_release_group_releases`` call this
+        directly, so the per-album edition check browsed the same release group
+        two or three times per scan (and again on the next scan).
+        """
+        if not release_group_mbid:
+            return []
+        cache_key = f"{release_group_mbid}::{inc}::{int(limit)}"
+        cached = _RELEASE_BROWSE_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
         payload = self.get("release", params={"fmt": "json", "release-group": release_group_mbid, "inc": inc, "limit": limit})
-        return payload.get("releases", []) if isinstance(payload.get("releases"), list) else []
+        releases = payload.get("releases", []) if isinstance(payload.get("releases"), list) else []
+        if releases:
+            _RELEASE_BROWSE_CACHE.set(cache_key, releases)
+        return releases
 
     def browse_work_recordings(
         self,

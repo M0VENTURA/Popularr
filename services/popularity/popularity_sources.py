@@ -62,6 +62,14 @@ _lastfm_artist_catalog_cache: dict[Any, tuple[float, Any]] = {}
 _lastfm_artist_max_cache: dict[Any, tuple[float, Any]] = {}
 _ONLINE_CATALOGUE_CACHE: dict[Any, tuple[float, Any]] = {}
 _work_recordings_cache: dict[Any, tuple[float, Any]] = {}
+#: ⚠️ THE ZERO-COUNT FALLBACK IS A MUSICBRAINZ SEARCH PER TRACK.
+#:
+#: ``get_aggregated_listenbrainz_popularity(primary_mbid=None)`` searches
+#: MusicBrainz by title+artist (up to two title tiers) to find a recording that
+#: carries ListenBrainz audience. It is the heaviest per-track cost in a scan and
+#: was repeated for the same title/artist on every pass. Cache the resolved result
+#: for the normal provider window.
+_LB_FALLBACK_CACHE: dict[Any, tuple[float, Any]] = {}
 
 
 class AlbumRecordingMatch(TypedDict, total=False):
@@ -106,7 +114,8 @@ def clear_provider_memory_caches() -> None:
     """Clear this module's caches, for example after provider configuration changes."""
     with _CACHE_LOCK:
         for cache in (_lastfm_artist_catalog_cache, _lastfm_artist_max_cache,
-                      _ONLINE_CATALOGUE_CACHE, _work_recordings_cache):
+                      _ONLINE_CATALOGUE_CACHE, _work_recordings_cache,
+                      _LB_FALLBACK_CACHE):
             cache.clear()
 
 
@@ -547,6 +556,58 @@ def _index_release_tracklist(
                     )
 
 
+def _index_snapshot_identities(
+    snapshot: Any,
+    titles_to_mbids: dict[str, dict[str, Any]],
+    position_index: dict[tuple[int, int], dict[str, Any]],
+    recording_mbids: list[str],
+) -> None:
+    """Index a DB-only snapshot exactly like a release payload.
+
+    Used when the scan has forbidden a release fetch but the tracklist still has to
+    produce recording identities for the cache/LB batch. The identities come from
+    the tracks table, so no request is made.
+    """
+    seen: set[tuple[int, int, str]] = set()
+    identities: list[Any] = list((getattr(snapshot, "by_position", {}) or {}).values())
+    for group in (getattr(snapshot, "by_title", {}) or {}).values():
+        identities.extend(group or [])
+    for identity in identities:
+        key_id = (identity.disc, identity.position, identity.recording_mbid)
+        if key_id in seen:
+            continue
+        seen.add(key_id)
+        title = str(getattr(identity, "release_title", "") or "").strip()
+        key = normalize_for_aggregation(title)
+        if not key:
+            continue
+        row = {
+            "title": title,
+            "mbid": str(getattr(identity, "recording_mbid", "") or "").strip(),
+            "credit": str(getattr(identity, "credit", "") or "").strip(),
+            "length_ms": getattr(identity, "length_ms", None),
+            "disc": identity.disc,
+            "position": identity.position,
+            "track_mbid": str(getattr(identity, "release_track_mbid", "") or "").strip(),
+            "recording_title": str(getattr(identity, "recording_title", "") or "").strip(),
+        }
+        entry = titles_to_mbids.setdefault(key, {
+            "title": title, "mbids": [], "rows": [],
+            "position": row["position"], "disc": row["disc"],
+            "length_ms": row["length_ms"],
+        })
+        entry["rows"].append(row)
+        if row["mbid"]:
+            entry["mbids"].append(row["mbid"])
+            recording_mbids.append(row["mbid"])
+        if row["position"] > 0:
+            position_index.setdefault(
+                (row["disc"], row["position"]),
+                dict(row, key=key, mbids=[row["mbid"]] if row["mbid"] else [],
+                     ambiguous=False),
+            )
+
+
 def _position_title_corroborates(local_title: str, release_title: str) -> bool:
     if not local_title or not release_title:
         return False
@@ -844,11 +905,20 @@ def _original_release_of_group(release: dict[str, Any], mb_client: Any) -> dict[
 
 
 def get_listenbrainz_album_tracklist_with_release(
-    artist: str, album: str, tracks: list[dict[str, Any]],
+    artist: str,
+    album: str,
+    tracks: list[dict[str, Any]],
+    snapshot: Any | None = None,
 ) -> tuple[dict[str, AlbumRecordingMatch], str]:
     if not tracks:
         return {}, ""
-    release_mbid = _resolve_release_mbid(artist, album, tracks)
+    # ⭐ ONE RELEASE PULL. The scan builds the album snapshot once and passes it
+    # here; using its payload means the tracklist pass does not re-request the
+    # release with its own include set. ``snapshot=None`` keeps the old callers
+    # (and tests) working unchanged.
+    release_mbid = str(getattr(snapshot, "release_mbid", "") or "") or _resolve_release_mbid(
+        artist, album, tracks
+    )
     if not release_mbid:
         return {}, ""
     titles: dict[str, dict[str, Any]] = {}
@@ -857,15 +927,25 @@ def get_listenbrainz_album_tracklist_with_release(
     source = ""
     # Prefer authoritative MB track rows and artist credits. LB is a fallback.
     client = _shared_mb()
-    if client is not None:
+    _network_allowed = bool(getattr(snapshot, "network_allowed", True))
+    if client is not None and _network_allowed:
         try:
-            release = client.get_release(release_mbid, inc="recordings+artist-credits") or {}
+            release = getattr(snapshot, "release", None) or {}
+            if not release:
+                release = client.get_release(
+                    release_mbid, inc="recordings+artist-credits"
+                ) or {}
             if isinstance(release, dict):
                 _index_release_tracklist(release.get("media") or [], titles, positions, ids)
                 if ids:
                     source = "musicbrainz"
         except Exception as exc:
             logger.debug("MB release tracklist failed", release_mbid=release_mbid, error=str(exc))
+    if not ids and snapshot is not None:
+        # The caller forbade a fetch but the identities are already in the DB.
+        _index_snapshot_identities(snapshot, titles, positions, ids)
+        if ids:
+            source = "stored"
     if not ids:
         # Discard partial indices before trying a different source.
         titles.clear()
@@ -990,7 +1070,14 @@ def get_listenbrainz_album_tracklist_with_release(
             continue
         out[alias] = payload(row, track, "position")
         if local_title_counts[key] == 1:
-            out[key] = dict(out[alias])
+            # ⭐ THE TITLE ALIAS IS UNIQUE BY CONSTRUCTION HERE.
+            #
+            # The position payload defaults ``title_is_unique`` to False because
+            # a position match alone does not prove the title names one row. This
+            # branch only runs when the LOCAL title count is exactly 1, so the
+            # published title key IS unique — copying the flag through unchanged
+            # told the position pass a unique title was ambiguous.
+            out[key] = {**out[alias], "title_is_unique": True}
     logger.info("Preloaded ListenBrainz album tracklist", count=len(out), artist=artist,
                 album=album, release_mbid=release_mbid, source=source)
     return out, release_mbid
@@ -1845,6 +1932,25 @@ def get_aggregated_listenbrainz_popularity(
     # module-level LB batch wrapper, whose contract is known to this module.
     requested = normalize_unicode_punctuation(title)
     info = classify_popularity_title(requested)
+
+    # Only the NO-MBID search path is cached: when the recording identity is
+    # already known the answer comes from one batched LB call, and caching it
+    # here would only duplicate the track cache.
+    fallback_key: str | None = None
+    if not primary_mbid and not isrc:
+        fallback_key = "|".join((
+            normalize_for_aggregation(requested),
+            _artist_cache_key(artist),
+            "live" if is_live_release else "studio",
+            "alt" if target_is_alt_rendition else "plain",
+        ))
+        _cached_fallback = _cache_get(_LB_FALLBACK_CACHE, fallback_key)
+        if isinstance(_cached_fallback, dict):
+            return {
+                **_cached_fallback,
+                "mbids": list(_cached_fallback.get("mbids") or []),
+            }
+
     mbids: set[str] = set(_unique_ids([primary_mbid]))
     client = _shared_mb(mb_client)
     if isrc and not primary_mbid:
@@ -1895,6 +2001,12 @@ def get_aggregated_listenbrainz_popularity(
             source="listenbrainz",
             lookup=matched_type,
             matched_title=matched_lookup,
+        )
+    if fallback_key:
+        _cache_put(
+            _LB_FALLBACK_CACHE,
+            fallback_key,
+            {**result, "mbids": list(result.get("mbids") or [])},
         )
     return result
 

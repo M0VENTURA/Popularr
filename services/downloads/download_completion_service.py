@@ -1346,6 +1346,34 @@ def _resolve_album_level_metadata(item: dict[str, Any]) -> dict[str, Any]:
                       AND musicbrainz_album_mbid IS NOT NULL
                       AND TRIM(musicbrainz_album_mbid) <> ''
                       AND COALESCE(file_path, '') NOT LIKE '__queued_for_download__%%'
+                      -- ⚠️ SCOPED EXACTLY LIKE THE INHERITANCE QUERY ABOVE.
+                      --
+                      -- "The album's own release wins" must not mean "ANY
+                      -- same-NAMED album in the library wins": a remaster or a
+                      -- different edition is the same name, a different release
+                      -- group. Adopting its id split the album in Navidrome in
+                      -- the opposite direction (the queued release was replaced
+                      -- by an unrelated one). Only a row that IS the queued
+                      -- release, or shares its release group, may donate. A row
+                      -- naming no release keeps the name-only behaviour.
+                      AND (
+                            (:adopt_release = '' AND :adopt_group = '')
+                         OR (:adopt_release <> '' AND LOWER(COALESCE(musicbrainz_album_mbid, '')) = LOWER(:adopt_release))
+                         OR (:adopt_group <> '' AND LOWER(COALESCE(musicbrainz_releasegroupid, '')) = LOWER(:adopt_group))
+                         -- ⭐ THE ORIGINAL MISSING-TRACK CASE.
+                         --
+                         -- A library row that carries NO release group gives no
+                         -- edition evidence, so the name+album-artist match is
+                         -- the best available and the row may donate its release
+                         -- (this is what stops a missing track splitting the
+                         -- album). A row that DOES carry a group is only adopted
+                         -- when the queued release/group corroborates it; that is
+                         -- what refuses a remaster or an unrelated edition.
+                         OR (
+                                COALESCE(musicbrainz_releasegroupid, '') = ''
+                            AND COALESCE(musicbrainz_album_mbid, '') <> ''
+                         )
+                      )
                     ORDER BY id
                     LIMIT 1
                     """
@@ -1353,6 +1381,8 @@ def _resolve_album_level_metadata(item: dict[str, Any]) -> dict[str, Any]:
                 {
                     "artist": item.get("album_artist") or item.get("artist"),
                     "album": item.get("album"),
+                    "adopt_release": _inherit_release,
+                    "adopt_group": _inherit_group,
                 },
             ).fetchone()
         if _row and str(_row[0] or "").strip():

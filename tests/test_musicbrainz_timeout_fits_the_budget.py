@@ -15,9 +15,10 @@ Every album timed out having processed nothing, at ~2 minutes an album across
 ⚠️⚠️ CONSTRAINT 2 — WHICH A FLAT 10s VIOLATED, AND WHY THIS FILE EXISTS.
 
 Cutting every request to a flat 10s assumed all MusicBrainz calls are alike. A
-release fetch carries up to NINE includes (``_RELEASE_INC_SUPERSET``: recordings,
-artist-credits, media, release-groups, labels, work-rels, recording-rels, genres,
-isrcs) and returns a large payload MusicBrainz takes 20-40s to assemble. At 10s
+release fetch carries up to TWELVE includes (``_RELEASE_INC_FULL``: recordings,
+artist-credits, release-groups, media, labels, work-rels, recording-level-rels,
+work-level-rels, artist-rels, genres, isrcs, recording-rels) and returns a large
+payload MusicBrainz takes 20-40s to assemble. At 10s
 EVERY such fetch failed on all four attempts:
 
     MusicBrainz request failed after transport retries endpoint='release/…'
@@ -38,6 +39,7 @@ import sys
 import pytest
 
 from api_clients.musicbrainz_http import (
+    _RELEASE_INC_FULL,
     _RELEASE_INC_SUPERSET,
     MusicBrainzHttpClient,
 )
@@ -73,7 +75,7 @@ class TestAReleaseFetchGetsEnough:
     def test_the_full_include_set_gets_the_full_window(self) -> None:
         """⭐ THE REGRESSION: this used to be 10s and timed out on all 4 attempts."""
         timeout = MusicBrainzHttpClient._timeout_for_params(
-            {"inc": _RELEASE_INC_SUPERSET}
+            {"inc": _RELEASE_INC_FULL}
         )
         assert timeout == MusicBrainzHttpClient._MAX_TIMEOUT_SECONDS, (
             "a release fetch with the full include set assembles a large payload; "

@@ -36,6 +36,22 @@ def _get_version() -> str:
 
 DEFAULT_USER_AGENT = f"Popularr/{_get_version()} ( https://github.com/M0VENTURA/Popularr )"
 
+#: The metadata endpoint accepts a list, but this used to join the WHOLE album
+#: into one URL with no cap (unlike the popularity batch, which caps at 100).
+#: Chunk it so a large release cannot build an over-long request.
+_METADATA_BATCH_SIZE = 100
+
+#: ⭐ ONE ARTIST'S TOP RECORDINGS IS SHARED, NOT REFETCHED PER CALLER.
+#:
+#: Single detection and playlist generation each call
+#: ``get_top_recordings_for_artist`` with no shared cache. It is an artist-level
+#: (not per-track) request, so a short TTL removes the duplicate without hiding
+#: new listening activity for long.
+_TOP_RECORDINGS_LOCK = threading.Lock()
+_TOP_RECORDINGS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_TOP_RECORDINGS_TTL_SECONDS = 6 * 60 * 60
+_TOP_RECORDINGS_CACHE_MAX = 2048
+
 
 class ListenBrainzError(Exception):
     """Raised for ListenBrainz client errors."""
@@ -176,17 +192,27 @@ class ListenBrainzClient:
         mbids = [m for m in recording_mbids if m]
         if not self.enabled or not mbids:
             return {}
-        try:
-            import httpx
-            data = self._get(
-                "/metadata/recording/",
-                params={"recording_mbids": ",".join(mbids), "inc": inc},
-                timeout=httpx.Timeout(connect=10.0, read=20.0, write=20.0, pool=30.0),
-            )
-            return data if isinstance(data, dict) else {}
-        except Exception as exc:
-            logger.debug("Failed to fetch recording metadata", error=str(exc))
-            return {}
+        output: dict[str, dict[str, Any]] = {}
+        for index in range(0, len(mbids), _METADATA_BATCH_SIZE):
+            chunk = mbids[index:index + _METADATA_BATCH_SIZE]
+            try:
+                import httpx
+                data = self._get(
+                    "/metadata/recording/",
+                    params={"recording_mbids": ",".join(chunk), "inc": inc},
+                    timeout=httpx.Timeout(connect=10.0, read=20.0, write=20.0, pool=30.0),
+                )
+                if isinstance(data, dict):
+                    output.update(data)
+            except Exception as exc:
+                # Keep the chunks that answered; one failure must not discard the
+                # rest of the album.
+                logger.debug(
+                    "Failed to fetch recording metadata chunk",
+                    size=len(chunk),
+                    error=str(exc),
+                )
+        return output
 
     def get_release_metadata_batch(self, release_mbids: list[str], inc: str = "artist release") -> dict[str, dict[str, Any]]:
         mbids = [m for m in release_mbids if m]
@@ -218,13 +244,30 @@ class ListenBrainzClient:
     def get_top_recordings_for_artist(self, artist_mbid: str) -> list[dict[str, Any]]:
         if not self.enabled or not artist_mbid:
             return []
+        now = time.monotonic()
+        with _TOP_RECORDINGS_LOCK:
+            entry = _TOP_RECORDINGS_CACHE.get(artist_mbid)
+            if entry is not None:
+                recorded, payload = entry
+                if (now - recorded) < _TOP_RECORDINGS_TTL_SECONDS:
+                    return [dict(item) for item in payload]
+                _TOP_RECORDINGS_CACHE.pop(artist_mbid, None)
         try:
             data = self._get(
                 f"/popularity/top-recordings-for-artist/{artist_mbid}", 
                 authenticated=True, 
                 timeout=10.0
             )
-            return data if isinstance(data, list) else []
+            result = data if isinstance(data, list) else []
+            if result:
+                with _TOP_RECORDINGS_LOCK:
+                    _TOP_RECORDINGS_CACHE[artist_mbid] = (
+                        time.monotonic(),
+                        [dict(item) for item in result if isinstance(item, dict)],
+                    )
+                    while len(_TOP_RECORDINGS_CACHE) > _TOP_RECORDINGS_CACHE_MAX:
+                        _TOP_RECORDINGS_CACHE.pop(next(iter(_TOP_RECORDINGS_CACHE)))
+            return result
         except Exception as exc:
             logger.debug("Failed to fetch top recordings for artist", artist_mbid=artist_mbid, error=str(exc))
             return []

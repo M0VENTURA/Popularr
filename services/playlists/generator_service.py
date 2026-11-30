@@ -162,7 +162,13 @@ def _collect_listenbrainz(artists: list[dict[str, Any]], per_artist: int = 1) ->
         return []
 
     from api_clients.listenbrainz import ListenBrainzClient
-    client = ListenBrainzClient(token)
+    # ⚠️ THE TOKEN IS THE ``user_token``, NOT THE HTTP SESSION.
+    #
+    # ``ListenBrainzClient(token)`` bound the token to ``http_session``: every
+    # request then called ``.get`` on a string and raised, and the broad except
+    # below swallowed it, so the ListenBrainz source silently contributed
+    # nothing while still building a client per run.
+    client = ListenBrainzClient(user_token=token)
     tracks: list[dict[str, Any]] = []
     for entry in artists:
         if not entry.get("artist_mbid"):

@@ -1779,6 +1779,18 @@ def _resolve_track_mb_metadata(
                     if _proposed and _apply_metadata:
                         payload[_role_field] = _proposed
 
+            # ⚠️ DEFINED OUTSIDE THE TITLE BLOCK.
+            #
+            # These are read by the batch-artist trust decision below even when
+            # the entry carries no ``title`` (a stored identity, or a batch entry
+            # used only to carry the recording MBID). They were assigned inside
+            # ``if mb_data.get("title"):`` and the later read then raised
+            # UnboundLocalError for exactly those entries.
+            _release_title = ""
+            _local_title = _as_str(track.get("title") or "").strip()
+            _title_match_confirmed = False
+            _title_differs = False
+
             if mb_data.get("title"):
                 payload["musicbrainz_title"] = mb_data["title"]
                 # ── PROMOTE the release tracklist title to the track title ──
@@ -3454,7 +3466,25 @@ def process_track(
                 try:
                     _lb_mbid = (mb_data or {}).get("recording_mbid") or track.get("recording_mbid")
                     if _lb_mbid:
-                        lb_tags = _bounded_cache_get(_LB_RECORDING_TAGS_CACHE, str(_lb_mbid))
+                        # ⭐ THE RUNNER ALREADY BATCHED THIS ALBUM'S TAGS.
+                        #
+                        # ``scan_stage_runner`` performs ONE
+                        # ``get_recording_tags_batch`` per album and used to store
+                        # the result in ``options["lb_recording_tags_batch"]``
+                        # that nothing read — then this block issued a separate
+                        # one-MBID request per track for the same data. Use the
+                        # batch first and seed the cache so later passes reuse it.
+                        lb_tags = (options.get("lb_recording_tags_batch") or {}).get(
+                            str(_lb_mbid), _MISSING
+                        )
+                        if lb_tags is not _MISSING:
+                            _bounded_cache_put(
+                                _LB_RECORDING_TAGS_CACHE, str(_lb_mbid), lb_tags
+                            )
+                        else:
+                            lb_tags = _bounded_cache_get(
+                                _LB_RECORDING_TAGS_CACHE, str(_lb_mbid)
+                            )
                         if lb_tags is _MISSING:
                             lb_tags = get_recording_tags(_lb_mbid) or []
                             _bounded_cache_put(_LB_RECORDING_TAGS_CACHE, str(_lb_mbid), lb_tags)
@@ -3550,12 +3580,20 @@ def process_track(
                     "is_cover": raw_track.get("is_cover") or track.get("is_cover"),
                     "original_cover_artist": _stored_orig,
                     "cover_manual_override": raw_track.get("cover_manual_override") or track.get("cover_manual_override") or False,
-                    "writer": effective_track.get("writer"),
-                    "isrc": effective_track.get("isrc"),
+                    # ⭐ THIS PASS'S RESOLVED VALUES ARE PART OF THE CONTEXT.
+                    #
+                    # ``effective_track`` is the row as loaded; the album batch
+                    # may have resolved the writer, ISRC, recording and work id
+                    # moments ago but not yet persisted them. Without these
+                    # fallbacks the quick check re-fetched what the batch already
+                    # knew (and its work-first step could not run at all).
+                    "writer": effective_track.get("writer") or (mb_data or {}).get("writer"),
+                    "isrc": effective_track.get("isrc") or (mb_data or {}).get("isrc"),
                     "recording_mbid": (
                         effective_track.get("recording_mbid")
                         or effective_track.get("mbid")
                         or effective_track.get("musicbrainz_trackid")
+                        or (mb_data or {}).get("recording_mbid")
                     ),
                     # The STORED work id (real column) as well as this pass's
                     # in-memory one, so the quick check can use MusicBrainz work
@@ -3564,6 +3602,7 @@ def process_track(
                     "work_mbid": (
                         effective_track.get("work_mbid")
                         or effective_track.get("musicbrainz_workid")
+                        or (mb_data or {}).get("work_mbid")
                     ),
                 }
                 force_cover = _force_covers

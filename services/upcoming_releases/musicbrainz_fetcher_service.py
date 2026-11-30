@@ -1931,14 +1931,14 @@ def fetch_musicbrainz_upcoming_releases(
             last_stats=dict(stats),
         )
 
-        try:
-            client.clear_caches()
-
-        except Exception as exc:
-            logger.debug(
-                "Could not clear MusicBrainz HTTP caches",
-                error=str(exc),
-            )
+        # ⚠️ DO NOT CLEAR THE SHARED CLIENT CACHES HERE.
+        #
+        # This used to call ``client.clear_caches()`` at the end of a refresh.
+        # That client is the process-wide singleton, so it also threw away the
+        # ETag/detail caches a CONCURRENT scan depends on — including the
+        # one-hour "serve a confirmed payload without a request" window. A
+        # refresh needs no invalidation: it only searches, and the ETag layer
+        # revalidates anything it re-reads.
 
     if failed_artists:
         logger.warning(

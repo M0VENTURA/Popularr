@@ -10,6 +10,8 @@ import hashlib
 import json
 import logging
 import re
+import threading
+import time
 import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -18,10 +20,27 @@ from typing import Any
 import httpx
 
 from sqlalchemy import text
+from api_clients import session as api_session
+from api_clients.listenbrainz import _strict_throttle
 from db.engine import db_session
 from db.utils import row_get
 
 logger = logging.getLogger(__name__)
+
+#: ⚠️ THIS SYNC USED TO BYPASS THE LISTENBRAINZ RATE LIMIT.
+#
+#: ``_fetch_feed_tracks`` called ``httpx.get`` directly: no shared retry/backoff,
+#: no per-host pacing, and none of the deployment-wide 1 req/s slot. A sync makes
+#: up to three candidate requests per feed across four feeds, so a single trigger
+#: could burst well past the documented limit. It now goes through the shared
+#: session and the ListenBrainz throttle.
+#:
+#: The four feeds are also refetched by every route that touches this sync. A
+#: short window collapses the duplicate triggers (a page load plus its lazy
+#: read, a double-clicked button) while an explicit sync passes ``force=True``.
+_SYNC_LOCK = threading.Lock()
+_LAST_SYNC: dict[str, float] = {}
+_SYNC_MIN_INTERVAL_SECONDS = 300.0
 
 LISTENBRAINZ_PLAYLIST_SPECS: dict[str, dict[str, str]] = {
     "weekly_jams": {"suffix": "Weekly Jams", "bucket": "jams"},
@@ -138,11 +157,16 @@ def _fetch_feed_tracks(listenbrainz_username: str, rec_type: str) -> list[dict]:
     headers = {"User-Agent": "popularr/1.0", "Accept": "application/rss+xml, application/atom+xml"}
     for url in _rss_candidates(listenbrainz_username, rec_type):
         try:
-            resp = httpx.get(url, headers=headers, timeout=10)
+            # Same pacing, retry policy and per-host cooldown as every other
+            # ListenBrainz request.
+            _strict_throttle()
+            resp = api_session.get(url, headers=headers, timeout=10)
             if resp.status_code == 200:
                 tracks = _parse_rss(resp.text)
                 if tracks:
                     return tracks
+        except httpx.HTTPError:
+            continue
         except Exception:
             continue
     return []
@@ -310,8 +334,30 @@ def _rematch_missing(conn=None, app_username=""):
 # ── Public API ────────────────────────────────────────────────────────────────
 
 
-def sync_rss_playlists_for_user(app_username: str, listenbrainz_username: str) -> dict:
-    """Sync ListenBrainz RSS feeds into the database for a user."""
+def sync_rss_playlists_for_user(
+    app_username: str,
+    listenbrainz_username: str,
+    *,
+    force: bool = False,
+) -> dict:
+    """Sync ListenBrainz RSS feeds into the database for a user.
+
+    ``force=False`` collapses a repeat sync inside ``_SYNC_MIN_INTERVAL_SECONDS``;
+    explicit sync buttons/triggers pass ``force=True``.
+    """
+    sync_key = f"{app_username}|{listenbrainz_username}"
+    now = time.monotonic()
+    if not force:
+        with _SYNC_LOCK:
+            last = _LAST_SYNC.get(sync_key)
+        if last is not None and (now - last) < _SYNC_MIN_INTERVAL_SECONDS:
+            return {
+                "success": True,
+                "username": app_username,
+                "feeds": [],
+                "skipped": True,
+                "reason": "recent_sync",
+            }
     try:
         _ensure_tables()
         week_key = f"{datetime.now().isocalendar().year}-W{datetime.now().isocalendar().week:02d}"
@@ -331,6 +377,8 @@ def sync_rss_playlists_for_user(app_username: str, listenbrainz_username: str) -
                 merged.extend(results.get(sk, []))
             _save_rows(app_username=app_username, listenbrainz_username=listenbrainz_username, playlist_key=key, tracks=merged, replace_existing=False, week_key=week_key)
 
+        with _SYNC_LOCK:
+            _LAST_SYNC[sync_key] = time.monotonic()
         return {"success": True, "username": app_username, "feeds": list(results.keys())}
     except Exception as exc:
         logger.error("LB RSS sync failed: %s", exc)

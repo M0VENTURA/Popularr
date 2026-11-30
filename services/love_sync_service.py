@@ -73,14 +73,23 @@ def sync_all_users(navidrome_client: Optional[NavidromeClient] = None) -> Dict[s
                 starred_songs = starred.get("song", []) if isinstance(starred, dict) else []
                 starred_ids = [s.get("id", "") for s in starred_songs if s.get("id")]
 
-                # 3. Full-sync: unstar all, then star current
+                # 3. Full-sync: unstar all, then star current.
+                #
+                # ⚠️ CAPTURE THE PREVIOUS SET FIRST.
+                #
+                # The feedback POST is one request per track at 1 req/s, and this
+                # used to re-send a love for EVERY starred track on every run,
+                # including tracks that had been loved for months. Only a track
+                # that is newly starred needs pushing; the rest already carry the
+                # feedback on ListenBrainz.
+                previous_loved = set(get_loved_track_ids(session, user_id))
                 unstar_all_for_user(session, user_id)
                 loved_count = 0
                 for track_id in starred_ids:
                     upsert_loved_track(session, user_id, track_id)
                     loved_count += 1
-                    # Push to ListenBrainz if token available and track has MBID
-                    if lb_token:
+                    # Push to ListenBrainz only when this star is new.
+                    if lb_token and track_id not in previous_loved:
                         _push_love_to_listenbrainz(session, lb_token, track_id)
 
                 # Per-user commit (the whole DB session commits on exit) —

@@ -61,6 +61,7 @@ from services.metadata.album_name_update_service import (
     resolve_album_name,
 )
 from services.metadata.album_tag_sync_service import sync_album_file_tags
+from services.enrichment.album_release_snapshot import build_album_release_snapshot
 from services.popularity.popularity_cache_policy import should_freeze_track
 from services.popularity.popularity_cache_service import prefetch_artist_popularity
 from services.popularity.popularity_matching import normalize_for_aggregation
@@ -964,49 +965,42 @@ def _build_album_recording_batch(
     *,
     album: str,
     track_dicts: list[dict[str, Any]],
-    prefetched_popularity: dict[str, dict[str, Any]] | None,
+    prefetched_popularity: dict[str, dict[str, Any]] | None = None,
+    snapshot: Any | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Per-track MusicBrainz recording identity, keyed as ``track_stage`` reads it.
+    """Per-track MusicBrainz identity and metadata, keyed as ``track_stage`` reads it.
 
-    The album's OWN MusicBrainz release is the authority for which RECORDING
-    each of its tracks is. Resolving that per track with a title+artist
-    recording SEARCH is ambiguous by construction: an album that carries a
-    version-marked rendition next to plainly titled tracks (dArtagnan's
-    "Helden X Hymnen" holds "Fur immer Dein (Unplugged Version)", "Herzblut
-    [Unplugged Version]", "Helden X Hymnen (Unplugged Version)" and "Farewell
-    [Unplugged Version]", while three of their library titles lost the marker)
-    resolves the plain ones to the STUDIO recording. The track then keeps the
-    wrong MBID and every figure read through it -- ListenBrainz listens, the
-    release-scoped Last.fm match, genres, writers -- belongs to the studio
-    version, which is the reported wrong-version popularity scoring.
+    ⭐ THE ALBUM RELEASE IS THE AUTHORITY; A STORED ROW IS THE FLOOR.
 
-    ``get_listenbrainz_album_tracklist_with_release`` has already resolved the
-    release and matched its tracklist onto the library by normalised title or by
-    (disc, position) with a +/-5s duration guard, so its identity map is reused
-    here rather than fetched a second time.
+    Identity priority:
+      1. the album release snapshot (position first, then a unique release title),
+      2. the album-tracklist map (the same release, matched by the LB pass),
+      3. the row's own stored recording id.
+    A row that none of those identify gets NO entry, which is exactly the case
+    where ``track_stage`` should run its per-track recording search (album not in
+    MusicBrainz, ambiguous edition, duplicate titles without a position, bonus
+    tracks).
 
-    Entries are keyed ``"<artist>::<title>"`` (both lowercased) because that is
-    exactly how ``track_stage._resolve_track_mb_metadata`` looks a batch entry
-    up. The call this replaces, ``search_releases(album)``, returned RELEASES
-    keyed by ALBUM title and could therefore never match, which left the batch
-    dead and every track paying for an ambiguous recording search on top of a
-    recording fetch and a composer fetch.
-
-    Records are fetched in bulk (one request per batch) so the returned entries
-    are the same shape a search produces -- writer, genres, ISRC, release
-    identity -- and no per-track enrichment is lost by taking this path.
+    Metadata (writer/composer/lyricist, genres, ISRC, work, release id) comes from
+    the ONE release fetch in the snapshot. The bulk recording search is only used
+    for legacy callers (no snapshot) or an album that is not in MusicBrainz but
+    whose rows were identified elsewhere (ListenBrainz release metadata).
     """
     identities: list[dict[str, Any]] = []
     seen_mbids: list[str] = []
 
-    # Count the rows that share a normalised title. Two rows of one album can
-    # legitimately share a title and still be different recordings on the
-    # release, so a title-keyed identity must never be handed to one of them.
     _title_counts: Counter = Counter()
     for _t in track_dicts or []:
         _title_key = normalize_for_aggregation(str(_t.get("title") or ""))
         if _title_key:
             _title_counts[_title_key] += 1
+
+    def _first_value(track: dict[str, Any], *keys: str) -> str:
+        for key in keys:
+            value = str(track.get(key) or "").strip()
+            if value:
+                return value
+        return ""
 
     for _t in track_dicts or []:
         title = str(_t.get("title") or "").strip()
@@ -1018,52 +1012,100 @@ def _build_album_recording_batch(
         _disc = _t.get("disc_number")
         _track_number = _t.get("track_number")
 
-        # The position-qualified alias first: it names THIS row's recording.
-        # ``_by_position`` is CRITICAL for the title-promotion gate — a
-        # position alias only exists when the track NUMBER matched a release
-        # position AND (when both lengths are known) the +/-5s duration guard
-        # passed. A title-keyed fallback below has NEITHER guarantee, so its
-        # release title must never be auto-applied.
-        entry = (prefetched_popularity or {}).get(
+        # The position-qualified alias first: it names THIS row's track on the
+        # release. A title-keyed alias has no layout guarantee.
+        _tracklist_entry: dict[str, Any] = {}
+        _from_tracklist = False
+        _by_position = False
+        _position_entry = (prefetched_popularity or {}).get(
             track_identity_key(_title_key, _disc, _track_number)
         ) or {}
-        _by_position = bool(entry.get("recording_mbid"))
+        if _position_entry.get("recording_mbid"):
+            _tracklist_entry = _position_entry
+            _from_tracklist = True
+            _by_position = True
+        else:
+            _title_entry = (prefetched_popularity or {}).get(_title_key) or {}
+            if _title_entry.get("recording_mbid"):
+                _tracklist_entry = _title_entry
+                _from_tracklist = True
 
-        if not entry.get("recording_mbid"):
-            if _title_counts.get(_title_key, 0) > 1:
-                # Same-titled siblings with no usable position to tell them
-                # apart: a title-keyed identity would pin one of them to the
-                # other's recording, so leave both to the existing per-track
-                # search rather than guess.
-                logger.debug(
-                    "Album recording identity skipped",
-                    reason="duplicate local title without a usable position",
-                    title=title,
-                    album=album,
-                )
-                continue
-            entry = (prefetched_popularity or {}).get(_title_key) or {}
+        _match = snapshot.match_local(_t) if snapshot is not None else None
+        _snapshot_identity = _match.identity if _match else None
+        _stored_mbid = _first_value(
+            _t, "recording_mbid", "mbid", "musicbrainz_trackid"
+        )
 
-        recording_mbid = str(entry.get("recording_mbid") or "").strip()
+        # ⭐ The release OUTRANKS a cached identity: a stale identity in
+        # track_popularity_cache must be corrected by the album that owns it.
+        if _snapshot_identity is not None and _snapshot_identity.recording_mbid:
+            recording_mbid = _snapshot_identity.recording_mbid
+            if getattr(snapshot, "source", "") == "musicbrainz":
+                _by_position = bool(_match.by_position)
+                _length_verified = bool(_match.length_verified)
+                _identity_source = "release"
+            else:
+                # A DB-only snapshot carries the row's own identity. It is never
+                # evidence that the release title may be applied.
+                _by_position = False
+                _length_verified = False
+                _identity_source = "stored"
+        elif _from_tracklist:
+            recording_mbid = str(_tracklist_entry.get("recording_mbid") or "").strip()
+            _length_verified = bool(_tracklist_entry.get("length_verified"))
+            _identity_source = "tracklist"
+        elif _stored_mbid:
+            recording_mbid = _stored_mbid
+            _by_position = False
+            _length_verified = False
+            _identity_source = "stored"
+        else:
+            continue
+
         if not recording_mbid:
             continue
 
+        if (
+            _snapshot_identity is None
+            and not _by_position
+            and _title_counts.get(_title_key, 0) > 1
+        ):
+            # Same-titled siblings with no usable position to tell them apart:
+            # a title-keyed identity would pin one to the other's recording.
+            logger.debug(
+                "Album recording identity skipped",
+                reason="duplicate local title without a usable position",
+                title=title,
+                album=album,
+            )
+            continue
+
+        release_track_mbid = ""
+        release_title = ""
+        if _snapshot_identity is not None:
+            release_track_mbid = _snapshot_identity.release_track_mbid
+            release_title = _snapshot_identity.release_title
+        if not release_track_mbid:
+            release_track_mbid = str(_tracklist_entry.get("release_track_mbid") or "").strip()
+        if not release_track_mbid:
+            release_track_mbid = _first_value(_t, "musicbrainz_releasetrackid")
+        if not release_title:
+            release_title = str(_tracklist_entry.get("release_track_title") or "").strip()
+
         identities.append({
             "recording_mbid": recording_mbid,
-            "release_track_title": str(entry.get("release_track_title") or "").strip(),
-            "release_track_mbid": str(entry.get("release_track_mbid") or "").strip(),
+            "release_track_title": release_title,
+            "release_track_mbid": release_track_mbid,
             "artist": artist,
             "title": title,
             "disc": _disc,
             "track_number": _track_number,
             "title_is_unique": _title_counts.get(_title_key, 0) == 1,
-            # The title is auto-applied ONLY when the identity was resolved by
-            # position (track number) AND the length guard actually verified
-            # both durations. Position-without-verified-length and the
-            # title-keyed fallback are BOTH "potentially wrong" — their
-            # release titles go to the recommendation stash instead.
+            # Title auto-application requires BOTH a track-number match AND a
+            # verified length match. Everything short is a recommendation.
             "by_position": _by_position,
-            "length_verified": bool(entry.get("length_verified")),
+            "length_verified": _length_verified,
+            "identity_source": _identity_source,
         })
         if recording_mbid not in seen_mbids:
             seen_mbids.append(recording_mbid)
@@ -1071,22 +1113,32 @@ def _build_album_recording_batch(
     if not identities:
         return {}
 
+    # Metadata the release snapshot already supplied. A bulk search is a fallback
+    # for legacy callers and for identities from a non-MusicBrainz source.
     metadata: dict[str, dict[str, Any]] = {}
-    try:
-        from services.enrichment.musicbrainz_service import get_shared_mb_service
-        metadata = get_shared_mb_service().lookup_recordings_by_mbid_bulk(
-            seen_mbids,
-            album_name=album,
-        ) or {}
-    except Exception as exc:
-        logger.debug("Bulk recording lookup for the album failed", album=album, error=str(exc))
+    if snapshot is not None:
+        metadata.update(getattr(snapshot, "recordings", {}) or {})
+    if snapshot is None or getattr(snapshot, "source", "") == "missing":
+        _bulk_ids = [mbid for mbid in seen_mbids if mbid not in metadata]
+        if _bulk_ids:
+            try:
+                from services.enrichment.musicbrainz_service import get_shared_mb_service
+                metadata.update(
+                    get_shared_mb_service().lookup_recordings_by_mbid_bulk(
+                        _bulk_ids,
+                        album_name=album,
+                    ) or {}
+                )
+            except Exception as exc:
+                logger.debug(
+                    "Bulk recording lookup for the album failed", album=album, error=str(exc)
+                )
 
     batch: dict[str, dict[str, Any]] = {}
     for identity in identities:
         entry = dict(metadata.get(identity["recording_mbid"]) or {})
         if bool(entry.get("video")):
             # A music-video recording is never the audio track's identity.
-            # Leave this row to the normal audio-recording search.
             logger.debug(
                 "Album recording identity skipped",
                 reason="video recording",
@@ -1096,18 +1148,16 @@ def _build_album_recording_batch(
             )
             continue
         entry["recording_mbid"] = identity["recording_mbid"]
+        entry["identity_source"] = identity["identity_source"]
         if identity.get("release_track_mbid"):
             # MUSICBRAINZ_RELEASETRACKID is this recording's position ON THE
-            # RELEASE — a different entity from the recording id. Without it the
-            # scan could never write the tag, and the album review offered
-            # "Release Track ID: old → new" on every lookup with no scan value
-            # behind it.
+            # RELEASE — a different entity from the recording id.
             entry["release_track_mbid"] = identity["release_track_mbid"]
         if identity["release_track_title"]:
-            # The RELEASE's own title for this position is what carries the
-            # version marker when the local file lost it, and it is what makes
-            # the provider "alternate performance" test recognise the track.
+            # The RELEASE's own title for this position carries the version
+            # marker when the local file lost it.
             entry["title"] = identity["release_track_title"]
+            entry.setdefault("release_title", identity["release_track_title"])
 
         # Title auto-application requires BOTH a track-number match AND a
         # verified length match. Everything short of that is a recommendation.
@@ -1120,9 +1170,8 @@ def _build_album_recording_batch(
             identity["disc"], identity["track_number"],
         )] = entry
         if identity["title_is_unique"]:
-            # Legacy title-only key, for a caller that has no track number for
-            # the row. Only written when the title identifies exactly one row —
-            # for a same-titled pair it would be a coin flip.
+            # Legacy title-only key, for a caller with no track number. Written
+            # only when the title identifies exactly one row.
             batch[album_recording_batch_key(identity["artist"], identity["title"])] = entry
     return batch
 
@@ -3553,6 +3602,61 @@ def run_scan(
                     log_unified(f"[POPULARITY] Prefetch complete for '{artist}' in {_prefetch_elapsed:.1f}s ({len(prefetched_popularity or {})} tracks pre-loaded)")
 
                 # -------------------------------------------------------------
+                # ⭐ ONE RELEASE PULL PER ALBUM.
+                #
+                # The album's own release is the authority for every track's
+                # recording/release-track identity and for writers, genres and
+                # ISRCs. It is fetched ONCE here and the same snapshot is handed to
+                # the tracklist pass and the batch builder, so neither re-requests
+                # the release and the track stage does not fall back to a per-track
+                # recording SEARCH for rows the album already identified.
+                #
+                # A release fetch is skipped when it cannot help:
+                #   * popularity-only: identity from the DB is enough for LB counts;
+                #   * singles detection only: it never resolves track metadata;
+                #   * every row already has recording + release-track id + work id +
+                #     genres: nothing to learn.
+                # The per-track search remains for rows that do not map (album not
+                # in MusicBrainz, ambiguous edition, duplicate titles, bonus tracks).
+                # -------------------------------------------------------------
+                _release_identity_incomplete = any(
+                    not str(
+                        _t.get("recording_mbid")
+                        or _t.get("mbid")
+                        or _t.get("musicbrainz_trackid")
+                        or ""
+                    ).strip()
+                    or not str(_t.get("musicbrainz_releasetrackid") or "").strip()
+                    or not str(_t.get("musicbrainz_workid") or "").strip()
+                    or not str(_t.get("genres") or "").strip()
+                    or not str(_t.get("writer") or "").strip()
+                    for _t in track_dicts
+                )
+                _allow_release_network = (
+                    not options.get("popularity_only")
+                    and not options.get("singles_detection_only")
+                    and _release_identity_incomplete
+                )
+                try:
+                    _album_snapshot = build_album_release_snapshot(
+                        artist,
+                        album,
+                        track_dicts,
+                        allow_network=_allow_release_network,
+                    )
+                except Exception as _snapshot_exc:
+                    # A metadata optimisation must never abort an album: fall back
+                    # to the previous behaviour (tracklist fetch + per-track
+                    # search) by passing no snapshot.
+                    logger.debug(
+                        "Album release snapshot failed — using per-track fallback",
+                        artist=artist,
+                        album=album,
+                        error=str(_snapshot_exc),
+                    )
+                    _album_snapshot = None
+
+                # -------------------------------------------------------------
                 # Album-level ListenBrainz tracklist resolution (+ cache write).
                 # -------------------------------------------------------------
                 if not _singles_pass:
@@ -3593,7 +3697,9 @@ def run_scan(
                         if _needs_album_lb:
                             _clean_album = _sanitize_release_name(album)
                             try:
-                                _album_lb_by_title, _album_release_mbid = get_listenbrainz_album_tracklist_with_release(artist, _clean_album, track_dicts) or ({}, "")
+                                _album_lb_by_title, _album_release_mbid = get_listenbrainz_album_tracklist_with_release(
+                                    artist, _clean_album, track_dicts, snapshot=_album_snapshot
+                                ) or ({}, "")
                             except Exception as e:
                                 logger.error(f"album-tracklist LB failed for '{artist} - {_clean_album}': {e}")
                                 _album_lb_by_title, _album_release_mbid = {}, ""
@@ -3800,12 +3906,13 @@ def run_scan(
                         _t for _t in track_dicts
                         if str(_t.get("id") or "").strip() == _track_scan_id
                     ]
-                if not _singles_pass and not options.get("popularity_only"):
+                if not options.get("singles_detection_only"):
                     try:
                         options["mb_batch_metadata"] = _build_album_recording_batch(
                             album=album,
                             track_dicts=_batch_track_dicts,
                             prefetched_popularity=prefetched_popularity,
+                            snapshot=_album_snapshot,
                         )
                         if options["mb_batch_metadata"]:
                             logger.debug(
