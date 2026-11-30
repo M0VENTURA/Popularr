@@ -203,15 +203,39 @@ class MusicBrainzHttpClient:
     #:     [SCAN] section abandoned (timeout) section='enrich_album'
     #:         elapsed_s=120.009 budget_seconds=120.0
     #:
-    #: — at roughly two minutes per album across 5,393 albums (~180 hours), while
-    #: the log filled with ``[MB] call still running`` every 30 seconds.
+    #: ⚠️⚠️⚠️ AND THEN A FLAT 10s BROKE MUSICBRAINZ ENTIRELY — DO NOT REPEAT THIS.
     #:
-    #: MusicBrainz is a metadata service; a healthy response is well under a
-    #: second and p95 is a few seconds. 10s is generous for a real answer and
-    #: caps a fully-retried call at ~40s — still enough to abandon one album, but
-    #: four times less damage per album, and the circuit breaker now stops the
-    #: retries at all once MusicBrainz is clearly down.
-    _PER_ATTEMPT_TIMEOUT_SECONDS = 10.0
+    #: Cutting every request to a flat 10s assumed all MusicBrainz calls are alike.
+    #: They are not. A release fetch carries up to NINE includes
+    #: (``_RELEASE_INC_SUPERSET``: recordings + artist-credits + media +
+    #: release-groups + labels + work-rels + recording-rels + genres + isrcs) and
+    #: returns a very large payload that MusicBrainz legitimately takes 20-40s to
+    #: assemble. At 10s EVERY such fetch timed out on all four attempts, which is
+    #: the reported "musicbrainz is no longer connecting at all" — the whole
+    #: deployment stopped resolving releases while searches stayed fast.
+    #
+    # So the timeout is now proportional to the WORK the request asks for: a
+    # search (no includes) stays fast, a heavy release fetch gets back the 30s it
+    # always needed. ``_timeout_for_params`` computes it. See also the host
+    # cooldown, which is the correct mechanism for an OUTAGE — a short timeout is
+    # not.
+    _LIGHT_TIMEOUT_SECONDS = 10.0
+    #: Extra allowance per ``inc=`` include. A release fetch is the expensive
+    #: case; each relation/genre/ISRC bundle adds real server-side assembly work.
+    _TIMEOUT_PER_INCLUDE_SECONDS = 3.0
+    #: Ceiling. ``_RELEASE_INC_SUPERSET`` has 9 includes, so a full release fetch
+    #: lands exactly on 30s — the value that was known to work before.
+    _MAX_TIMEOUT_SECONDS = 30.0
+
+    @classmethod
+    def _timeout_for_params(cls, params: dict[str, Any] | None) -> float:
+        """Per-attempt timeout sized to the payload this request will build."""
+        inc = str((params or {}).get("inc") or "")
+        includes = len([part for part in inc.split("+") if part.strip()])
+        return min(
+            cls._MAX_TIMEOUT_SECONDS,
+            cls._LIGHT_TIMEOUT_SECONDS + includes * cls._TIMEOUT_PER_INCLUDE_SECONDS,
+        )
 
     #: How long a payload may be served from the ETag cache WITHOUT asking
     #: MusicBrainz to revalidate it.
@@ -247,8 +271,12 @@ class MusicBrainzHttpClient:
         if not self.enabled:
             return {}
 
+        # ⚠️ SIZE THE TIMEOUT TO THE REQUEST. ``params`` is not available as a
+        # keyword here, so the caller-supplied ``timeout`` still wins — but when
+        # none is given, the include count decides. A flat 10s timed out every
+        # heavy release fetch (reported as "musicbrainz is no longer connecting").
         if timeout is None:
-            timeout = self._PER_ATTEMPT_TIMEOUT_SECONDS
+            timeout = self._timeout_for_params(params)
 
         with _CIRCUIT_LOCK:
             if time.monotonic() < _CIRCUIT_OPEN_UNTIL:

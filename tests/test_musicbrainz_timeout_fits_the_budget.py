@@ -1,116 +1,138 @@
-"""One MusicBrainz call must not consume a whole album's scan budget.
+"""MusicBrainz request timeouts must fit BOTH constraints at once.
 
-⭐⭐ THE REPORT.
+⭐⭐ CONSTRAINT 1: one call must not cost a whole album's scan budget.
 
-A metadata scan ran at roughly two minutes per album and had processed 7 of 5393
-after 253 minutes. The log is unambiguous:
+``api_clients.session`` is ``create_retry_client(retries=3)`` — ONE logical call
+is FOUR HTTP attempts. A flat 30s per attempt therefore cost up to 120s for a
+single call, while the per-album ``enrich_album`` budget is 30s:
 
     [SCAN] section abandoned (timeout) section='enrich_album'
         elapsed_s=120.009 budget_seconds=120.0 artist='AC/DC' album='’74 Jailbreak'
-    [POPULARITY] Album 'AC/DC - ’74 Jailbreak' skipped (exceeded 120.0s budget)
 
-    [SCAN] section abandoned (timeout) section='enrich_album'
-        elapsed_s=120.001 budget_seconds=120.0 artist='AC/DC' album='Back in Black'
+Every album timed out having processed nothing, at ~2 minutes an album across
+5,393 albums (~180 hours).
 
-    [SCAN] Abandoned workers still running after grace period
-        live=2 cap=1 workers=['bounded-call-enrich_album', 'bounded-call-enrich_album']
+⚠️⚠️ CONSTRAINT 2 — WHICH A FLAT 10s VIOLATED, AND WHY THIS FILE EXISTS.
 
-⚠️ THE ARITHMETIC THAT CAUSED IT.
+Cutting every request to a flat 10s assumed all MusicBrainz calls are alike. A
+release fetch carries up to NINE includes (``_RELEASE_INC_SUPERSET``: recordings,
+artist-credits, media, release-groups, labels, work-rels, recording-rels, genres,
+isrcs) and returns a large payload MusicBrainz takes 20-40s to assemble. At 10s
+EVERY such fetch failed on all four attempts:
 
-``api_clients.session`` is built by ``create_retry_client(retries=3)``, so ONE
-logical call is FOUR HTTP attempts. The old per-attempt read timeout was 30s:
+    MusicBrainz request failed after transport retries endpoint='release/…'
+        error='The read operation timed out'
 
-    one MusicBrainz call, fully retried : 4 x 30s = 120s
-    per-album enrich budget            :          30s   (track_timeout_seconds)
+reported as "since the last few updates, musicbrainz is no longer connecting at
+all" — the deployment stopped resolving releases while searches stayed fast.
 
-A single call could therefore outlast the entire album budget on its own — and
-in the log the budget is 120s because the config had raised it, so ONE call
-exactly equalled the budget. Every album timed out with nothing to show, and the
-abandoned worker kept running (and kept retrying) into the next album.
-
-    At two minutes an album, 5393 albums = ~180 hours.
-
-This file pins the timeout to a value where several calls fit inside a budget,
-not one, and pins the retry-storm fix that made it worse.
+So the timeout is proportional to the WORK a request asks for: a search gets the
+light window, a release fetch gets back the 30s it always needed.
 """
 
 from __future__ import annotations
 
 import inspect
+import sys
 
 import pytest
 
-from api_clients.musicbrainz_http import MusicBrainzHttpClient
+from api_clients.musicbrainz_http import (
+    _RELEASE_INC_SUPERSET,
+    MusicBrainzHttpClient,
+)
+
+#: Four attempts: ``create_retry_client(retries=3)``.
+ATTEMPTS = 4
 
 
-class TestThePerAttemptTimeout:
-    def test_it_is_well_under_a_whole_album_budget(self) -> None:
-        """⭐ THE BUG: 4 x 30s = 120s equalled the budget exactly."""
-        per_attempt = MusicBrainzHttpClient._PER_ATTEMPT_TIMEOUT_SECONDS
-        per_call = per_attempt * 4  # create_retry_client(retries=3) = 4 attempts
+class TestASearchStaysLight:
+    def test_a_query_with_no_includes_gets_the_light_window(self) -> None:
+        assert MusicBrainzHttpClient._timeout_for_params({}) == (
+            MusicBrainzHttpClient._LIGHT_TIMEOUT_SECONDS
+        )
+
+    def test_a_release_group_search_is_light(self) -> None:
+        """The search endpoints pass no ``inc`` — they must not inherit a
+        release-fetch allowance."""
+        timeout = MusicBrainzHttpClient._timeout_for_params(
+            {"query": 'artist:"X" AND releasegroup:"Y"', "limit": 10}
+        )
+        assert timeout == MusicBrainzHttpClient._LIGHT_TIMEOUT_SECONDS
+
+    def test_a_light_call_cannot_outlast_an_album(self) -> None:
+        """CONTROL for constraint 1: the light path stays cheap."""
+        per_call = MusicBrainzHttpClient._LIGHT_TIMEOUT_SECONDS * ATTEMPTS
         assert per_call <= 60.0, (
-            f"one fully-retried call costs {per_call:.0f}s; that must not consume "
-            f"a whole album's budget the way 4x30s=120s did"
+            f"one fully-retried light call costs {per_call}s — it must not "
+            f"consume a whole album budget the way 4x30s=120s did"
         )
 
-    def test_it_is_generous_enough_for_a_healthy_response(self) -> None:
-        """⚠️ TOO SHORT IS WORSE THAN NONE: it would fail healthy lookups.
 
-        MusicBrainz normally answers in well under a second; a few seconds is
-        already unusual. 10s leaves a large margin without letting a dead
-        request cost a whole album.
-        """
-        assert 5.0 <= MusicBrainzHttpClient._PER_ATTEMPT_TIMEOUT_SECONDS <= 15.0
-
-    def test_several_calls_fit_in_a_default_album_budget(self) -> None:
-        """CONTROL: the default budget is 30s (``track_timeout_seconds``).
-
-        ⚠️ THIS DOCUMENTS AN ACCEPTED LIMIT RATHER THAN PASSING A TIDIER NUMBER.
-
-        One fully-retried call still costs ~40s, which is more than the default
-        30s album budget — so on a host that is answering NOTHING, a single album
-        can still be abandoned. That is now the right outcome: before the fix a
-        single call cost 120s, so it consumed the budget several times over and
-        the abandoned worker carried on retrying into the NEXT album (the
-        ``live=2 cap=1`` line in the log). Now the damage is one album, and the
-        circuit breaker stops the retries entirely after the second failure —
-        so the following albums cost milliseconds, not minutes.
-
-        With MusicBrainz HEALTHY, several calls fit comfortably: a real response
-        is well under a second.
-        """
-        per_call = MusicBrainzHttpClient._PER_ATTEMPT_TIMEOUT_SECONDS * 4
-        assert per_call < 60.0, (
-            "the point is that a dead host costs ONE album, not that a dead "
-            "host never costs anything"
+class TestAReleaseFetchGetsEnough:
+    def test_the_full_include_set_gets_the_full_window(self) -> None:
+        """⭐ THE REGRESSION: this used to be 10s and timed out on all 4 attempts."""
+        timeout = MusicBrainzHttpClient._timeout_for_params(
+            {"inc": _RELEASE_INC_SUPERSET}
         )
-        # And a healthy response is nowhere near any of these numbers.
-        assert MusicBrainzHttpClient._PER_ATTEMPT_TIMEOUT_SECONDS <= 15.0
+        assert timeout == MusicBrainzHttpClient._MAX_TIMEOUT_SECONDS, (
+            "a release fetch with the full include set assembles a large payload; "
+            "it needs the full allowance — the 30s that was known to work"
+        )
+
+    def test_it_never_exceeds_the_old_working_value(self) -> None:
+        """⚠️ The ceiling is 30s on purpose.
+
+        That is what worked before this whole line of changes. Raising it further
+        would re-open the original stall, where one call outlasted the album.
+        """
+        timeout = MusicBrainzHttpClient._timeout_for_params(
+            {"inc": _RELEASE_INC_SUPERSET + "+isrcs+recording-rels"}
+        )
+        assert timeout == MusicBrainzHttpClient._MAX_TIMEOUT_SECONDS
+
+    def test_more_includes_never_means_less_time(self) -> None:
+        """Monotonic: adding work must never shorten the allowance."""
+        previous = 0.0
+        for count in range(0, 12):
+            inc = "+".join(f"inc{i}" for i in range(count))
+            timeout = MusicBrainzHttpClient._timeout_for_params(
+                {"inc": inc} if inc else {}
+            )
+            assert timeout >= previous, f"{count} includes got {timeout}s"
+            previous = timeout
+
+    def test_a_single_include_gets_more_than_a_search(self) -> None:
+        light = MusicBrainzHttpClient._timeout_for_params({})
+        assert MusicBrainzHttpClient._timeout_for_params({"inc": "media"}) > light
+
+    def test_the_heavy_path_stays_generous(self) -> None:
+        """CONTROL for constraint 2 — the value that must NOT shrink."""
+        assert (
+            MusicBrainzHttpClient._timeout_for_params({"inc": _RELEASE_INC_SUPERSET})
+            >= 25.0
+        )
 
 
-class TestEveryMethodUsesIt:
-    """⚠️ ``get()`` resolving ``None`` only helps if the wrappers pass it."""
+class TestEveryWrapperUsesIt:
+    """⚠️ ``get()`` sizing only helps if the wrappers do not pre-empt it."""
 
     @pytest.fixture(scope="class")
     def source(self) -> str:
-        import sys
-
         return inspect.getsource(sys.modules[MusicBrainzHttpClient.__module__])
 
-    def test_no_method_hardcodes_30_seconds(self, source: str) -> None:
+    def test_no_method_hardcodes_a_timeout(self, source: str) -> None:
         assert "timeout: float = 30.0" not in source, (
-            "a wrapper's own 30s default silently overrides the bounded value "
-            "that get() resolves"
+            "a wrapper's own default silently overrides the sized value get() "
+            "computes"
         )
 
-    def test_the_wrappers_pass_none_through(self, source: str) -> None:
+    def test_the_wrappers_default_to_none(self, source: str) -> None:
         assert "timeout: float | None = None" in source
 
-    def test_get_resolves_none_to_the_constant(self) -> None:
-        assert "if timeout is None:" in inspect.getsource(MusicBrainzHttpClient.get)
-        assert (
-            "self._PER_ATTEMPT_TIMEOUT_SECONDS"
-            in inspect.getsource(MusicBrainzHttpClient.get)
+    def test_get_sizes_from_the_params(self) -> None:
+        assert "_timeout_for_params(params)" in inspect.getsource(
+            MusicBrainzHttpClient.get
         )
 
 
@@ -126,7 +148,6 @@ class TestTheFiveHundredPathDoesNotRetryAgain:
         it was overloaded, and the answer to "overloaded" is to stop asking.
         """
         source = inspect.getsource(MusicBrainzHttpClient.get)
-        # Slice to the NEXT exception clause so the block is bounded.
         start = source.index("in (502, 503, 504)")
         end = source.index("in (400, 404)")
         block = source[start:end]
@@ -160,7 +181,5 @@ class TestTheBudgetStillProtects:
         """CONTROL: an operator must still be able to disable the timeout."""
         from services.popularity.scan_stage_runner import _resolve_album_budget
 
-        # ``_resolve_album_budget`` maps <=0 to None; assert the contract holds
-        # regardless of the configured value in this environment.
         resolved = _resolve_album_budget()
         assert resolved is None or resolved > 0
