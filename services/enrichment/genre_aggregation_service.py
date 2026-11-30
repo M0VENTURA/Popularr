@@ -1474,8 +1474,17 @@ def album_is_holiday_album(
     return holiday_track_count * 2 > track_count
 
 
-def get_track_recommendations(artist: str, album: str) -> dict[str, Any]:
+def get_track_recommendations(
+    artist: str,
+    album: str,
+    *,
+    rows: list[Any] | None = None,
+) -> dict[str, Any]:
     """The ALBUM-level genre blend, and whether the album is seasonal.
+
+    ``rows`` lets a caller that ALREADY loaded the album's rows (the genre
+    RESYNC) reuse this exact blend instead of re-querying and, worse, computing
+    a different answer. Each dict row is normalised to the column order below.
 
     ⚠️⚠️ ``navidrome_genres`` IS DELIBERATELY NOT READ. Reading it made the
     blend FEED ON ITS OWN OUTPUT.
@@ -1487,19 +1496,33 @@ def get_track_recommendations(artist: str, album: str) -> dict[str, Any]:
 
     ⭐ A TAG PIPELINE MUST NOT TREAT A REFLECTION OF ITS OWN WRITE AS EVIDENCE.
     """
-    with db_session() as session:
-        result = session.execute(
-            text("""
-                SELECT lastfm_tags, musicbrainz_genres, discogs_genres,
-                       listenbrainz_genres, spotify_genres, essentia_genres,
-                       manual_genres, audiodb_genres, wikidata_genres
-                FROM tracks
-                WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist
-                  AND album = :album
-            """),
-            {"artist": artist, "album": album},
-        )
-        rows = result.fetchall()
+    _blend_columns = (
+        "lastfm_tags", "musicbrainz_genres", "discogs_genres",
+        "listenbrainz_genres", "spotify_genres", "essentia_genres",
+        "manual_genres", "audiodb_genres", "wikidata_genres",
+    )
+    if rows is None:
+        with db_session() as session:
+            result = session.execute(
+                text("""
+                    SELECT lastfm_tags, musicbrainz_genres, discogs_genres,
+                           listenbrainz_genres, spotify_genres, essentia_genres,
+                           manual_genres, audiodb_genres, wikidata_genres
+                    FROM tracks
+                    WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist
+                      AND album = :album
+                """),
+                {"artist": artist, "album": album},
+            )
+            rows = result.fetchall()
+    else:
+        # Normalise the preloaded rows to the SAME positional shape the SQL
+        # result has, so the holiday vote below can index them uniformly.
+        rows = [
+            (tuple(row.get(column) for column in _blend_columns)
+             if isinstance(row, dict) else tuple(row))
+            for row in rows
+        ]
 
     source_map: dict[str, list[str]] = {}
     column_mapping = [
@@ -1877,6 +1900,40 @@ def _same_genre_value(existing: Any, proposed: str) -> bool:
         return _genre_spelling_canon(existing) == _genre_spelling_canon(proposed)
     except Exception:
         return str(proposed).strip().casefold() == str(existing or "").strip().casefold()
+
+
+def various_artists_final_genres(
+    tracks: list[dict[str, Any]], album: str = ""
+) -> dict[str, list[str]]:
+    """Each VA track's genres from its OWN sources (no DB writes).
+
+    The pure half of ``sync_various_artists_track_genres`` so the genre RESYNC
+    can ask the same question without writing, and cannot drift from it.
+    """
+    out: dict[str, list[str]] = {}
+    for track in tracks or []:
+        track_id = track.get("id")
+        if not track_id:
+            continue
+        source_map = va_track_source_map(track)
+        if source_map:
+            source_map = {f"{k}@track": v for k, v in source_map.items()}
+            top_genres = aggregate_genres(
+                source_map,
+                max_genres=_genre_track_limit(),
+                context_title=str(track.get("title") or ""),
+                context_album=str(album or ""),
+                nav_genres=None,
+            )
+        else:
+            top_genres = fallback_genres_for_artist(
+                str(track.get("artist") or ""),
+                exclude_track_id=str(track_id),
+                exclude_album=str(album or ""),
+            )
+        if top_genres:
+            out[str(track_id)] = list(top_genres)
+    return out
 
 
 def sync_various_artists_track_genres(

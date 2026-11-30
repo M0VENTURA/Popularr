@@ -48,6 +48,11 @@ _SELECT_COLUMNS = (
     # (Soundtrack, Film Score, Video Game Music) would be rejected on a re-run
     # even for a real soundtrack.
     "musicbrainz_albumtype",
+    # ⭐ The per-track affiliation flags. The scan's final value appends the
+    # markers THIS track earned (Cover/Live/Acoustic/Remix); without the flags
+    # the resync could not reproduce that value and would "change" every marked
+    # track back.
+    "is_cover", "is_live", "is_acoustic", "is_remix",
     *(column for _source, column in SOURCE_COLUMNS),
 )
 
@@ -496,57 +501,82 @@ def resync_genres(
         except Exception as exc:
             logger.debug("Genre resync progress callback failed", error=str(exc))
 
-    for index, row in enumerate(rows, start=1):
-        # Report every 500 tracks: one frame per track would be 70k writes to
-        # the progress file for no visible benefit.
-        if index % 500 == 0:
-            _report(index)
-        source_map = _source_map(row)
-        if not source_map:
-            continue
-        with_evidence += 1
+    # ⭐⭐ THE SCAN'S OWN FINAL-VALUE AUTHORITY, NOT A SECOND RECOMPUTATION.
+    #
+    # The stored ``genres`` is NOT "aggregate this track's sources": a track
+    # with its own evidence keeps that selection, a track without one inherits
+    # the ALBUM BLEND, and every track appends the affiliation markers it
+    # earned. Recomputing per track here produced a different answer for most
+    # rows, so a "re-evaluation" rewrote nearly every file even where nothing
+    # had changed. Group by album and ask the exact function the scan's album
+    # tag sync uses.
+    from services.metadata.album_tag_sync_service import (
+        compute_final_genres_for_album,
+    )
 
-        proposed = aggregate_genres(
-            source_map,
-            max_genres=max_genres,
-            context_title=str(row.get("title") or ""),
-            context_album=str(row.get("album") or ""),
-            # ⚠️ Required for ``scope.confirm_release_types``: without it a
-            # soundtrack's Soundtrack marker could never be confirmed, and the
-            # vocabulary's require_confirmation rule would drop it on every
-            # re-evaluation even though the scan had accepted it.
-            release_types=_row_release_types(row),
-        )
-        if not proposed:
-            continue
-        proposed_str = ", ".join(proposed)
-        existing = row.get("genres")
-        if _same_genre_value(existing, proposed_str):
-            continue
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        group_artist = str(row.get("album_artist") or row.get("artist") or "").strip()
+        group_album = str(row.get("album") or "").strip()
+        if group_artist and group_album:
+            groups.setdefault((group_artist, group_album), []).append(row)
 
-        track_id = str(row.get("id") or "").strip()
-        if not track_id:
-            continue
-        changes.append((track_id, proposed_str))
-        changed_rows.append(
-            {
-                "track_id": track_id,
-                "title": str(row.get("title") or ""),
-                "artist": str(row.get("artist") or ""),
-                "album": str(row.get("album") or ""),
-                # Carried so the file-write phase does not need a DB lookup per
-                # changed track (tens of thousands of round trips on a full
-                # library, on the slowest phase of the job).
-                "file_path": str(row.get("file_path") or ""),
-                "before": str(existing or ""),
-                "after": proposed_str,
-                # WHY each candidate lost its slot — the preview's explanation.
-                # ⚠️ ONLY THE PREVIEW READS THIS. Computing it re-runs the whole
-                # selector per changed track; doing that on an APPLY doubled the
-                # aggregation cost for data nothing consumed.
-                "removed": _explain(source_map, max_genres, proposed) if dry_run else [],
-            }
+    index = 0
+    for (group_artist, group_album), group_rows in groups.items():
+        final_by_id = compute_final_genres_for_album(
+            group_artist, group_album, group_rows
         )
+        for row in group_rows:
+            index += 1
+            # Report every 500 tracks: one frame per track would be 70k writes
+            # to the progress file for no visible benefit.
+            if index % 500 == 0:
+                _report(index)
+            source_map = _source_map(row)
+            if not source_map:
+                # No evidence of its own: the resync has never rewritten these
+                # (their stored value may be a manual edit). Leave them alone.
+                continue
+            with_evidence += 1
+
+            track_id = str(row.get("id") or "").strip()
+            if not track_id:
+                continue
+            proposed_str = final_by_id.get(track_id) or ""
+            if not proposed_str:
+                continue
+            existing = row.get("genres")
+            if _same_genre_value(existing, proposed_str):
+                continue
+
+            changes.append((track_id, proposed_str))
+            changed_rows.append(
+                {
+                    "track_id": track_id,
+                    "title": str(row.get("title") or ""),
+                    "artist": str(row.get("artist") or ""),
+                    "album": str(row.get("album") or ""),
+                    # Carried so the file-write phase does not need a DB lookup
+                    # per changed track (tens of thousands of round trips on a
+                    # full library, on the slowest phase of the job).
+                    "file_path": str(row.get("file_path") or ""),
+                    "before": str(existing or ""),
+                    "after": proposed_str,
+                    # WHY each candidate lost its slot — the preview's
+                    # explanation. ⚠️ ONLY THE PREVIEW READS THIS. Computing it
+                    # re-runs the whole selector per changed track; doing that on
+                    # an APPLY doubled the aggregation cost for data nothing
+                    # consumed.
+                    "removed": (
+                        _explain(
+                            source_map,
+                            max_genres,
+                            [g.strip() for g in proposed_str.split(",") if g.strip()],
+                        )
+                        if dry_run else []
+                    ),
+                }
+            )
 
     # The walk is DONE. Publish it explicitly: the every-500 cadence can end on
     # e.g. 67000/67039, and without this frame the last visible state stays

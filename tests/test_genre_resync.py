@@ -236,6 +236,53 @@ class TestCommaSeparatedEvidenceIsRead:
         )
 
 
+class TestResyncMatchesTheScanFinalValue:
+    """The resync must reproduce the value a scan STORED, not a second opinion.
+
+    Reported: "the genre resync updates all files in the collection even where
+    the genres did not change." The scan stores a track's own-evidence selection
+    when it has one, otherwise the album blend, plus the affiliation markers the
+    track earned. This resync used to recompute only per-track, so its answer
+    disagreed with most rows and every disagreement was written to a file.
+    """
+
+    def test_an_album_blend_value_is_not_reported_as_a_change(self, monkeypatch):
+        rows = [
+            _row(
+                id="1",
+                genres="Punk, Cover",
+                is_cover=1,
+                musicbrainz_genres='["Punk"]',
+            ),
+            _row(
+                id="2",
+                genres="Punk, Live",
+                is_live=1,
+                # Only a marker in its own sources: the selector yields no
+                # musical genre, so the scan gives it the album blend ("Punk")
+                # plus its own "Live" marker.
+                musicbrainz_genres='["Live"]',
+            ),
+        ]
+        result, updates = _run(monkeypatch, rows, dry_run=True)
+
+        assert result["changed"] == 0, result["changed_tracks"]
+        assert updates == []
+
+    def test_a_real_evidence_change_is_still_reported(self, monkeypatch):
+        rows = [
+            _row(
+                id="1",
+                genres="Rock",
+                musicbrainz_genres='["Punk"]',
+            ),
+        ]
+        result, updates = _run(monkeypatch, rows, dry_run=True)
+
+        assert result["changed"] == 1
+        assert result["changed_tracks"][0]["after"] == "Punk"
+
+
 class TestApplyProgressAndSpeed:
     """The apply must not look hung between the walk and the file writes.
 

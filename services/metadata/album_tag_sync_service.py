@@ -797,6 +797,67 @@ def _merge_album_blend_with_affiliations(
     return ", ".join(merged)
 
 
+def compute_final_genres_for_album(
+    artist: str,
+    album: str,
+    tracks: list[dict[str, Any]],
+) -> dict[str, str]:
+    """The EXACT ``genres`` value ``sync_album_file_tags`` would store.
+
+    ⭐ ONE AUTHORITY FOR "WHAT ARE THIS ALBUM'S FINAL GENRES".
+
+    The scan stores: a track's OWN-evidence selection when it has one, otherwise
+    the album blend, plus the affiliation markers that track earned. The genre
+    RESYNC used to recompute each track from scratch with a different call, so
+    its answer disagreed with the stored value for most tracks — and every
+    disagreement was written back to a file. Reported as "the resync updates all
+    files even where nothing changed".
+
+    Pure: no DB writes, no file writes. The VA path uses the same per-track
+    helper the scan's VA sync uses.
+    """
+    from services.enrichment.genre_aggregation_service import (
+        get_track_recommendations,
+        various_artists_final_genres,
+    )
+
+    out: dict[str, str] = {}
+    if is_various_artists_album(tracks, artist, album):
+        per_track = various_artists_final_genres(tracks, album)
+        for track in tracks or []:
+            track_id = str(track.get("id") or "")
+            own = per_track.get(track_id) or []
+            if not track_id or not own:
+                continue
+            base = ", ".join(own)
+            markers = _track_affiliation_markers(track)
+            out[track_id] = (
+                _merge_album_blend_with_affiliations(base, markers)
+                if markers else base
+            )
+        return out
+
+    rec_data = get_track_recommendations(artist, album, rows=tracks)
+    blend = ", ".join(rec_data.get("genres") or []) if rec_data else ""
+    own_by_id = _select_track_own_genres(tracks)
+    for track in tracks or []:
+        track_id = str(track.get("id") or "")
+        if not track_id:
+            continue
+        own = own_by_id.get(track_id) or []
+        base = ", ".join(own) if own else blend
+        if not base:
+            # Neither evidence of its own nor an album blend: leave the stored
+            # value alone rather than clearing it.
+            continue
+        markers = _track_affiliation_markers(track)
+        out[track_id] = (
+            _merge_album_blend_with_affiliations(base, markers)
+            if markers else base
+        )
+    return out
+
+
 def _select_track_own_genres(
     tracks: list[dict[str, Any]],
 ) -> dict[str, list[str]]:

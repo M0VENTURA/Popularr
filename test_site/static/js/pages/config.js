@@ -461,7 +461,7 @@
 
     if (!dryRun && !confirm(
       'Re-evaluate genres for every track from the stored genre evidence?\n\n' +
-      'This rewrites the genres column in the database. It does not change your music files or call any providers.\n\n' +
+      'This rewrites the genres column and retags ONLY the files whose genres actually change, then requests a Navidrome rescan so the new tags are picked up. No provider calls are made.\n\n' +
       'Run Preview first if you have not.'
     )) {
       return;
@@ -814,8 +814,7 @@
 
     if (!confirm(
       'Apply the previewed changes?\n\n' +
-      'This rewrites the genres column, then rebuilds the genre playlists on Navidrome.\n' +
-      'It does not change your music files or call any providers.\n\n' +
+      'This rewrites the genres column, retags ONLY the files whose genres actually change, then rebuilds the genre playlists on Navidrome. No provider calls are made.\n\n' +
       'It runs in the background — progress appears here and on the dashboard.'
     )) {
       return;

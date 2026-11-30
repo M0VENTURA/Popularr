@@ -659,7 +659,10 @@ def preview_genre_playlist_resync(
             "builder_driven": builder_driven,
             # The knobs that explain a builder-driven loss, so the report does not
             # send the reader hunting through Config.
-            "max_tracks": _resolved_int("genre_playlists_max_tracks"),
+            # Matches ``_resolve_genre_max_tracks``: 300 is the shipped default,
+            # and 0 means unlimited. Reporting 0 for an unset key made the
+            # preview's explanation disagree with the builder.
+            "max_tracks": _resolved_int("genre_playlists_max_tracks", 300),
             "max_per_artist": _resolved_int("genre_playlists_max_per_artist"),
             "create_threshold": _resolved_int("genre_playlists_create_threshold"),
         })
