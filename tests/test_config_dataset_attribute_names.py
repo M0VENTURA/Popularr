@@ -53,8 +53,9 @@ def test_dirty_tracking_runs_before_the_preview_bindings(path: Path) -> None:
     """
     source = path.read_text(encoding="utf-8")
     init = source.index("initConfigPagePolish();")
-    for button in ("star_resync_preview_btn", "genre_resync_preview_btn",
-                   "genre_playlist_resync_preview_btn"):
+    # ``genre_resync_preview_btn`` was removed: the genre re-evaluation action
+    # now lives only on the consolidated Genre → Playlist Resync card.
+    for button in ("star_resync_preview_btn", "genre_playlist_resync_preview_btn"):
         binding = source.rindex(f"document.getElementById('{button}')")
         assert init < binding, (
             f"{button} is bound after the init that used to throw, so an "

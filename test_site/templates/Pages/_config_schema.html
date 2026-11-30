@@ -1,0 +1,59 @@
+{# ── Schema-rendered Config fields ─────────────────────────────────────────
+   One macro for the field kinds declared in helpers/config_schema.py. The
+   caller passes a field dict with its CURRENT value already resolved, so the
+   template never re-implements "read config.get(...).get(...)" defaults.
+
+   Layouts match the hand-written cards this replaces:
+     setting       full-width switch card (title + description + control)
+     grid          `.input-card` child of `.thresholds-grid`
+     grid-switch   `.input-card` containing a switch
+     row           Bootstrap column wrapper
+   ──────────────────────────────────────────────────────────────────────── #}
+
+{% macro render_config_field(field) %}
+  {% if field.layout == 'setting' %}
+    <div class="setting-card mb-2">
+      <div class="setting-info">
+        <label class="setting-title" for="{{ field.id }}">{{ field.label|safe }}</label>
+        <p class="setting-description">{{ field.help|safe }}</p>
+      </div>
+      <div class="setting-control">
+        <div class="form-check form-switch m-0">
+          <input class="form-check-input" type="checkbox" id="{{ field.id }}" {% if field.value %}checked{% endif %}>
+        </div>
+      </div>
+    </div>
+  {% elif field.layout == 'grid-switch' %}
+    <div class="input-card">
+      <label for="{{ field.id }}">{{ field.label|safe }}</label>
+      <div class="form-check form-switch m-0">
+        <input class="form-check-input" type="checkbox" id="{{ field.id }}" {% if field.value %}checked{% endif %}>
+      </div>
+      <span class="help-text">{{ field.help|safe }}</span>
+    </div>
+  {% else %}
+    {% if field.layout == 'grid' %}<div class="input-card">{% else %}<div class="col-12 col-sm-6 col-lg-3"><div class="input-card">{% endif %}
+      <label for="{{ field.id }}">{{ field.label|safe }}</label>
+      {% if field.kind == 'select' %}
+        <select class="form-select form-select-sm" id="{{ field.id }}">
+          {% for value, text in field.options %}
+            <option value="{{ value }}" {% if field.value|string == value %}selected{% endif %}>{{ text }}</option>
+          {% endfor %}
+        </select>
+      {% elif field.kind == 'number' %}
+        <input type="number"
+               step="{{ field.step if field.step is not none else 1 }}"
+               {% if field.min is not none %}min="{{ field.min }}"{% endif %}
+               {% if field.max is not none %}max="{{ field.max }}"{% endif %}
+               class="form-control form-control-sm"
+               id="{{ field.id }}"
+               placeholder="{{ field.default }}"
+               value="{{ field.value }}">
+      {% else %}
+        <input type="text" class="form-control form-control-sm" id="{{ field.id }}"
+               placeholder="{{ field.default }}" value="{{ field.value }}">
+      {% endif %}
+      <span class="help-text">{{ field.help|safe }}</span>
+    {% if field.layout == 'grid' %}</div>{% else %}</div></div>{% endif %}
+  {% endif %}
+{% endmacro %}

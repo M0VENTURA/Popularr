@@ -500,7 +500,17 @@ def validate_config_before_save(config_data: dict) -> str | None:
     problem was their regex. Callers that CAN surface a message should call this
     first and show what it returns.
     """
-    return _reject_invalid_regexes(config_data)
+    invalid = _reject_invalid_regexes(config_data)
+    if invalid:
+        return invalid
+    # Schema-declared sections (currently Playlists) enforce the same bounds the
+    # form renders, so a hand-edited YAML cannot save a value the page refuses.
+    try:
+        from helpers.config_schema import validate_schema_config
+
+        return validate_schema_config(config_data)
+    except Exception:
+        return None
 
 
 def save_config(config_data: dict) -> bool:

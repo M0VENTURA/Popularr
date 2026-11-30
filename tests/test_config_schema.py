@@ -1,0 +1,212 @@
+"""The Config page's schema is the single source for the migrated cards.
+
+The Playlists → Global Rules / Genre Top Tracks cards are the pilot. These tests
+pin the three things the hand-written page used to duplicate (and drift on):
+
+* the rendered field's current value/default,
+* the shipped default used by the config export's ``changed_from_default``,
+* server-side validation of the same bounds the form renders.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from helpers.config_export import build_config_export
+from helpers.config_schema import (
+    _PLAYLIST_FIELDS,
+    fields_for_group,
+    schema_defaults,
+    validate_schema_config,
+)
+from helpers.test_site_mode import CaseInsensitiveFileSystemLoader
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+TEMPLATES = REPO_ROOT / "test_site" / "templates"
+
+
+def _macro():
+    from jinja2 import Environment
+
+    env = Environment(
+        loader=CaseInsensitiveFileSystemLoader(str(TEMPLATES)), autoescape=True
+    )
+    return env.get_template("Pages/_config_schema.html").module.render_config_field
+
+
+def _field(**overrides):
+    field = {
+        "id": "demo_id",
+        "label": "Demo",
+        "kind": "number",
+        "value": 3,
+        "default": 4,
+        "help": "Help text",
+        "layout": "grid",
+        "min": 1,
+        "max": 5,
+        "step": 1,
+        "options": (),
+    }
+    field.update(overrides)
+    return field
+
+
+class TestFieldDeclaration:
+    def test_the_pilot_cards_declare_every_dom_id_the_collector_reads(self):
+        ids = {field.id for field in _PLAYLIST_FIELDS}
+        expected = {
+            "playlists_genre_min_stars",
+            "playlists_order_mode",
+            "playlists_max_per_artist",
+            "playlists_interleave_artists",
+            "playlists_genre_playlists_enabled",
+            "playlists_genre_create_threshold",
+            "playlists_genre_delete_threshold",
+            "playlists_genre_max_tracks",
+            "playlists_genre_max_genres",
+            "playlists_genre_parent_rollups",
+            "playlists_genre_delete_enabled",
+            "playlists_genre_name_template",
+        }
+        assert expected <= ids, sorted(expected - ids)
+
+    def test_a_field_is_declared_once(self):
+        keys = [field.key for field in _PLAYLIST_FIELDS]
+        assert len(keys) == len(set(keys))
+
+    def test_values_resolve_from_the_live_config(self):
+        config = {"playlists": {"genre_playlists_min_stars": 3}}
+        fields = {f["id"]: f for f in fields_for_group("global", config)}
+        assert fields["playlists_genre_min_stars"]["value"] == 3
+        # An absent key falls back to the schema default, not a second constant.
+        assert fields["playlists_max_per_artist"]["value"] == 4
+
+
+class TestDefaults:
+    def test_the_shipped_default_exists_for_every_field(self):
+        defaults = schema_defaults()["playlists"]
+        for field in _PLAYLIST_FIELDS:
+            assert field.key in defaults
+
+    def test_the_export_can_now_report_drift_for_the_pilot(self):
+        """The route used to call build_config_export with NO defaults, so this
+        was always {} — the exact misleading signal in a shared export."""
+        config = {"playlists": {"genre_playlists_max_per_artist": 5}}
+        changed = build_config_export(
+            config, defaults=schema_defaults()
+        )["changed_from_default"]
+        assert changed == {"playlists.genre_playlists_max_per_artist": 5}
+
+    def test_a_matching_value_is_not_drift(self):
+        config = {"playlists": {"genre_playlists_min_stars": 4}}
+        changed = build_config_export(
+            config, defaults=schema_defaults()
+        )["changed_from_default"]
+        assert changed == {}
+
+
+class TestValidation:
+    def test_a_valid_section_passes(self):
+        assert validate_schema_config({"playlists": {
+            "genre_playlists_min_stars": 4,
+            "genre_playlists_max_per_artist": 0,
+            "playlist_order_mode": "final_score",
+            "playlist_interleave_artists": True,
+        }}) is None
+
+    def test_an_out_of_range_number_is_refused(self):
+        error = validate_schema_config({"playlists": {"genre_playlists_min_stars": 9}})
+        assert error and "Minimum Stars" in error and "maximum" in error
+
+    def test_a_non_number_is_refused(self):
+        error = validate_schema_config({"playlists": {"genre_playlists_create_threshold": "lots"}})
+        assert error and "not a number" in error
+
+    def test_an_unknown_select_value_is_refused(self):
+        error = validate_schema_config({"playlists": {"playlist_order_mode": "alphabetical"}})
+        assert error and "alphabetical" in error
+
+    def test_the_legacy_prominence_spelling_is_still_accepted(self):
+        assert validate_schema_config({"playlists": {"playlist_order_mode": "prominence"}}) is None
+
+    def test_a_non_bool_switch_is_refused(self):
+        error = validate_schema_config({"playlists": {"genre_playlists_enabled": "yes"}})
+        assert error and "true or false" in error
+
+    def test_a_missing_key_uses_the_default_and_is_valid(self):
+        assert validate_schema_config({"playlists": {}}) is None
+
+
+class TestTheRealPageRendersTheSchema:
+    def test_every_migrated_field_reaches_the_rendered_page(self):
+        """End-to-end: the page (not just the macro) renders every schema ID.
+
+        This is the guard the surface tests used to provide by finding literal
+        markup; once the fields come from the schema, only rendering proves they
+        are actually present (and therefore collectable/saveable).
+        """
+        from tests._test_site_render import build_env
+
+        env = build_env("/config")
+        html = env.get_template("Pages/config.html").render(
+            needs_setup=False,
+            test_site={},
+            config={},
+            config_raw="",
+            cover_main_genres=[],
+            cover_main_genre_selected=set(),
+            schema_playlists_global=fields_for_group("global", {}),
+            schema_playlists_genre_enabled=fields_for_group("genre_enabled", {})[0],
+            schema_playlists_genre=fields_for_group("genre", {}),
+        )
+        missing = [
+            field.id for field in _PLAYLIST_FIELDS if f'id="{field.id}"' not in html
+        ]
+        assert not missing, f"rendered page is missing {missing}"
+
+
+class TestTheMacroRenders:
+    def test_a_number_keeps_its_value_and_bounds(self):
+        html = _macro()(_field())
+        assert 'type="number"' in html
+        assert 'id="demo_id"' in html
+        assert 'value="3"' in html, "the live value must win over the default"
+        assert 'min="1"' in html and 'max="5"' in html
+        assert "Help text" in html
+
+    def test_a_select_marks_the_current_option(self):
+        html = _macro()(_field(
+            kind="select", value="stored", default="final_score",
+            options=(("final_score", "Final"), ("stored", "Stored")),
+        ))
+        assert '<select' in html
+        assert "selected" in html
+        assert 'value="stored"' in html
+
+    def test_a_setting_switch_reflects_its_value(self):
+        html = _macro()(_field(kind="bool", layout="setting", value=True))
+        assert 'type="checkbox"' in html
+        assert "checked" in html
+
+
+class TestTemplateUsesTheSchema:
+    def test_the_page_imports_the_macro_and_loops_the_groups(self):
+        text = (
+            REPO_ROOT / "test_site/templates/Pages/config.html"
+        ).read_text(encoding="utf-8")
+        assert "render_config_field" in text
+        assert "schema_playlists_global" in text
+        assert "schema_playlists_genre" in text
+        # The migrated inputs no longer exist as hard-coded markup.
+        assert 'id="playlists_genre_min_stars"' not in text
+        assert 'id="playlists_genre_create_threshold"' not in text
+
+    def test_the_macro_renders_every_kind(self):
+        text = (
+            REPO_ROOT / "test_site/templates/Pages/_config_schema.html"
+        ).read_text(encoding="utf-8")
+        for marker in ("type=\"checkbox\"", "type=\"number\"", "select", "type=\"text\""):
+            assert marker in text, f"the macro cannot render {marker}"

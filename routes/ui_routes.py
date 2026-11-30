@@ -4817,6 +4817,7 @@ async def config_export_route() -> Any:
     defaults — the audit the page otherwise makes you do by hand.
     """
     from helpers.config_export import build_config_export
+    from helpers.config_schema import schema_defaults
 
     try:
         config = read_config_from_disk()
@@ -4824,7 +4825,9 @@ async def config_export_route() -> Any:
         logger.warning("Config export could not read config", error=str(exc))
         return jsonify({"error": "Could not read config.yaml"}), 500
 
-    payload = build_config_export(config)
+    # ⭐ THE DEFAULTS WERE NEVER PASSED, so changed_from_default was ALWAYS {}.
+    # The schema now owns the shipped defaults for the migrated sections.
+    payload = build_config_export(config, defaults=schema_defaults())
 
     fmt = str(request.args.get("format", "yaml")).strip().lower()
     if fmt == "json":
@@ -4842,6 +4845,31 @@ async def config_export_route() -> Any:
 @ui_bp.route("/config/sandbox")
 async def config_sandbox_route() -> Any:
     return await render_template("pages/sandbox.html")
+
+
+def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
+    """Current values for the schema-rendered Config sections.
+
+    The template renders these with ``render_config_field``; keeping the
+    value-resolution in Python means the page cannot disagree with the schema's
+    declared default.
+    """
+    try:
+        from helpers.config_schema import fields_for_group
+
+        genre_enabled = fields_for_group("genre_enabled", config)
+        return {
+            "schema_playlists_global": fields_for_group("global", config),
+            "schema_playlists_genre_enabled": genre_enabled[0] if genre_enabled else None,
+            "schema_playlists_genre": fields_for_group("genre", config),
+        }
+    except Exception as exc:
+        logger.debug("Config schema context unavailable", error=str(exc))
+        return {
+            "schema_playlists_global": [],
+            "schema_playlists_genre_enabled": None,
+            "schema_playlists_genre": [],
+        }
 
 
 @ui_bp.route("/config", methods=["GET", "POST"])
@@ -4882,6 +4910,7 @@ async def config_editor() -> Any:
                         needs_setup=needs_setup(), test_site=test_site,
                         cover_main_genres=_cover_main_genre_options(),
                         cover_main_genre_selected=_cover_main_genre_selection(config),
+                        **_config_schema_context(config),
                     )
                     
                 with open(config_path, "w", encoding="utf-8") as f:
@@ -4900,6 +4929,7 @@ async def config_editor() -> Any:
                     needs_setup=needs_setup(), test_site=test_site,
                     cover_main_genres=_cover_main_genre_options(),
                     cover_main_genre_selected=_cover_main_genre_selection(config),
+                    **_config_schema_context(config),
                 )
         return redirect(url_for("ui.config_editor"))
         
@@ -4911,6 +4941,7 @@ async def config_editor() -> Any:
         test_site=test_site,
         cover_main_genres=_cover_main_genre_options(),
         cover_main_genre_selected=_cover_main_genre_selection(config),
+        **_config_schema_context(config),
     )
 
 

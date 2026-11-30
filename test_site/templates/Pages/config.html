@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "pages/_config_schema.html" import render_config_field %}
 {% block title %}Config · Popularr{% endblock %}
 {% block content %}
 {# Page wrapper matches every other page: `container-fluid mt-4`.
@@ -3812,32 +3813,10 @@
       <h6 class="mb-2"><i class="bi bi-sliders"></i> Global Rules</h6>
       <small class="text-muted d-block mb-3">These apply to every generated playlist below.</small>
       <div class="thresholds-grid mb-3">
-        <div class="input-card">
-          <label for="playlists_genre_min_stars">Minimum Stars</label>
-          <input type="number" step="1" min="1" max="5" class="form-control form-control-sm" id="playlists_genre_min_stars" placeholder="4" value="{{ config.get('playlists', {}).get('genre_playlists_min_stars', 4) }}">
-          <span class="help-text">Only tracks rated at least this many stars qualify. Default: <strong>4</strong></span>
-        </div>
-        <div class="input-card">
-          <label for="playlists_order_mode">Track Ordering</label>
-          <select class="form-select form-select-sm" id="playlists_order_mode">
-            <option value="final_score" {% if config.get('playlists', {}).get('playlist_order_mode', 'final_score') == 'final_score' %}selected{% endif %}>Final score (recommended)</option>
-            <option value="popularity" {% if config.get('playlists', {}).get('playlist_order_mode', 'final_score') in ('popularity', 'prominence') %}selected{% endif %}>Global popularity</option>
-            <option value="stored" {% if config.get('playlists', {}).get('playlist_order_mode', 'final_score') == 'stored' %}selected{% endif %}>Stored score (album-relative)</option>
-          </select>
-          <span class="help-text"><strong>Final score</strong>: 5★ first, then 4★, ranked by the score shown on the track page. <strong>Global popularity</strong>: raw Last.fm/ListenBrainz counts. <strong>Stored score</strong>: relative to each track's own album. Default: <strong>Final score</strong></span>
-        </div>
-        <div class="input-card">
-          <label for="playlists_max_per_artist">Max Tracks Per Artist</label>
-          <input type="number" step="1" min="0" max="500" class="form-control form-control-sm" id="playlists_max_per_artist" placeholder="4" value="{{ config.get('playlists', {}).get('genre_playlists_max_per_artist', 4) }}">
-          <span class="help-text">A <strong>hard quota</strong>: the strongest N tracks from each artist are kept and the rest dropped. Guest credits count against the lead artist. Set to <strong>0</strong> for no limit. Default: <strong>4</strong></span>
-        </div>
-        <div class="input-card">
-          <label for="playlists_interleave_artists">Spread Artists Through The List</label>
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_interleave_artists" {% if config.get('playlists', {}).get('playlist_interleave_artists', True) %}checked{% endif %}>
-          </div>
-          <span class="help-text">Avoids consecutive runs from the same artist. Changes the order only — never the membership. Default: <strong>on</strong></span>
-        </div>
+        {# Schema-rendered: helpers/config_schema.py is the single source for the
+           label, default, bounds and help text (the export and validation read
+           the same declarations). #}
+        {% for field in schema_playlists_global %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
       {# Weekly shuffle: master, with the per-type switches NESTED under it. #}
@@ -3925,67 +3904,12 @@
 
       {# ═══ GENRE TOP TRACKS ═════════════════════════════════════════════ #}
       <h6 class="mb-2 mt-4"><i class="bi bi-tags"></i> Genre Top Tracks</h6>
-      <div class="setting-card mb-2">
-        <div class="setting-info">
-          <label class="setting-title" for="playlists_genre_playlists_enabled">Create Genre Top-Tracks Playlists</label>
-          <p class="setting-description">Library-wide <code>{Genre} - Top Tracks.m3u</code>, generated once per scan and refreshed per album when its tracks change.</p>
-        </div>
-        <div class="setting-control">
-          <div class="form-check form-switch m-0">
-            <input class="form-check-input" type="checkbox" id="playlists_genre_playlists_enabled" {% if config.get('playlists', {}).get('genre_playlists_enabled', True) %}checked{% endif %}>
-          </div>
-        </div>
-      </div>
+      {{ render_config_field(schema_playlists_genre_enabled) }}
       <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_genre_playlists_enabled">
         <div class="thresholds-grid mb-2">
-          <div class="input-card">
-            <label for="playlists_genre_create_threshold">Create Threshold</label>
-            <input type="number" step="1" min="1" max="5000" class="form-control form-control-sm" id="playlists_genre_create_threshold" placeholder="100" value="{{ config.get('playlists', {}).get('genre_playlists_create_threshold', 100) }}">
-            <span class="help-text">Create/refresh a genre playlist only when it has <strong>at least</strong> this many qualifying tracks. Default: <strong>100</strong></span>
-          </div>
-          <div class="input-card">
-            <label for="playlists_genre_delete_threshold">Delete Threshold</label>
-            <input type="number" step="1" min="1" max="5000" class="form-control form-control-sm" id="playlists_genre_delete_threshold" placeholder="80" value="{{ config.get('playlists', {}).get('genre_playlists_delete_threshold', 80) }}">
-            <span class="help-text">Delete a genre playlist when it drops below this many qualifying tracks. Default: <strong>80</strong></span>
-          </div>
-          <div class="input-card">
-            <label for="playlists_genre_max_tracks">Max Tracks Per Playlist</label>
-            <input type="number" step="1" min="0" max="10000" class="form-control form-control-sm" id="playlists_genre_max_tracks" placeholder="300" value="{{ config.get('playlists', {}).get('genre_playlists_max_tracks', 300) }}">
-            <span class="help-text">Cap after ordering. <strong>0</strong> = no cap. Default: <strong>300</strong></span>
-          </div>
-          <div class="input-card">
-            <label for="playlists_genre_max_genres">Genres Per Track</label>
-            <input type="number" step="1" min="1" max="10" class="form-control form-control-sm" id="playlists_genre_max_genres" placeholder="3" value="{{ config.get('playlists', {}).get('genre_playlists_max_genres', 3) }}">
-            <span class="help-text">How many top weighted genres each track may appear in. Default: <strong>3</strong></span>
-          </div>
+          {% for field in schema_playlists_genre if field.layout == 'grid' %}{{ render_config_field(field) }}{% endfor %}
         </div>
-        <div class="setting-card mb-2">
-          <div class="setting-info">
-            <label class="setting-title" for="playlists_genre_parent_rollups">Also Build Parent-Genre Playlists</label>
-            <p class="setting-description">Each track is added to its <strong>base</strong> genre too, alongside the specific one: Metalcore is also in Metal, Grunge in Rock, Emo and Ska in Punk. Leaf playlists are kept; nothing is replaced.</p>
-          </div>
-          <div class="setting-control">
-            <div class="form-check form-switch m-0">
-              <input class="form-check-input" type="checkbox" id="playlists_genre_parent_rollups" {% if config.get('playlists', {}).get('genre_playlists_parent_rollups', True) %}checked{% endif %}>
-            </div>
-          </div>
-        </div>
-        <div class="setting-card mb-2">
-          <div class="setting-info">
-            <label class="setting-title" for="playlists_genre_delete_enabled">Delete Genre Playlists Below Threshold</label>
-            <p class="setting-description">Removes a genre playlist once its qualifying count drops below the Delete Threshold (and cleans stale files from name-template changes).</p>
-          </div>
-          <div class="setting-control">
-            <div class="form-check form-switch m-0">
-              <input class="form-check-input" type="checkbox" id="playlists_genre_delete_enabled" {% if config.get('playlists', {}).get('genre_playlists_delete_enabled', True) %}checked{% endif %}>
-            </div>
-          </div>
-        </div>
-        <div class="input-card">
-          <label for="playlists_genre_name_template">Genre Playlist Name Template</label>
-          <input type="text" class="form-control form-control-sm" id="playlists_genre_name_template" placeholder="{genre} - Top Tracks" value="{{ config.get('playlists', {}).get('genre_playlists_name_template', '{genre} - Top Tracks') }}">
-          <span class="help-text">Supports the <code>{genre}</code> placeholder. Default: <strong>{genre} - Top Tracks</strong></span>
-        </div>
+        {% for field in schema_playlists_genre if field.layout != 'grid' %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
       {# ═══ ARTIST COLLECTIONS ═══════════════════════════════════════════ #}

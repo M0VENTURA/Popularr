@@ -198,14 +198,28 @@ PLAYLIST_SETTINGS: tuple[tuple[str, str], ...] = (
 
 
 class TestEveryPlaylistSettingIsOnTheConfigPage:
+    @staticmethod
+    def _schema_ids() -> set[str]:
+        """IDs rendered by the schema macro at runtime, not as literal markup."""
+        from helpers.config_schema import _PLAYLIST_FIELDS
+
+        return {field.id for field in _PLAYLIST_FIELDS}
+
     @pytest.mark.parametrize("tree", sorted(TREES))
     def test_every_setting_has_an_input(self, tree: str) -> None:
         template, _js = TREES[tree]
         text = template.read_text(encoding="utf-8")
+        schema_ids = self._schema_ids()
+        # Migrated cards render their inputs from the schema; the literal ID no
+        # longer appears in the template, so both sources are valid.
+        assert "schema_playlists_" in text, (
+            "the migrated cards must loop the schema; otherwise their inputs are "
+            "not rendered at all"
+        )
         missing = [
             input_id
             for _key, input_id in PLAYLIST_SETTINGS
-            if f'id="{input_id}"' not in text
+            if f'id="{input_id}"' not in text and input_id not in schema_ids
         ]
         assert not missing, (
             f"{tree} Config page does not render {missing} — the setting cannot be "
@@ -256,6 +270,7 @@ class TestEveryPlaylistSettingIsOnTheConfigPage:
         template, js = TREES[tree]
         text = template.read_text(encoding="utf-8")
         ids = set(re.findall(r'id="(playlists_[A-Za-z0-9_]+)"', text))
+        ids |= self._schema_ids()
         collected = set(
             re.findall(
                 r"""(?:getChecked|getValue)\('(playlists_[A-Za-z0-9_]+)'""",
