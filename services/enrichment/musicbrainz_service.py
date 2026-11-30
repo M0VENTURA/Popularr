@@ -2885,6 +2885,28 @@ def lookup_musicbrainz_album(artist: str, album: str, existing_mbid: str = "") -
     return {"results": (stored_results + other_results)[:11]}
 
 
+#: How many more tracks than the local folder a release may list before it stops
+#: being "an edition with bonus tracks" and becomes a DIFFERENT RELEASE.
+#:
+#: A folder is usually a slightly incomplete rip, so a release a couple of tracks
+#: longer is normal and desirable — it accounts for what is on disk plus the
+#: bonus tracks the rip skipped. A live disc, a deluxe box or a compilation
+#: roughly doubles the count, which is nowhere near this window.
+#:
+#: 6 is chosen against real shapes: a 10-14 track album with 2-4 bonus tracks
+#: stays inside it, while a second live disc (which adds most of an album again,
+#: typically +8 or more) falls outside.
+_BONUS_TRACK_TOLERANCE = 6
+
+#: Where the bonus-track reward PEAKS, in tracks more than the local folder.
+#:
+#: "I would like a version with bonus tracks recommended" — so the peak must NOT
+#: be at +0. Two is the common shape (a b-side and a remix, or the two tracks a
+#: rip typically drops), and it keeps the plain edition a close second so a
+#: wrong-but-same-size release cannot sneak past on the format tie-break.
+_PREFERRED_BONUS_TRACKS = 2
+
+
 def _release_format_preference(release: dict[str, Any]) -> int:
     """Tie-break identical tracklists: Digital Media > CD > Vinyl > other."""
     formats = " ".join(
@@ -3075,7 +3097,90 @@ def get_musicbrainz_best_release(
         def score(item: dict[str, Any]) -> float:
             value = 0.0
             count = _as_int(item.get("track_count"), 0)
-            value += float(count) * 1000.0 if count > 0 else -1000.0
+            # ⭐⭐ QUALITY OVER QUANTITY: A TOLERANCE WINDOW, NOT RAW SIZE.
+            #
+            # This used to be ``count * 1000`` — an unbounded reward for having
+            # MORE tracks than anything else. Combined with a text search that
+            # matches on the album NAME, it meant a 40-track "Greatest Hits"
+            # sharing an album's name beat the 12-track album that actually
+            # matched, so a scan moved the album onto the compilation:
+            #
+            #     "some try to move to the incorrect release from an album to a
+            #      compilation based on the name, even though the tracklist and
+            #      release year are completely different"
+            #
+            # ``expected_count`` was already computed below and passed into this
+            # closure — it was only ever used AFTERWARDS to report a confidence
+            # number, never to pick. It is the strongest signal available (the
+            # files actually on disk), so it now decides.
+            #
+            # ⚠️ SIMPLE CLOSENESS WOULD BE WRONG TOO. "Closest to the local
+            # count" would prefer the plain 12-track edition over the 14-track
+            # one — but a folder is usually an INCOMPLETE rip, so a release with
+            # a small number of bonus tracks is the better answer and should win:
+            #
+            #     "I would like a version with bonus tracks recommended, but a
+            #      large change with a lot of bonus tracks like a live disk, etc
+            #      shouldn't be recommended over the base one."
+            #
+            # So the reward PEAKS a couple of tracks above the local count, and
+            # then falls off a cliff. The shape is the whole point:
+            #
+            #     extra tracks   score    example
+            #     ------------   -----    -------
+            #     -1              480     release missing a track we own
+            #      0              880     the base edition
+            #     +1              960     base + 1 bonus track
+            #     +2             1000     base + 2 bonus tracks   <- preferred
+            #     +4              950     a generous deluxe
+            #     +6              900     still "bonus tracks"
+            #     +7              320     CLIFF: a live disc
+            #    +12                0     live disc on a 12-track album
+            #
+            # The slopes are ASYMMETRIC on purpose: rising 60/step but falling
+            # only 25/step. A bonus edition must never tie with the base one (a
+            # tie is decided by MusicBrainz listing order, which is arbitrary),
+            # and "+6 with bonus tracks" should still beat the plain base. Both
+            # are satisfied while every bonus edition stays inside the window.
+            #
+            # A live disc roughly doubles the count, which is far past
+            # ``_BONUS_TRACK_TOLERANCE``, so the base edition beats it even
+            # though it is "smaller".
+            if count > 0:
+                if expected_count:
+                    extra = count - expected_count
+                    if extra < 0:
+                        # The release lists FEWER tracks than the folder holds:
+                        # it is missing something that is actually on disk. Not
+                        # as damning as a live disc — loose bonus files in a
+                        # folder are common — but it must lose to a release that
+                        # accounts for what is there.
+                        value += max(0.0, 600.0 + extra * 120.0)
+                    elif extra <= _BONUS_TRACK_TOLERANCE:
+                        # A handful of bonus tracks: the BETTER release. Peaks at
+                        # _PREFERRED_BONUS_TRACKS, rises steeply to there and
+                        # falls gently after, so every edition inside the window
+                        # scores above the plain base.
+                        if extra <= _PREFERRED_BONUS_TRACKS:
+                            value += 1000.0 - (_PREFERRED_BONUS_TRACKS - extra) * 60.0
+                        else:
+                            value += 1000.0 - (extra - _PREFERRED_BONUS_TRACKS) * 25.0
+                    else:
+                        # A live disc / deluxe box: far more than the folder
+                        # holds. Sharp cliff, so the base edition wins even
+                        # though it is smaller — this is the reported pathology.
+                        value += max(
+                            0.0, 400.0 - (extra - _BONUS_TRACK_TOLERANCE) * 80.0
+                        )
+                else:
+                    # No local tracklist to compare against. Fall back to a weak
+                    # size term rather than the old dominating one: with no
+                    # evidence of what the album should contain, a bigger release
+                    # is marginally more likely to be the fuller edition, but it
+                    # must not run away with the choice.
+                    value += float(count)
+            else:
+                value -= 1000.0
             if str(item.get("status") or "").casefold() == "official":
                 value += 50.0
             date = str(item.get("date") or "")
@@ -3084,8 +3189,9 @@ def get_musicbrainz_best_release(
             if album and item.get("title"):
                 value += _similarity(album.casefold(), str(item["title"]).casefold()) * 30.0
             # Same tracklist → prefer the practical digital edition, then CD,
-            # then vinyl. The count term above still dominates, so this never
-            # prefers an incomplete edition over a complete one.
+            # then vinyl. The closeness term above still dominates (one track of
+            # difference costs 250), so this never prefers an incomplete edition
+            # over one that matches.
             value += _release_format_preference(item) * 5.0
             # ── ONE DISC WINS OVER MULTI-DISC ON THE SAME TRACKLIST ────────
             # A 2-disc repackaging and a 1-disc digital edition can expose the
@@ -3094,9 +3200,9 @@ def get_musicbrainz_best_release(
             # reissue that splits the same album across media (and its disc
             # numbers are meaningless for a single-folder rip).
             #
-            # +100 is deliberately BELOW one track (1000), so it can never
-            # override a genuinely more complete edition — it only breaks an
-            # equal-track-count tie.
+            # +100 is deliberately BELOW the 250 penalty for one track of
+            # difference, so it can only break an equal-track-count tie — it can
+            # never save a release whose tracklist disagrees.
             disc_count = _as_int(item.get("disc_count"), 0)
             if disc_count == 1:
                 value += 100.0

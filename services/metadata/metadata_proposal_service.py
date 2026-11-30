@@ -1123,6 +1123,70 @@ def album_level_values_from_release(
     return out
 
 
+def propose_album_level_only(
+    artist: str,
+    album: str,
+    release_mbid: str,
+    *,
+    release_group_mbid: str = "",
+) -> list[dict[str, Any]]:
+    """The album-level changes a release would make — WITHOUT a track comparison.
+
+    ⭐⭐ WHY THIS EXISTS SEPARATELY FROM ``propose_album_metadata``.
+
+    The scan's apply path used to reach the album-level write only when it had
+    found a TRACK TITLE gap, because that was the only thing it checked. So an
+    album whose titles already matched never wrote its Release Country, Album
+    Type, label, catalog number, barcode or media — those sat blank until the
+    user ran "Lookup MBID" and clicked Keep by hand:
+
+        "The changing of this field is not being updated automatically during a
+         scan and leaving it for manual intervention."
+
+    Applying them needs only the release's own metadata plus the album's stored
+    values, both of which are cheap. ``propose_album_metadata`` additionally runs
+    ``compare_musicbrainz_release`` over every track pair, which is the expensive
+    part and answers a question this caller is not asking. Calling it just to
+    read ``album_changes`` would spend a full comparison per album per scan for
+    nothing.
+
+    Returns the same ``[{field, label, current, proposed}, ...]`` shape as
+    ``propose_album_metadata()["album_changes"]``, built by the SAME
+    ``_album_level_proposals`` — so the two can never disagree about what a
+    difference is.
+
+    ⚠️ IDENTITY COLUMNS ARE STILL EXCLUDED by the writer
+    (``recheck_service.apply_clean_proposal``), not here: this reports what
+    differs, and the caller's policy decides what may be written.
+    """
+    artist = _as_text(artist)
+    album = _as_text(album)
+    release_mbid = _as_text(release_mbid)
+    if not artist or not album or not release_mbid:
+        return []
+
+    local_tracks = _load_local_tracks(artist, album, release_group_mbid)
+    if not local_tracks:
+        return []
+
+    from services.enrichment.musicbrainz_service import (
+        fetch_musicbrainz_release_metadata,
+    )
+
+    try:
+        metadata = fetch_musicbrainz_release_metadata(release_mbid) or {}
+    except Exception as exc:
+        logger.debug(
+            "Album-level proposal: release metadata unavailable",
+            release_mbid=release_mbid, error=str(exc),
+        )
+        return []
+    if not metadata:
+        return []
+
+    return _album_level_proposals(local_tracks, metadata)
+
+
 def propose_album_metadata(
     artist: str,
     album: str,

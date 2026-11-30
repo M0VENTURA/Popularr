@@ -4492,7 +4492,82 @@ def run_scan(
                                 _has_title_gap = True
                                 break
 
-                        if _release_mbid and (_recommend_only or _has_title_gap):
+                        # ⭐⭐ ALBUM-LEVEL FIELDS ARE APPLIED IN APPLY MODE,
+                        # WHETHER OR NOT THERE IS A TITLE GAP.
+                        #
+                        # ``_has_title_gap`` is about TRACK TITLES only. Because
+                        # the whole block below was gated on it, an album whose
+                        # titles already matched never wrote its Release Country,
+                        # Album Type, label, catalog number, barcode or media —
+                        # they sat blank until the user ran "Lookup MBID" by hand:
+                        #
+                        #     "The changing of this field is not being updated
+                        #      automatically during a scan and leaving it for
+                        #      manual intervention."
+                        #
+                        # A title is the only field where a wrong write RENAMES a
+                        # file, which is why titles are gated by confidence. An
+                        # album-level value is shared by every track and is
+                        # overwritten wholesale by the next scan, so it is safe to
+                        # write whenever the release genuinely disagrees.
+                        #
+                        # ⚠️ IDENTITY COLUMNS ARE NEVER WRITTEN HERE — a release
+                        # read must not silently re-point rows at another release
+                        # or artist. ``apply_clean_proposal`` enforces that.
+                        _album_fields_settled = False
+                        if _release_mbid and not _recommend_only:
+                            try:
+                                from services.metadata.metadata_proposal_service import (
+                                    propose_album_level_only,
+                                )
+                                from services.metadata.recheck_service import (
+                                    apply_clean_proposal,
+                                )
+
+                                # Album-level only: no track comparison, which is
+                                # the expensive half and is not what this answers.
+                                _album_changes = propose_album_level_only(
+                                    artist, album, _release_mbid
+                                )
+                                if _album_changes:
+                                    apply_clean_proposal(
+                                        artist,
+                                        album,
+                                        {
+                                            "success": True,
+                                            "album_changes": _album_changes,
+                                            "track_changes": [],
+                                            "release_mbid": _release_mbid,
+                                        },
+                                    )
+                                    logger.debug(
+                                        "[METADATA_REVIEW] album-level fields applied during the scan",
+                                        artist=artist, album=album,
+                                        fields=len(_album_changes),
+                                    )
+                                    if not _has_title_gap:
+                                        # Nothing else to offer; the titles
+                                        # were already correct and the album
+                                        # fields are now written. Skip the full
+                                        # proposal below rather than paying for
+                                        # a track comparison to stash an empty
+                                        # result — ``apply_clean_proposal`` has
+                                        # already cleared the album's stash.
+                                        _album_fields_settled = True
+                            except Exception as _apply_exc:
+                                # A failed apply must degrade to the old
+                                # behaviour (offer it in review), never lose the
+                                # changes entirely.
+                                logger.warning(
+                                    "Could not apply album-level fields during the scan — offering them instead",
+                                    artist=artist, album=album,
+                                    error=str(_apply_exc),
+                                )
+                                _album_fields_settled = False
+
+                        if _release_mbid and not _album_fields_settled and (
+                            _recommend_only or _has_title_gap
+                        ):
                             from services.metadata.metadata_proposal_service import (
                                 propose_album_metadata,
                             )
@@ -4515,6 +4590,11 @@ def run_scan(
                                     "[METADATA_REVIEW] stashed unapplied MusicBrainz changes for review",
                                     artist=artist, album=album, stashed=_stash.get("stashed"),
                                 )
+                        elif _album_fields_settled:
+                            logger.debug(
+                                "[METADATA_REVIEW] album fields applied and titles already correct — nothing to offer",
+                                artist=artist, album=album,
+                            )
                         elif _release_mbid:
                             logger.debug(
                                 "[METADATA_REVIEW] release titles already applied — nothing to offer",

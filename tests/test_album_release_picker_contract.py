@@ -82,9 +82,33 @@ class TestReleaseFormatPreference:
 
         assert result["best_release"]["id"] == "single"
 
-    def test_a_more_complete_multi_disc_edition_still_wins(self, monkeypatch):
-        """CONTROL — the one-disc bonus is below one track, so a genuinely
-        longer edition is never discarded (the double-CD report)."""
+    def test_a_much_longer_edition_does_not_beat_the_base(self, monkeypatch):
+        """A live disc / deluxe box must NOT be recommended over the base album.
+
+        ⚠️ THIS INVERTS A PREVIOUS EXPECTATION, deliberately.
+
+        The old test asserted the opposite — that a 20-track double-disc beat a
+        10-track single-disc whenever the local folder held 10, on the grounds
+        that a "genuinely longer edition" should never be discarded (the
+        double-CD report). The user has since made the preference explicit:
+
+            "I would like a version with bonus tracks recommended, but a large
+             change with a lot of bonus tracks like a live disk, etc shouldn't
+             be recommended over the base one. I want quality over quantity in
+             release matching."
+
+        A release that DOUBLES the folder is a second disc of different content
+        (a live set, a box of rarities), not the same album with a couple of
+        bonus tracks. Matching it re-binds the album to a release whose tracklist
+        the files do not cover — the reported "moved to the incorrect release
+        from an album to a compilation based on the name, even though the
+        tracklist and release year are completely different".
+
+        Track COUNT alone cannot tell "disc 2 continues the album" from "disc 2
+        is a live bonus", and ``_release_summary`` carries no titles to check —
+        so the user's stated preference decides. A small number of bonus tracks
+        (+_BONUS_TRACK_TOLERANCE or fewer) still wins; see the test below.
+        """
         from services.enrichment import musicbrainz_service as mbs
 
         releases = [
@@ -106,7 +130,112 @@ class TestReleaseFormatPreference:
             "Artist", "The Album", "complete-edition-rg"
         )
 
-        assert result["best_release"]["id"] == "multi"
+        assert result["best_release"]["id"] == "single"
+
+    def test_an_edition_with_a_few_bonus_tracks_beats_the_base(self, monkeypatch):
+        """The user's FIRST clause: a bonus-track edition IS preferred.
+
+        "I would like a version with bonus tracks recommended" — so the window
+        must not collapse to "always pick the base". Every edition within
+        ``_BONUS_TRACK_TOLERANCE`` scores above the plain base, including the
+        full +6 the window allows.
+        """
+        from services.enrichment import musicbrainz_service as mbs
+
+        for bonus in range(1, mbs._BONUS_TRACK_TOLERANCE + 1):
+            releases = [
+                {
+                    "id": "base", "title": "The Album", "date": "2024-01-01",
+                    "status": "Official", "track_count": 10, "disc_count": 1,
+                    "formats": ["Digital Media"],
+                },
+                {
+                    "id": f"bonus{bonus}", "title": "The Album",
+                    "date": "2024-01-01", "status": "Official",
+                    "track_count": 10 + bonus, "disc_count": 1,
+                    "formats": ["Digital Media"],
+                },
+            ]
+            monkeypatch.setattr(
+                mbs, "_browse_group_releases", lambda *a, **k: releases
+            )
+            monkeypatch.setattr(
+                mbs, "_get_local_track_count", lambda *a, **k: 10
+            )
+
+            result = mbs.get_musicbrainz_best_release(
+                "Artist", "The Album", f"bonus-{bonus}-rg"
+            )
+
+            assert result["best_release"]["id"] == f"bonus{bonus}", (
+                f"+{bonus} bonus tracks is inside the tolerance window and must "
+                f"beat the base edition"
+            )
+
+    def test_the_preferred_edition_has_two_more_tracks_than_the_folder(
+        self, monkeypatch
+    ):
+        """The peak of the curve sits at +_PREFERRED_BONUS_TRACKS.
+
+        "with bonus tracks" means a couple, not one and not the full window. The
+        ranking must be +2 > +1 and +2 > +4, so the recommendation is stable
+        rather than decided by how many bonus tracks a particular reissue
+        happens to carry.
+        """
+        from services.enrichment import musicbrainz_service as mbs
+
+        def best_of(counts: list[int], tag: str) -> int:
+            """Which track count wins, given the local folder holds 10."""
+            releases = [
+                {
+                    "id": f"c{count}", "title": "The Album",
+                    "date": "2024-01-01", "status": "Official",
+                    "track_count": count, "disc_count": 1,
+                    "formats": ["Digital Media"],
+                }
+                for count in counts
+            ]
+            monkeypatch.setattr(
+                mbs, "_browse_group_releases", lambda *a, **k: releases
+            )
+            monkeypatch.setattr(mbs, "_get_local_track_count", lambda *a, **k: 10)
+            winner = mbs.get_musicbrainz_best_release(
+                "Artist", "The Album", f"peak-{tag}"
+            )["best_release"]["id"]
+            return int(str(winner).lstrip("c"))
+
+        preferred = 10 + mbs._PREFERRED_BONUS_TRACKS
+        # +2 beats +1 and +4.
+        assert best_of([11, 12], "a") == preferred
+        assert best_of([12, 14], "b") == preferred
+        # ...and it beats the plain base edition too.
+        assert best_of([10, 12], "c") == preferred
+
+    def test_the_base_never_loses_a_tie_to_a_wrong_edition(self, monkeypatch):
+        """CONTROL: equal counts are still decided by the existing tie-breaks.
+
+        The tolerance window must not disturb the plain like-for-like case — a
+        10-track folder and a 10-track release score identically on tracklist,
+        so status/format/disc/date decide, exactly as before.
+        """
+        from services.enrichment import musicbrainz_service as mbs
+
+        releases = [
+            {"id": "cd", "title": "The Album", "date": "2024-01-01",
+             "status": "Official", "track_count": 10, "disc_count": 1,
+             "formats": ["CD"]},
+            {"id": "digital", "title": "The Album", "date": "2024-01-01",
+             "status": "Official", "track_count": 10, "disc_count": 1,
+             "formats": ["Digital Media"]},
+        ]
+        monkeypatch.setattr(mbs, "_browse_group_releases", lambda *a, **k: releases)
+        monkeypatch.setattr(mbs, "_get_local_track_count", lambda *a, **k: 10)
+
+        result = mbs.get_musicbrainz_best_release(
+            "Artist", "The Album", "tie-break-rg"
+        )
+
+        assert result["best_release"]["id"] == "digital"
 
 
 class TestReleaseGroupReleasesNormalization:
