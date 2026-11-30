@@ -2906,6 +2906,18 @@ _BONUS_TRACK_TOLERANCE = 6
 #: wrong-but-same-size release cannot sneak past on the format tie-break.
 _PREFERRED_BONUS_TRACKS = 2
 
+#: The largest multiple of the local track count that still counts as "a pressing
+#: of THIS album" when asking the COMPLETENESS question.
+#:
+#: A double-CD whose disc one was imported is exactly 2.0x, and finding it is the
+#: whole point of that question — so the bound must sit above 2, not at the
+#: match curve's "+6 tracks". It still has to reject the case that motivated the
+#: match curve: a 40-track compilation against a 12-track album is 3.3x.
+#:
+#: ⚠️ A RATIO, not an absolute count: "+6" is generous on a 6-track EP and
+#: meaningless on a 40-track album, while 2.5x means the same thing at any size.
+_COMPLETENESS_MAX_RATIO = 2.5
+
 
 def _release_format_preference(release: dict[str, Any]) -> int:
     """Tie-break identical tracklists: Digital Media > CD > Vinyl > other."""
@@ -3056,12 +3068,38 @@ def get_musicbrainz_best_release(
     artist: str,
     album: str,
     release_group_mbid: str,
+    *,
+    purpose: str = "match",
 ) -> dict[str, Any]:
+    """The best release in a group for one of TWO opposing questions.
+
+    ⚠️⚠️ ``purpose`` IS NOT A KNOB FOR TASTE — THE TWO CALLERS WANT OPPOSITE
+    ANSWERS, AND CONFLATING THEM BROKE ONE OF THEM.
+
+    ``"match"`` (the default) — "which edition IS this album?" Used by the album
+    page, metadata proposals and the scan. The answer should be the edition the
+    files correspond to, so it uses the tolerance curve below: a couple of bonus
+    tracks is the better answer, a live disc is not.
+
+    ``"completeness"`` — "which edition should I MEASURE THE LIBRARY AGAINST, so
+    that a whole missing disc can be seen?" Used by the missing-tracks feature.
+    That question wants the LARGEST sensible pressing: a double-CD whose disc one
+    was imported must resolve to the double, or the second disc can never be
+    reported as missing at all:
+
+        "When doing a Lookup MBID on the album page, it's not correctly pulling
+         in the missing tracks for albums that are sometimes double cd and also
+         longer single cd."
+
+    Applying the match curve there is self-defeating — it picks the edition with
+    nothing left to find. Both behaviours are correct for their own question;
+    the defect was that only one could be expressed.
+    """
     if not release_group_mbid:
         return {"success": False, "error": "No release-group MBID supplied"}
 
     result_key = (
-        f"best::{release_group_mbid}::{str(artist).casefold().strip()}"
+        f"best::{purpose}::{release_group_mbid}::{str(artist).casefold().strip()}"
         f"::{str(album).casefold().strip()}"
     )
     cached_result = _best_release_cache_get(result_key)
@@ -3097,6 +3135,50 @@ def get_musicbrainz_best_release(
         def score(item: dict[str, Any]) -> float:
             value = 0.0
             count = _as_int(item.get("track_count"), 0)
+
+            # ⭐ THE COMPLETENESS QUESTION WANTS THE OPPOSITE ANSWER.
+            #
+            # "Which edition should I measure against so a missing disc is
+            # visible?" — the LARGEST sensible pressing, so a double-CD whose
+            # disc one was imported resolves to the double and the second disc
+            # can be reported missing. The match curve below would pick the
+            # edition with nothing left to find, which is the reported
+            # "not correctly pulling in the missing tracks for albums that are
+            # sometimes double cd and also longer single cd".
+            #
+            # ⚠️ SO THE TOLERANCE CEILING DOES **NOT** APPLY HERE. That ceiling
+            # exists to stop a MATCH choosing a live disc; applying it to this
+            # question re-created the very bug — measured: 12 local rows, editions
+            # of 12 and 24, the ceiling rejected the 24 and picked the 12, so the
+            # second disc stayed invisible. A double-CD is exactly twice the
+            # folder and is exactly what this question must find.
+            #
+            # The bound is instead a MULTIPLE: a real second disc can double the
+            # count, but a 40-track "Greatest Hits" against a 12-track album
+            # (3.3x) is a different release and must not be measured against.
+            if purpose == "completeness":
+                if count <= 0:
+                    value -= 1000.0
+                elif expected_count:
+                    ratio = count / float(expected_count)
+                    if ratio <= _COMPLETENESS_MAX_RATIO:
+                        # Inside the plausible band: MORE is better, because every
+                        # track we do not hold is one the report can surface.
+                        value += 500.0 + min(count - expected_count, 40) * 20.0
+                    else:
+                        # Too big to be a pressing of this album.
+                        value += max(0.0, 200.0 - (ratio - _COMPLETENESS_MAX_RATIO) * 100.0)
+                else:
+                    value += 500.0 + float(count)
+                if str(item.get("status") or "").casefold() == "official":
+                    value += 50.0
+                date_c = str(item.get("date") or "")
+                if date_c[:4].isdigit():
+                    value += max(0.0, 2100.0 - int(date_c[:4])) * 0.01
+                if album and item.get("title"):
+                    value += _similarity(album.casefold(), str(item["title"]).casefold()) * 30.0
+                return value
+
             # ⭐⭐ QUALITY OVER QUANTITY: A TOLERANCE WINDOW, NOT RAW SIZE.
             #
             # This used to be ``count * 1000`` — an unbounded reward for having

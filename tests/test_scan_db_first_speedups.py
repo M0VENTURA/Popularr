@@ -327,13 +327,18 @@ class TestDefinitiveNegativesLiveLonger:
 
     def test_a_positive_keeps_the_base_ladder(self):
         from services.popularity.popularity_cache_policy import (
+            get_cache_duration_hours,
             singles_detection_is_fresh,
         )
 
+        # ⚠️ DERIVE the base window; do not hardcode "7 days". A positive verdict
+        # gets the BASE ladder with no multiplier, so "expired" means past that
+        # window — a number that moves whenever the age bands do.
+        base_days = get_cache_duration_hours(1990) / 24
         track = {
             "year": 1990,
             "is_single": True,
-            "single_detection_last_updated": self._stamp(10),
+            "single_detection_last_updated": self._stamp(base_days + 3),
         }
         assert singles_detection_is_fresh(track) is False, (
             "positive verdicts must keep the original cadence — this is a "
@@ -355,13 +360,19 @@ class TestDefinitiveNegativesLiveLonger:
 
     def test_beyond_the_multiplied_window_it_expires(self):
         from services.popularity.popularity_cache_policy import (
+            _SINGLE_NEGATIVE_TTL_MULTIPLIER,
+            get_cache_duration_hours,
             singles_detection_is_fresh,
         )
 
+        # ⚠️ DERIVE it, for the same reason as the base-ladder test above.
+        window_days = (
+            get_cache_duration_hours(1990) * _SINGLE_NEGATIVE_TTL_MULTIPLIER / 24
+        )
         track = {
             "year": 1990,
             "is_single": False,
-            "single_detection_last_updated": self._stamp(30),
+            "single_detection_last_updated": self._stamp(window_days + 2),
         }
         assert singles_detection_is_fresh(track) is False
 

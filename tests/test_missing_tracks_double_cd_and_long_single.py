@@ -68,6 +68,23 @@ def _rel(count: int, *, status: str = "Official", date: str = "2005-06-01",
 
 
 class TestTheMostCompleteEditionIsChosen:
+    """⭐ These ask the COMPLETENESS question, not the matching one.
+
+    "Which edition should I measure the library against so a missing disc is
+    visible?" — the answer is the largest sensible pressing, so a double-CD whose
+    disc one was imported resolves to the double and the second disc can be
+    reported missing.
+
+    ⚠️ That is the OPPOSITE of "which edition IS this album?", which the album
+    page and the scan ask. Those now use the match curve (small bonus editions
+    preferred, a live disc rejected) — see
+    ``tests/test_release_matching_prefers_quality.py``.
+
+    Both questions are legitimate; the defect was that the function could only
+    express one. ``purpose="completeness"`` is how this suite states its intent,
+    and without it these tests were silently asserting the match curve's answer.
+    """
+
     @pytest.fixture(autouse=True)
     def _isolate(self, monkeypatch):
         monkeypatch.setattr(mbs, "_best_release_cache_get", lambda key: None)
@@ -78,7 +95,9 @@ class TestTheMostCompleteEditionIsChosen:
         monkeypatch.setattr(
             mbs, "_browse_group_releases", lambda rg, ctx: list(releases)
         )
-        result = mbs.get_musicbrainz_best_release("Stray Kids", "Go Live", "rg-1")
+        result = mbs.get_musicbrainz_best_release(
+            "Stray Kids", "Go Live", "rg-1", purpose="completeness"
+        )
         return result["best_release"]["track_count"], result
 
     def test_a_double_cd_whose_disc_one_is_imported_picks_the_double(
