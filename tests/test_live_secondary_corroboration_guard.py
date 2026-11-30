@@ -269,13 +269,25 @@ def test_plain_types_always_pass_the_guard():
         assert album_stage._mb_type_is_corroborated(safe_type, "Whatever", [], {}) is True
 
 
-def test_the_compilation_branch_is_guarded_not_plain():
-    """CONTROL for the correction above — this is why it was never a "plain" type."""
+def test_the_compilation_branch_accepts_musicbrainz():
+    """⚠️ INVERTED FROM THE OLD EXPECTATION.
+
+    This used to assert the guard REJECTED ``album+compilation`` unless the album
+    name announced it, and accepted it when the name said "Greatest Hits". That
+    made the album NAME a veto over MusicBrainz's own answer — the behaviour that
+    moved albums onto compilations by name, and that also discarded correct
+    markings for any release with an unremarkable title.
+
+    Compilation is no longer a destructive secondary type: it retitles nothing
+    (unlike ``+live``/``+acoustic``) and there is no evidence the title could
+    supply that MusicBrainz has not already considered. So the answer is accepted
+    whatever the album is called.
+    """
     assert (
         album_stage._mb_type_is_corroborated(
             "album+compilation", "Some Album", [{"title": "a"}], {"artist": "X"}
         )
-        is False
+        is True
     )
     assert (
         album_stage._mb_type_is_corroborated(

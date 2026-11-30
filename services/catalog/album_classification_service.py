@@ -353,34 +353,31 @@ def classify_compilation_category(
     if len(artists) >= 4 and (artist or "").lower() not in artists:
         return "va"
 
-    # ⭐⭐ A DEFINITIVE MUSICBRAINZ ANSWER BEATS THE NAME HEURISTIC.
+    # ⭐⭐ COMPILATION COMES ONLY FROM REAL TYPE DATA.
     #
     # ``detect_greatest_hits_album`` is a bare substring match on the album
-    # TITLE, so it fires on studio albums whose names merely contain a token:
+    # TITLE ("greatest hits", "best of", "anthology", "collection", "singles"),
+    # so it fires on real STUDIO albums whose names merely contain a token:
     #
-    #     "Best of Both Worlds"  -> matched "best of"   (a real studio album)
-    #     "The Best of Me"       -> matched "best of"   (a real studio album)
-    #     "Collection"           -> matched "collection"
+    #     "Best of Both Worlds"   matched "best of"
+    #     "The Best of Me"        matched "best of"
+    #     "Collection"            matched "collection"
+    #     "ANThology"             matched "anthology"   (Alien Ant Farm)
     #
-    # When MusicBrainz has already classified the release, guessing from the name
-    # is strictly worse: MusicBrainz models compilation as a secondary TYPE on
-    # the release group, decided by editors with the whole release in front of
-    # them. Previously the two were OR'd together, so the heuristic could never
-    # be contradicted — a wrong name guess won even against a definitive
-    # "plain Album".
+    # It is no longer used here AT ALL. Two reasons:
     #
-    # ⚠️ SO THE ORDER IS: type tag first, name heuristic only when there is NO
-    # type evidence at all. The name check still earns its place as the fallback
-    # for an unenriched album (no MB lookup yet), which is the case it was
-    # written for.
+    #   1. When MusicBrainz HAS classified the release, a name guess is strictly
+    #      worse — MB models compilation as a secondary TYPE on the release
+    #      group, set by editors with the whole release in front of them.
+    #   2. When MusicBrainz has NO data, guessing from the name is what produced
+    #      the false positives above. An unenriched album is now simply not
+    #      classified: it is not evidence that it IS one.
     #
-    # Presence of a TYPE, not the word "compilation" in it: "live" and "remix"
-    # are also definitive answers, and seeing "album" alone is itself the
-    # statement "not a compilation".
-    if type_text_lower.strip():
-        return "single_artist" if is_compilation_type_tag else ""
-
-    if detect_greatest_hits_album(album, artist):
+    # So a type tag is the only input. See ``detect_greatest_hits_album``'s own
+    # docstring — it survives as an INFORMATIONAL flag (``is_greatest_hits``)
+    # and as corroboration for an MB answer that already exists, but it no
+    # longer classifies anything on its own.
+    if is_compilation_type_tag:
         return "single_artist"
 
     return ""
@@ -413,6 +410,38 @@ _GREATEST_HITS_TITLE_RE = re.compile(r"^\s*(?:the\s+)?hits\s*(?:[([].*)?$")
 
 
 def detect_greatest_hits_album(album: str, artist: str) -> bool:
+    """True when an album NAME reads like a greatest-hits record.
+
+    ⚠️⚠️ INFORMATIONAL ONLY. THIS MUST NOT CLASSIFY AN ALBUM AS A COMPILATION.
+
+    It is a bare substring match over
+    ``("greatest hits", "best of", "anthology", "collection", "singles")`` plus
+    an anchored "Hits", so it fires on real STUDIO albums whose names merely
+    contain a token:
+
+        "Best of Both Worlds"    (matched "best of")
+        "The Best of Me"         (matched "best of")
+        "Collection"
+        "ANThology"              (Alien Ant Farm — the reported case)
+
+    Compilation now comes ONLY from a real MusicBrainz/Spotify type tag; see
+    ``classify_compilation_category``. Every former CLASSIFIER call site was
+    removed on request:
+
+        "I'm happy to remove the manual lookup and ignore compilation with no
+         musicbrainz data."
+
+    What remains legitimate, and why the function is still here:
+
+      * an INFORMATIONAL flag (``is_greatest_hits`` in the scan context) that
+        nothing consults for rating;
+      * corroboration for a MusicBrainz answer that ALREADY exists — it can
+        confirm an MB type, never create one.
+
+    Do not reintroduce a caller that uses this as the sole reason to treat an
+    album as a compilation. If a genuine greatest-hits record is unmarked, the
+    fix is to enrich it, not to guess from its name.
+    """
     text = (album or "").lower()
 
     if any(token in text for token in _GREATEST_HITS_TOKENS):

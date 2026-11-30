@@ -1,37 +1,38 @@
-"""A greatest-hits album rates on the ARTIST catalogue — tag or no tag.
+"""Compilation comes from TYPE DATA only, never from the album name.
 
-Reported
---------
-> Artist greatest hits compilations are meant to be scored on the artist
-> catalogue with all tracks being able to score 5 star.
+⭐⭐ WHAT CHANGED, AND WHY.
 
-Root cause
-----------
-``classify_compilation_category`` reads the type tag, the generic album-artist
-names and a "4+ credited artists" heuristic — never the TITLE. A "Greatest
-Hits" album whose MusicBrainz/Spotify match carried no compilation marking
-therefore classified as ``""`` (not a compilation) and was rated on the
-studio-album ladder: the album's own median band, the album-rank gate and the
-5★ slot cap. Measured on such an album every track sat on the album's own band
-(median ≈ 50) and almost nothing could reach 5★ — even though the album is
-nothing but the artist's hits.
+This file used to assert the OPPOSITE: that a title matching a greatest-hits
+token ("Greatest Hits", "Best of …", "Singles", "The Collection", "Anthology",
+bare "Hits") promoted an untagged album to ``is_compilation`` so it would rate on
+the artist's catalogue.
 
-The fix
--------
-``prepare_album_context`` promotes a greatest-hits TITLE to
-``is_compilation`` / ``is_single_artist_compilation`` (guarded so a
-Various-Artists record keeps its VA flags), which routes every track into the
-compilation branch of ``_assign_stars`` — the branch that rates on the
-artist's catalogue, locally when the library holds enough of it and otherwise
-against the artist's online chart. ``_resolve_compilation_flags`` (the
-end-of-run finalise fallback) applies the same title rule, so a re-finalise
-cannot quietly undo the rating the scan just posted.
+That fallback existed for a real problem — a genuine best-of with an unmarked
+MusicBrainz match was rated on the studio ladder and almost nothing reached 5★.
+But the same token match also promoted real STUDIO albums:
 
-The title is a FALLBACK, never an override: a matched album type stays
-authoritative (``test_a_plain_type_tag_wins_over_the_title``), exactly like
-the live verdict in the same function and the album page's own
-type-first category reader. Only an album with NO type at all lets the title
-decide — which is precisely the album that was rated as a studio album.
+    "Best of Both Worlds"    matched "best of"
+    "The Best of Me"         matched "best of"
+    "Collection"
+    "ANThology"              (Alien Ant Farm — the reported case)
+
+A wrong studio album rated on the artist-catalogue ladder INFLATES its scores;
+a right compilation rated on the studio ladder merely caps them. The user chose
+the quieter failure:
+
+    "I'm happy to remove the manual lookup and ignore compilation with no
+     musicbrainz data."
+
+⚠️ SO THE RULE IS NOW: no type evidence -> not a compilation. A genuine
+greatest-hits record with no MusicBrainz data is rated as a studio album until it
+is enriched. That is a deliberate trade, not an oversight, and the tests below
+pin it in both directions.
+
+What is UNCHANGED and still tested here:
+  * a real ``album+compilation`` type still routes to the artist catalogue;
+  * Various-Artists identity still wins over everything;
+  * the studio ladder still applies to a plain album;
+  * ``is_greatest_hits`` survives as an INFORMATIONAL flag (it rates nothing).
 """
 
 from __future__ import annotations
@@ -49,18 +50,14 @@ RULES = {
     "min_catalogue_size": 5,
 }
 
-#: One representative title per token ``detect_greatest_hits_album`` matches.
+#: Titles the NAME heuristic still matches. Kept as a list because the flag that
+#: reports them is still real — it just no longer decides anything.
 GREATEST_HITS_TITLES = [
     "Greatest Hits",
     "Best of Feuerschwanz",
     "The Collection",
     "Anthology",
     "Singles",
-    # ⭐ The BARE word, matched by its own anchored pattern rather than a
-    # substring token. Billy Talent's compilation is titled exactly "Hits" and
-    # rated as a studio album because "greatest hits" needs both words — while
-    # Ash's "'94 - '04: The Singles" matched "singles" and took the
-    # artist-catalogue branch.
     "Hits",
     "The Hits",
     "Hits (Deluxe)",
@@ -110,56 +107,60 @@ def _hit_track(score, *, title="Mid Album Hit", album="Greatest Hits"):
 
 
 # ===========================================================================
-# 1. The title is enough evidence to call it a compilation
+# 1. The name no longer classifies anything
 # ===========================================================================
 
 
-class TestTheTitlePromotesTheAlbumToACompilation:
+class TestTheTitleNoLongerPromotes:
     @pytest.mark.parametrize("title", GREATEST_HITS_TITLES)
-    def test_a_hits_title_is_a_single_artist_compilation(self, title):
+    def test_a_hits_title_with_no_type_is_not_a_compilation(self, title):
+        """⭐⭐ THE REMOVED FALLBACK.
+
+        Every one of these used to be promoted. Now an untagged album is rated
+        as the studio album it most likely is.
+        """
         ctx = _album_context(title)
 
-        assert ctx["is_compilation"] is True
-        assert ctx["is_single_artist_compilation"] is True
+        assert ctx["is_compilation"] is False
+        assert ctx["is_single_artist_compilation"] is False
         assert ctx["is_va_compilation"] is False
 
-    def test_the_title_fallback_matches_the_pages_category(self):
-        """``is_greatest_hits`` is what the album page's category fallback
-        reads. With no type tag to go on, the rating must read the title the
-        same way instead of scoring the album as a studio release."""
+    def test_the_informational_flag_still_reports_the_title(self):
+        """CONTROL: the DISPLAY flag is not the rating flag.
+
+        ``is_greatest_hits`` remains accurate — it reports what the name looks
+        like. Nothing consults it for rating any more, which is why it being
+        True here does not make the album a compilation.
+        """
         ctx = _album_context("Greatest Hits")
 
         assert ctx["is_greatest_hits"] is True
-        assert ctx["is_compilation"] is True
+        assert ctx["is_compilation"] is False
 
     def test_a_studio_album_is_untouched(self):
-        """CONTROL — the promotion must not leak onto ordinary albums."""
+        """CONTROL."""
         ctx = _album_context("Memento Mori")
 
         assert ctx["is_compilation"] is False
         assert ctx["is_single_artist_compilation"] is False
         assert ctx["is_greatest_hits"] is False
 
-    def test_a_plain_type_tag_wins_over_the_title(self):
-        """The title is a FALLBACK, never an override — the convention the
-        live verdict two lines above it in ``prepare_album_context`` uses. An
-        album the sources call plain "album" stays a studio album whatever its
-        title reads, which is also how the album page reads the stored type,
-        so the badge and the rating cannot contradict each other."""
+    def test_a_real_compilation_type_still_classifies(self):
+        """CONTROL — the tagged path is what carries compilation now."""
+        ctx = _album_context("Memento Mori", mb_type="album+compilation")
+
+        assert ctx["is_compilation"] is True
+        assert ctx["is_single_artist_compilation"] is True
+
+    def test_a_plain_type_on_a_hits_title_stays_plain(self):
+        """The type is authoritative in the OTHER direction too."""
         ctx = _album_context("Greatest Hits", mb_type="album")
 
         assert ctx["is_compilation"] is False
-        assert ctx["is_single_artist_compilation"] is False
-        assert ctx["is_greatest_hits"] is True, (
-            "the display flag still reports the title — only the RATING is "
-            "governed by the type tag"
-        )
 
     def test_a_real_best_of_with_plain_tags_stays_plain(self):
-        """REGRESSION — the case that caught the first cut of this fix, which
-        let the title override the tag: a genuine best-of whose MusicBrainz and
-        Spotify types agree on plain "album"
-        (``test_compilation_cover_and_rating`` pins the same album)."""
+        """A genuine best-of whose MusicBrainz and Spotify types agree on plain
+        "album" is a studio album by the sources' own reckoning."""
         ctx = _album_context(
             "Fingerprints: The Best of Powderfinger 1994-2000",
             artist="Powderfinger", mb_type="album",
@@ -167,18 +168,11 @@ class TestTheTitlePromotesTheAlbumToACompilation:
 
         assert ctx["is_compilation"] is False
 
-    def test_a_compilation_tag_still_gets_the_same_verdict(self):
-        """CONTROL — the tagged path is unchanged by the new rule."""
-        ctx = _album_context("Memento Mori", mb_type="album+compilation")
-
-        assert ctx["is_compilation"] is True
-        assert ctx["is_single_artist_compilation"] is True
-
 
 class TestVAAlwaysWins:
-    """A Various-Artists record is NEVER promoted to single-artist."""
+    """A Various-Artists record is classified by IDENTITY, not by name."""
 
-    def test_a_va_folder_titled_greatest_hits_keeps_va_flags(self):
+    def test_a_va_folder_titled_greatest_hits_is_still_va(self):
         ctx = _album_context(
             "Greatest Hits", artist="Various Artists", album_artist="Various Artists"
         )
@@ -187,9 +181,7 @@ class TestVAAlwaysWins:
         assert ctx["is_single_artist_compilation"] is False
 
     def test_the_four_artists_heuristic_still_wins(self):
-        """Four credited artists, none of them the folder's artist: the VA
-        heuristic fires, and the "Greatest Hits" title must not override it
-        into a single-artist compilation."""
+        """Four credited artists, none of them the folder's artist."""
         tracks = [
             {"title": f"T{i}", "artist": f"Band {i}", "album": "Greatest Hits"}
             for i in range(4)
@@ -202,13 +194,12 @@ class TestVAAlwaysWins:
 
 
 # ===========================================================================
-# 2. The rating itself: the artist catalogue, not the album's own band
+# 2. The rating follows the TYPE, not the title
 # ===========================================================================
 
 
-class TestTheRatingRunsOnTheArtistCatalogue:
-    """``_assign_stars`` receives the context's verdict — the promotion is only
-    worth anything if the star rating changes with it."""
+class TestTheRatingFollowsTheType:
+    """``_assign_stars`` receives the context's verdict."""
 
     #: The album sits at the TOP of its own band (95→90), so a track at 90.0 is
     #: ranked last on its own album. The artist's online chart is where it is
@@ -240,63 +231,56 @@ class TestTheRatingRunsOnTheArtistCatalogue:
             list(self.ALBUM_SCORES if artist_scores is None else artist_scores),
             album_model=album_model,
             is_compilation=bool(ctx["is_compilation"]),
-            # The album is a SINGLE-ARTIST compilation by construction here
-            # (``is_va_compilation`` is False for every fixture in this file),
-            # and the flag now selects the rater explicitly.
             is_va_compilation=bool(ctx["is_va_compilation"]),
         )
 
-    def test_a_thin_local_catalogue_still_reaches_five_stars(self, monkeypatch):
-        """THE REPORTED CASE, under the corrected routing.
+    def test_an_untagged_hits_title_rates_on_the_studio_ladder(self, monkeypatch):
+        """⭐ THE CONSEQUENCE OF REMOVING THE FALLBACK.
 
-        The library barely owns the artist, so there is no local distribution
-        to judge the track against — the artist's ONLINE chart answers, and a
-        track ranked last on its own album but #1 in the artist's global chart
-        still reaches 5★.
+        A genuine best-of with no type is now capped by the studio ladder: the
+        track is last on its own album and below the catalog cutoff, so it
+        cannot reach 5★ however popular the artist's chart says it is.
 
-        (Before the routing fix this test used a catalog-sized ``artist_scores``
-        list, which made the local catalogue look healthy and pinned the online
-        route for EVERY single-artist compilation — the behaviour the "Garage
-        Inc." report asked to stop. The intent is unchanged; only the catalogue
-        the fixture declares is now honest about being thin.)"""
+        This is the accepted trade. The alternative promoted real studio albums
+        onto the artist-catalogue ladder, where every track is compared against
+        the artist's WHOLE catalogue — inflating scores on albums that are not
+        compilations at all.
+        """
         ctx = _album_context("Greatest Hits")
         track = _hit_track(90.0, title="Global Hit")
 
         stars = self._assign(ctx, monkeypatch, track, artist_scores=[60.0, 55.0])
 
-        assert stars == 5
-        assert track["_compilation_rating_mode"] == "track_artist_online_catalogue"
+        assert stars < 5
+        assert "_compilation_rating_mode" not in track
 
-    def test_a_healthy_local_catalogue_rates_on_cat_z(self, monkeypatch):
-        """⭐ THE ROUTING FIX. A single-artist compilation backed by a real
-        local catalogue is rated by the LOCAL z-bands (CAT-Z), not the online
-        chart.
-
-        Forcing it online capped every track at the online 5★ band — the
-        artist's GLOBAL top 2% (``rank_percentile_5star``), which across a
-        150-track career is its three biggest songs. A best-of could therefore
-        never produce a 5★ (reported on "Garage Inc.": "Whiskey in the Jar",
-        CAT-Z +2.00, 928.2k LF, rank 12/150 = top 7.7% → 4★), and tracks
-        outside the online list fell through to the absolute fallback and
-        flattened to 1★/2★ ("The Weight of Words": 22 of 24 tracks)."""
-        ctx = _album_context("Greatest Hits")
-        # A real catalogue with the track at its top — an outlier against the
-        # rest, which is what CAT-Z's 5★ band asks for.
-        track = _hit_track(90.0, title="Catalogue Top")
+    def test_a_typed_compilation_rates_on_the_artist_catalogue(self, monkeypatch):
+        """CONTROL — the behaviour the compilation branch exists FOR, reached
+        the only way it can be now: through a real type tag."""
+        ctx = _album_context("Memento Mori", mb_type="album+compilation")
+        track = _hit_track(90.0, title="Catalogue Top", album="Memento Mori")
 
         stars = self._assign(
             ctx, monkeypatch, track,
             artist_scores=[90.0, 40.0, 38.0, 36.0, 34.0, 32.0, 30.0],
         )
 
-        assert stars == 5, "a catalogue-top track on a best-of must reach 5★"
+        assert stars == 5, "a catalogue-top track on a tagged compilation reaches 5★"
         assert track["_compilation_rating_mode"] == "track_artist_catalogue"
-        assert track.get("_compilation_artist_z") is not None
+
+    def test_a_thin_local_catalogue_goes_online(self, monkeypatch):
+        """CONTROL — the thinness guard still works on the tagged path."""
+        ctx = _album_context("Memento Mori", mb_type="album+compilation")
+        track = _hit_track(90.0, title="Global Hit", album="Memento Mori")
+
+        stars = self._assign(ctx, monkeypatch, track, artist_scores=[60.0, 55.0])
+
+        assert stars == 5
+        assert track["_compilation_rating_mode"] == "track_artist_online_catalogue"
 
     def test_a_healthy_local_catalogue_never_calls_online(self, monkeypatch):
-        """COST CONTRACT — the health of the local catalogue is what saves the
-        online request. ``min_local_catalogue`` is the thinness guard, so a
-        well-represented artist is rated without touching the network."""
+        """COST CONTRACT — a well-represented artist is rated without the
+        network."""
         import services.popularity.popularity_sources as ps
 
         calls: list[str] = []
@@ -314,17 +298,16 @@ class TestTheRatingRunsOnTheArtistCatalogue:
         )
 
         self._assign(
-            _album_context("Greatest Hits"), monkeypatch,
-            _hit_track(90.0, title="Catalogue Top"),
+            _album_context("Memento Mori", mb_type="album+compilation"), monkeypatch,
+            _hit_track(90.0, title="Catalogue Top", album="Memento Mori"),
             artist_scores=[90.0, 40.0, 38.0, 36.0, 34.0, 32.0, 30.0],
         )
 
         assert calls == [], "a healthy local catalogue must not go online"
 
-    def test_the_same_track_on_a_studio_album_is_capped(self, monkeypatch):
-        """CONTROL — without the promotion the studio ladder applies: the track
-        is last on its own album and below the catalog cutoff, so it cannot
-        reach 5★ however popular the artist's chart says it is."""
+    def test_a_plain_album_is_capped(self, monkeypatch):
+        """CONTROL — the studio ladder, reached by a plain album or an untagged
+        one alike."""
         ctx = _album_context("Memento Mori")
         track = _hit_track(90.0, album="Memento Mori")
 
@@ -337,16 +320,15 @@ class TestTheRatingRunsOnTheArtistCatalogue:
 
 
 # ===========================================================================
-# 3. The end-of-run finalise agrees (otherwise it re-rates the album)
+# 3. The end-of-run finalise agrees with the live path
 # ===========================================================================
 
 
 class TestTheFinaliseFallbackAgrees:
     """``_resolve_compilation_flags`` is the FALLBACK path used by
-    ``finalise_scan``'s grouping when no album context is at hand. If it
-    disagreed with ``prepare_album_context``, an end-of-run finalise would
-    re-rate a greatest-hits album as a studio album — the same class of bug
-    that path's type-tag/VA rules exist to prevent."""
+    ``finalise_scan``'s grouping when no album context is at hand. It must reach
+    the same verdict as ``prepare_album_context``, or an end-of-run finalise
+    would re-rate an album differently from the scan that just posted it."""
 
     def _flags(self, album, *, album_artist="Feuerschwanz", type_text=""):
         from services.popularity.stages.finalise_stage import (
@@ -362,14 +344,17 @@ class TestTheFinaliseFallbackAgrees:
             album_results=[row], artist="Feuerschwanz", album=album
         )
 
-    def test_a_tagless_hits_title_is_a_compilation(self):
-        assert self._flags("Greatest Hits") == (True, False)
+    @pytest.mark.parametrize("title", GREATEST_HITS_TITLES)
+    def test_a_tagless_hits_title_is_not_a_compilation(self, title):
+        """The removed title rule is gone from BOTH readers, so they agree."""
+        assert self._flags(title) == (False, False)
 
     def test_a_studio_album_is_not(self):
         """CONTROL."""
         assert self._flags("Memento Mori") == (False, False)
 
     def test_va_still_wins(self):
+        """VA is identity evidence and is unaffected."""
         assert self._flags("Greatest Hits", album_artist="Various Artists") == (
             True, True,
         )
@@ -380,20 +365,17 @@ class TestTheFinaliseFallbackAgrees:
             True, False,
         )
 
-    def test_a_plain_type_tag_wins_over_the_title(self):
-        """CONTROL — mirrors ``prepare_album_context``: the tag is
-        authoritative, so a real best-of with plain tags is not promoted."""
-        assert self._flags(
-            "Fingerprints: The Best of Powderfinger 1994-2000",
-            album_artist="Powderfinger",
-            type_text="album album",
-        ) == (False, False)
+    def test_a_plain_type_on_a_hits_title_stays_plain(self):
+        assert self._flags("Greatest Hits", type_text="album") == (False, False)
 
-    def test_a_classification_failure_cannot_lose_the_title_evidence(
-        self, monkeypatch
-    ):
-        """If the type-tag classifier raises, the title check must still run —
-        otherwise an exception silently re-rated the album as a studio album."""
+    def test_a_classifier_failure_does_not_promote_by_name(self, monkeypatch):
+        """⚠️ INVERTED FROM THE OLD EXPECTATION.
+
+        This used to assert that a raising classifier still let the TITLE
+        promote the album. There is no title rule to fall back to now, so the
+        correct behaviour is the safe one: a failure yields "not a compilation"
+        rather than inventing one from the name.
+        """
         import services.catalog.album_classification_service as acs
 
         def _boom(*args, **kwargs):
@@ -401,4 +383,4 @@ class TestTheFinaliseFallbackAgrees:
 
         monkeypatch.setattr(acs, "classify_compilation_category", _boom)
 
-        assert self._flags("Greatest Hits") == (True, False)
+        assert self._flags("Greatest Hits") == (False, False)

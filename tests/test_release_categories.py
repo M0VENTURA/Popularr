@@ -300,8 +300,28 @@ class TestAlbumRow:
             "remix_album"
         )
 
-    def test_no_type_falls_back_to_title(self):
-        assert category_for_album_row({"album": "Greatest Hits"}) == "compilation"
+    def test_no_type_does_not_guess_a_compilation_from_the_title(self):
+        """⚠️ INVERTED FROM THE OLD EXPECTATION.
+
+        This used to assert that "Greatest Hits" with no stored type became a
+        compilation badge. The token match that produced it also labelled real
+        studio albums ("Best of Both Worlds", "Collection") as compilations, so
+        compilation now requires a stored type. An unenriched row shows Studio
+        until a scan fills the type in.
+        """
+        assert category_for_album_row({"album": "Greatest Hits"}) == STUDIO_KEY
+
+    def test_no_type_still_recognises_a_live_or_soundtrack_name(self):
+        """CONTROL — the retained title markers are far more specific than the
+        token list was, so they stay."""
+        assert category_for_album_row({"album": "Live at Wembley"}) == "live_album"
+        assert category_for_album_row({"album": "The Movie Soundtrack"}) == "soundtrack"
+
+    def test_a_stored_type_still_classifies(self):
+        """CONTROL — the path that carries compilation now."""
+        assert category_for_album_row(
+            {"album": "Greatest Hits", "musicbrainz_albumtype": "album+compilation"}
+        ) == "compilation"
 
     def test_no_type_no_title_is_studio(self):
         assert category_for_album_row({}) == STUDIO_KEY

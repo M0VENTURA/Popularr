@@ -107,15 +107,23 @@ class TestTheBareHitsTitle:
 
         assert detect_greatest_hits_album(title, "Billy Talent") is True
 
-    def test_it_promotes_the_album_in_the_live_rating_path(self):
-        """THE REPORTED ALBUM. ``is_single_artist_compilation`` is what routes
-        every track into the compilation branch of ``_assign_stars`` — the one
-        that can reach 5★ on the artist's catalogue."""
+    def test_the_word_is_reported_but_no_longer_promotes(self):
+        """⚠️ INVERTED FROM THE OLD EXPECTATION.
+
+        "Hits" used to route every track into the compilation branch of
+        ``_assign_stars`` on the strength of the NAME alone. Compilation now
+        requires a real type tag, so the flag still reports what the name looks
+        like while the rating stays on the studio ladder.
+
+        The reported album (Billy Talent's "Hits") therefore needs its
+        MusicBrainz type to be rated as a compilation. That is the deliberate
+        trade — see ``test_greatest_hits_artist_catalogue``.
+        """
         ctx = _album_context("Hits")
 
-        assert ctx["is_greatest_hits"] is True
-        assert ctx["is_compilation"] is True
-        assert ctx["is_single_artist_compilation"] is True
+        assert ctx["is_greatest_hits"] is True, "the display flag still reports it"
+        assert ctx["is_compilation"] is False
+        assert ctx["is_single_artist_compilation"] is False
         assert ctx["is_va_compilation"] is False
 
     def test_the_siblings_still_match(self):
@@ -207,14 +215,20 @@ class TestBothReadersUseTheSameTypeColumns:
     def test_the_fallback_agrees_the_tag_silences_the_title(self):
         assert _fallback_flags("Hits", releasetype="album") == (False, False)
 
-    def test_both_readers_agree_on_the_two_reported_albums(self):
-        """The regression this whole change exists for: the SAME verdict from
-        the live path and the end-of-run fallback, for both albums."""
-        for album in ("Hits", "'94 - '04: The Singles"):
+    def test_both_readers_agree_on_untagged_hits_titles(self):
+        """⚠️ INVERTED FROM THE OLD EXPECTATION.
+
+        This used to require both readers to report a TITLE-ONLY compilation.
+        With the title rule removed from both, the thing worth pinning is that
+        they still AGREE — now on "neither is a compilation" — because a
+        disagreement between the live path and the end-of-run finalise would
+        re-rate the album differently from the scan that just posted it.
+        """
+        for album in ("Hits", "'94 - '04: The Singles", "Greatest Hits"):
             live = _album_context(album)
             fallback = _fallback_flags(album)
-            assert live["is_single_artist_compilation"] is True, album
-            assert fallback == (True, False), album
+            assert live["is_single_artist_compilation"] is False, album
+            assert fallback == (False, False), album
 
     def test_an_explicit_type_text_wins(self):
         """A caller that already holds the joined value must not be re-joined —

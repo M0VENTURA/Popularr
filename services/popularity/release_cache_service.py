@@ -140,11 +140,9 @@ def _fallback_release_category(title: str) -> str:
 
     try:
         from services.catalog.album_classification_service import (
-            detect_greatest_hits_album,
             is_live_album_enhanced,
         )
     except Exception:
-        detect_greatest_hits_album = None
         is_live_album_enhanced = None
 
     text = (title or "").lower()
@@ -152,10 +150,10 @@ def _fallback_release_category(title: str) -> str:
         "unplugged" in text or "in concert" in text
     ):
         return "live_album"
-    if "compilation" in text or (
-        detect_greatest_hits_album and detect_greatest_hits_album(title, "")
-    ):
-        return "compilation"
+    # ⚠️ NO COMPILATION GUESS FROM THE TITLE. This used to fall back to
+    # ``detect_greatest_hits_album``, whose bare token match read real studio
+    # albums as compilations. A cache row with no type stays STUDIO until a
+    # scan fills the type in — absence of evidence is not evidence.
     if "soundtrack" in text or "ost" in text:
         return "soundtrack"
     if "remix" in text:

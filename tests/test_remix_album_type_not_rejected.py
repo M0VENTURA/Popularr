@@ -141,12 +141,24 @@ class TestLiveAndCompilationAreUnchanged:
             is True
         )
 
-    def test_an_unexplained_compilation_is_still_refused(self) -> None:
+    def test_an_unexplained_compilation_is_accepted(self) -> None:
+        """⚠️ INVERTED FROM THE OLD EXPECTATION.
+
+        This used to require the album NAME to announce a compilation before
+        MusicBrainz's ``album+compilation`` was honoured. That made the name a
+        veto over a type MusicBrainz had already decided — which both moved
+        albums onto compilations by name and DISCARDED correct markings for any
+        release with an unremarkable title.
+
+        Compilation retitles nothing (unlike ``+live``/``+acoustic``), so there
+        is no evidence a title check could supply. The answer is accepted.
+        """
         assert (
             album_stage._mb_type_is_corroborated(
-                "album+compilation", "Some Album", [{"title": "a"}, {"title": "b"}], {"artist": "X"}
+                "album+compilation", "Some Album", [{"title": "a"}, {"title": "b"}],
+                {"artist": "X"}
             )
-            is False
+            is True
         )
 
     def test_a_plain_type_needs_no_evidence(self) -> None:

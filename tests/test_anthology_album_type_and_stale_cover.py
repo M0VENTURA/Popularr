@@ -31,11 +31,16 @@ def _force_mb(monkeypatch, mb_type: str) -> None:
 
 
 class TestAnthologyIsNotACompilation:
-    def test_the_title_heuristic_alone_still_matches(self):
-        """Establishes the premise: the NAME is what fooled the scan."""
+    def test_the_title_heuristic_no_longer_classifies_it(self):
+        """⭐ THE PREMISE CHANGED.
+
+        This used to assert the heuristic returned ``album+compilation`` for
+        "ANThology" — the very bug. Compilation now comes only from a type tag,
+        so the name alone yields a plain album.
+        """
         assert album_stage._title_detected_album_type(
             "Alien Ant Farm", "ANThology", "Alien Ant Farm"
-        ) == "album+compilation"
+        ) == "album"
 
     def test_musicbrainz_plain_album_wins(self, monkeypatch):
         _force_mb(monkeypatch, "album")
@@ -52,11 +57,34 @@ class TestAnthologyIsNotACompilation:
         )
 
     def test_musicbrainz_secondary_still_fills_in(self, monkeypatch):
-        """CONTROL — MB's own compilation marking must survive."""
+        """CONTROL — MB's own compilation marking must survive.
+
+        ⚠️ "Greatest Hits" is used as the album name here, and it is no longer
+        RELEVANT how the album is named: MB's type is accepted on its own
+        authority. That is the point — the name is not a test of anything.
+        """
         _force_mb(monkeypatch, "album+compilation")
         detected, mb_type, _rg, _raw = album_stage._resolve_album_type(
             "Artist",
             "Greatest Hits",
+            "Artist",
+            None,
+            [{"title": "a"}, {"title": "b"}],
+        )
+        assert mb_type == "album+compilation"
+        assert detected == "album+compilation"
+
+    def test_musicbrainz_compilation_wins_on_an_unremarkable_name(self, monkeypatch):
+        """⭐ THE OTHER HALF: an untitled-looking name no longer VETOES MB.
+
+        The old guard discarded a compilation type unless the album name
+        announced it, which threw away correct markings for a band's
+        self-titled rarities set or a label's plain "Collection".
+        """
+        _force_mb(monkeypatch, "album+compilation")
+        detected, mb_type, _rg, _raw = album_stage._resolve_album_type(
+            "Artist",
+            "Some Unremarkable Name",
             "Artist",
             None,
             [{"title": "a"}, {"title": "b"}],

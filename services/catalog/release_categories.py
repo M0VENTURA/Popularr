@@ -383,9 +383,16 @@ def category_for_album_type(value: str | None) -> str:
 def category_for_album_row(album_row: dict) -> str:
     """Category key for a library album row, preferring its stored type.
 
-    Falls back to the album TITLE only when no type is stored at all, because a
-    stored MusicBrainz type is authoritative and a title heuristic must not
-    override it.
+    ⚠️ COMPILATION IS NEVER GUESSED FROM THE TITLE. A stored type is the only
+    evidence that counts; with no type the row stays STUDIO.
+
+    This used to fall back to ``detect_greatest_hits_album``, a bare substring
+    match on the title, which read real studio albums as compilations
+    ("Best of Both Worlds", "Collection", Alien Ant Farm's "ANThology"). The
+    categories below it are kept because their title markers are far more
+    specific — nobody names a studio album "Unplugged" or "Soundtrack" by
+    accident — and "compilation" as a literal WORD in a title was never the
+    problem. The token list was.
     """
     raw_type = str(
         album_row.get("musicbrainz_albumtype")
@@ -408,20 +415,16 @@ def category_for_album_row(album_row: dict) -> str:
     if title:
         try:
             from services.catalog.album_classification_service import (
-                detect_greatest_hits_album,
                 is_live_album_enhanced,
             )
         except Exception:  # pragma: no cover - defensive
-            detect_greatest_hits_album = None
             is_live_album_enhanced = None
 
         lower = title.lower()
-        if (detect_greatest_hits_album and detect_greatest_hits_album(title, "")) or (
-            is_live_album_enhanced and is_live_album_enhanced(title)
-        ) or "unplugged" in lower or "in concert" in lower:
+        if (is_live_album_enhanced and is_live_album_enhanced(title)) or (
+            "unplugged" in lower or "in concert" in lower
+        ):
             return "live_album"
-        if "compilation" in lower:
-            return "compilation"
         if "soundtrack" in lower:
             return "soundtrack"
         if "remix" in lower:

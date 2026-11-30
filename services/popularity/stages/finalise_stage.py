@@ -1257,7 +1257,6 @@ def _resolve_compilation_flags(
     row = album_results[0] if album_results else {}
     from services.catalog.album_classification_service import (
         classify_compilation_category,
-        detect_greatest_hits_album,
         joined_album_type,
     )
 
@@ -1294,9 +1293,20 @@ def _resolve_compilation_flags(
     if any(int(r.get("is_compilation") or 0) for r in album_results):
         return True, False
 
-    if not type_text and detect_greatest_hits_album(album=album, artist=artist):
-        return True, False
-
+    # ⚠️ NO TITLE FALLBACK FOR COMPILATION.
+    #
+    # This read: if there is no type text at all AND the title looks like a
+    # greatest-hits record, treat it as a single-artist compilation. Removed on
+    # request — the same token match promoted real studio albums ("Best of Both
+    # Worlds", "Collection", Alien Ant Farm's "ANThology") onto the
+    # artist-catalogue rating ladder:
+    #
+    #     "I'm happy to remove the manual lookup and ignore compilation with no
+    #      musicbrainz data."
+    #
+    # An album with no type evidence is rated as the studio album it most likely
+    # is. ``classify_compilation_category`` above still returns a real verdict
+    # whenever a type tag exists, which is the case that matters.
     return False, False
 
 

@@ -1801,11 +1801,19 @@ class MusicBrainzService:
                     sec_lower = {str(t).casefold() for t in secondary_types}
                     if "live" in sec_lower and not is_live_or_alternate_album(album_name):
                         score *= 0.7
-                    if "compilation" in sec_lower and not (
-                        "compilation" in album_name.casefold()
-                        or detect_greatest_hits_album(album_name, artist_name)
-                    ):
-                        score *= 0.8
+                    # ⚠️ A COMPILATION CANDIDATE IS NO LONGER PENALISED FOR A
+                    # NAME THAT DOES NOT ANNOUNCE IT.
+                    #
+                    # This used to multiply by 0.8 unless the album title said
+                    # "compilation" or matched a greatest-hits token. The name
+                    # guess is gone, so that condition would have penalised EVERY
+                    # genuinely-compilation candidate — demoting correct answers
+                    # for a band's untitled rarities set or a label collection.
+                    #
+                    # The track-count and title-similarity terms above/below
+                    # already separate a compilation from the studio album the
+                    # folder holds; the secondary type is what MusicBrainz IS,
+                    # not evidence against it.
                     if not secondary_types and primary_lower == "album":
                         score *= 1.15
 

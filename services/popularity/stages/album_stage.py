@@ -403,15 +403,33 @@ def _title_detected_album_type(
     album: str,
     album_artist: str | None,
 ) -> str:
-    """The TITLE-ONLY heuristic result (no stored type consulted)."""
+    """The TITLE-ONLY heuristic result (no stored type consulted).
+
+    ⚠️ IT NO LONGER INFERS ``+compilation`` FROM THE NAME.
+
+    The greatest-hits token match here classified real studio albums as
+    compilations whenever the title merely contained "best of", "collection",
+    "anthology" or "singles" — Alien Ant Farm's "ANThology" was the reported
+    case, and "Best of Both Worlds" / "The Best of Me" behave the same way. The
+    user has asked for compilation to come only from real MusicBrainz type data:
+
+        "I'm happy to remove the manual lookup and ignore compilation with no
+         musicbrainz data."
+
+    The remaining markers are kept because they describe something the title
+    genuinely states and that nothing else can supply for an unenriched album —
+    a live record, a soundtrack, a remix collection, a single. A name that says
+    none of those is a plain album, which is the common case.
+
+    ⚠️ The ``_COMPILATION_ARTISTS`` branch STAYS: an album whose ARTIST is
+    literally "Various Artists" / "Compilation" is a compilation by identity,
+    not by name guesswork.
+    """
     artist_lower = (artist or "").casefold().strip()
     album_lower = (album or "").casefold().strip()
     album_artist_lower = (album_artist or "").casefold().strip()
 
     if artist_lower in _COMPILATION_ARTISTS or album_artist_lower in _COMPILATION_ARTISTS:
-        return "album+compilation"
-
-    if detect_greatest_hits_album(album, artist):
         return "album+compilation"
 
     if "soundtrack" in album_lower:
@@ -613,17 +631,32 @@ def _mb_type_is_corroborated(
         return True
 
     if marker == "+compilation":
-        if detect_greatest_hits_album(album, context.get("artist", "")) or "compilation" in (album or "").casefold() or "best" in (album or "").casefold() or "hits" in (album or "").casefold():
-            return True
-        if _is_various_artists_compilation(context.get("artist", ""), None, album, tracks):
-            return True
-        Logger.warning(
-            "[ENRICH] MusicBrainz compilation secondary type rejected",
-            reason="single artist release does not carry compilation markers in title or tracklist",
-            musicbrainz_type=mb_type,
-            **context,
-        )
-        return False
+        # ⭐ MUSICBRAINZ'S COMPILATION ANSWER IS ACCEPTED, NOT SECOND-GUESSED.
+        #
+        # This used to require the album TITLE to carry a compilation-ish word
+        # ("compilation"/"best"/"hits") or a greatest-hits token, and DISCARDED
+        # MusicBrainz's answer otherwise. That is the veto that produced the
+        # reported "moved to the incorrect release from an album to a
+        # compilation based on the name" — and, in the other direction, it threw
+        # away correct compilation markings for any release whose name gives no
+        # hint (a band's self-titled rarities set, a label's untitled collection).
+        #
+        # MusicBrainz models this as a secondary TYPE on the release group, set
+        # by editors with the whole release in front of them — exactly the
+        # "MBID-first" principle the rest of this function already applies to
+        # ``+remix`` and ``+live``. A name check is the weaker signal every
+        # time, so a warning is kept for the log and the verdict stands.
+        if not (
+            detect_greatest_hits_album(album, context.get("artist", ""))
+            or "compilation" in (album or "").casefold()
+        ):
+            Logger.info(
+                "[ENRICH] MusicBrainz compilation type applied without a title "
+                "marker — the type is authoritative, the name is not a test",
+                musicbrainz_type=mb_type,
+                **context,
+            )
+        return True
 
     if _album_title_suggests_live(album):
         return True

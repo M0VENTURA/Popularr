@@ -91,24 +91,33 @@ class TestMusicBrainzWinsWhenPresent:
         assert _cat("Greatest Hits", "album+remix") == ""
 
 
-class TestTheHeuristicSurvivesAsTheFallback:
-    """An unenriched album has no type, so the name is all there is."""
+class TestTheHeuristicNoLongerClassifies:
+    """⚠️ INVERTED FROM THE OLD EXPECTATION.
 
-    def test_without_a_type_the_name_still_decides(self) -> None:
-        assert _cat("Greatest Hits", None) == "single_artist"
+    This class used to pin the name heuristic as the FALLBACK for an unenriched
+    album — "without a type, the name still decides". That fallback has been
+    removed on request:
+
+        "I'm happy to remove the manual lookup and ignore compilation with no
+         musicbrainz data."
+
+    So without a type, nothing is a compilation. The heuristic's own verdict is
+    still tested below (it is an accurate description of the NAME), but it no
+    longer reaches the classifier.
+    """
+
+    def test_without_a_type_a_hits_name_is_not_a_compilation(self) -> None:
+        assert _cat("Greatest Hits", None) == ""
 
     def test_without_a_type_a_plain_name_is_not_a_compilation(self) -> None:
         assert _cat("Actual Album", None) == ""
 
-    def test_without_a_type_the_false_positive_remains(self) -> None:
-        """⚠️ ACCEPTED, and documented rather than hidden.
-
-        With no MusicBrainz data there is nothing better to go on, so a studio
-        album called "The Best of Me" still reads as a compilation. The moment
-        the album is enriched, the type clears it.
-        """
-        assert _cat("The Best of Me", None) == "single_artist"
-        assert _cat("The Best of Me", "album") == ""
+    def test_the_former_false_positive_is_gone(self) -> None:
+        """The reported studio albums are no longer misread — with or without a
+        type. Adding the type only confirms what the name no longer decides."""
+        for album in ("The Best of Me", "Best of Both Worlds", "Collection"):
+            assert _cat(album, None) == "", album
+            assert _cat(album, "album") == "", album
 
 
 class TestVariousArtistsStillWins:
