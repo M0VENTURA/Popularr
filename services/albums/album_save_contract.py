@@ -53,6 +53,17 @@ class AlbumSaveInput:
             and self.album_mbid.casefold() == self.album_rg_mbid.casefold()
         )
 
+    @property
+    def genres_list(self) -> list[str]:
+        """Split the album genre box into canonical chips."""
+        import re
+
+        return [
+            part.strip()
+            for part in re.split(r"[,;/\\]+", self.genres_str or "")
+            if part.strip()
+        ]
+
     @staticmethod
     def displayed_artist_mbid(tracks: list[dict[str, Any]]) -> str:
         """The artist id the page's single Artist ID box renders.

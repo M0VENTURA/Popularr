@@ -19,6 +19,15 @@ def test_form_aliases_and_presence_are_captured():
     assert parsed.discogs_present is True
 
 
+def test_genres_are_split_and_trimmed():
+    parsed = AlbumSaveInput.from_form({
+        "album_genres": "Rock, Alternative; Indie/ Pop \\ Electronic"
+    })
+    assert parsed.genres_list == [
+        "Rock", "Alternative", "Indie", "Pop", "Electronic",
+    ]
+
+
 def test_album_artist_id_wins_over_track_artist_id():
     tracks = [
         {"musicbrainz_artistid": "track-artist"},

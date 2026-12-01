@@ -3278,11 +3278,7 @@ async def album_detail(album_path: str) -> Any:
                     _push = apply_genres_to_album(
                         new_artist or artist_name,
                         new_title or album_name,
-                        [
-                            g.strip()
-                            for g in re.split(r"[,;/\\]+", genres_str or "")
-                            if g.strip()
-                        ],
+                        parsed.genres_list,
                     ) or {}
                     logger.info(
                         "Album save: final genres pushed to files",
