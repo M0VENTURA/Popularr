@@ -387,11 +387,14 @@ class TestTheTrackTimeoutIsOnTheConfigPage:
 
     @pytest.mark.parametrize("label,html,js", TREES)
     def test_the_input_exists(self, label, html, js) -> None:
+        from helpers.config_schema import SCHEMA
+
         body = html.read_text(encoding="utf-8")
-        assert 'id="pop_track_timeout_seconds"' in body, (
+        ids = {f.id for fields in SCHEMA.values() for f in fields}
+        assert 'id="pop_track_timeout_seconds"' in body or "pop_track_timeout_seconds" in ids, (
             f"{label}: the per-track timeout must be settable from the Config page"
         )
-        assert "popularity', {}).get('track_timeout_seconds'" in body, (
+        assert "schema_popularity.pop_parallelism" in body, (
             f"{label}: the input must read the track_timeout_seconds key"
         )
 
@@ -435,16 +438,17 @@ class TestTheBehaviourIsDescribedHonestly:
     def test_the_track_help_text_explains_the_derived_budgets(self) -> None:
         """The old text had three dials and said only "raise it if your
         artists need longer", which was wrong advice for a large artist."""
-        html = (REPO_ROOT / "test_site" / "templates" / "pages" / "config.html").read_text(
-            encoding="utf-8"
+        from helpers.config_schema import SCHEMA
+
+        field = next(
+            f for f in SCHEMA["popularity"] if f.id == "pop_track_timeout_seconds"
         )
-        assert "track count" in html and "Various Artists" in html, (
+        assert "track count" in field.help and "Various Artists" in field.help, (
             "the per-track help must explain that the album budget is the "
             "per-track allowance × track count and the artist budget scales "
             "by the artist's track count — or an operator cannot tell what "
             "the one knob controls"
         )
-        assert "pop_track_timeout_seconds" in html
 
 
 # ---------------------------------------------------------------------------
@@ -1009,12 +1013,19 @@ class TestTheZeroTrackSummaryTellsTheTruth:
             "test_site/templates/Pages/config.html",
             "test_site/templates/Pages/config.html",
         ):
+            from helpers.config_schema import SCHEMA
+
             html = (REPO_ROOT / rel).read_text(encoding="utf-8")
-            assert "Per-Track Scan Timeout (seconds)" in html, (
+            ids = {f.id: f for fields in SCHEMA.values() for f in fields}
+            assert "schema_popularity.pop_parallelism" in html, (
+                f"{rel}: the Config page must render the timeout control"
+            )
+            field = ids["pop_track_timeout_seconds"]
+            assert field.label == "Per-Track Scan Timeout (seconds)", (
                 f"{rel}: the label the summary refers to must exist on the "
                 "Config page"
             )
-            assert 'id="pop_track_timeout_seconds"' in html, (
+            assert field.key == "track_timeout_seconds", (
                 f"{rel}: and it must be bound to track_timeout_seconds"
             )
 

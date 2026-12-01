@@ -186,6 +186,10 @@ class TestTheRealPageRendersTheSchema:
                 group: fields_for_group(group, {}, section="maintenance")
                 for group in groups("maintenance")
             },
+            schema_popularity={
+                group: fields_for_group(group, {}, section="popularity")
+                for group in groups("popularity")
+            },
         )
         all_fields = [field for fields in SCHEMA.values() for field in fields]
         missing = [

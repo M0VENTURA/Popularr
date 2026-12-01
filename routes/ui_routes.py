@@ -4891,6 +4891,11 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
                 group: fields_for_group(group, config, section="maintenance")
                 for group in groups("maintenance")
             },
+            # Analytics & Scoring → popularity weights, velocity, parallelism.
+            "schema_popularity": {
+                group: fields_for_group(group, config, section="popularity")
+                for group in groups("popularity")
+            },
         }
     except Exception as exc:
         logger.debug("Config schema context unavailable", error=str(exc))
@@ -4904,6 +4909,7 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
             "schema_logging": {},
             "schema_album_save": {},
             "schema_maintenance": {},
+            "schema_popularity": {},
         }
 
 

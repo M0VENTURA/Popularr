@@ -1480,6 +1480,111 @@ _MAINTENANCE_FIELDS: tuple[ConfigField, ...] = (
     ),
 )
 
+_FEATURE_FIELDS = _FEATURE_FIELDS + (
+    ConfigField(
+        key="full_scan_max_abandoned_workers",
+        id="pop_max_abandoned_workers",
+        label="Max Abandoned Artists To Overlap", kind="number", default=1,
+        min=0, max=16, step=1, group="pop_abandoned", section="features",
+        layout="row",
+        help="How many abandoned artists may still be winding down before the scan waits "
+             "for them. An abandoned artist is asked to stop, but a truly stuck one may "
+             "not notice — waiting forever would freeze the scan, so the scan waits only "
+             "briefly and then continues. Keep this at <strong>1</strong> unless you see "
+             "\"Abandoned workers still running after grace period\" in the log: a pile-up "
+             "of abandoned artists competes for the database and API rate limits, which "
+             "makes later artists time out. Set to <strong>0</strong> to never wait. "
+             "Default: <strong>1</strong>",
+    ),
+)
+
+#: Analytics & Scoring → Popularity Weights, Age-Adjusted Popularity and the
+#: scan parallelism knobs. The abandoned-worker limit lives under ``features.*``
+#: (declared above).
+_POPULARITY_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="weights.lastfm", id="pop_weight_lastfm", label="Last.fm Weight",
+        kind="number", default=0.55, min=0, max=1, step=0.05,
+        group="pop_weights", section="popularity", layout="row-wide",
+        help="Used by the popularity scan pipeline. Default: <strong>0.55</strong>",
+    ),
+    ConfigField(
+        key="weights.listenbrainz", id="pop_weight_listenbrainz",
+        label="ListenBrainz Weight", kind="number", default=0.35,
+        min=0, max=1, step=0.05, group="pop_weights", section="popularity",
+        layout="row-wide",
+        help="Used by the popularity scan pipeline. Default: <strong>0.35</strong>",
+    ),
+    ConfigField(
+        key="weights.age", id="pop_weight_age", label="Age Weight",
+        kind="number", default=0.10, min=0, max=1, step=0.05,
+        group="pop_weights", section="popularity", layout="row-wide",
+        help="Used by the popularity scan pipeline. Default: <strong>0.10</strong>",
+    ),
+    ConfigField(
+        key="velocity.enabled", id="pop_velocity_enabled", label="Enable",
+        kind="bool", default=False, group="pop_velocity", section="popularity",
+        layout="row-switch",
+        help="Turn on velocity scoring and collision dampening.",
+    ),
+    ConfigField(
+        key="velocity.weight", id="pop_velocity_weight", label="Velocity Weight",
+        kind="number", default=0.0, min=0, max=1, step=0.05,
+        group="pop_velocity", section="popularity", layout="row",
+        help="Share of the score the listens-per-year term carries. <strong>0</strong> "
+             "leaves the blend alone while still applying collision dampening. "
+             "Default: <strong>0.00</strong>",
+    ),
+    ConfigField(
+        key="velocity.collision_damping", id="pop_velocity_collision_damping",
+        label="Collision Damping", kind="number", default=0.88,
+        min=0, max=1, step=0.01, group="pop_velocity", section="popularity",
+        layout="row",
+        help="Multiplier for a track whose ListenBrainz (listens, score) pair is shared "
+             "with a <em>different</em> song. Default: <strong>0.88</strong>",
+    ),
+    ConfigField(
+        key="velocity.collision_min_listens", id="pop_velocity_collision_min_listens",
+        label="Collision Floor", kind="number", default=50000,
+        min=0, step=1000, group="pop_velocity", section="popularity", layout="row",
+        help="Below this count a tie is coincidence, not a collision. "
+             "Default: <strong>50000</strong>",
+    ),
+    ConfigField(
+        key="track_timeout_seconds", id="pop_track_timeout_seconds",
+        label="Per-Track Scan Timeout (seconds)", kind="number", default=30,
+        min=10, max=600, step=5, group="pop_parallelism", section="popularity",
+        layout="row-wide",
+        help="The <strong>one</strong> scan-timeout knob — every other budget derives "
+             "from it. An album's budget is <strong>this × its track count</strong> (a big "
+             "compilation that must look up every track online is never cut off "
+             "mid-progress, while a hung album is still bounded), and the per-artist "
+             "budget is fixed overhead + <strong>this × the artist's total track "
+             "count</strong>, so a large artist such as <em>Various Artists</em> is not "
+             "abandoned merely for being large. Set to <strong>0</strong> to disable the "
+             "safety net entirely. Default: <strong>30</strong>",
+    ),
+    ConfigField(
+        key="scan_threads", id="pop_scan_threads", label="Scan Threads",
+        kind="number", default=4, min=1, max=8, step=1,
+        group="pop_parallelism", section="popularity", layout="row-wide",
+        help="Concurrent per-track workers during a popularity scan (each spans the "
+             "rate-limited provider streams). The per-track pool chunks to at most 5 "
+             "simultaneous workers so a large album never slams the APIs. "
+             "Default: <strong>4</strong>",
+    ),
+    ConfigField(
+        key="prefetch_budget_seconds", id="pop_prefetch_budget_seconds",
+        label="Per-Artist Prefetch Budget (seconds)", kind="number", default=180,
+        min=120, max=1800, step=30, group="pop_parallelism", section="popularity",
+        layout="row-wide",
+        help="Wall-clock budget for the per-artist prefetch / post-singles enrichment "
+             "(the bulk Last.fm/ListenBrainz/MusicBrainz/Discogs work). Kept low so a "
+             "stalled bulk call is abandoned quickly and the scan keeps moving. "
+             "Default: <strong>180</strong>",
+    ),
+)
+
 #: Every field declared in this module, by section. The export/validation use
 #: this; the template asks for one GROUP at a time.
 SCHEMA: dict[str, tuple[ConfigField, ...]] = {
@@ -1489,6 +1594,7 @@ SCHEMA: dict[str, tuple[ConfigField, ...]] = {
     "logging": _LOGGING_FIELDS,
     "album_save": _ALBUM_SAVE_FIELDS,
     "maintenance": _MAINTENANCE_FIELDS,
+    "popularity": _POPULARITY_FIELDS,
 }
 
 

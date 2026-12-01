@@ -2183,21 +2183,7 @@
       </div>
       <h6 class="mb-3">Popularity-Pipeline Weights (<code>popularity.weights.*</code>)</h6>
       <div class="row g-3">
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="pop_weight_lastfm">Last.fm Weight</label>
-          <input type="number" step="0.05" min="0" max="1" class="form-control form-control-sm" id="pop_weight_lastfm" placeholder="0.55" value="{{ config.get('popularity', {}).get('weights', {}).get('lastfm', 0.55) }}">
-          <small class="form-text text-muted">Used by the popularity scan pipeline. Default: <strong>0.55</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="pop_weight_listenbrainz">ListenBrainz Weight</label>
-          <input type="number" step="0.05" min="0" max="1" class="form-control form-control-sm" id="pop_weight_listenbrainz" placeholder="0.35" value="{{ config.get('popularity', {}).get('weights', {}).get('listenbrainz', 0.35) }}">
-          <small class="form-text text-muted">Used by the popularity scan pipeline. Default: <strong>0.35</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="pop_weight_age">Age Weight</label>
-          <input type="number" step="0.05" min="0" max="1" class="form-control form-control-sm" id="pop_weight_age" placeholder="0.10" value="{{ config.get('popularity', {}).get('weights', {}).get('age', 0.10) }}">
-          <small class="form-text text-muted">Used by the popularity scan pipeline. Default: <strong>0.10</strong></small>
-        </div>
+        {% for field in schema_popularity.pop_weights %}{{ render_config_field(field) }}{% endfor %}
       </div>
       {% set vel = config.get('popularity', {}).get('velocity', {}) %}
       <h6 class="mb-3 mt-4">Age-Adjusted Popularity (<code>popularity.velocity.*</code>)</h6>
@@ -2210,68 +2196,12 @@
         them re-rates the library, so preview the resync first.
       </small>
       <div class="row g-3">
-        <div class="col-12 col-sm-6 col-lg-3">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="pop_velocity_enabled" {% if vel.get('enabled', False) %}checked{% endif %}>
-            <label class="form-check-label" for="pop_velocity_enabled">Enable</label>
-            <small class="d-block text-muted">Turn on velocity scoring and collision dampening.</small>
-          </div>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="pop_velocity_weight">Velocity Weight</label>
-          <input type="number" step="0.05" min="0" max="1" class="form-control form-control-sm" id="pop_velocity_weight" placeholder="0.00" value="{{ vel.get('weight', 0.0) }}">
-          <small class="form-text text-muted">Share of the score the listens-per-year term carries. <strong>0</strong> leaves the blend alone while still applying collision dampening. Default: <strong>0.00</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="pop_velocity_collision_damping">Collision Damping</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="pop_velocity_collision_damping" placeholder="0.88" value="{{ vel.get('collision_damping', 0.88) }}">
-          <small class="form-text text-muted">Multiplier for a track whose ListenBrainz (listens, score) pair is shared with a <em>different</em> song. Default: <strong>0.88</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="pop_velocity_collision_min_listens">Collision Floor</label>
-          <input type="number" step="1000" min="0" class="form-control form-control-sm" id="pop_velocity_collision_min_listens" placeholder="50000" value="{{ vel.get('collision_min_listens', 50000) }}">
-          <small class="form-text text-muted">Below this count a tie is coincidence, not a collision. Default: <strong>50000</strong></small>
-        </div>
+        {% for field in schema_popularity.pop_velocity %}{{ render_config_field(field) }}{% endfor %}
       </div>
       <h6 class="mb-3 mt-4">Scan Parallelism &amp; Timeouts (<code>popularity.*</code>)</h6>
       <div class="row g-3">
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="pop_track_timeout_seconds">Per-Track Scan Timeout (seconds)</label>
-          <input type="number" step="5" min="10" max="600" class="form-control form-control-sm" id="pop_track_timeout_seconds" placeholder="30" value="{{ config.get('popularity', {}).get('track_timeout_seconds', 30) }}">
-          <small class="form-text text-muted">
-            The <strong>one</strong> scan-timeout knob — every other budget derives from it.
-            An album's budget is <strong>this × its track count</strong> (a big compilation
-            that must look up every track online is never cut off mid-progress, while a hung
-            album is still bounded), and the per-artist budget is fixed overhead +
-            <strong>this × the artist's total track count</strong>, so a large artist such as
-            <em>Various Artists</em> is not abandoned merely for being large. Set to
-            <strong>0</strong> to disable the safety net entirely (never skip an album, never
-            abandon an artist). Default: <strong>30</strong>
-          </small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="pop_scan_threads">Scan Threads</label>
-          <input type="number" step="1" min="1" max="8" class="form-control form-control-sm" id="pop_scan_threads" placeholder="4" value="{{ config.get('popularity', {}).get('scan_threads', 4) }}">
-          <small class="form-text text-muted">Concurrent per-track workers during a popularity scan (each spans the rate-limited provider streams). The per-track pool chunks to at most 5 simultaneous workers so a large album never slams the APIs. Default: <strong>4</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="pop_prefetch_budget_seconds">Per-Artist Prefetch Budget (seconds)</label>
-          <input type="number" step="30" min="120" max="1800" class="form-control form-control-sm" id="pop_prefetch_budget_seconds" placeholder="180" value="{{ config.get('popularity', {}).get('prefetch_budget_seconds', 180) }}">
-          <small class="form-text text-muted">Wall-clock budget for the per-artist prefetch / post-singles enrichment (the bulk Last.fm/ListenBrainz/MusicBrainz/Discogs work). Kept low so a stalled bulk call is abandoned quickly and the scan keeps moving. Default: <strong>180</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="pop_max_abandoned_workers">Max Abandoned Artists To Overlap</label>
-          <input type="number" step="1" min="0" max="16" class="form-control form-control-sm" id="pop_max_abandoned_workers" placeholder="1" value="{{ config.get('features', {}).get('full_scan_max_abandoned_workers', 1) }}">
-          <small class="form-text text-muted">
-            How many abandoned artists may still be winding down before the scan waits for them.
-            An abandoned artist is asked to stop, but a truly stuck one may not notice — waiting for
-            it forever would freeze the scan, so the scan waits only briefly and then continues.
-            Keep this at <strong>1</strong> unless you see "Abandoned workers still running after
-            grace period" in the log: a pile-up of abandoned artists competes for the database and
-            API rate limits, which makes later artists time out. Set to <strong>0</strong> to never
-            wait. Default: <strong>1</strong>
-          </small>
-        </div>
+        {% for field in schema_popularity.pop_parallelism %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_features.pop_abandoned %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>
