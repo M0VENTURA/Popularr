@@ -1,0 +1,29 @@
+from services.albums.album_save_contract import AlbumSaveInput
+
+
+def test_form_aliases_and_presence_are_captured():
+    form = {
+        "album_title": "Album",
+        "album_artist": "Artist",
+        "mbid": "release-1",
+        "release_group_mbid": "group-1",
+        "artist_mbid": "",
+        "album_discogs_id": "123",
+    }
+    parsed = AlbumSaveInput.from_form(form)
+    assert parsed.album_mbid == "release-1"
+    assert parsed.album_mbid_field == "mbid"
+    assert parsed.album_rg_mbid == "group-1"
+    assert parsed.album_rg_field == "release_group_mbid"
+    assert parsed.artist_mbid_present is True
+    assert parsed.discogs_present is True
+
+
+def test_staged_updates_are_parsed_and_malformed_is_ignored():
+    parsed = AlbumSaveInput.from_form({
+        "staged_track_updates": (
+            '{"t1": {"changes": [{"field": "title", "value": "New"}]}}'
+        )
+    })
+    assert parsed.staged_updates == {"t1": {"title": "New"}}
+    assert AlbumSaveInput.from_form({"staged_track_updates": "not json"}).staged_updates == {}
