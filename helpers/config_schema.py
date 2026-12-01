@@ -46,6 +46,10 @@ class ConfigField:
     #: selector rather than id (the Features card's ``.feature-field`` inputs).
     css_class: str = ""
     name: str = ""
+    #: Top-level key consulted when the dotted key is absent. ``log_level`` used
+    #: to live at the root; saves write ``logging.level`` now, but existing
+    #: config files still carry the old spelling.
+    fallback: str = ""
 
 
 _PLAYLIST_FIELDS: tuple[ConfigField, ...] = (
@@ -1336,12 +1340,155 @@ def groups(section: str = "playlists") -> list[str]:
     return seen
 
 
+#: System → Logging. Every setting is a ``logging.*`` key; the level keeps a
+#: root-level fallback for configs written before the move.
+_LOGGING_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="level", id="log_level", label="Log Level", kind="select",
+        default="info", group="logging_main", section="logging",
+        layout="row", fallback="log_level",
+        options=(
+            ("debug", "Debug — most verbose (writes debug.log)"),
+            ("info", "Info (default)"),
+            ("warning", "Warning"),
+            ("error", "Error only"),
+        ),
+        help="Debug is off by default. Enable it only when troubleshooting — it produces "
+             "large, detailed logs and applies immediately on save.",
+    ),
+    ConfigField(
+        key="progress.heartbeat_seconds", id="log_heartbeat_seconds",
+        label="Progress Heartbeat (seconds)", kind="number", default=15,
+        min=1, max=3600, step=1, group="logging_main", section="logging",
+        layout="row",
+        help="How often the scan prints a \"still working\" heartbeat line while it "
+             "waits on slow work. Lower is noisier. Default: <strong>15</strong>",
+    ),
+    ConfigField(
+        key="progress.show_track_starts", id="log_show_track_starts",
+        label="Show track starts", kind="bool", default=True,
+        group="logging_scan", section="logging", layout="row-switch", help="",
+    ),
+    ConfigField(
+        key="progress.show_track_completions", id="log_show_track_completions",
+        label="Show track completions", kind="bool", default=True,
+        group="logging_scan", section="logging", layout="row-switch", help="",
+    ),
+    ConfigField(
+        key="results.show_final_ratings", id="log_show_final_ratings",
+        label="Show final star ratings", kind="bool", default=True,
+        group="logging_scan", section="logging", layout="row-switch", help="",
+    ),
+    ConfigField(
+        key="results.show_final_genres", id="log_show_final_genres",
+        label="Show final genres", kind="bool", default=True,
+        group="logging_scan", section="logging", layout="row-switch", help="",
+    ),
+    ConfigField(
+        key="results.show_provisional_scores", id="log_show_provisional_scores",
+        label="Show provisional scores", kind="bool", default=False,
+        group="logging_scan", section="logging", layout="row-switch", help="",
+    ),
+    ConfigField(
+        key="playlists.show_created", id="log_show_created",
+        label="Playlists created", kind="bool", default=True,
+        group="logging_scan", section="logging", layout="row-switch", help="",
+    ),
+    ConfigField(
+        key="playlists.show_updated", id="log_show_updated",
+        label="Playlists updated", kind="bool", default=True,
+        group="logging_scan", section="logging", layout="row-switch", help="",
+    ),
+    ConfigField(
+        key="playlists.show_failed", id="log_show_failed",
+        label="Playlist failures", kind="bool", default=True,
+        group="logging_scan", section="logging", layout="row-switch", help="",
+    ),
+    ConfigField(
+        key="playlists.show_unchanged_individually", id="log_show_unchanged",
+        label="Unchanged playlists (individually)", kind="bool", default=False,
+        group="logging_scan", section="logging", layout="row-switch", help="",
+    ),
+    ConfigField(
+        key="diagnostics.provider_payloads", id="log_provider_payloads",
+        label="Provider payload tracing (DEBUG)", kind="bool", default=False,
+        group="logging_scan", section="logging", layout="row-switch", help="",
+    ),
+    ConfigField(
+        key="results.genre_display", id="log_genre_display",
+        label="Genre display", kind="select", default="defaults_with_exceptions",
+        group="logging_scan", section="logging", layout="row",
+        options=(
+            ("defaults_with_exceptions", "Defaults + exceptions (default)"),
+            ("per_track", "Per track"),
+            ("none", "None"),
+        ),
+        help="",
+    ),
+)
+
+_ALBUM_SAVE_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="background.enabled", id="album_save_background_enabled",
+        label="Background Large Album Saves", kind="bool", default=True,
+        group="album_save", section="album_save", layout="row-switch",
+        help="When off, every save tags its files inline — the pre-change behaviour, "
+             "and the right fallback if the background service ever misbehaves.",
+    ),
+    ConfigField(
+        key="background.track_threshold", id="album_save_background_threshold",
+        label="Track Count Threshold", kind="number", default=40,
+        min=0, step=10, group="album_save", section="album_save", layout="row",
+        help="Albums with at least this many tracks are tagged in the background. "
+             "Smaller albums stay fully synchronous, so the response confirms the file "
+             "tags. Use 0 to background every save.",
+    ),
+)
+
+_MAINTENANCE_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="safe_shutdown.enabled", id="safe_shutdown_enabled",
+        label="Enable Safe Shutdown", kind="bool", default=True,
+        group="safe_shutdown", section="maintenance", layout="row-switch",
+        help="When off, the buttons below are unavailable.",
+    ),
+    ConfigField(
+        key="safe_shutdown.drain_timeout_seconds",
+        id="safe_shutdown_drain_timeout",
+        label="Drain Timeout (seconds)", kind="number", default=60,
+        min=0, step=10, group="safe_shutdown", section="maintenance",
+        layout="row",
+        help="How long to wait for in-flight scans and queue items. A timeout is "
+             "reported, not forced — a download mid-move is not abandoned.",
+    ),
+    ConfigField(
+        key="safe_shutdown.auto_cancel_after_minutes",
+        id="safe_shutdown_auto_cancel",
+        label="Auto-Resume After (minutes)", kind="number", default=120,
+        min=0, step=30, group="safe_shutdown", section="maintenance",
+        layout="row",
+        help="The quiesced state expires after this long, so a forgotten shutdown "
+             "cannot leave the app dormant. 0 disables the expiry.",
+    ),
+    ConfigField(
+        key="safe_shutdown.release_connections",
+        id="safe_shutdown_release_connections",
+        label="Close the Connection Pool", kind="bool", default=True,
+        group="safe_shutdown", section="maintenance", layout="row-switch",
+        help="Without this the database still gets killed rather than stopped cleanly. "
+             "The engine is kept, so the app reconnects on its own.",
+    ),
+)
+
 #: Every field declared in this module, by section. The export/validation use
 #: this; the template asks for one GROUP at a time.
 SCHEMA: dict[str, tuple[ConfigField, ...]] = {
     "playlists": _PLAYLIST_FIELDS,
     "single_detection": _SINGLE_DETECTION_FIELDS,
     "features": _FEATURE_FIELDS,
+    "logging": _LOGGING_FIELDS,
+    "album_save": _ALBUM_SAVE_FIELDS,
+    "maintenance": _MAINTENANCE_FIELDS,
 }
 
 
@@ -1367,6 +1514,8 @@ def _lookup(block: dict[str, Any], dotted: str) -> Any:
 
 def field_value(field: ConfigField, config: dict[str, Any] | None) -> Any:
     value = _lookup(_section_block(config, field.section), field.key)
+    if value is _MISSING and field.fallback and isinstance(config, dict):
+        value = config.get(field.fallback, _MISSING)
     return field.default if value is _MISSING else value
 
 

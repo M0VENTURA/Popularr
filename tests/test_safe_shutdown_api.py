@@ -227,12 +227,19 @@ async def test_every_maintenance_route_requires_a_session(
 
 @pytest.mark.parametrize("page", CONFIG_PAGES, ids=lambda p: p.parts[-3])
 def test_config_page_offers_the_controls(page: Path) -> None:
+    from helpers.config_schema import SCHEMA
+
     html = _read(page)
+    schema_ids = {f.id for fields in SCHEMA.values() for f in fields}
     for field in (
         "safe_shutdown_enabled",
         "safe_shutdown_drain_timeout",
         "safe_shutdown_auto_cancel",
         "safe_shutdown_release_connections",
+    ):
+        assert field in html or field in schema_ids, f"{page.name} is missing {field}"
+    # The actions and the status box are not settings; they stay hand-written.
+    for field in (
         "safe_shutdown_prepare",
         "safe_shutdown_cancel",
         "safe_shutdown_refresh",
@@ -243,7 +250,7 @@ def test_config_page_offers_the_controls(page: Path) -> None:
 
 @pytest.mark.parametrize("page", CONFIG_PAGES, ids=lambda p: p.parts[-3])
 def test_config_page_reads_the_nested_block(page: Path) -> None:
-    assert "get('maintenance', {}).get('safe_shutdown'" in _read(page)
+    assert "schema_maintenance.safe_shutdown" in _read(page)
 
 
 @pytest.mark.parametrize("js", CONFIG_JS, ids=lambda p: p.parent.name)

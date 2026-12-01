@@ -174,6 +174,18 @@ class TestTheRealPageRendersTheSchema:
                 group: fields_for_group(group, {}, section="features")
                 for group in groups("features")
             },
+            schema_logging={
+                group: fields_for_group(group, {}, section="logging")
+                for group in groups("logging")
+            },
+            schema_album_save={
+                group: fields_for_group(group, {}, section="album_save")
+                for group in groups("album_save")
+            },
+            schema_maintenance={
+                group: fields_for_group(group, {}, section="maintenance")
+                for group in groups("maintenance")
+            },
         )
         all_fields = [field for fields in SCHEMA.values() for field in fields]
         missing = [

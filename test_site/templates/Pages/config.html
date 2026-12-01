@@ -293,97 +293,13 @@
     </div>
     <div class="card-body">
       <div class="row g-3">
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="log_level">Log Level</label>
-          {% set log_cfg = config.get('logging', {}) %}
-          {% set current_level = (log_cfg.get('level') or config.get('log_level') or 'info') | lower %}
-          <select class="form-select" id="log_level">
-            <option value="debug" {% if current_level == 'debug' %}selected{% endif %}>Debug — most verbose (writes debug.log)</option>
-            <option value="info" {% if current_level == 'info' %}selected{% endif %}>Info (default)</option>
-            <option value="warning" {% if current_level == 'warning' %}selected{% endif %}>Warning</option>
-            <option value="error" {% if current_level == 'error' %}selected{% endif %}>Error only</option>
-          </select>
-          <div class="form-text">Debug is off by default. Enable it only when troubleshooting — it produces large, detailed logs and applies immediately on save.</div>
-        </div>
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="log_heartbeat_seconds">Progress Heartbeat (seconds)</label>
-          <input type="number" step="1" min="1" max="3600" class="form-control" id="log_heartbeat_seconds" placeholder="15" value="{{ (log_cfg.get('progress', {}) or {}).get('heartbeat_seconds', 15) }}">
-          <div class="form-text">How often the scan prints a "still working" heartbeat line while it waits on slow work. Lower is noisier. Default: <strong>15</strong></div>
-        </div>
+        {% for field in schema_logging.logging_main %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
       <h6 class="mb-2 mt-4"><i class="bi bi-list-check"></i> Scan Log Detail (<code>logging.*</code>)</h6>
       <small class="text-muted d-block mb-3">What the scan prints at INFO. Turn these off to quiet a large run without switching the whole app to WARNING.</small>
       <div class="row g-3">
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="log_show_track_starts" {% if (log_cfg.get('progress', {}) or {}).get('show_track_starts', True) %}checked{% endif %}>
-            <label class="form-check-label" for="log_show_track_starts">Show track starts</label>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="log_show_track_completions" {% if (log_cfg.get('progress', {}) or {}).get('show_track_completions', True) %}checked{% endif %}>
-            <label class="form-check-label" for="log_show_track_completions">Show track completions</label>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="log_show_final_ratings" {% if (log_cfg.get('results', {}) or {}).get('show_final_ratings', True) %}checked{% endif %}>
-            <label class="form-check-label" for="log_show_final_ratings">Show final star ratings</label>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="log_show_final_genres" {% if (log_cfg.get('results', {}) or {}).get('show_final_genres', True) %}checked{% endif %}>
-            <label class="form-check-label" for="log_show_final_genres">Show final genres</label>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="log_show_provisional_scores" {% if (log_cfg.get('results', {}) or {}).get('show_provisional_scores', False) %}checked{% endif %}>
-            <label class="form-check-label" for="log_show_provisional_scores">Show provisional scores</label>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="log_show_created" {% if (log_cfg.get('playlists', {}) or {}).get('show_created', True) %}checked{% endif %}>
-            <label class="form-check-label" for="log_show_created">Playlists created</label>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="log_show_updated" {% if (log_cfg.get('playlists', {}) or {}).get('show_updated', True) %}checked{% endif %}>
-            <label class="form-check-label" for="log_show_updated">Playlists updated</label>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="log_show_failed" {% if (log_cfg.get('playlists', {}) or {}).get('show_failed', True) %}checked{% endif %}>
-            <label class="form-check-label" for="log_show_failed">Playlist failures</label>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="log_show_unchanged" {% if (log_cfg.get('playlists', {}) or {}).get('show_unchanged_individually', False) %}checked{% endif %}>
-            <label class="form-check-label" for="log_show_unchanged">Unchanged playlists (individually)</label>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="log_provider_payloads" {% if (log_cfg.get('diagnostics', {}) or {}).get('provider_payloads', False) %}checked{% endif %}>
-            <label class="form-check-label" for="log_provider_payloads">Provider payload tracing (DEBUG)</label>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <label class="form-label" for="log_genre_display">Genre display</label>
-          {% set _gd = (log_cfg.get('results', {}) or {}).get('genre_display', 'defaults_with_exceptions') %}
-          <select class="form-select form-select-sm" id="log_genre_display">
-            <option value="defaults_with_exceptions" {% if _gd == 'defaults_with_exceptions' %}selected{% endif %}>Defaults + exceptions (default)</option>
-            <option value="per_track" {% if _gd == 'per_track' %}selected{% endif %}>Per track</option>
-            <option value="none" {% if _gd == 'none' %}selected{% endif %}>None</option>
-          </select>
-        </div>
+        {% for field in schema_logging.logging_scan %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>
@@ -447,18 +363,7 @@
           background service then writes the file tags, embeds the cover art, and asks Navidrome to re-scan.
         </p>
         <div class="row g-3">
-          <div class="col-12 col-md-6">
-            <div class="form-check form-switch mb-2">
-              <input class="form-check-input" type="checkbox" id="album_save_background_enabled" {% if config.get('album_save', {}).get('background', {}).get('enabled', True) %}checked{% endif %}>
-              <label class="form-check-label" for="album_save_background_enabled"><strong>Background Large Album Saves</strong></label>
-              <small class="d-block text-muted">When off, every save tags its files inline — the pre-change behaviour, and the right fallback if the background service ever misbehaves.</small>
-            </div>
-          </div>
-          <div class="col-12 col-md-6">
-            <label class="form-label" for="album_save_background_threshold">Track Count Threshold</label>
-            <input type="number" class="form-control" id="album_save_background_threshold" min="0" step="10" value="{{ config.get('album_save', {}).get('background', {}).get('track_threshold', 40) }}">
-            <div class="form-text">Albums with at least this many tracks are tagged in the background. Smaller albums stay fully synchronous, so the response confirms the file tags. Use 0 to background every save.</div>
-          </div>
+          {% for field in schema_album_save.album_save %}{{ render_config_field(field) }}{% endfor %}
           <div class="col-12">
             <div class="alert alert-secondary py-2 px-3 small mb-0">
               <strong>What moves and what does not.</strong>
@@ -487,30 +392,7 @@
           idle pooled connection keeps it waiting until Docker gives up and force-kills the container.
         </p>
         <div class="row g-3">
-          <div class="col-12 col-md-4">
-            <div class="form-check form-switch mb-2">
-              <input class="form-check-input" type="checkbox" id="safe_shutdown_enabled" {% if config.get('maintenance', {}).get('safe_shutdown', {}).get('enabled', True) %}checked{% endif %}>
-              <label class="form-check-label" for="safe_shutdown_enabled"><strong>Enable Safe Shutdown</strong></label>
-              <small class="d-block text-muted">When off, the buttons below are unavailable.</small>
-            </div>
-          </div>
-          <div class="col-12 col-md-4">
-            <label class="form-label" for="safe_shutdown_drain_timeout">Drain Timeout (seconds)</label>
-            <input type="number" class="form-control" id="safe_shutdown_drain_timeout" min="0" step="10" value="{{ config.get('maintenance', {}).get('safe_shutdown', {}).get('drain_timeout_seconds', 60) }}">
-            <div class="form-text">How long to wait for in-flight scans and queue items. A timeout is reported, not forced — a download mid-move is not abandoned.</div>
-          </div>
-          <div class="col-12 col-md-4">
-            <label class="form-label" for="safe_shutdown_auto_cancel">Auto-Resume After (minutes)</label>
-            <input type="number" class="form-control" id="safe_shutdown_auto_cancel" min="0" step="30" value="{{ config.get('maintenance', {}).get('safe_shutdown', {}).get('auto_cancel_after_minutes', 120) }}">
-            <div class="form-text">The quiesced state expires after this long, so a forgotten shutdown cannot leave the app dormant. 0 disables the expiry.</div>
-          </div>
-          <div class="col-12 col-md-4">
-            <div class="form-check form-switch mb-2">
-              <input class="form-check-input" type="checkbox" id="safe_shutdown_release_connections" {% if config.get('maintenance', {}).get('safe_shutdown', {}).get('release_connections', True) %}checked{% endif %}>
-              <label class="form-check-label" for="safe_shutdown_release_connections"><strong>Close the Connection Pool</strong></label>
-              <small class="d-block text-muted">Without this the database still gets killed rather than stopped cleanly. The engine is kept, so the app reconnects on its own.</small>
-            </div>
-          </div>
+          {% for field in schema_maintenance.safe_shutdown %}{{ render_config_field(field) }}{% endfor %}
         </div>
 
         <hr class="my-3">

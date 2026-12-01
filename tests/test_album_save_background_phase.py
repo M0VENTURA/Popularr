@@ -518,10 +518,13 @@ def test_sanitizer_coerces_a_scalar_block() -> None:
 
 @pytest.mark.parametrize("page", CONFIG_PAGES, ids=lambda p: p.parts[-3])
 def test_config_page_offers_the_settings(page: Path) -> None:
+    from helpers.config_schema import SCHEMA
+
     html = page.read_text(encoding="utf-8")
+    schema_ids = {f.id for fields in SCHEMA.values() for f in fields}
     for field in ("album_save_background_enabled", "album_save_background_threshold"):
-        assert field in html, f"{page.name} is missing {field}"
-    assert "get('album_save', {}).get('background'" in html
+        assert field in html or field in schema_ids, f"{page.name} is missing {field}"
+    assert "schema_album_save.album_save" in html
 
 
 @pytest.mark.parametrize("js", CONFIG_JS, ids=lambda p: p.parent.name)

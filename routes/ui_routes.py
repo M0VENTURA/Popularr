@@ -4878,6 +4878,19 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
                 group: fields_for_group(group, config, section="features")
                 for group in groups("features")
             },
+            # System & Users → Logging / Album Save / Safe Shutdown.
+            "schema_logging": {
+                group: fields_for_group(group, config, section="logging")
+                for group in groups("logging")
+            },
+            "schema_album_save": {
+                group: fields_for_group(group, config, section="album_save")
+                for group in groups("album_save")
+            },
+            "schema_maintenance": {
+                group: fields_for_group(group, config, section="maintenance")
+                for group in groups("maintenance")
+            },
         }
     except Exception as exc:
         logger.debug("Config schema context unavailable", error=str(exc))
@@ -4888,6 +4901,9 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
             "schema_playlists": {},
             "schema_single_detection": {},
             "schema_features": {},
+            "schema_logging": {},
+            "schema_album_save": {},
+            "schema_maintenance": {},
         }
 
 
