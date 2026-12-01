@@ -2520,8 +2520,7 @@
           <div class="border rounded p-3 h-100">
             <h6 class="text-warning mb-2">⭐⭐⭐⭐⭐ 5★</h6>
             <div class="row g-2">
-              <div class="col-6"><label class="form-label form-label-sm" for="star5_album_z">Album Z</label><input type="number" step="0.1" min="0" max="5" class="form-control form-control-sm" id="star5_album_z" placeholder="1.0" value="{{ config.get('single_detection', {}).get('star_5', {}).get('album_z', 1.0) }}"></div>
-              <div class="col-6"><label class="form-label form-label-sm" for="star5_artist_z">Artist Z</label><input type="number" step="0.1" min="0" max="5" class="form-control form-control-sm" id="star5_artist_z" placeholder="1.2" value="{{ config.get('single_detection', {}).get('star_5', {}).get('artist_z', 1.2) }}"></div>
+              {% for field in schema_single_detection.star5 %}<div class="col-6">{{ render_config_field(field) }}</div>{% endfor %}
             </div>
             <small class="form-text text-muted d-block mt-2">Reserved for confirmed singles and genuine triple-standouts: album z <strong>and</strong> artist z above these bounds <strong>and</strong> a top-10% catalogue flag. Popularity alone never grants 5★.</small>
           </div>
@@ -2530,8 +2529,7 @@
           <div class="border rounded p-3 h-100">
             <h6 class="text-info mb-2">⭐⭐⭐⭐ 4★</h6>
             <div class="row g-2">
-              <div class="col-6"><label class="form-label form-label-sm" for="star4_album_z">Album Z</label><input type="number" step="0.1" min="0" max="5" class="form-control form-control-sm" id="star4_album_z" placeholder="0.5" value="{{ config.get('single_detection', {}).get('star_4', {}).get('album_z', 0.5) }}"></div>
-              <div class="col-6"><label class="form-label form-label-sm" for="star4_artist_z">Artist Z</label><input type="number" step="0.1" min="0" max="5" class="form-control form-control-sm" id="star4_artist_z" placeholder="1.0" value="{{ config.get('single_detection', {}).get('star_4', {}).get('artist_z', 1.0) }}"></div>
+              {% for field in schema_single_detection.star4 %}<div class="col-6">{{ render_config_field(field) }}</div>{% endfor %}
             </div>
             <small class="form-text text-muted d-block mt-2">Album z ≥ this value (default <strong>0.5</strong>) AND artist-catalogue z ≥ the Artist Z gate (default <strong>1.0</strong>) → catalogue standout. The artist gate keeps a minor album's top track from auto-earning 4★.</small>
           </div>
@@ -2540,7 +2538,7 @@
           <div class="border rounded p-3 h-100">
             <h6 class="text-secondary mb-2">⭐⭐⭐ 3★</h6>
             <div class="row g-2">
-              <div class="col-6"><label class="form-label form-label-sm" for="star3_album_z">Album Z</label><input type="number" step="0.1" min="-2" max="5" class="form-control form-control-sm" id="star3_album_z" placeholder="-0.5" value="{{ config.get('single_detection', {}).get('star_3', {}).get('album_z', -0.5) }}"></div>
+              <div class="col-6">{{ render_config_field(schema_single_detection.star3[0]) }}</div>
             </div>
             <small class="form-text text-muted d-block mt-2">Album z ≥ this value but below the 4★ band (default <strong>-0.5</strong>) → standard album track.</small>
           </div>
@@ -2549,7 +2547,7 @@
           <div class="border rounded p-3 h-100">
             <h6 class="text-muted mb-2">⭐⭐ 2★</h6>
             <div class="row g-2">
-              <div class="col-6"><label class="form-label form-label-sm" for="star2_album_z">Album Z</label><input type="number" step="0.1" min="-5" max="5" class="form-control form-control-sm" id="star2_album_z" placeholder="-1.2" value="{{ config.get('single_detection', {}).get('star_2', {}).get('album_z', -1.2) }}"></div>
+              <div class="col-6">{{ render_config_field(schema_single_detection.star2[0]) }}</div>
             </div>
             <small class="form-text text-muted d-block mt-2">Album z ≥ this value but below the 3★ band (default <strong>-1.2</strong>) → deep cut / minor track.</small>
           </div>
@@ -2557,25 +2555,14 @@
         <div class="col-12 col-md-3">
           <div class="border rounded p-3 h-100">
             <h6 class="text-muted mb-2">⭐ 1★</h6>
-            <small class="form-text text-muted d-block mt-2">Album z below the 2★ band ({{ config.get('single_detection', {}).get('star_2', {}).get('album_z', -1.2) }}) → filler / outlier. There is no separate 1★ boundary to configure — everything below the 2★ band is 1★.</small>
+            <small class="form-text text-muted d-block mt-2">Album z below the 2★ band ({{ schema_single_detection.star2[0].value }}) → filler / outlier. There is no separate 1★ boundary to configure — everything below the 2★ band is 1★.</small>
           </div>
         </div>
       </div>
       <div class="border rounded p-3 mt-3">
         <h6 class="mb-2">Special 5★ paths (non-singles)</h6>
         <div class="row g-3">
-          <div class="col-12 col-sm-6 col-lg-3">
-            <label class="form-label form-label-sm" for="listener_5star_z_threshold">Listener Standout 5★ Z</label>
-            <input type="number" step="0.1" min="0.1" max="5" class="form-control form-control-sm" id="listener_5star_z_threshold" placeholder="1.0" value="{{ config.get('single_detection', {}).get('listener_5star_z_threshold', 1.0) }}">
-            <small class="form-text text-muted">Log-scaled listener z-score within the album for the listener-standout 5★ path (still gated by the 5★ floor). Default: <strong>1.0</strong></small>
-          </div>
-          <div class="col-12 col-sm-6 col-lg-3">
-            <div class="form-check form-switch mt-4">
-              <input class="form-check-input" type="checkbox" id="always_check_discogs_video" {% if config.get('single_detection', {}).get('always_check_discogs_video', False) %}checked{% endif %}>
-              <label class="form-check-label form-label-sm" for="always_check_discogs_video">Always Check Discogs Video</label>
-            </div>
-            <small class="form-text text-muted">Run the Discogs official-video single check even after MusicBrainz/Discogs already confirmed — a track can be BOTH an MB single AND have a Discogs video (shows full corroboration in the source table). Costs one Discogs API call per confirmed track. Default: <strong>OFF</strong></small>
-          </div>
+          {% for field in schema_single_detection.sd_paths %}{{ render_config_field(field) }}{% endfor %}
         </div>
       </div>
 
@@ -2600,10 +2587,7 @@
       <div class="border rounded p-3 mt-3">
         <div class="d-flex justify-content-between align-items-center mb-1">
           <h6 class="mb-0">Album Standout Ratios (5★ shape test)</h6>
-          <div class="form-check form-switch mb-0">
-            <input class="form-check-input" type="checkbox" id="album_ratio_standout_enabled" {% if config.get('single_detection', {}).get('album_ratio_standout', {}).get('enabled', 1) %}checked{% endif %}>
-            <label class="form-check-label form-label-sm" for="album_ratio_standout_enabled">Enabled</label>
-          </div>
+          {{ render_config_field(schema_single_detection.album_ratios[0]) }}
         </div>
         <small class="form-text text-muted d-block mb-3">
           A 5★ track must also be a genuine standout <strong>within its own album</strong> — measured by
@@ -2611,26 +2595,7 @@
           z-score bands alone. A user-set rating is never overridden either way.
         </small>
         <div class="row g-3">
-          <div class="col-12 col-sm-6 col-lg-3">
-            <label class="form-label form-label-sm" for="album_ratio_runner_up_min">Runner-Up Minimum</label>
-            <input type="number" step="0.1" min="1" max="10" class="form-control form-control-sm" id="album_ratio_runner_up_min" placeholder="1.5" value="{{ config.get('single_detection', {}).get('album_ratio_standout', {}).get('runner_up_min', 1.5) }}">
-            <small class="form-text text-muted"><code>top ÷ #2</code>. A true standout sits clear of its nearest rival. Default: <strong>1.5</strong></small>
-          </div>
-          <div class="col-12 col-sm-6 col-lg-3">
-            <label class="form-label form-label-sm" for="album_ratio_median_min">Median Minimum</label>
-            <input type="number" step="0.1" min="1" max="20" class="form-control form-control-sm" id="album_ratio_median_min" placeholder="3.0" value="{{ config.get('single_detection', {}).get('album_ratio_standout', {}).get('median_min', 3.0) }}">
-            <small class="form-text text-muted"><code>top ÷ median</code>. How far above the album's standard fare. Default: <strong>3.0</strong></small>
-          </div>
-          <div class="col-12 col-sm-6 col-lg-3">
-            <label class="form-label form-label-sm" for="album_ratio_floor_min">Floor Minimum</label>
-            <input type="number" step="0.1" min="1" max="100" class="form-control form-control-sm" id="album_ratio_floor_min" placeholder="10.0" value="{{ config.get('single_detection', {}).get('album_ratio_standout', {}).get('floor_min', 10.0) }}">
-            <small class="form-text text-muted"><code>top ÷ bottom</code>. Total dynamic range. Default: <strong>10.0</strong></small>
-          </div>
-          <div class="col-12 col-sm-6 col-lg-3">
-            <label class="form-label form-label-sm" for="album_ratio_min_passed">Tests That Must Pass</label>
-            <input type="number" step="1" min="1" max="3" class="form-control form-control-sm" id="album_ratio_min_passed" placeholder="3" value="{{ config.get('single_detection', {}).get('album_ratio_standout', {}).get('min_passed', 3) }}">
-            <small class="form-text text-muted">How many of the three must hold (1-3). Default: <strong>3</strong> (all)</small>
-          </div>
+          {% for field in schema_single_detection.album_ratios if field.layout == 'row' and 'live_' not in field.key %}{{ render_config_field(field) }}{% endfor %}
         </div>
         <div class="row g-3 mt-1">
           <div class="col-12">
@@ -2640,22 +2605,7 @@
               top, so the floor ratio carries little signal there.
             </small>
           </div>
-          <div class="col-12 col-sm-6 col-lg-3">
-            <label class="form-label form-label-sm" for="album_ratio_live_runner_up_min">Live · Runner-Up Minimum</label>
-            <input type="number" step="0.1" min="1" max="10" class="form-control form-control-sm" id="album_ratio_live_runner_up_min" placeholder="1.5" value="{{ config.get('single_detection', {}).get('album_ratio_standout', {}).get('live_runner_up_min', 1.5) }}">
-          </div>
-          <div class="col-12 col-sm-6 col-lg-3">
-            <label class="form-label form-label-sm" for="album_ratio_live_median_min">Live · Median Minimum</label>
-            <input type="number" step="0.1" min="1" max="20" class="form-control form-control-sm" id="album_ratio_live_median_min" placeholder="2.0" value="{{ config.get('single_detection', {}).get('album_ratio_standout', {}).get('live_median_min', 2.0) }}">
-          </div>
-          <div class="col-12 col-sm-6 col-lg-3">
-            <label class="form-label form-label-sm" for="album_ratio_live_floor_min">Live · Floor Minimum</label>
-            <input type="number" step="0.1" min="1" max="100" class="form-control form-control-sm" id="album_ratio_live_floor_min" placeholder="5.0" value="{{ config.get('single_detection', {}).get('album_ratio_standout', {}).get('live_floor_min', 5.0) }}">
-          </div>
-          <div class="col-12 col-sm-6 col-lg-3">
-            <label class="form-label form-label-sm" for="album_ratio_live_min_passed">Live · Tests That Must Pass</label>
-            <input type="number" step="1" min="1" max="3" class="form-control form-control-sm" id="album_ratio_live_min_passed" placeholder="2" value="{{ config.get('single_detection', {}).get('album_ratio_standout', {}).get('live_min_passed', 2) }}">
-          </div>
+          {% for field in schema_single_detection.album_ratios if 'live_' in field.key %}{{ render_config_field(field) }}{% endfor %}
         </div>
       </div>
 
@@ -2776,18 +2726,7 @@
         extra lookups. Read per album, so no restart is needed.
       </p>
       <div class="row g-3">
-        <div class="col-12 col-sm-6 col-lg-3">
-          <div class="form-check form-switch mt-2">
-            <input class="form-check-input" type="checkbox" id="compilation_tracklist_guard" {% if config.get('single_detection', {}).get('compilation_tracklist_guard', True) %}checked{% endif %}>
-            <label class="form-check-label" for="compilation_tracklist_guard">Require a matching tracklist</label>
-          </div>
-          <small class="form-text text-muted">Master switch. Turn off to restore title-only matching for VA compilations. Default: <strong>on</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_tracklist_floor">Tracklist Match Floor</label>
-          <input type="number" step="0.05" min="0.05" max="1.0" class="form-control form-control-sm" id="compilation_tracklist_floor" placeholder="0.6" value="{{ config.get('single_detection', {}).get('compilation_tracklist_floor', 0.6) }}">
-          <small class="form-text text-muted">Share of your tracks that must also be on the candidate release. Lower = more tolerant of bonus/renamed tracks. Default: <strong>0.6</strong></small>
-        </div>
+        {% for field in schema_single_detection.va_guard %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
       <hr class="my-3">
@@ -2797,33 +2736,7 @@
         "Low" effectively excludes that source. These live in <code>features.*</code> and are saved with the main Save button.
       </p>
       <div class="row g-3">
-        {% set sd_conf_defaults = {
-          'source_discogs_confidence': 'high',
-          'source_musicbrainz_confidence': 'medium',
-          'source_musicbrainz_compilation_confidence': 'medium',
-          'source_discogs_video_confidence': 'medium',
-          'source_lastfm_confidence': 'medium',
-          'source_radio_edit_confidence': 'medium'
-        } %}
-        {% set sd_conf_labels = {
-          'source_discogs_confidence': 'Discogs — single / EP release match',
-          'source_musicbrainz_confidence': 'MusicBrainz — release-group single match',
-          'source_musicbrainz_compilation_confidence': 'MusicBrainz — match on compilation / single tracks',
-          'source_discogs_video_confidence': 'Discogs — official-video match',
-          'source_lastfm_confidence': 'Last.fm — single confirmation',
-          'source_radio_edit_confidence': 'Radio Edit version match'
-        } %}
-        {% for key, default in sd_conf_defaults.items() %}
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm">{{ sd_conf_labels[key] }}</label>
-          <select class="form-select form-select-sm feature-field" name="feature_{{ key }}">
-            {% for opt in ['low', 'medium', 'high'] %}
-            <option value="{{ opt }}" {% if config.get('features', {}).get(key, default) == opt %}selected{% endif %}>{{ opt|title }}</option>
-            {% endfor %}
-          </select>
-          <small class="form-text text-muted">Default: <strong>{{ default|title }}</strong></small>
-        </div>
-        {% endfor %}
+        {% for field in schema_features.source_confidence %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>

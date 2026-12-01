@@ -170,6 +170,10 @@ class TestTheRealPageRendersTheSchema:
                 group: fields_for_group(group, {}, section="single_detection")
                 for group in groups("single_detection")
             },
+            schema_features={
+                group: fields_for_group(group, {}, section="features")
+                for group in groups("features")
+            },
         )
         all_fields = [field for fields in SCHEMA.values() for field in fields]
         missing = [
@@ -209,6 +213,13 @@ class TestSingleDetectionDefaults:
             {"single_detection": {"zscore_high_threshold": 9}}
         )
         assert error and "High↔Medium" in error and "maximum" in error
+
+    def test_feature_selects_keep_the_js_contract(self):
+        fields = fields_for_group("source_confidence", {}, section="features")
+        assert len(fields) == 6
+        for field in fields:
+            assert field["css_class"] == "feature-field"
+            assert field["name"] == f"feature_{field['key']}"
 
     def test_nested_defaults_are_nested(self):
         defaults = schema_defaults()["single_detection"]

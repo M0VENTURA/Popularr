@@ -4873,6 +4873,11 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
                 group: fields_for_group(group, config, section="single_detection")
                 for group in groups("single_detection")
             },
+            # Star Ratings → source confidence weights live under features.*.
+            "schema_features": {
+                group: fields_for_group(group, config, section="features")
+                for group in groups("features")
+            },
         }
     except Exception as exc:
         logger.debug("Config schema context unavailable", error=str(exc))
@@ -4882,6 +4887,7 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
             "schema_playlists_genre": [],
             "schema_playlists": {},
             "schema_single_detection": {},
+            "schema_features": {},
         }
 
 

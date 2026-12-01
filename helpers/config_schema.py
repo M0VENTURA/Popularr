@@ -40,8 +40,12 @@ class ConfigField:
     min: float | None = None
     max: float | None = None
     step: float | None = None
-    layout: str = "grid"          # grid | row | setting | grid-switch
+    layout: str = "grid"          # grid | row | row-wide | setting | grid-switch | row-switch | bare | bare-switch
     options: tuple[tuple[str, str], ...] = dataclass_field(default_factory=tuple)
+    #: Extra CSS classes and a form ``name`` for controls the page JS binds by
+    #: selector rather than id (the Features card's ``.feature-field`` inputs).
+    css_class: str = ""
+    name: str = ""
 
 
 _PLAYLIST_FIELDS: tuple[ConfigField, ...] = (
@@ -1129,6 +1133,200 @@ _SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
 )
 
 
+_SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
+    # ── Star bands (the plain z-score ladder) ────────────────────────────
+    ConfigField(
+        key="star_5.album_z", id="star5_album_z", label="Album Z",
+        kind="number", default=1.0, min=0, max=5, step=0.1,
+        group="star5", section="single_detection", layout="bare", help="",
+    ),
+    ConfigField(
+        key="star_5.artist_z", id="star5_artist_z", label="Artist Z",
+        kind="number", default=1.2, min=0, max=5, step=0.1,
+        group="star5", section="single_detection", layout="bare", help="",
+    ),
+    ConfigField(
+        key="star_4.album_z", id="star4_album_z", label="Album Z",
+        kind="number", default=0.5, min=0, max=5, step=0.1,
+        group="star4", section="single_detection", layout="bare", help="",
+    ),
+    ConfigField(
+        key="star_4.artist_z", id="star4_artist_z", label="Artist Z",
+        kind="number", default=1.0, min=0, max=5, step=0.1,
+        group="star4", section="single_detection", layout="bare", help="",
+    ),
+    ConfigField(
+        key="star_3.album_z", id="star3_album_z", label="Album Z",
+        kind="number", default=-0.5, min=-2, max=5, step=0.1,
+        group="star3", section="single_detection", layout="bare", help="",
+    ),
+    ConfigField(
+        key="star_2.album_z", id="star2_album_z", label="Album Z",
+        kind="number", default=-1.2, min=-5, max=5, step=0.1,
+        group="star2", section="single_detection", layout="bare", help="",
+    ),
+    # ── Special 5★ paths ─────────────────────────────────────────────────
+    ConfigField(
+        key="listener_5star_z_threshold", id="listener_5star_z_threshold",
+        label="Listener Standout 5★ Z", kind="number", default=1.0,
+        min=0.1, max=5, step=0.1, group="sd_paths", section="single_detection",
+        layout="row",
+        help="Log-scaled listener z-score within the album for the listener-standout "
+             "5★ path (still gated by the 5★ floor). Default: <strong>1.0</strong>",
+    ),
+    ConfigField(
+        key="always_check_discogs_video", id="always_check_discogs_video",
+        label="Always Check Discogs Video", kind="bool", default=False,
+        group="sd_paths", section="single_detection", layout="row-switch",
+        help="Run the Discogs official-video single check even after MusicBrainz/Discogs "
+             "already confirmed — a track can be BOTH an MB single AND have a Discogs "
+             "video (shows full corroboration in the source table). Costs one Discogs API "
+             "call per confirmed track. Default: <strong>OFF</strong>",
+    ),
+    # ── Album standout ratios (5★ shape test) ────────────────────────────
+    ConfigField(
+        key="album_ratio_standout.enabled", id="album_ratio_standout_enabled",
+        label="Enabled", kind="bool", default=True,
+        group="album_ratios", section="single_detection", layout="bare-switch",
+        help="",
+    ),
+    ConfigField(
+        key="album_ratio_standout.runner_up_min", id="album_ratio_runner_up_min",
+        label="Runner-Up Minimum", kind="number", default=1.5,
+        min=1, max=10, step=0.1, group="album_ratios",
+        section="single_detection", layout="row",
+        help="<code>top ÷ #2</code>. A true standout sits clear of its nearest rival. "
+             "Default: <strong>1.5</strong>",
+    ),
+    ConfigField(
+        key="album_ratio_standout.median_min", id="album_ratio_median_min",
+        label="Median Minimum", kind="number", default=3.0,
+        min=1, max=20, step=0.1, group="album_ratios",
+        section="single_detection", layout="row",
+        help="<code>top ÷ median</code>. How far above the album's standard fare. "
+             "Default: <strong>3.0</strong>",
+    ),
+    ConfigField(
+        key="album_ratio_standout.floor_min", id="album_ratio_floor_min",
+        label="Floor Minimum", kind="number", default=10.0,
+        min=1, max=100, step=0.1, group="album_ratios",
+        section="single_detection", layout="row",
+        help="<code>top ÷ bottom</code>. Total dynamic range. "
+             "Default: <strong>10.0</strong>",
+    ),
+    ConfigField(
+        key="album_ratio_standout.min_passed", id="album_ratio_min_passed",
+        label="Tests That Must Pass", kind="number", default=3,
+        min=1, max=3, step=1, group="album_ratios",
+        section="single_detection", layout="row",
+        help="How many of the three must hold (1-3). Default: <strong>3</strong> (all)",
+    ),
+    ConfigField(
+        key="album_ratio_standout.live_runner_up_min",
+        id="album_ratio_live_runner_up_min",
+        label="Live · Runner-Up Minimum", kind="number", default=1.5,
+        min=1, max=10, step=0.1, group="album_ratios",
+        section="single_detection", layout="row", help="",
+    ),
+    ConfigField(
+        key="album_ratio_standout.live_median_min", id="album_ratio_live_median_min",
+        label="Live · Median Minimum", kind="number", default=2.0,
+        min=1, max=20, step=0.1, group="album_ratios",
+        section="single_detection", layout="row", help="",
+    ),
+    ConfigField(
+        key="album_ratio_standout.live_floor_min", id="album_ratio_live_floor_min",
+        label="Live · Floor Minimum", kind="number", default=5.0,
+        min=1, max=100, step=0.1, group="album_ratios",
+        section="single_detection", layout="row", help="",
+    ),
+    ConfigField(
+        key="album_ratio_standout.live_min_passed", id="album_ratio_live_min_passed",
+        label="Live · Tests That Must Pass", kind="number", default=2,
+        min=1, max=3, step=1, group="album_ratios",
+        section="single_detection", layout="row", help="",
+    ),
+)
+
+
+_SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
+    # ── 3e · Various Artists compilation guard ───────────────────────────
+    ConfigField(
+        key="compilation_tracklist_guard", id="compilation_tracklist_guard",
+        label="Require a matching tracklist", kind="bool", default=True,
+        group="va_guard", section="single_detection", layout="row-switch",
+        help="Master switch. Turn off to restore title-only matching for VA "
+             "compilations. Default: <strong>on</strong>",
+    ),
+    ConfigField(
+        key="compilation_tracklist_floor", id="compilation_tracklist_floor",
+        label="Tracklist Match Floor", kind="number", default=0.6,
+        min=0.05, max=1.0, step=0.05, group="va_guard",
+        section="single_detection", layout="row",
+        help="Share of your tracks that must also be on the candidate release. "
+             "Lower = more tolerant of bonus/renamed tracks. Default: <strong>0.6</strong>",
+    ),
+)
+
+#: Features → single-detection source confidence. These are ``features.*`` keys,
+#: not ``single_detection.*``, and the page JS binds them by ``.feature-field``
+#: + ``name``, so the schema carries those two attributes explicitly.
+_FEATURE_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="source_discogs_confidence", id="source_discogs_confidence",
+        label="Discogs — single / EP release match", kind="select", default="high",
+        group="source_confidence", section="features", layout="row-wide",
+        options=(("low", "Low"), ("medium", "Medium"), ("high", "High")),
+        css_class="feature-field", name="feature_source_discogs_confidence",
+        help="Default: <strong>High</strong>",
+    ),
+    ConfigField(
+        key="source_musicbrainz_confidence", id="source_musicbrainz_confidence",
+        label="MusicBrainz — release-group single match", kind="select",
+        default="medium", group="source_confidence", section="features",
+        layout="row-wide",
+        options=(("low", "Low"), ("medium", "Medium"), ("high", "High")),
+        css_class="feature-field", name="feature_source_musicbrainz_confidence",
+        help="Default: <strong>Medium</strong>",
+    ),
+    ConfigField(
+        key="source_musicbrainz_compilation_confidence",
+        id="source_musicbrainz_compilation_confidence",
+        label="MusicBrainz — match on compilation / single tracks", kind="select",
+        default="medium", group="source_confidence", section="features",
+        layout="row-wide",
+        options=(("low", "Low"), ("medium", "Medium"), ("high", "High")),
+        css_class="feature-field",
+        name="feature_source_musicbrainz_compilation_confidence",
+        help="Default: <strong>Medium</strong>",
+    ),
+    ConfigField(
+        key="source_discogs_video_confidence", id="source_discogs_video_confidence",
+        label="Discogs — official-video match", kind="select", default="medium",
+        group="source_confidence", section="features", layout="row-wide",
+        options=(("low", "Low"), ("medium", "Medium"), ("high", "High")),
+        css_class="feature-field", name="feature_source_discogs_video_confidence",
+        help="Default: <strong>Medium</strong>",
+    ),
+    ConfigField(
+        key="source_lastfm_confidence", id="source_lastfm_confidence",
+        label="Last.fm — single confirmation", kind="select", default="medium",
+        group="source_confidence", section="features", layout="row-wide",
+        options=(("low", "Low"), ("medium", "Medium"), ("high", "High")),
+        css_class="feature-field", name="feature_source_lastfm_confidence",
+        help="Default: <strong>Medium</strong>",
+    ),
+    ConfigField(
+        key="source_radio_edit_confidence", id="source_radio_edit_confidence",
+        label="Radio Edit version match", kind="select", default="medium",
+        group="source_confidence", section="features", layout="row-wide",
+        options=(("low", "Low"), ("medium", "Medium"), ("high", "High")),
+        css_class="feature-field", name="feature_source_radio_edit_confidence",
+        help="Default: <strong>Medium</strong>",
+    ),
+)
+
+
 def groups(section: str = "playlists") -> list[str]:
     """Every declared group in *section*, in field order."""
     seen: list[str] = []
@@ -1143,6 +1341,7 @@ def groups(section: str = "playlists") -> list[str]:
 SCHEMA: dict[str, tuple[ConfigField, ...]] = {
     "playlists": _PLAYLIST_FIELDS,
     "single_detection": _SINGLE_DETECTION_FIELDS,
+    "features": _FEATURE_FIELDS,
 }
 
 
@@ -1186,6 +1385,8 @@ def _as_field_dict(field: ConfigField, config: dict[str, Any] | None) -> dict[st
         "step": field.step,
         "layout": field.layout,
         "options": field.options,
+        "css_class": field.css_class,
+        "name": field.name,
     }
 
 
