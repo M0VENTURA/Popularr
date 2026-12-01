@@ -396,7 +396,10 @@ class TestCollectionPopularityReport:
         assert 'id="popularity_export_start_btn"' in text, (
             f"{tree}: the card must offer the background export button"
         )
-        script = js.read_text(encoding="utf-8")
+        parts = [js.read_text(encoding="utf-8")]
+        for module in sorted((js.parent / "config").glob("*.js")):
+            parts.append(module.read_text(encoding="utf-8"))
+        script = "\n".join(parts)
         assert "/api/popularity/report/start" in script, (
             f"{tree}: the button must start the background export"
         )

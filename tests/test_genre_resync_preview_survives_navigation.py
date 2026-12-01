@@ -30,7 +30,12 @@ SERVICE = REPO_ROOT / "services" / "enrichment" / "genre_playlist_resync_service
 
 
 def _src(path: pathlib.Path) -> str:
-    return path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    if path == CONFIG_JS:
+        # The resync card lives in js/pages/config/genre-playlist-resync.js now.
+        for module in sorted((path.parent / "config").glob("*.js")):
+            text += "\n" + module.read_text(encoding="utf-8")
+    return text
 
 
 class TestTheRestoreIsSafeBecauseApplyRecomputes:
@@ -98,11 +103,12 @@ class TestTheNewestResultWins:
         assert "let _resyncCardStamp" in source
 
     def test_both_pollers_use_the_guard(self):
-        source = _src(CONFIG_JS)
+        module = CONFIG_JS.parent / "config" / "genre-playlist-resync.js"
+        source = _src(module)
         preview = source[source.index("async function pollGenrePlaylistPreview("):]
         preview = preview[:preview.index("function _resyncWhen")]
         apply_poll = source[source.index("async function pollGenrePlaylistResync("):]
-        apply_poll = apply_poll[:apply_poll.index("// ── Excluded playlist artists")]
+        apply_poll = apply_poll[:apply_poll.index("document.addEventListener('DOMContentLoaded'")]
         assert "_claimResyncCard(" in preview
         assert "_claimResyncCard(" in apply_poll
 

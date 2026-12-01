@@ -518,9 +518,11 @@ class TestWiring:
         assert 'id="genre_resync_apply_btn"' not in text
 
     def test_js_calls_the_consolidated_endpoint(self):
-        text = (
-            REPO_ROOT / "test_site/static/js/pages/config.js"
-        ).read_text(encoding="utf-8")
+        base = REPO_ROOT / "test_site/static/js/pages/config.js"
+        parts = [base.read_text(encoding="utf-8")]
+        for module in sorted((base.parent / "config").glob("*.js")):
+            parts.append(module.read_text(encoding="utf-8"))
+        text = "\n".join(parts)
         assert "runGenrePlaylistPreview" in text
         assert "runGenrePlaylistApply" in text
         assert "/api/genres/playlist-resync/" in text

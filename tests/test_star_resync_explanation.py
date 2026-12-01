@@ -61,7 +61,11 @@ class TestTheFrontEndRendersThem:
     def test_both_collectors_render_the_histogram(self, path: str) -> None:
         import pathlib
 
-        src = pathlib.Path(path).read_text(encoding="utf-8")
+        base = pathlib.Path(path)
+        parts = [base.read_text(encoding="utf-8")]
+        for module in sorted((base.parent / "config").glob("*.js")):
+            parts.append(module.read_text(encoding="utf-8"))
+        src = "\n".join(parts)
         assert "function starHistogramHtml" in src, f"{path} cannot render the histogram"
         assert "starHistogramHtml(data.star_histogram" in src, f"{path} never calls it"
 
@@ -72,5 +76,9 @@ class TestTheFrontEndRendersThem:
     def test_both_collectors_render_the_reason(self, path: str) -> None:
         import pathlib
 
-        src = pathlib.Path(path).read_text(encoding="utf-8")
+        base = pathlib.Path(path)
+        parts = [base.read_text(encoding="utf-8")]
+        for module in sorted((base.parent / "config").glob("*.js")):
+            parts.append(module.read_text(encoding="utf-8"))
+        src = "\n".join(parts)
         assert "t.reason" in src, f"{path} ignores the per-track reason"

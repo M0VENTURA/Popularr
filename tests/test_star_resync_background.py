@@ -224,13 +224,21 @@ class TestVelocityIsNotBrokenByBatching:
 # 4. The Config card uses the background endpoint
 # ---------------------------------------------------------------------------
 
+def _config_js_bundle(js_rel: str) -> str:
+    base = REPO_ROOT / js_rel
+    parts = [base.read_text(encoding="utf-8")]
+    for module in sorted((base.parent / "config").glob("*.js")):
+        parts.append(module.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
 @pytest.mark.parametrize("js_rel", (
     "test_site/static/js/pages/config.js",
     "test_site/static/js/pages/config.js",
 ))
 class TestTheCardPolls:
     def test_apply_posts_to_the_background_endpoint(self, js_rel: str) -> None:
-        js = (REPO_ROOT / js_rel).read_text(encoding="utf-8")
+        js = _config_js_bundle(js_rel)
         assert "/api/ratings/resync/apply" in js, (
             "the Apply button must use the background endpoint, or the request "
             "is held open past the proxy timeout"
@@ -238,11 +246,11 @@ class TestTheCardPolls:
         assert "/api/ratings/resync/status" in js, "the card must poll status"
 
     def test_there_is_a_poller(self, js_rel: str) -> None:
-        js = (REPO_ROOT / js_rel).read_text(encoding="utf-8")
+        js = _config_js_bundle(js_rel)
         assert "async function pollStarResync(" in js
 
     def test_a_running_job_resumes_polling_on_load(self, js_rel: str) -> None:
-        js = (REPO_ROOT / js_rel).read_text(encoding="utf-8")
+        js = _config_js_bundle(js_rel)
         assert "pollStarResync(true)" in js, (
             "a job started from another tab (or before a reload) must resume "
             "its progress rather than leaving an idle card"
