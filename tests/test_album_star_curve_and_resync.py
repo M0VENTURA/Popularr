@@ -205,9 +205,16 @@ class TestConfigIsSurfacedOnTheConfigPage:
         "test_site/templates/Pages/config.html",
     )
 
+    @staticmethod
+    def _schema_ids() -> set[str]:
+        from helpers.config_schema import SCHEMA
+
+        return {f.id for fields in SCHEMA.values() for f in fields}
+
     @pytest.mark.parametrize("rel", PATHS)
     def test_config_page_has_curve_fields(self, rel):
         html = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        schema_ids = self._schema_ids()
         for field in (
             "album_star_curve_enabled",
             "album_star_curve_curve_5star_percentile",
@@ -215,20 +222,24 @@ class TestConfigIsSurfacedOnTheConfigPage:
             "album_star_curve_five_star_min_listeners",
             "album_star_curve_min_album_tracks",
         ):
-            assert field in html, f"{field} missing from {rel}"
+            assert field in html or field in schema_ids, f"{field} missing from {rel}"
+        assert "schema_single_detection.album_star_curve" in html
 
     @pytest.mark.parametrize("rel", PATHS)
     def test_config_page_has_resync_fields(self, rel):
         html = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        schema_ids = self._schema_ids()
         for field in (
             "star_resync_enabled",
             "star_resync_write_file_tags",
             "star_resync_sync_navidrome",
             "star_resync_albums_per_batch",
-            "star_resync_preview_btn",
-            "star_resync_apply_btn",
         ):
-            assert field in html, f"{field} missing from {rel}"
+            assert field in html or field in schema_ids, f"{field} missing from {rel}"
+        assert "schema_single_detection.star_resync" in html
+        # The action buttons are not settings; they stay hand-written.
+        assert "star_resync_preview_btn" in html
+        assert "star_resync_apply_btn" in html
 
     @pytest.mark.parametrize("rel", (
         "test_site/static/js/pages/config.js",

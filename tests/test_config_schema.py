@@ -210,6 +210,38 @@ class TestSingleDetectionDefaults:
         )
         assert error and "High↔Medium" in error and "maximum" in error
 
+    def test_nested_defaults_are_nested(self):
+        defaults = schema_defaults()["single_detection"]
+        assert defaults["star_resync"]["write_file_tags"] is True
+        assert defaults["album_star_curve"]["curve_5star_percentile"] == 0.85
+        assert defaults["compilation_ladder"]["five_star_listeners"] == 900000
+
+    def test_nested_value_overrides_the_default(self):
+        fields = {
+            f["id"]: f
+            for f in fields_for_group(
+                "star_resync",
+                {"single_detection": {"star_resync": {"albums_per_batch": 7}}},
+                section="single_detection",
+            )
+        }
+        assert fields["star_resync_albums_per_batch"]["value"] == 7
+        # A sibling that is absent keeps its declared default.
+        assert fields["star_resync_sync_navidrome"]["value"] is True
+
+    def test_nested_validation_uses_the_same_bounds(self):
+        error = validate_schema_config(
+            {"single_detection": {"star_resync": {"albums_per_batch": 0}}}
+        )
+        assert error and "Albums Per Batch" in error and "minimum" in error
+
+    def test_nested_export_drift_is_dotted(self):
+        changed = build_config_export(
+            {"single_detection": {"star_resync": {"albums_per_batch": 50}}},
+            defaults=schema_defaults(),
+        )["changed_from_default"]
+        assert changed == {"single_detection.star_resync.albums_per_batch": 50}
+
 
 class TestTheMacroRenders:
     def test_a_number_keeps_its_value_and_bounds(self):

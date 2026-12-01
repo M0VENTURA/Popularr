@@ -716,6 +716,236 @@ _SINGLE_DETECTION_FIELDS: tuple[ConfigField, ...] = (
 )
 
 
+#: Star Ratings → the remaining scoring cards. Dotted keys resolve one level
+#: deep (``star_resync.write_file_tags``), so an existing config file needs no
+#: restructuring.
+_SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
+    # ── 3 · Score adjustments ────────────────────────────────────────────
+    ConfigField(
+        key="single_boost", id="single_boost", label="Single Boost Multiplier",
+        kind="number", default=1.15, min=1.0, max=2.0, step=0.01,
+        group="score_adjustments", section="single_detection", layout="row",
+        help="Score multiplier applied to confirmed singles. Default: <strong>1.15</strong>",
+    ),
+    ConfigField(
+        key="metadata_score_floor", id="metadata_score_floor",
+        label="Metadata Score Floor", kind="number", default=5.0,
+        min=0, max=20, step=0.5, group="score_adjustments",
+        section="single_detection", layout="row",
+        help="Minimum score for tracks with a confirmed MusicBrainz ID. "
+             "Default: <strong>5.0</strong>",
+    ),
+    ConfigField(
+        key="live_weight_penalty", id="live_weight_penalty",
+        label="Live Weight Penalty", kind="number", default=0.5,
+        min=0, max=1, step=0.05, group="score_adjustments",
+        section="single_detection", layout="row",
+        help="Fraction applied to the Last.fm weight for live tracks. Default: "
+             "<strong>0.5</strong> (50% reduction)",
+    ),
+    ConfigField(
+        key="instrumental_weight_penalty", id="instrumental_weight_penalty",
+        label="Instrumental Weight Penalty", kind="number", default=0.8,
+        min=0, max=1, step=0.05, group="score_adjustments",
+        section="single_detection", layout="row",
+        help="Fraction applied to the Last.fm weight for instrumental versions — "
+             "suppresses their z-score so a massive instrumental doesn't bury the vocal "
+             "tracks. Default: <strong>0.8</strong> (20% reduction)",
+    ),
+    ConfigField(
+        key="live_4star_requires_single", id="live_4star_requires_single",
+        label="Live 4★ Requires Single", kind="bool", default=True,
+        group="score_adjustments", section="single_detection", layout="row-switch",
+        help="Live / acoustic / unplugged / demo tracks may only reach <strong>4★</strong> "
+             "when they are marked as a single (high/medium confidence). A non-single live "
+             "track is capped at <strong>3★</strong>. Turn OFF to let live tracks reach 4★ "
+             "on album popularity alone. Default: <strong>ON</strong>",
+    ),
+    ConfigField(
+        key="single_organic_floor_score", id="single_organic_floor_score",
+        label="Organic Floor Score", kind="number", default=45.0,
+        min=0, max=100, step=0.5, group="score_adjustments",
+        section="single_detection", layout="row",
+        help="Minimum popularity score a confirmed single needs before it can earn 5★ / "
+             "the 4★ Single Floor (a metadata-tagged single with almost no audience must "
+             "not leapfrog popular album tracks). Default: <strong>45.0</strong>",
+    ),
+    ConfigField(
+        key="single_organic_floor_listeners", id="single_organic_floor_listeners",
+        label="Organic Floor Listeners", kind="number", default=1000,
+        min=0, step=50, group="score_adjustments",
+        section="single_detection", layout="row",
+        help="Last.fm listener alternative to the organic floor score — a confirmed "
+             "single at or above this many listeners also qualifies. "
+             "Default: <strong>1000</strong>",
+    ),
+    # ── Star rating resync ───────────────────────────────────────────────
+    ConfigField(
+        key="star_resync.enabled", id="star_resync_enabled",
+        label="Enable Resync", kind="bool", default=True,
+        group="star_resync", section="single_detection", layout="row-switch",
+        help="Default: <strong>Enabled</strong>",
+    ),
+    ConfigField(
+        key="star_resync.write_file_tags", id="star_resync_write_file_tags",
+        label="Write File Tags", kind="bool", default=True,
+        group="star_resync", section="single_detection", layout="row-switch",
+        help="Write the new rating into the music file's tags. Off = database only. "
+             "Default: <strong>On</strong>",
+    ),
+    ConfigField(
+        key="star_resync.sync_navidrome", id="star_resync_sync_navidrome",
+        label="Sync Navidrome", kind="bool", default=True,
+        group="star_resync", section="single_detection", layout="row-switch",
+        help="Push the new rating to Navidrome. Off = database only. "
+             "Default: <strong>On</strong>",
+    ),
+    ConfigField(
+        key="star_resync.albums_per_batch", id="star_resync_albums_per_batch",
+        label="Albums Per Batch", kind="number", default=25,
+        min=1, step=1, group="star_resync", section="single_detection", layout="row",
+        help="Default: <strong>25</strong>",
+    ),
+    # ── Compilation absolute ladder ──────────────────────────────────────
+    ConfigField(
+        key="compilation_ladder.enabled", id="compilation_ladder_enabled",
+        label="Enable Absolute Ladder", kind="bool", default=False,
+        group="compilation_ladder", section="single_detection", layout="row-switch",
+        help="Default: <strong>Disabled</strong>",
+    ),
+    ConfigField(
+        key="compilation_ladder.catalogue_is_cap_only",
+        id="compilation_ladder_catalogue_is_cap_only",
+        label="Catalogue Can Only Cap", kind="bool", default=True,
+        group="compilation_ladder", section="single_detection", layout="row-switch",
+        help="Default: <strong>On</strong>",
+    ),
+    ConfigField(
+        key="compilation_ladder.five_star_listeners",
+        id="compilation_ladder_five_star_listeners",
+        label="5★ Min Listeners", kind="number", default=900000,
+        min=0, step=1000, group="compilation_ladder",
+        section="single_detection", layout="row",
+        help="Default: <strong>900000</strong>",
+    ),
+    ConfigField(
+        key="compilation_ladder.four_star_listeners",
+        id="compilation_ladder_four_star_listeners",
+        label="4★ Min Listeners", kind="number", default=120000,
+        min=0, step=1000, group="compilation_ladder",
+        section="single_detection", layout="row",
+        help="Default: <strong>120000</strong>",
+    ),
+    ConfigField(
+        key="compilation_ladder.three_star_listeners",
+        id="compilation_ladder_three_star_listeners",
+        label="3★ Min Listeners", kind="number", default=15000,
+        min=0, step=1000, group="compilation_ladder",
+        section="single_detection", layout="row",
+        help="Default: <strong>15000</strong>",
+    ),
+    ConfigField(
+        key="compilation_ladder.two_star_listeners",
+        id="compilation_ladder_two_star_listeners",
+        label="2★ Min Listeners", kind="number", default=2000,
+        min=0, step=100, group="compilation_ladder",
+        section="single_detection", layout="row",
+        help="Default: <strong>2000</strong>",
+    ),
+    # ── Album star curve ─────────────────────────────────────────────────
+    ConfigField(
+        key="album_star_curve.enabled", id="album_star_curve_enabled",
+        label="Enable Album Curve", kind="bool", default=False,
+        group="album_star_curve", section="single_detection", layout="row-switch",
+        help="Default: <strong>Disabled</strong>",
+    ),
+    ConfigField(
+        key="album_star_curve.curve_5star_percentile",
+        id="album_star_curve_curve_5star_percentile",
+        label="5★ Album Percentile", kind="number", default=0.85,
+        min=0, max=1, step=0.01, group="album_star_curve",
+        section="single_detection", layout="row",
+        help="Top <strong>15%</strong> of the album. Default: <strong>0.85</strong>",
+    ),
+    ConfigField(
+        key="album_star_curve.curve_4star_percentile",
+        id="album_star_curve_curve_4star_percentile",
+        label="4★ Album Percentile", kind="number", default=0.65,
+        min=0, max=1, step=0.01, group="album_star_curve",
+        section="single_detection", layout="row",
+        help="Default: <strong>0.65</strong>",
+    ),
+    ConfigField(
+        key="album_star_curve.curve_3star_percentile",
+        id="album_star_curve_curve_3star_percentile",
+        label="3★ Album Percentile", kind="number", default=0.35,
+        min=0, max=1, step=0.01, group="album_star_curve",
+        section="single_detection", layout="row",
+        help="Default: <strong>0.35</strong>",
+    ),
+    ConfigField(
+        key="album_star_curve.curve_2star_percentile",
+        id="album_star_curve_curve_2star_percentile",
+        label="2★ Album Percentile", kind="number", default=0.12,
+        min=0, max=1, step=0.01, group="album_star_curve",
+        section="single_detection", layout="row",
+        help="Below this is 1★, so every album has a bottom tier. "
+             "Default: <strong>0.12</strong>",
+    ),
+    ConfigField(
+        key="album_star_curve.catalogue_cap_5star",
+        id="album_star_curve_catalogue_cap_5star",
+        label="5★ Artist Catalogue Percentile", kind="number", default=0.85,
+        min=0, max=1, step=0.01, group="album_star_curve",
+        section="single_detection", layout="row",
+        help="A 5★ must also sit in the artist's top <strong>15%</strong> overall. "
+             "<strong>0</strong> disables. Default: <strong>0.85</strong>",
+    ),
+    ConfigField(
+        key="album_star_curve.catalogue_cap_4star",
+        id="album_star_curve_catalogue_cap_4star",
+        label="4★ Artist Catalogue Percentile", kind="number", default=0.60,
+        min=0, max=1, step=0.01, group="album_star_curve",
+        section="single_detection", layout="row",
+        help="Default: <strong>0.60</strong>",
+    ),
+    ConfigField(
+        key="album_star_curve.catalogue_cap_3star",
+        id="album_star_curve_catalogue_cap_3star",
+        label="3★ Artist Catalogue Percentile", kind="number", default=0.30,
+        min=0, max=1, step=0.01, group="album_star_curve",
+        section="single_detection", layout="row",
+        help="Default: <strong>0.30</strong>",
+    ),
+    ConfigField(
+        key="album_star_curve.catalogue_cap_2star",
+        id="album_star_curve_catalogue_cap_2star",
+        label="2★ Artist Catalogue Percentile", kind="number", default=0.10,
+        min=0, max=1, step=0.01, group="album_star_curve",
+        section="single_detection", layout="row",
+        help="Default: <strong>0.10</strong>",
+    ),
+    ConfigField(
+        key="album_star_curve.five_star_min_listeners",
+        id="album_star_curve_five_star_min_listeners",
+        label="5★ Min Last.fm Listeners", kind="number", default=0,
+        min=0, step=1000, group="album_star_curve",
+        section="single_detection", layout="row",
+        help="Absolute reach a 5★ must also clear. <strong>0</strong> disables. "
+             "Default: <strong>0</strong>",
+    ),
+    ConfigField(
+        key="album_star_curve.min_album_tracks",
+        id="album_star_curve_min_album_tracks",
+        label="Min Album Tracks", kind="number", default=3,
+        min=1, step=1, group="album_star_curve",
+        section="single_detection", layout="row",
+        help="Albums smaller than this keep the z-score bands. "
+             "Default: <strong>3</strong>",
+    ),
+)
+
+
 def groups(section: str = "playlists") -> list[str]:
     """Every declared group in *section*, in field order."""
     seen: list[str] = []
@@ -733,6 +963,9 @@ SCHEMA: dict[str, tuple[ConfigField, ...]] = {
 }
 
 
+_MISSING = object()
+
+
 def _section_block(config: dict[str, Any] | None, section: str) -> dict[str, Any]:
     if not isinstance(config, dict):
         return {}
@@ -740,8 +973,19 @@ def _section_block(config: dict[str, Any] | None, section: str) -> dict[str, Any
     return block if isinstance(block, dict) else {}
 
 
+def _lookup(block: dict[str, Any], dotted: str) -> Any:
+    """Resolve a dotted key (``star_resync.write_file_tags``) in *block*."""
+    current: Any = block
+    for part in dotted.split("."):
+        if not isinstance(current, dict) or part not in current:
+            return _MISSING
+        current = current[part]
+    return current
+
+
 def field_value(field: ConfigField, config: dict[str, Any] | None) -> Any:
-    return _section_block(config, field.section).get(field.key, field.default)
+    value = _lookup(_section_block(config, field.section), field.key)
+    return field.default if value is _MISSING else value
 
 
 def _as_field_dict(field: ConfigField, config: dict[str, Any] | None) -> dict[str, Any]:
@@ -783,10 +1027,17 @@ def schema_defaults() -> dict[str, Any]:
     """
     out: dict[str, Any] = {}
     for section, fields in SCHEMA.items():
-        block: dict[str, Any] = {}
+        block: dict[str, Any] = out.setdefault(section, {})
         for field in fields:
-            block[field.key] = field.default
-        out[section] = block
+            parts = field.key.split(".")
+            cursor = block
+            for part in parts[:-1]:
+                child = cursor.get(part)
+                if not isinstance(child, dict):
+                    child = {}
+                    cursor[part] = child
+                cursor = child
+            cursor[parts[-1]] = field.default
     return out
 
 
@@ -800,9 +1051,9 @@ def validate_schema_config(config: dict[str, Any] | None) -> str | None:
     for section, fields in SCHEMA.items():
         block = _section_block(config, section)
         for field in fields:
-            if field.key not in block:
+            value = _lookup(block, field.key)
+            if value is _MISSING:
                 continue
-            value = block.get(field.key)
             if field.kind == "bool":
                 if not isinstance(value, bool):
                     return f"{section}.{field.key} must be true or false"

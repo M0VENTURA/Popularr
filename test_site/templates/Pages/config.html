@@ -2764,40 +2764,7 @@
         catalogue. Enabling this changes compilation ratings — preview with the Star Rating Resync below.
       </p>
       <div class="row g-3 mb-3">
-        <div class="col-12 col-sm-6 col-lg-3">
-          <div class="form-check form-switch mt-3">
-            <input class="form-check-input" type="checkbox" id="compilation_ladder_enabled" {% if config.get('single_detection', {}).get('compilation_ladder', {}).get('enabled', 0) %}checked{% endif %}>
-            <label class="form-check-label form-label-sm" for="compilation_ladder_enabled">Enable Absolute Ladder</label>
-          </div>
-          <small class="form-text text-muted">Default: <strong>Disabled</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <div class="form-check form-switch mt-3">
-            <input class="form-check-input" type="checkbox" id="compilation_ladder_catalogue_is_cap_only" {% if config.get('single_detection', {}).get('compilation_ladder', {}).get('catalogue_is_cap_only', 1) %}checked{% endif %}>
-            <label class="form-check-label form-label-sm" for="compilation_ladder_catalogue_is_cap_only">Catalogue Can Only Cap</label>
-          </div>
-          <small class="form-text text-muted">Default: <strong>On</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_ladder_five_star_listeners">5★ Min Listeners</label>
-          <input type="number" step="1000" min="0" class="form-control form-control-sm" id="compilation_ladder_five_star_listeners" placeholder="900000" value="{{ config.get('single_detection', {}).get('compilation_ladder', {}).get('five_star_listeners', 900000) }}">
-          <small class="form-text text-muted">Default: <strong>900000</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_ladder_four_star_listeners">4★ Min Listeners</label>
-          <input type="number" step="1000" min="0" class="form-control form-control-sm" id="compilation_ladder_four_star_listeners" placeholder="120000" value="{{ config.get('single_detection', {}).get('compilation_ladder', {}).get('four_star_listeners', 120000) }}">
-          <small class="form-text text-muted">Default: <strong>120000</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_ladder_three_star_listeners">3★ Min Listeners</label>
-          <input type="number" step="1000" min="0" class="form-control form-control-sm" id="compilation_ladder_three_star_listeners" placeholder="15000" value="{{ config.get('single_detection', {}).get('compilation_ladder', {}).get('three_star_listeners', 15000) }}">
-          <small class="form-text text-muted">Default: <strong>15000</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_ladder_two_star_listeners">2★ Min Listeners</label>
-          <input type="number" step="100" min="0" class="form-control form-control-sm" id="compilation_ladder_two_star_listeners" placeholder="2000" value="{{ config.get('single_detection', {}).get('compilation_ladder', {}).get('two_star_listeners', 2000) }}">
-          <small class="form-text text-muted">Default: <strong>2000</strong></small>
-        </div>
+        {% for field in schema_single_detection.compilation_ladder %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
       <hr class="my-3">
@@ -2808,64 +2775,7 @@
         singles keep their existing paths. Disable to restore the plain z-score bands.
       </p>
       <div class="row g-3 mb-3">
-        <div class="col-12 col-sm-6 col-lg-3">
-          <div class="form-check form-switch mt-3">
-            <input class="form-check-input" type="checkbox" id="album_star_curve_enabled" {% if config.get('single_detection', {}).get('album_star_curve', {}).get('enabled', 0) %}checked{% endif %}>
-            <label class="form-check-label form-label-sm" for="album_star_curve_enabled">Enable Album Curve</label>
-          </div>
-          <small class="form-text text-muted">Default: <strong>Disabled</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          {% set _curve5 = config.get('single_detection', {}).get('album_star_curve', {}).get('curve_5star_percentile', 0.85) %}
-          <label class="form-label form-label-sm" for="album_star_curve_curve_5star_percentile">5★ Album Percentile</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="album_star_curve_curve_5star_percentile" placeholder="0.85" value="{{ config.get('single_detection', {}).get('album_star_curve', {}).get('curve_5star_percentile', 0.85) }}">
-          <small class="form-text text-muted">Top {{ ((((1 - _curve5) * 100) | round(4)) | round(0, 'ceil') | int) }}% of the album. Default: <strong>0.85</strong> (top 15%)</small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="album_star_curve_curve_4star_percentile">4★ Album Percentile</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="album_star_curve_curve_4star_percentile" placeholder="0.65" value="{{ config.get('single_detection', {}).get('album_star_curve', {}).get('curve_4star_percentile', 0.65) }}">
-          <small class="form-text text-muted">Default: <strong>0.65</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="album_star_curve_curve_3star_percentile">3★ Album Percentile</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="album_star_curve_curve_3star_percentile" placeholder="0.35" value="{{ config.get('single_detection', {}).get('album_star_curve', {}).get('curve_3star_percentile', 0.35) }}">
-          <small class="form-text text-muted">Default: <strong>0.35</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="album_star_curve_curve_2star_percentile">2★ Album Percentile</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="album_star_curve_curve_2star_percentile" placeholder="0.12" value="{{ config.get('single_detection', {}).get('album_star_curve', {}).get('curve_2star_percentile', 0.12) }}">
-          <small class="form-text text-muted">Below this is 1★, so every album has a bottom tier. Default: <strong>0.12</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="album_star_curve_catalogue_cap_5star">5★ Artist Catalogue Percentile</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="album_star_curve_catalogue_cap_5star" placeholder="0.85" value="{{ config.get('single_detection', {}).get('album_star_curve', {}).get('catalogue_cap_5star', 0.85) }}">
-          <small class="form-text text-muted">A 5★ must also sit in the artist's top {{ ((((1 - config.get('single_detection', {}).get('album_star_curve', {}).get('catalogue_cap_5star', 0.85)) * 100) | round(4)) | round(0, 'ceil') | int) }}% overall. <strong>0</strong> disables. Default: <strong>0.85</strong> (top 15%)</small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="album_star_curve_catalogue_cap_4star">4★ Artist Catalogue Percentile</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="album_star_curve_catalogue_cap_4star" placeholder="0.60" value="{{ config.get('single_detection', {}).get('album_star_curve', {}).get('catalogue_cap_4star', 0.60) }}">
-          <small class="form-text text-muted">Default: <strong>0.60</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="album_star_curve_catalogue_cap_3star">3★ Artist Catalogue Percentile</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="album_star_curve_catalogue_cap_3star" placeholder="0.30" value="{{ config.get('single_detection', {}).get('album_star_curve', {}).get('catalogue_cap_3star', 0.30) }}">
-          <small class="form-text text-muted">Default: <strong>0.30</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="album_star_curve_catalogue_cap_2star">2★ Artist Catalogue Percentile</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="album_star_curve_catalogue_cap_2star" placeholder="0.10" value="{{ config.get('single_detection', {}).get('album_star_curve', {}).get('catalogue_cap_2star', 0.10) }}">
-          <small class="form-text text-muted">Default: <strong>0.10</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="album_star_curve_five_star_min_listeners">5★ Min Last.fm Listeners</label>
-          <input type="number" step="1000" min="0" class="form-control form-control-sm" id="album_star_curve_five_star_min_listeners" placeholder="0" value="{{ config.get('single_detection', {}).get('album_star_curve', {}).get('five_star_min_listeners', 0) }}">
-          <small class="form-text text-muted">Absolute reach a 5★ must also clear. <strong>0</strong> disables. Default: <strong>0</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="album_star_curve_min_album_tracks">Min Album Tracks</label>
-          <input type="number" step="1" min="1" class="form-control form-control-sm" id="album_star_curve_min_album_tracks" placeholder="3" value="{{ config.get('single_detection', {}).get('album_star_curve', {}).get('min_album_tracks', 3) }}">
-          <small class="form-text text-muted">Albums smaller than this keep the z-score bands. Default: <strong>3</strong></small>
-        </div>
+        {% for field in schema_single_detection.album_star_curve %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
       <hr class="my-3">
@@ -2878,32 +2788,7 @@
         — progress appears below and on the dashboard, so a large library is not cut off by the request timeout.
       </p>
       <div class="row g-3 mb-3">
-        <div class="col-12 col-sm-6 col-lg-3">
-          <div class="form-check form-switch mt-3">
-            <input class="form-check-input" type="checkbox" id="star_resync_enabled" {% if config.get('single_detection', {}).get('star_resync', {}).get('enabled', 1) %}checked{% endif %}>
-            <label class="form-check-label form-label-sm" for="star_resync_enabled">Enable Resync</label>
-          </div>
-          <small class="form-text text-muted">Default: <strong>Enabled</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <div class="form-check form-switch mt-3">
-            <input class="form-check-input" type="checkbox" id="star_resync_write_file_tags" {% if config.get('single_detection', {}).get('star_resync', {}).get('write_file_tags', 1) %}checked{% endif %}>
-            <label class="form-check-label form-label-sm" for="star_resync_write_file_tags">Write File Tags</label>
-          </div>
-          <small class="form-text text-muted">Write the new rating into the music file's tags. Off = database only. Default: <strong>On</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <div class="form-check form-switch mt-3">
-            <input class="form-check-input" type="checkbox" id="star_resync_sync_navidrome" {% if config.get('single_detection', {}).get('star_resync', {}).get('sync_navidrome', 1) %}checked{% endif %}>
-            <label class="form-check-label form-label-sm" for="star_resync_sync_navidrome">Sync Navidrome</label>
-          </div>
-          <small class="form-text text-muted">Push the new rating to Navidrome. Off = database only. Default: <strong>On</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="star_resync_albums_per_batch">Albums Per Batch</label>
-          <input type="number" step="1" min="1" class="form-control form-control-sm" id="star_resync_albums_per_batch" placeholder="25" value="{{ config.get('single_detection', {}).get('star_resync', {}).get('albums_per_batch', 25) }}">
-          <small class="form-text text-muted">Default: <strong>25</strong></small>
-        </div>
+        {% for field in schema_single_detection.star_resync %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12">
           <button type="button" class="btn btn-outline-secondary btn-sm" id="star_resync_preview_btn">Preview Rating Changes</button>
           <button type="button" class="btn btn-warning btn-sm ms-2" id="star_resync_apply_btn">Apply Rating Resync</button>
@@ -2926,43 +2811,7 @@
       <hr class="my-3">
       <h6 class="mb-3">3 · Score Adjustments</h6>
       <div class="row g-3">
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="single_boost">Single Boost Multiplier</label>
-          <input type="number" step="0.01" min="1.0" max="2.0" class="form-control form-control-sm" id="single_boost" placeholder="1.15" value="{{ config.get('single_detection', {}).get('single_boost', 1.15) }}">
-          <small class="form-text text-muted">Score multiplier applied to confirmed singles. Default: <strong>1.15</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="metadata_score_floor">Metadata Score Floor</label>
-          <input type="number" step="0.5" min="0" max="20" class="form-control form-control-sm" id="metadata_score_floor" placeholder="5.0" value="{{ config.get('single_detection', {}).get('metadata_score_floor', 5.0) }}">
-          <small class="form-text text-muted">Minimum score for tracks with a confirmed MusicBrainz ID. Default: <strong>5.0</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="live_weight_penalty">Live Weight Penalty</label>
-          <input type="number" step="0.05" min="0" max="1" class="form-control form-control-sm" id="live_weight_penalty" placeholder="0.5" value="{{ config.get('single_detection', {}).get('live_weight_penalty', 0.5) }}">
-          <small class="form-text text-muted">Fraction applied to the Last.fm weight for live tracks. Default: <strong>0.5</strong> (50% reduction)</small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="instrumental_weight_penalty">Instrumental Weight Penalty</label>
-          <input type="number" step="0.05" min="0" max="1" class="form-control form-control-sm" id="instrumental_weight_penalty" placeholder="0.8" value="{{ config.get('single_detection', {}).get('instrumental_weight_penalty', 0.8) }}">
-          <small class="form-text text-muted">Fraction applied to the Last.fm weight for instrumental versions — suppresses their z-score so a massive instrumental doesn't bury the vocal tracks. Default: <strong>0.8</strong> (20% reduction)</small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <div class="form-check form-switch mt-4">
-            <input class="form-check-input" type="checkbox" id="live_4star_requires_single" {% if config.get('single_detection', {}).get('live_4star_requires_single', True) %}checked{% endif %}>
-            <label class="form-check-label form-label-sm" for="live_4star_requires_single">Live 4★ Requires Single</label>
-          </div>
-          <small class="form-text text-muted">Live / acoustic / unplugged / demo tracks may only reach <strong>4★</strong> when they are marked as a single (high/medium confidence). A non-single live track is capped at <strong>3★</strong>. Turn OFF to let live tracks reach 4★ on album popularity alone. Default: <strong>ON</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="single_organic_floor_score">Organic Floor Score</label>
-          <input type="number" step="0.5" min="0" max="100" class="form-control form-control-sm" id="single_organic_floor_score" placeholder="45.0" value="{{ config.get('single_detection', {}).get('single_organic_floor_score', 45.0) }}">
-          <small class="form-text text-muted">Minimum popularity score a confirmed single needs before it can earn 5★ / the 4★ Single Floor (a metadata-tagged single with almost no audience must not leapfrog popular album tracks). Default: <strong>45.0</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="single_organic_floor_listeners">Organic Floor Listeners</label>
-          <input type="number" step="50" min="0" class="form-control form-control-sm" id="single_organic_floor_listeners" placeholder="1000" value="{{ config.get('single_detection', {}).get('single_organic_floor_listeners', 1000) }}">
-          <small class="form-text text-muted">Last.fm listener alternative to the organic floor score — a confirmed single at or above this many listeners also qualifies. Default: <strong>1000</strong></small>
-        </div>
+        {% for field in schema_single_detection.score_adjustments %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
       <hr class="my-3">
