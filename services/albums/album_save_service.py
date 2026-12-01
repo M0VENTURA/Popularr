@@ -5,8 +5,10 @@ WHY THIS MODULE EXISTS
 The album page's POST handler (``routes/ui_routes.album_detail``) used to build
 its whole save inline: parse the form, resolve the MusicBrainz backfill, run a
 ~500-line synchronous database phase inside a nested closure, then write cover
-art and file tags. Only the DB phase is migrated here — the file/cover phase and
-the form parsing stay in the route for now.
+art and file tags. Two slices have moved out since: the form parsing (into
+``album_save_contract``) and this DATABASE phase; the file/cover/disk phase lives
+in ``album_save_file_phase``. The handler is now
+parse → context → DB phase → file phase → flashes/redirect.
 
 The boundary is deliberately DUMB:
 
@@ -14,7 +16,7 @@ The boundary is deliberately DUMB:
     needed from the request (rows, resolved form values, the MB backfill, the
     disc decisions);
   * :class:`AlbumSaveResult` (defined in ``album_save_contract``) carries back
-    only the counters and the file jobs the route's remaining phases read.
+    only the counters and the file jobs the file phase consumes.
 
 Nothing here reads the request, a Flask/Quart form, or a config object, so the
 phase can be tested without an app context.

@@ -1,1 +1,1 @@
-"""Album-domain services (save migration in progress)."""
+"""Album-domain services (the save: contract, DB phase, file/cover phase)."""

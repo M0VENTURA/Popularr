@@ -151,11 +151,14 @@ def _parse_staged(form: Any) -> dict[str, dict[str, Any]]:
 
 @dataclass
 class AlbumSaveResult:
-    """What a save phase reports back to the route.
+    """What the DATABASE phase reports back to the route.
 
-    The DATABASE fields are what ``services.albums.album_save_service`` fills in;
-    the file/cover fields are reserved for the next slice and still decided by
-    ``album_detail`` itself.
+    The file/cover/disk half of the save reports separately —
+    :class:`services.albums.album_save_file_phase.AlbumFilePhaseResult` — because
+    it runs AFTER this one and its counters mean different things (a backgrounded
+    or abandoned disk phase has NOT confirmed any write). The file fields kept
+    here are the historical placeholders from the first slice; the route reads
+    the file phase's result instead.
 
     ⚠️ ``db_failures`` is not cosmetic. A refused write must never fall through
     to the "No changes were made." flash — that told the user their edit was a

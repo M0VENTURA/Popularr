@@ -50,8 +50,14 @@ def ui_source() -> str:
 
 @pytest.fixture(scope="module")
 def album_save(ui_source: str) -> str:
-    """The album save: the POST branch of ``album_detail`` AND the DB phase."""
-    start = ui_source.index("file_sync_failures = 0")
+    """The album save: the POST branch of ``album_detail`` AND its services.
+
+    The window starts where the handler starts timing the DATABASE phase — the
+    old anchor was the ``file_sync_failures = 0`` counter, which the FILE phase
+    took with it when it moved into
+    ``services/albums/album_save_file_phase.py``.
+    """
+    start = ui_source.index("_write_loop_started = time.monotonic()")
     end = ui_source.index('flash("No changes were made.", "info")')
     return ui_source[start:end] + "\n\n" + ALBUM_SAVE_SERVICE.read_text(encoding="utf-8")
 

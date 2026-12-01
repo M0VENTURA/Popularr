@@ -47,6 +47,11 @@ ROUTE_SOURCE = UI_SOURCE[UI_SOURCE.index("async def album_detail("):]
 SERVICE_SOURCE = (
     REPO_ROOT / "services" / "albums" / "album_save_service.py"
 ).read_text(encoding="utf-8")
+#: The save's FILE / COVER / DISK phase moved out of the handler too: the tag
+#: writes, the bounded pool, the cover embed and the rescan live here now.
+FILE_PHASE_SOURCE = (
+    REPO_ROOT / "services" / "albums" / "album_save_file_phase.py"
+).read_text(encoding="utf-8")
 
 
 # ===========================================================================
@@ -76,21 +81,26 @@ class TestThePhasesRunInAnOrderThatPreservesTheReview:
         )
 
     def test_the_three_phases_are_called_in_one_pass(self):
-        genres = ROUTE_SOURCE.index("_apply_album_track_genres(")
-        # The persist phase now writes the WHOLE album in ONE transaction, so
-        # it is invoked ONCE after the loop rather than once per track. The DB
-        # write must still land before the file phase — that is what this pins.
-        persist = ROUTE_SOURCE.index("_persist_album_track_payloads(_db_payloads)")
-        # The FILE phase no longer sits inside the per-track loop: it became
-        # ONE phase after it (Cloudflare 524 — N sequential disk passes
-        # outlived the origin timeout), and since 2026-10-15 that one phase is
-        # reached through the disk runner so a LARGE album can also be handed
-        # to the background service. What must not change is the ORDER of the
-        # phases relative to the database.
-        file_phase = ROUTE_SOURCE.index("_run_album_file_sync_phases")
+        # Genres and persist moved into the save's DATABASE phase
+        # (``services/albums/album_save_service.py``); the file phase is the
+        # service call the route makes after it.
+        genres = SERVICE_SOURCE.index("apply_album_track_genres_batch(")
+        # The persist phase writes the WHOLE album in ONE transaction, so it is
+        # invoked ONCE after the loop rather than once per track. The DB write
+        # must still land before the file phase — that is what this pins.
+        persist = SERVICE_SOURCE.index("persist_album_track_payloads(")
+        # The FILE phase is ONE phase after the DB phase (Cloudflare 524 — N
+        # sequential disk passes outlived the origin timeout), and a LARGE album
+        # can also be handed to the background service from inside it. What must
+        # not change is the ORDER of the phases relative to the database.
+        db_phase = ROUTE_SOURCE.index("asyncio.to_thread(run_album_db_phase")
+        file_phase = ROUTE_SOURCE.index("await run_album_file_phase(")
 
-        assert genres < persist < file_phase, (
-            "the loop's write order changed (genres → persist → file tags)"
+        assert genres < persist, (
+            "the loop's write order changed (genres → persist)"
+        )
+        assert db_phase < file_phase, (
+            "the file phase must still run AFTER the database phase"
         )
 
     def test_the_file_phase_still_writes_through_the_phase_helper(self):
@@ -104,11 +114,13 @@ class TestThePhasesRunInAnOrderThatPreservesTheReview:
         This is now load-bearing for TWO paths: the inline save and the
         background service both reach the files through
         ``_run_album_file_sync_phases`` → ``_write_album_track_files_bounded``.
+        The pool and the writer both live in the FILE phase service now, so the
+        structural check reads it there.
         """
         # Compared whitespace-insensitively: the call wraps across lines, and a
         # reformat must not turn a passing check into a false failure.
-        flat = " ".join(UI_SOURCE.split())
-        assert "return _write_album_track_file_tags(" in flat, (
+        flat = " ".join(FILE_PHASE_SOURCE.split())
+        assert "write_one = writer or _write_album_track_file_tags" in flat, (
             "the bounded file phase does not go through "
             "_write_album_track_file_tags — the album save would write tags "
             "outside the tagging policy"
@@ -116,6 +128,12 @@ class TestThePhasesRunInAnOrderThatPreservesTheReview:
         assert "ThreadPoolExecutor(max_workers=_FILE_WRITE_CONCURRENCY)" in flat, (
             "the file writes are not bounded — one album could put every track "
             "on the disk (or the network mount) at once"
+        )
+        # And the route hands ITS writer in, so a patch on the route still wins.
+        route_flat = " ".join(UI_SOURCE.split())
+        assert "writer=_write_album_track_file_tags" in route_flat, (
+            "the route's writer seam was dropped — a monkeypatched "
+            "_write_album_track_file_tags would no longer intercept the writes"
         )
 
     def test_the_route_does_no_writing_inline(self):
@@ -452,15 +470,16 @@ class TestTheSaveCannotOutliveTheOriginTimeout:
     def test_the_route_collects_file_jobs_instead_of_writing_inline(self):
         """Phase 3 is queued in the loop and run once, after it."""
         # The queueing moved into the save's database phase; the DISK phase is
-        # still the handler's. What matters is that the jobs are collected (not
-        # written) and that the database phase still runs before the file phase.
+        # the file phase service's, reached through one call from the handler.
+        # What matters is that the jobs are collected (not written) and that the
+        # database phase still runs before the file phase.
         assert "_file_jobs.append(" in SERVICE_SOURCE, (
             "the file writes must be QUEUED, not performed inside the DB loop"
         )
         db_phase_at = ROUTE_SOURCE.index(
             "asyncio.to_thread(run_album_db_phase"
         )
-        run_at = ROUTE_SOURCE.index("_run_album_file_sync_phases")
+        run_at = ROUTE_SOURCE.index("await run_album_file_phase(")
 
         assert db_phase_at < run_at, (
             "the file phase must stay AFTER the database writes and be "

@@ -41,6 +41,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 ROUTE_SOURCE = ui.__file__ and Path(ui.__file__).read_text(encoding="utf-8")
 
+#: The album save's FILE / COVER / DISK phase. It was extracted from
+#: ``album_detail`` into this service, so the guards about WHO writes files, the
+#: background threshold and the rescan read it there; the ones about flashes,
+#: the redirect and the phase log still read the route.
+FILE_PHASE = REPO_ROOT / "services" / "albums" / "album_save_file_phase.py"
+FILE_PHASE_SOURCE = FILE_PHASE.read_text(encoding="utf-8")
+
 CONFIG_PAGES = (
     REPO_ROOT / "test_site" / "templates" / "pages" / "config.html",
     REPO_ROOT / "test_site" / "templates" / "Pages" / "config.html",
@@ -343,38 +350,65 @@ def test_a_dead_worker_slot_is_restarted() -> None:
 # ---------------------------------------------------------------------------
 
 class TestTheSaveDecidesInlineOrBackground:
-    """The threshold, read from the route's own window."""
+    """The threshold, read from the FILE phase's own window.
+
+    The decision itself moved with the phase into
+    ``services/albums/album_save_file_phase.py``; the route now hands it the
+    file jobs and flashes what it reports back. The guards below still exist to
+    pin the BEHAVIOUR, so they read the module that owns it.
+    """
 
     @staticmethod
     def _save() -> str:
         source = ROUTE_SOURCE
-        return source[source.index("async def album_detail"):]
+        start = source.index("async def album_detail")
+        # Stop at the NEXT route: the module has other handlers (the track page
+        # save among them) that legitimately rescan, and a whole-file search
+        # would blame them for the album handler's decisions.
+        following = source.find("\n@ui_bp.route", start)
+        return source[start: following if following != -1 else len(source)]
+
+    @staticmethod
+    def _file_phase() -> str:
+        return FILE_PHASE_SOURCE
+
+    def test_the_route_delegates_the_phase(self) -> None:
+        """The handler must not own the disk work — it hands over plain data."""
+        save = self._save()
+        assert "await run_album_file_phase(" in save, (
+            "the save never hands the disk phase to its service"
+        )
+        assert "AlbumFilePhaseContext(" in save, (
+            "the phase inputs must be resolved by the route into the context"
+        )
+        for inline in ("update_file_tags(", "build_tag_updates(", "ThreadPoolExecutor("):
+            assert inline not in save, f"the route still writes files inline: {inline}"
 
     def test_the_threshold_gates_the_enqueue(self) -> None:
-        save = self._save()
-        assert "get_album_save_background_config()" in save
-        assert "enqueue_album_file_sync(" in save, (
+        source = self._file_phase()
+        assert "album_save_background_config()" in source
+        assert "enqueue_album_file_sync(" in source, (
             "the save never hands the disk phase to the background service"
         )
-        assert "len(_file_jobs) >= int(" in save, (
+        assert "len(context.file_jobs) >= int(" in source, (
             "the branch must count the FILES that will be written — that is what "
             "costs the wall clock — not the album's row count"
         )
 
     def test_the_inline_path_is_unchanged(self) -> None:
         """A small album must still finish its tags inside the request."""
-        save = self._save()
-        assert "await asyncio.to_thread(_run_album_file_sync_phases, _file_payload)" in save, (
+        flat = " ".join(self._file_phase().split())
+        assert "await asyncio.wait_for( asyncio.to_thread(hooks.run_sync_phases, file_payload)," in flat, (
             "the inline path must still run the SAME disk phase, off the event loop"
         )
-        assert "if not _file_backgrounded:" in save
+        assert "if not result.backgrounded:" in self._file_phase()
 
     def test_a_failed_enqueue_falls_back_to_INLINE(self) -> None:
         """The safe direction: the DB half is durable, and inline is what the
         user asked for — it just risks the timeout it always did."""
-        save = self._save()
-        assert "_file_backgrounded = False" in save
-        assert "running it inline" in save
+        source = self._file_phase()
+        assert "result.backgrounded = False" in source
+        assert "running it inline" in source
 
     def test_the_database_phase_is_bounded(self) -> None:
         """A large album on a slow/recovering DB must not hold the request."""
@@ -390,11 +424,12 @@ class TestTheSaveDecidesInlineOrBackground:
 
     def test_should_rescan_comes_from_the_database_half(self) -> None:
         """The background thread cannot see the handler's counters."""
-        save = self._save()
-        assert '"should_rescan"' in save
-        assert "updated_count > 0 or reverted_live_count > 0 or _cover_bytes" in save, (
-            "should_rescan must be derived from values only the DB half knows"
-        )
+        source = self._file_phase()
+        assert '"should_rescan"' in source
+        assert (
+            "context.updated_count > 0 or context.reverted_live_count > 0 or cover_bytes"
+            in source
+        ), "should_rescan must be derived from values only the DB half knows"
 
     def test_the_route_no_longer_rescans_by_itself(self) -> None:
         """⚠️ A rescan here would fire BEFORE a backgrounded save's tags land.
@@ -417,31 +452,29 @@ class TestTheSaveDecidesInlineOrBackground:
         ⚠️ Both halves matter, and the second is the one that is easy to get
         wrong. It is not enough for the store to appear earlier in the file — it
         must not be GATED on the background decision either. A store guarded by
-        ``and not _file_backgrounded`` still sits before the branch textually
-        while doing nothing for exactly the saves that need it, so the album page
-        would show no art until the job happened to run.
+        ``and not backgrounded`` still sits before the branch textually while
+        doing nothing for exactly the saves that need it, so the album page would
+        show no art until the job happened to run.
         """
-        save = self._save()
-        store_at = save.index("save_album_art_to_db(")
-        branch_at = save.index("get_album_save_background_config()")
+        source = self._file_phase()
+        store_at = source.index("save_album_art_to_db")
+        branch_at = source.index("album_save_background_config()")
         assert store_at < branch_at, (
             "the album_art row must be written in the request — it is what makes "
             "the new art visible on the page"
         )
 
-        # The condition guarding the store must not mention the branch flag.
-        lines = save[:store_at].splitlines()
-        guard = ""
-        for line in reversed(lines):
-            stripped = line.strip()
-            if stripped.startswith("if "):
-                guard = stripped
-                break
-        assert guard, "could not find the condition guarding save_album_art_to_db"
-        assert "_file_backgrounded" not in guard, (
-            f"the cover store is gated on the background decision ({guard!r}) — a "
-            "backgrounded save would show no art until the job ran"
-        )
+        # The store lives in its own helper, which must not be gated on the
+        # threshold decision at all: the phase takes the branch only AFTER the
+        # cover, and the helper never asks whether it will background.
+        start = source.index("async def _resolve_and_store_cover(")
+        store_fn = source[start: source.index("\nasync def run_album_file_phase(")]
+        for gate in ("result.backgrounded", "_file_backgrounded", "enqueue"):
+            assert gate not in store_fn, (
+                f"the cover store is gated on the background decision ({gate}) — a "
+                "backgrounded save would show no art until the job ran"
+            )
+
 
     def test_the_response_says_the_tagging_is_in_the_background(self) -> None:
         save = self._save()

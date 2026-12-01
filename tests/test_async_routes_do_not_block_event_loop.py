@@ -322,10 +322,19 @@ def test_album_detail_is_offloaded_and_not_an_offender():
     assert re.search(r"asyncio\.to_thread\(\s*_fetch_album_mb_backfill", src), (
         "the MusicBrainz backfill is no longer off the event loop"
     )
+    # The COVER download moved with the album save's file phase into
+    # ``services/albums/album_save_file_phase.py``; its seam is still a plain
+    # function in the route, and the service still awaits it through a thread.
     assert "def _resolve_album_cover_bytes" in src
-    assert re.search(r"asyncio\.to_thread\(\s*_resolve_album_cover_bytes", src), (
-        "the cover download is no longer off the event loop"
-    )
+    file_phase = (
+        ROUTES_DIR.parent
+        / "services"
+        / "albums"
+        / "album_save_file_phase.py"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"asyncio\.to_thread\(\s*hooks\.resolve_cover_bytes", file_phase
+    ), "the cover download is no longer off the event loop"
 
     assert "ui_routes.py::album_detail" not in _KNOWN_OFFENDERS, (
         "album_detail must not be re-added to the allow-list - it is fixed"

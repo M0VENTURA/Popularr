@@ -40,6 +40,11 @@ import pytest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 UI_ROUTES = REPO_ROOT / "routes" / "ui_routes.py"
+#: The album save's FILE / COVER / DISK phase — the cover fetch, the inline disk
+#: budget, the bounded tag writes and the embed. Extracted from the handler, so
+#: the guards about ITS deadlines and its abandoned result read it here; the
+#: route keeps only the flashes, the redirect and the phase log.
+FILE_PHASE = REPO_ROOT / "services" / "albums" / "album_save_file_phase.py"
 ART_SERVICE = REPO_ROOT / "services" / "enrichment" / "album_art_service.py"
 
 
@@ -260,15 +265,15 @@ class TestTheWaitsAreBounded:
     """
 
     def test_the_cover_fetch_is_under_a_deadline(self):
-        source = _raw(UI_ROUTES)
+        # The fetch moved into the file phase service; the deadline moved with
+        # it. Compared whitespace-insensitively because the call is indented
+        # inside the service's helper rather than inside the handler.
+        flat = " ".join(_raw(FILE_PHASE).split())
         assert (
-            "await asyncio.wait_for(\n"
-            "                    asyncio.to_thread(\n"
-            "                        _resolve_album_cover_bytes, cover_url, album_mbid, album_rg_mbid\n"
-            "                    ),\n"
-            "                    timeout=_COVER_FETCH_DEADLINE_SECONDS,\n"
-            "                )"
-        ) in source, "the cover fetch is not wrapped in its own deadline"
+            "await asyncio.wait_for( asyncio.to_thread( hooks.resolve_cover_bytes, "
+            "context.cover_url, context.album_mbid, context.album_rg_mbid, ), "
+            "timeout=_COVER_FETCH_DEADLINE_SECONDS, )"
+        ) in flat, "the cover fetch is not wrapped in its own deadline"
 
     def test_the_backfill_is_still_under_its_deadline(self):
         """The fix that was already there must not be lost in this one."""
@@ -282,32 +287,36 @@ class TestTheWaitsAreBounded:
     def test_the_inline_disk_phase_is_under_a_budget(self):
         """The wait is bounded by the COMPUTED budget, not a fixed literal.
 
-        ``_disk_budget = max(_INLINE_DISK_MIN_SECONDS, min(_INLINE_DISK_BUDGET_SECONDS,
+        ``max(_INLINE_DISK_MIN_SECONDS, min(_INLINE_DISK_BUDGET_SECONDS,
         _SAVE_TOTAL_BUDGET_SECONDS - elapsed))`` — what is LEFT of the total save
         budget, floor-ed so a slow DB phase cannot starve tagging entirely, and
         capped so it never becomes the whole window. Asserted structurally: the
-        ``timeout=`` argument must be that computed name (a literal would drift
+        ``timeout=`` argument must be that computed value (a literal would drift
         from the computation), and the computation must keep both its floor and
         its cap.
         """
-        source = _raw(UI_ROUTES)
+        flat = " ".join(_raw(FILE_PHASE).split())
         assert (
-            "await asyncio.wait_for(\n"
-            "                    asyncio.to_thread(_run_album_file_sync_phases, _file_payload),\n"
-            "                    timeout=_disk_budget,\n"
-            "                )"
-        ) in source, "the inline disk phase is unbounded (or not using the budget)"
+            "await asyncio.wait_for( asyncio.to_thread(hooks.run_sync_phases, "
+            "file_payload), timeout=result.disk_budget_seconds, )"
+        ) in flat, "the inline disk phase is unbounded (or not using the budget)"
         # The budget is computed from the remaining total, floored and capped.
-        compute = source[source.index("_disk_budget = max("):]
-        compute = compute[: compute.index(")\n") + 1]
+        source = _raw(FILE_PHASE)
+        compute = source[source.index("    return max(\n        _INLINE_DISK_MIN_SECONDS,"):]
+        compute = compute[: compute.index(")\n\n") + 1]
         assert "_INLINE_DISK_MIN_SECONDS" in compute, (
             "the floor is what stops a slow DB phase from abandoning tagging instantly"
         )
-        assert "min(\n" in compute and "_INLINE_DISK_BUDGET_SECONDS" in compute, (
+        assert "min(" in compute and "_INLINE_DISK_BUDGET_SECONDS" in compute, (
             "the cap is what stops the disk phase from taking the whole window"
         )
-        assert "_SAVE_TOTAL_BUDGET_SECONDS - (time.monotonic() - _save_started)" in compute, (
+        assert "_SAVE_TOTAL_BUDGET_SECONDS - elapsed" in compute, (
             "the budget must be what is LEFT of the total save budget"
+        )
+        # And ``elapsed`` is measured from the REQUEST's start, which the route
+        # is the only one that knows.
+        assert "time.monotonic() if now is None else now) - save_started" in source, (
+            "the budget stopped being measured from the request's start"
         )
 
     def test_the_budget_leaves_room_for_everything_before_it(self):
@@ -332,11 +341,15 @@ class TestTheWaitsAreBounded:
         alternative (leaving whatever partial value the thread produced) would
         embed a truncated image.
         """
-        source = _raw(UI_ROUTES)
-        idx = source.index("_resolve_album_cover_bytes, cover_url")
-        after = source[idx:idx + 900]
+        source = _raw(FILE_PHASE)
+        fn = source[source.index("async def _resolve_and_store_cover("):]
+        fn = fn[: fn.index("\nasync def run_album_file_phase(")]
+        idx = fn.index("hooks.resolve_cover_bytes")
+        after = fn[idx:idx + 1200]
         assert "except (asyncio.TimeoutError, TimeoutError):" in after
-        assert "_cover_bytes, _cover_mime = None" in after
+        assert "return None, _DEFAULT_COVER_MIME" in after, (
+            "a timed-out fetch must return NO bytes — a partial image would be embedded"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -345,9 +358,13 @@ class TestTheWaitsAreBounded:
 
 class TestTheAbandonedPhaseIsReported:
     def test_the_flag_exists_and_starts_false(self):
-        code = _code_only(UI_ROUTES)
-        assert "_file_abandoned = False" in code
-        assert "_file_abandoned = True" in code
+        # The flag moved with the phase: the route now reads it off the result,
+        # and the service is what sets it.
+        route_code = _code_only(UI_ROUTES)
+        assert "_file_abandoned = _file_phase.abandoned" in route_code
+        file_code = _code_only(FILE_PHASE)
+        assert "abandoned: bool = False" in file_code
+        assert "result.abandoned = True" in file_code
 
     def test_it_responds_as_backgrounded_work(self):
         """⚠️ The message must not claim the files were written.
@@ -367,12 +384,11 @@ class TestTheAbandonedPhaseIsReported:
         be the first statement of that handler, before anything else can read
         the half-result.
         """
-        source = _raw(UI_ROUTES)
+        flat = " ".join(_raw(FILE_PHASE).split())
         assert (
-            "except (asyncio.TimeoutError, TimeoutError):\n"
-            "                _disk = {}\n"
-            "                _file_abandoned = True"
-        ) in source, (
+            "except (asyncio.TimeoutError, TimeoutError): _disk = {} "
+            "result.abandoned = True"
+        ) in flat, (
             "the abandoned result is not cleared before the flag is set — its "
             "counters would be read as though the phase had completed"
         )
@@ -388,11 +404,14 @@ class TestTheAbandonedPhaseIsReported:
 
     def test_the_two_disk_passes_are_timed_separately(self):
         """Otherwise "the save is slow" cannot name which pass is slow."""
-        source = _raw(UI_ROUTES)
+        # The runner reports them (it is the module that times the two passes)…
+        source = _raw(FILE_PHASE)
         assert '"tags_ms": round(tags_ms, 1)' in source
         assert '"cover_ms": round(cover_ms, 1)' in source
-        assert "tag_writes_ms=round(_tags_ms, 1)" in source
-        assert "cover_embed_ms=round(_cover_ms, 1)" in source
+        # …and the route's phase log forwards both into the log line.
+        route = _raw(UI_ROUTES)
+        assert "tag_writes_ms=round(_tags_ms, 1)" in route
+        assert "cover_embed_ms=round(_cover_ms, 1)" in route
 
 
 # ---------------------------------------------------------------------------
