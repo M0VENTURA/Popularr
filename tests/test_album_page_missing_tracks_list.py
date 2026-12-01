@@ -495,8 +495,9 @@ class TestTheLoaderIsWiredToPageLoad:
         src = self._album_js(REBUILT_STATIC / "pages" / "album.js")
         assert "async function loadAlbumMissingTracks" in src
         assert re.search(
-            r"DOMContentLoaded[\s\S]{0,400}loadAlbumMissingTracks\(\)", src
-        ), "loadAlbumMissingTracks is defined but never called on page load"
+            r"DOMContentLoaded[\s\S]{0,400}(loadAlbumFindings|loadAlbumMissingTracks)\(\)",
+            src,
+        ), "the missing-track loader is defined but never called on page load"
 
     @pytest.mark.parametrize(
         "live_rel,rebuilt_rel",

@@ -3771,7 +3771,7 @@
     }
   }
 
-  async function loadAlbumMissingTracks() {
+  async function loadAlbumMissingTracks(preloaded) {
     const tbody = document.getElementById('albumTracksTbody');
     if (!tbody) return;
     const artist = pageArtist();
@@ -3781,14 +3781,16 @@
     // Already rendered from a Compare run — do not duplicate the list.
     if (tbody.querySelector('.mb-missing-row')) return;
 
-    let data;
-    try {
-      data = await global.api.getJson(
-        `/api/album/missing-tracks?artist=${encodeURIComponent(artist)}`
-        + `&album=${encodeURIComponent(album)}`
-      );
-    } catch (_e) {
-      return; // non-fatal: the tracklist still shows what is owned
+    let data = preloaded || null;
+    if (!data) {
+      try {
+        data = await global.api.getJson(
+          `/api/album/missing-tracks?artist=${encodeURIComponent(artist)}`
+          + `&album=${encodeURIComponent(album)}`
+        );
+      } catch (_e) {
+        return; // non-fatal: the tracklist still shows what is owned
+      }
     }
 
     const missing = (data && data.missing_tracks) || [];
@@ -3968,25 +3970,27 @@
    * ("downloaded twice") with a red badge. Idempotent: clears previous flags
    * first, so a refresh can never stack badges.
    */
-  async function loadAlbumDuplicateFlags() {
+  async function loadAlbumDuplicateFlags(preloaded) {
     const tbody = document.getElementById('albumTracksTbody');
     if (!tbody) return;
     const artist = pageArtist();
     const album = pageAlbum();
     if (!artist || !album) return;
 
-    let data;
+    let data = preloaded || null;
     const releaseMbid = linkedReleaseMbid();
-    try {
-      data = await global.api.getJson(
-        `/api/album/duplicate-tracks?artist=${encodeURIComponent(artist)}`
-        + `&album=${encodeURIComponent(album)}`
-        + (releaseMbid
-          ? `&release_mbid=${encodeURIComponent(releaseMbid)}`
-          : '')
-      );
-    } catch (_e) {
-      return; // non-fatal
+    if (!data) {
+      try {
+        data = await global.api.getJson(
+          `/api/album/duplicate-tracks?artist=${encodeURIComponent(artist)}`
+          + `&album=${encodeURIComponent(album)}`
+          + (releaseMbid
+            ? `&release_mbid=${encodeURIComponent(releaseMbid)}`
+            : '')
+        );
+      } catch (_e) {
+        return; // non-fatal
+      }
     }
 
     tbody.querySelectorAll('.album-duplicate-badge').forEach((b) => b.remove());
@@ -4130,10 +4134,38 @@
     mergeReleases(btn);
   });
 
+  /** Initial findings: one request instead of missing + duplicate waterfalls. */
+  async function loadAlbumFindings() {
+    const artist = pageArtist();
+    const album = pageAlbum();
+    if (!artist || !album) return;
+    const releaseMbid = linkedReleaseMbid();
+    try {
+      const data = await global.api.getJson(
+        `/api/album/summary?artist=${encodeURIComponent(artist)}`
+        + `&album=${encodeURIComponent(album)}`
+        + (releaseMbid
+          ? `&release_mbid=${encodeURIComponent(releaseMbid)}`
+          : '')
+      );
+      if (!data || data.success === false || !data.missing || !data.duplicates) {
+        // Older servers / test doubles may not expose the combined endpoint.
+        loadAlbumMissingTracks();
+        loadAlbumDuplicateFlags();
+        return;
+      }
+      await loadAlbumMissingTracks(data.missing || {});
+      await loadAlbumDuplicateFlags(data.duplicates || {});
+    } catch (_e) {
+      // Fall back to the individual loaders rather than leaving the page bare.
+      loadAlbumMissingTracks();
+      loadAlbumDuplicateFlags();
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     // Fire-and-forget: a failure here must not stop the page's other wiring.
-    loadAlbumMissingTracks();
-    loadAlbumDuplicateFlags();
+    loadAlbumFindings();
     // A save redirects back with #tab-details. Bootstrap 5 does not restore a
     // tab from the URL on its own, so without this the reload always landed on
     // the default TRACKS tab and the save appeared to switch contexts.
