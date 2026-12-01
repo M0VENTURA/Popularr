@@ -23,7 +23,10 @@ from __future__ import annotations
 
 import pytest
 
-from services.metadata.album_missing_service import _compare_existing_to_csv
+from services.metadata.album_missing_service import (
+    _compare_existing_to_csv,
+    compare_csv_track_to_library,
+)
 
 ALBUM_ARTIST = "Stray Kids"
 
@@ -167,6 +170,71 @@ class TestTheReportShape:
             ALBUM_ARTIST,
         )
         assert out[0]["track_id"] == "track-abc"
+
+
+class TestTheImportLoadsTheArtistItCompares:
+    def test_the_library_query_selects_artist(self) -> None:
+        """Without this column every row compared with a blank artist.
+
+        The comparison requires a LOCAL artist to report a difference; the
+        import query used to select title/number/album only, so
+        ``artist_differs`` could never become true and the UI said nothing.
+        """
+        import inspect
+
+        from services.metadata import album_missing_service as mod
+
+        source = inspect.getsource(mod.import_csv_tracklist)
+        select = source[source.index("SELECT id, title"):source.index("FROM tracks")]
+        assert "artist" in select, select
+
+
+class TestPlaylistImportFlagsAWrongMatch:
+    """The playlist CSV importer must not call every fuzzy match "Found"."""
+
+    def test_a_matching_row_is_not_flagged(self) -> None:
+        out = compare_csv_track_to_library(
+            {"title": "Song", "artist": "Band"},
+            {"title": "Song", "artist": "Band"},
+            "Band",
+        )
+        assert out["mismatch"] is False
+
+    def test_a_different_title_is_flagged(self) -> None:
+        out = compare_csv_track_to_library(
+            {"title": "Song (Radio Edit)", "artist": "Band"},
+            {"title": "Song", "artist": "Band"},
+            "Band",
+        )
+        assert out["title_differs"] is True
+        assert out["mismatch"] is True
+        assert out["csv_title"] == "Song (Radio Edit)"
+        assert out["library_title"] == "Song"
+
+    def test_a_different_artist_is_flagged(self) -> None:
+        out = compare_csv_track_to_library(
+            {"title": "Song", "artist": "Another Band"},
+            {"title": "Song", "artist": "Band"},
+            "Band",
+        )
+        assert out["artist_differs"] is True
+        assert out["mismatch"] is True
+
+    def test_punctuation_and_case_are_not_a_mismatch(self) -> None:
+        out = compare_csv_track_to_library(
+            {"title": "Love's Tragedy", "artist": "BAND"},
+            {"title": "Love’s Tragedy", "artist": "Band"},
+            "Band",
+        )
+        assert out["mismatch"] is False
+
+    def test_a_blank_csv_artist_is_not_a_mismatch(self) -> None:
+        out = compare_csv_track_to_library(
+            {"title": "Song", "artist": ""},
+            {"title": "Song", "artist": "Band"},
+            "Band",
+        )
+        assert out["mismatch"] is False
 
 
 class TestTheImportNeverWritesFromTheCsv:

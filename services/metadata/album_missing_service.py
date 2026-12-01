@@ -1215,7 +1215,8 @@ def import_csv_tracklist(artist: str, album: str, csv_text: str) -> dict[str, An
 
         library_rows = session.execute(
             text(
-                "SELECT id, title, track_number, disc_number, mbid, album, duration FROM tracks "
+                "SELECT id, title, track_number, disc_number, mbid, album, duration, "
+                "artist, album_artist FROM tracks "
                 "WHERE LOWER(TRIM(COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)))) = LOWER(:artist)"
             ),
             {"artist": artist},
@@ -1326,6 +1327,48 @@ def _fold_credit(value: Any) -> str:
     string so "feat. A" and "feat. B" are visibly different.
     """
     return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+
+
+def compare_csv_track_to_library(
+    csv_track: dict[str, Any],
+    library_track: dict[str, Any],
+    album_artist: str = "",
+) -> dict[str, Any]:
+    """Compare one CSV row with the library row the importer matched it to.
+
+    This is the same title/artist check the album tracklist import uses, made
+    reusable for the playlist CSV importer. A fuzzy library match is still a
+    match, but it must be VISIBLE when the names disagree — otherwise a wrong
+    version is reported as "Found" and the user only discovers it later.
+
+    Returns the two values plus ``title_differs`` / ``artist_differs`` /
+    ``mismatch``. Pure: no DB access and no writes.
+    """
+    csv_title = str(csv_track.get("title") or "").strip()
+    csv_artist = str(csv_track.get("artist") or "").strip()
+    lib_title = str(library_track.get("title") or "").strip()
+    lib_artist = str(library_track.get("artist") or "").strip()
+
+    title_differs = bool(
+        csv_title and lib_title
+        and _title_match_key(csv_title) != _title_match_key(lib_title)
+    )
+    # A blank CSV artist says nothing; a CSV repeating the album artist is not
+    # evidence about the matched row's own credit.
+    artist_differs = bool(
+        csv_artist and lib_artist
+        and _fold_credit(csv_artist) != _fold_credit(lib_artist)
+        and _fold_credit(csv_artist) != _fold_credit(album_artist)
+    )
+    return {
+        "csv_title": csv_title,
+        "csv_artist": csv_artist,
+        "library_title": lib_title,
+        "library_artist": lib_artist,
+        "title_differs": title_differs,
+        "artist_differs": artist_differs,
+        "mismatch": bool(title_differs or artist_differs),
+    }
 
 
 def _compare_existing_to_csv(

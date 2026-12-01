@@ -468,6 +468,17 @@ async def api_playlist_import_csv():
                     strategy = "strict"
 
             if library_track:
+                from services.metadata.album_missing_service import (
+                    compare_csv_track_to_library,
+                )
+
+                # No album-artist exemption here: a playlist export's Artist
+                # column is the TRACK artist. Suppressing a difference because
+                # it equals the album artist (as an album tracklist might) would
+                # hide exactly the wrong match this comparison is for.
+                comparison = compare_csv_track_to_library(
+                    track, library_track, ""
+                )
                 matched_tracks.append({
                     "id": library_track.get("id"),
                     "title": library_track.get("title"),
@@ -478,6 +489,7 @@ async def api_playlist_import_csv():
                     "duration_s": library_track.get("duration"),
                     "confidence": 1.0,
                     "strategy": strategy,
+                    **comparison,
                 })
                 match_stats[strategy] += 1
             else:

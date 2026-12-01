@@ -185,6 +185,7 @@
           <div class="track-title">${esc(track.title)}${dur ? ` <span class="text-muted small">${esc(dur)}</span>` : ''}</div>
           <div class="track-artist">${esc(track.artist)}</div>
           <div class="track-album">${esc(track.album || 'Unknown Album')}</div>
+          ${options.extraHtml || ''}
         </div>
         <div class="track-actions">${options.badgeHtml || ''}${actions}</div>
       </div>`;
@@ -287,15 +288,34 @@
             album: track.album || '',
             query: `${track.artist} ${track.title}`,
           });
+          const mismatch = !!track.mismatch;
+          const diff = mismatch
+            ? `<div class="track-csv-diff small text-warning">`
+              + `CSV: ${esc(track.csv_title || '')}`
+              + (track.csv_artist ? ` — ${esc(track.csv_artist)}` : '')
+              + `</div>`
+            : '';
           return buildTrackRow(track, {
             pid,
-            badgeHtml: '<span class="badge bg-success">Found</span>',
+            badgeHtml: mismatch
+              ? `<span class="badge bg-warning text-dark" title="The CSV says: `
+                + `${esc(track.csv_title || '')} — ${esc(track.csv_artist || '')}">Check match</span>`
+              : '<span class="badge bg-success">Found</span>',
+            extraHtml: diff,
             actionsHtml:
               `<button type="button" class="btn btn-sm btn-outline-secondary js-add-track-btn ms-1" data-pid="${pid}" title="Add to playlist">` +
               '<i class="bi bi-plus-lg"></i></button>',
           });
         }).join('')
       : '<p class="text-secondary text-center py-5">No matched tracks found</p>';
+
+    const mismatched = matched.filter((track) => !!track.mismatch).length;
+    const mismatchNote = document.getElementById('matchedMismatchCount');
+    if (mismatchNote) {
+      mismatchNote.textContent = mismatched
+        ? `${mismatched} match(es) need checking`
+        : '';
+    }
 
     const missingContainer = document.getElementById('missingTracksContainer');
     missingContainer.innerHTML = missing.length
