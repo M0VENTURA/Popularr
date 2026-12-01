@@ -129,6 +129,25 @@ def _apply(context: AlbumSaveContext, writers: _Writers, **hooks: Any) -> AlbumS
 # The contract types
 # ---------------------------------------------------------------------------
 
+class TestTheSingleDiscClear:
+    def test_it_skips_a_row_that_is_already_clear(self, writers, no_side_effects):
+        context = _context([_track(disc_number=None)], strip_disc_numbers=True)
+        result = _apply(context, writers)
+
+        assert result.updated_count == 0, (
+            "an already-empty disc number must not make a no-op save count "
+            "as an update or request a rescan"
+        )
+        assert all("disc_number" not in p for p in writers.payloads)
+
+    def test_it_still_clears_a_real_disc_number(self, writers, no_side_effects):
+        context = _context([_track(disc_number="1")], strip_disc_numbers=True)
+        result = _apply(context, writers)
+
+        assert result.updated_count == 1
+        assert writers.payloads[0]["disc_number"] is None
+
+
 class TestTheResultContract:
     def test_a_result_starts_empty(self):
         result = AlbumSaveResult()

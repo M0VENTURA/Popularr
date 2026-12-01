@@ -516,7 +516,16 @@ class AlbumSaveService:
             # NULL, not "" — the canonical clear (tracks.clear_disc_number)
             # uses NULL; the file writer pushes "" to delete the frame.
             if context.strip_disc_numbers:
-                payload["disc_number"] = None
+                # Skip when it is ALREADY clear. Unconditionally adding the
+                # column made every save of a single-disc album count as an
+                # update and request a Navidrome rescan, even with no edit.
+                _current_disc = str(
+                    payload.get("disc_number")
+                    if payload.get("disc_number") is not None
+                    else (track.get("disc_number") or "")
+                ).strip()
+                if _current_disc:
+                    payload["disc_number"] = None
             elif context.multi_disc:
                 # Multi-disc: ensure every track has a non-empty disc_number
                 # (default to "1" when unset, and never "0") so the album
