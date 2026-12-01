@@ -74,11 +74,8 @@
 (function (global) {
   'use strict';
 
-  const ESSENTIA_POLL_MS = 2000;
-  const ESSENTIA_MAX_POLLS = 600;      // ~20 minutes
   const SAVE_TIMEOUT_MS = 45000;
 
-  let essentiaPoller = null;
 
   function esc(value) {
     return (global.escapeHtml || ((v) => String(v == null ? '' : v)))(value);
@@ -1983,7 +1980,9 @@
       strip_parentheses_filters: Array.from(document.querySelectorAll('#stripKeywordsList .badge'))
         .map((badge) => badge.childNodes[0].textContent.trim())
         .filter(Boolean),
-      upcoming_releases: { sources: getUpcomingSourcesForSave() },
+      upcoming_releases: {
+        sources: (window.getUpcomingSourcesForSave || (() => []))(),
+      },
       essentia: {
         script_path: getValue('essentia_script_path'),
         models_dir: getValue('essentia_models_dir'),
@@ -2348,351 +2347,6 @@
     if (displayValue) displayValue.textContent = displayNameInput.value.trim() || 'New User';
   }
 
-  // ── Essentia model download ───────────────────────────────────────────
-
-  function essentiaSetStatusText(msg) {
-    const el = document.getElementById('essentia-download-status-text');
-    if (el) el.textContent = msg;
-  }
-
-  function toggleEssentiaGenreSettings() {
-    const cb = document.getElementById('essentia_tag_genres');
-    const panel = document.getElementById('essentia-genre-settings');
-    if (panel) panel.classList.toggle('d-none', !cb || !cb.checked);
-  }
-
-  function stopEssentiaPoll() {
-    if (essentiaPoller) {
-      essentiaPoller.stop();
-      essentiaPoller = null;
-    }
-  }
-
-  async function startEssentiaDownload() {
-    const btn = document.getElementById('btn-essentia-download');
-
-    await global.buttonState.withBusy(btn, 'Starting…', async () => {
-      try {
-        const data = await global.api.postJson('/api/essentia/download-models', {});
-        if (data.status === 'already_running') {
-          essentiaSetStatusText('Download already in progress…');
-          document.getElementById('essentia-download-status')?.classList.remove('d-none');
-        }
-      } catch (error) {
-        showToast('Error', 'Could not start Essentia download: ' + error.message, 'error');
-        return;
-      }
-    });
-    pollEssentiaDownloadStatus();
-  }
-
-  /**
-   * Render one poll of the download status.
-   * @returns {boolean} true when the job is finished and polling should stop
-   */
-  function renderEssentiaStatus(data) {
-    const CLONE_PCT = 10;
-    const DOWNLOAD_RANGE_PCT = 85;
-    const EXPECTED_FILES = 5;
-
-    const statusDiv = document.getElementById('essentia-download-status');
-    const bar = document.getElementById('essentia-download-bar');
-    const btn = document.getElementById('btn-essentia-download');
-    if (!bar || !btn) return true;
-
-    if (!data || data.status === 'idle') {
-      if (statusDiv) statusDiv.classList.add('d-none');
-      btn.disabled = false;
-      btn.innerHTML = '<i class="bi bi-cloud-download"></i> Download Models &amp; Script';
-      return true;
-    }
-
-    if (statusDiv) statusDiv.classList.remove('d-none');
-    const total = data.files_total || EXPECTED_FILES;
-    const done = data.files_done || 0;
-    bar.classList.remove('bg-success', 'bg-danger');
-    bar.classList.add('progress-bar-striped', 'progress-bar-animated');
-
-    if (data.status === 'complete' || data.status === 'installed') {
-      bar.style.width = '100%';
-      bar.classList.remove('progress-bar-animated');
-      bar.classList.add('bg-success');
-      const where = data.models_dir ? ' — models saved to ' + data.models_dir : '';
-      essentiaSetStatusText((data.status === 'installed'
-        ? 'Models already installed'
-        : 'Download complete') + where);
-      btn.disabled = true;
-      btn.innerHTML = '<i class="bi bi-check-circle"></i> Models Installed';
-      return true;
-    }
-
-    if (data.status === 'error') {
-      bar.classList.remove('progress-bar-animated');
-      bar.classList.add('bg-danger');
-      bar.style.width = '100%';
-      essentiaSetStatusText('Error: ' + (data.error || 'unknown error'));
-      btn.disabled = false;
-      btn.innerHTML = '<i class="bi bi-cloud-download"></i> Retry Download';
-      return true;
-    }
-
-    const pct = data.status === 'cloning_script'
-      ? CLONE_PCT
-      : Math.max(CLONE_PCT, Math.round(CLONE_PCT + (done / total) * DOWNLOAD_RANGE_PCT));
-    bar.style.width = pct + '%';
-    essentiaSetStatusText(data.current_step || 'Downloading…');
-    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status"></span> Downloading…';
-    return false;
-  }
-
-  /**
-   * Poll the Essentia download until it finishes.
-   *
-   * Bounded. The original rescheduled itself on BOTH the success and the
-   * error path with no cap, so a 404 on the status route (or a download
-   * stuck on "downloading") polled every few seconds for the life of the page.
-   */
-  function pollEssentiaDownloadStatus() {
-    stopEssentiaPoll();
-
-    essentiaPoller = global.poller.create({
-      interval: ESSENTIA_POLL_MS,
-      maxAttempts: ESSENTIA_MAX_POLLS,
-      pauseWhenHidden: false,   // a model download must finish unattended
-      onTick: async (ctx) => {
-        const data = await global.api.getJson('/api/essentia/download-status');
-        if (renderEssentiaStatus(data)) ctx.stop();
-      },
-      onTimeout: () => {
-        essentiaSetStatusText('Timed out waiting for the download to finish.');
-        const btn = document.getElementById('btn-essentia-download');
-        if (btn) {
-          btn.disabled = false;
-          btn.innerHTML = '<i class="bi bi-cloud-download"></i> Retry Download';
-        }
-      },
-    });
-    essentiaPoller.start();
-  }
-
-  // ── Upcoming releases sources (preserved) ───────────────────────────────
-
-  let upcomingSources = [];
-
-  // Valid Wikipedia column types (order matters: position in the table).
-  const UPCOMING_COLUMN_TYPES = ['day', 'artist', 'album', 'genre'];
-
-  function buildColumnSelects(prefix, values) {
-    const current = Array.isArray(values) && values.length ? values : ['day', 'artist', 'album'];
-    let html = '<div class="row g-2">';
-    for (let i = 0; i < 4; i++) {
-      html += `<div class="col-6 col-md-3">
-        <label class="form-label small fw-normal text-muted">Column ${i + 1}</label>
-        <select class="form-select form-select-sm" id="${prefix}col${i}">
-          <option value="">— none —</option>`;
-      UPCOMING_COLUMN_TYPES.forEach((t) => {
-        const sel = current[i] === t ? ' selected' : '';
-        html += `<option value="${t}"${sel}>${t}</option>`;
-      });
-      html += '</select></div>';
-    }
-    return html + '</div>';
-  }
-
-  function readColumnSelects(prefix) {
-    const cols = [];
-    for (let i = 0; i < 4; i++) {
-      const el = document.getElementById(prefix + 'col' + i);
-      if (el && el.value) cols.push(el.value);
-    }
-    return cols;
-  }
-
-  function validateSourceKey(key, existingKeys) {
-    if (!key) return 'Source key is required';
-    if (!/^[a-zA-Z0-9_-]+$/.test(key)) return 'Source key may only contain letters, numbers, underscores and dashes';
-    if (!/(19|20)\d{2}/.test(key)) return 'Source key must include a 4-digit year (e.g. 2026_jazz) for date parsing';
-    if (existingKeys && existingKeys.includes(key)) return `Source key "${key}" already exists`;
-    return null;
-  }
-
-  function initUpcomingSourcesUI() {
-    const config = global.pageConfig || {};
-    const savedSources = ((config.upcoming_releases || {}).sources || []);
-    if (Array.isArray(savedSources) && savedSources.length > 0) {
-      upcomingSources = savedSources.map((s) => Object.assign({}, s));
-    } else {
-      const y = new Date().getFullYear();
-      upcomingSources = [
-        { key: `${y}_albums`,      name: `General ${y} Albums`,        url: `https://en.wikipedia.org/wiki/List_of_${y}_albums`,            columns: ['day','artist','album','genre'], enabled: true },
-        { key: `${y}_heavy_metal`, name: `Heavy Metal ${y}`,           url: `https://en.wikipedia.org/wiki/${y}_in_heavy_metal_music`,      columns: ['day','artist','album'],         enabled: true },
-        { key: `${y}_rock`,        name: `Rock Music ${y}`,            url: `https://en.wikipedia.org/wiki/${y}_in_rock_music`,             columns: ['day','artist','album'],         enabled: true },
-        { key: `${y}_kpop`,        name: `K-Pop/Korean Music ${y}`,    url: `https://en.wikipedia.org/wiki/${y}_in_South_Korean_music`,     columns: ['day','album','artist'],         enabled: true },
-        { key: `${y}_american`,    name: `American Music ${y}`,        url: `https://en.wikipedia.org/wiki/${y}_in_American_music`,         columns: ['day','album','artist'],         enabled: true },
-      ];
-    }
-    renderUpcomingSourcesList();
-  }
-
-  function renderUpcomingSourcesList() {
-    const container = document.getElementById('upcomingSourcesList');
-    if (!container) return;
-    if (upcomingSources.length === 0) {
-      container.innerHTML = '<p class="text-muted fst-italic">No sources configured. Add a source below.</p>';
-      return;
-    }
-    container.innerHTML = upcomingSources.map((src, idx) => buildUpcomingSourceRow(src, idx)).join('');
-  }
-
-  function buildUpcomingSourceRow(src, idx) {
-    const enabled = src.enabled !== false;
-    const cols = Array.isArray(src.columns) ? src.columns : ['day','artist','album'];
-    const colBadges = cols.map((c) => {
-      if (c === 'genre') {
-        return `<span class="badge bg-secondary" title="Skipped during parsing" style="text-decoration:line-through;">${esc(c)}</span>`;
-      }
-      return `<span class="badge bg-primary">${esc(c)}</span>`;
-    }).join(' <i class="bi bi-arrow-right-short text-muted"></i> ');
-    return `<div class="border rounded p-3 mb-2" id="srcRow_${idx}" style="background: var(--secondary-bg, #1e1e1e);">
-      <div class="d-flex flex-column flex-md-row align-items-md-start gap-3">
-        <div class="form-check form-switch pt-1 flex-shrink-0">
-          <input class="form-check-input" type="checkbox" role="switch" id="srcEnabled_${idx}"
-                 ${enabled ? 'checked' : ''} onchange="toggleUpcomingSourceEnabled(${idx})">
-        </div>
-        <div class="flex-grow-1 overflow-hidden">
-          <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
-            <strong>${esc(src.name)}</strong>
-            <code class="text-muted small">${esc(src.key)}</code>
-            ${!enabled ? '<span class="badge bg-secondary">Disabled</span>' : ''}
-          </div>
-          <div class="text-muted small mb-2 text-truncate">
-            <i class="bi bi-link-45deg"></i>
-            <a href="${esc(src.url)}" target="_blank" rel="noopener noreferrer" class="text-muted">${esc(src.url)}</a>
-          </div>
-          <div class="d-flex flex-wrap align-items-center gap-1">
-            <small class="text-muted me-1">Column order:</small>
-            ${colBadges}
-          </div>
-        </div>
-        <div class="d-flex gap-2 flex-shrink-0">
-          <button type="button" class="btn btn-outline-secondary btn-sm" onclick="editUpcomingSource(${idx})" title="Edit source">
-            <i class="bi bi-pencil"></i>
-          </button>
-          <button type="button" class="btn btn-outline-danger btn-sm" onclick="removeUpcomingSource(${idx})" title="Remove source">
-            <i class="bi bi-trash"></i>
-          </button>
-        </div>
-      </div>
-    </div>`;
-  }
-
-  function toggleUpcomingSourceEnabled(idx) {
-    const cb = document.getElementById('srcEnabled_' + idx);
-    if (cb && upcomingSources[idx]) upcomingSources[idx].enabled = cb.checked;
-  }
-
-  function editUpcomingSource(idx) {
-    const src = upcomingSources[idx];
-    if (!src) return;
-    const row = document.getElementById('srcRow_' + idx);
-    if (!row) return;
-    const cols = Array.isArray(src.columns) ? src.columns : ['day', 'artist', 'album'];
-    row.innerHTML = `<div class="row g-2 mb-2">
-      <div class="col-12 col-md-4">
-        <label class="form-label small fw-bold">Source Key</label>
-        <input type="text" class="form-control form-control-sm" id="editSrcKey_${idx}" value="${esc(src.key)}" placeholder="e.g. 2026_jazz">
-        <div class="form-text">Must include a 4-digit year</div>
-      </div>
-      <div class="col-12 col-md-4">
-        <label class="form-label small fw-bold">Display Name</label>
-        <input type="text" class="form-control form-control-sm" id="editSrcName_${idx}" value="${esc(src.name)}">
-      </div>
-      <div class="col-12 col-md-4">
-        <label class="form-label small fw-bold">Column Order</label>
-        ${buildColumnSelects('editSrcCols_' + idx + '_', cols)}
-      </div>
-      <div class="col-12">
-        <label class="form-label small fw-bold">Wikipedia URL</label>
-        <input type="url" class="form-control form-control-sm" id="editSrcUrl_${idx}" value="${esc(src.url)}">
-      </div>
-    </div>
-    <div class="d-flex gap-2">
-      <button type="button" class="btn btn-primary btn-sm" onclick="saveUpcomingSourceEdit(${idx})">
-        <i class="bi bi-check-circle"></i> Save
-      </button>
-      <button type="button" class="btn btn-outline-secondary btn-sm" onclick="renderUpcomingSourcesList()">Cancel</button>
-    </div>`;
-  }
-
-  function saveUpcomingSourceEdit(idx) {
-    const key  = (document.getElementById('editSrcKey_' + idx)?.value  || '').trim();
-    const name = (document.getElementById('editSrcName_' + idx)?.value || '').trim();
-    const url  = (document.getElementById('editSrcUrl_' + idx)?.value  || '').trim();
-    if (!key || !name || !url) { showToast('Error', 'Key, name, and URL are required', 'warning'); return; }
-    const keyErr = validateSourceKey(key, upcomingSources.map((s) => s.key).filter((_, i) => i !== idx));
-    if (keyErr) { showToast('Error', keyErr, 'warning'); return; }
-    const cols = readColumnSelects('editSrcCols_' + idx + '_');
-    if (!cols.includes('artist') || !cols.includes('album')) {
-      showToast('Error', 'Column order must include both "artist" and "album"', 'warning'); return;
-    }
-    upcomingSources[idx] = { ...upcomingSources[idx], key, name, url, columns: cols };
-    renderUpcomingSourcesList();
-  }
-
-  function removeUpcomingSource(idx) {
-    const src = upcomingSources[idx];
-    if (!src) return;
-    if (!confirm('Remove source "' + src.name + '"?')) return;
-    upcomingSources.splice(idx, 1);
-    renderUpcomingSourcesList();
-  }
-
-  function toggleAddUpcomingSourceForm() {
-    const form = document.getElementById('addUpcomingSourceForm');
-    if (!form) return;
-    const willShow = form.classList.contains('d-none');
-    form.classList.toggle('d-none');
-    if (willShow) {
-      const container = document.getElementById('newSrcColumns');
-      if (container) container.innerHTML = buildColumnSelects('newSrcCol', ['day', 'artist', 'album']);
-    }
-  }
-
-  function addUpcomingSource() {
-    const key     = (document.getElementById('newSrcKey')?.value     || '').trim();
-    const name    = (document.getElementById('newSrcName')?.value    || '').trim();
-    const url     = (document.getElementById('newSrcUrl')?.value     || '').trim();
-    if (!key || !name || !url) { showToast('Error', 'Key, name, and URL are required', 'warning'); return; }
-    const keyErr = validateSourceKey(key, upcomingSources.map((s) => s.key));
-    if (keyErr) { showToast('Error', keyErr, 'warning'); return; }
-    const cols = readColumnSelects('newSrcCol');
-    if (!cols.includes('artist') || !cols.includes('album')) {
-      showToast('Error', 'Column order must include both "artist" and "album"', 'warning'); return;
-    }
-    upcomingSources.push({ key, name, url, columns: cols, enabled: true });
-    document.getElementById('newSrcKey').value = '';
-    document.getElementById('newSrcName').value = '';
-    document.getElementById('newSrcUrl').value = '';
-    const container = document.getElementById('newSrcColumns');
-    if (container) container.innerHTML = buildColumnSelects('newSrcCol', ['day', 'artist', 'album']);
-    toggleAddUpcomingSourceForm();
-    renderUpcomingSourcesList();
-  }
-
-  function getUpcomingSourcesForSave() {
-    upcomingSources.forEach((src, idx) => {
-      const cb = document.getElementById('srcEnabled_' + idx);
-      if (cb) src.enabled = cb.checked;
-    });
-    return upcomingSources.map((s) => ({
-      key: s.key,
-      name: s.name,
-      url: s.url,
-      columns: Array.isArray(s.columns) ? s.columns : ['day','artist','album'],
-      enabled: s.enabled !== false,
-    }));
-  }
-
   // ── Retry scheduler ───────────────────────────────────────────────────
 
   async function getRetrySchedulerStatus() {
@@ -2867,142 +2521,6 @@
   }
 
   // ── Safe shutdown ─────────────────────────────────────────────────────
-
-  // Quiesces the app so PostgreSQL can be stopped cleanly. Closing the pool is
-  // the part that makes `docker compose stop db` a clean stop instead of a
-  // force-kill: PostgreSQL's SIGTERM shutdown waits for clients, and pooled
-  // connections count.
-  function renderSafeShutdownStatus(data) {
-    const box = document.getElementById('safe_shutdown_status');
-    if (!box) return;
-
-    if (data.error) {
-      box.textContent = 'Error: ' + data.error;
-      return;
-    }
-
-    const lines = [];
-    if (!data.requested) {
-      lines.push('● NORMAL OPERATION — not quiesced.');
-      lines.push('  Run "Prepare for Database Stop" before stopping PostgreSQL.');
-    } else if (data.safe_to_stop) {
-      lines.push('✔ SAFE TO STOP — no scans running, queue idle, connections released.');
-      lines.push('  On the host:  docker compose stop db');
-      lines.push('  Then update PostgreSQL and:  docker compose start db');
-    } else {
-      lines.push('● STILL BUSY — do not stop the database yet.');
-      lines.push('  Scans running:  ' + ((data.active_scans || []).join(', ') || 'none'));
-      lines.push('  Queue items:    ' + (data.queue_items || 0));
-    }
-    lines.push('');
-    lines.push('  Scheduler:      ' + (data.scheduler || 'unknown') + (data.scheduler_paused ? ' (paused)' : ''));
-    lines.push('  Quiesced since: ' + (data.requested_at || '—'));
-    if (data.seconds_until_expiry !== undefined && data.seconds_until_expiry !== null) {
-      const mins = Math.floor(data.seconds_until_expiry / 60);
-      lines.push('  Auto-resume in: ' + mins + ' min');
-    }
-    box.textContent = lines.join('\n');
-    box.className = data.safe_to_stop
-      ? 'border rounded p-2 small bg-body-tertiary border-success'
-      : 'border rounded p-2 small bg-body-tertiary';
-  }
-
-  function getSafeShutdownStatus() {
-    fetch('/api/maintenance/safe-shutdown')
-      .then(r => {
-        const ct = r.headers.get('content-type') || '';
-        if (!ct.includes('application/json')) {
-          throw new Error('Server returned non-JSON response');
-        }
-        return r.json();
-      })
-      .then(renderSafeShutdownStatus)
-      .catch(e => renderSafeShutdownStatus({ error: e.message }));
-  }
-
-  function prepareSafeShutdown() {
-    const btn = document.getElementById('safe_shutdown_prepare');
-    const original = btn ? btn.innerHTML : '';
-    if (!confirm(
-      'Prepare for a database stop?\n\n'
-      + 'This pauses the scheduler, stops running scans, idles the queue worker and '
-      + 'closes the connection pool. It is reversible — use "Resume Normal Operation" '
-      + 'afterwards, and it also resumes by itself after the configured timeout.'
-    )) {
-      return;
-    }
-    if (btn) {
-      btn.disabled = true;
-      btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Draining...';
-    }
-
-    fetch('/api/maintenance/safe-shutdown', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ drain: true, reason: 'config page' })
-    })
-    .then(r => {
-      const ct = r.headers.get('content-type') || '';
-      if (!ct.includes('application/json')) {
-        throw new Error('Server returned non-JSON response');
-      }
-      return r.json();
-    })
-    .then(data => {
-      if (data.error) throw new Error(data.error);
-      renderSafeShutdownStatus(data);
-      if (data.safe_to_stop) {
-        showToast('Safe Shutdown', 'Ready. You can now stop the database.', 'success');
-      } else {
-        showToast(
-          'Safe Shutdown',
-          'Quiesced, but work is still finishing: '
-          + ((data.active_scans || []).join(', ') || 'none')
-          + ' scan(s), ' + (data.queue_items || 0) + ' queue item(s). Re-check before stopping.',
-          'warning'
-        );
-      }
-    })
-    .catch(e => showToast('Error', 'Safe shutdown failed: ' + e.message, 'error'))
-    .finally(() => {
-      if (btn) {
-        btn.disabled = false;
-        btn.innerHTML = original;
-      }
-    });
-  }
-
-  function cancelSafeShutdown() {
-    const btn = document.getElementById('safe_shutdown_cancel');
-    const original = btn ? btn.innerHTML : '';
-    if (btn) {
-      btn.disabled = true;
-      btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Resuming...';
-    }
-    fetch('/api/maintenance/safe-shutdown/cancel', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' }
-    })
-    .then(r => {
-      const ct = r.headers.get('content-type') || '';
-      if (!ct.includes('application/json')) {
-        throw new Error('Server returned non-JSON response');
-      }
-      return r.json();
-    })
-    .then(data => {
-      if (data.error) throw new Error(data.error);
-      renderSafeShutdownStatus(data);
-      showToast('Safe Shutdown', 'Normal operation resumed.', 'success');
-    })
-    .catch(e => showToast('Error', 'Could not resume: ' + e.message, 'error'))
-    .finally(() => {
-      if (btn) {
-        btn.disabled = false;
-        btn.innerHTML = original;
-      }
-    });
-  }
 
   // ── Genre selection engine ────────────────────────────────────────────
 
@@ -3554,32 +3072,13 @@
     if (document.getElementById('stripKeywordsList')) {
       initializeStripKeywords();
     }
-    if (document.getElementById('upcomingSourcesList')) {
-      initUpcomingSourcesUI();
-    }
     if (document.getElementById('downloads_file_name_format')) {
       updateFileNameFormatPreview();
-    }
-    if (document.getElementById('btn-essentia-download')) {
-      // Reflect the install state on load (hide/enable the download button
-      // when models are already present).
-      pollEssentiaDownloadStatus();
     }
     const healPreview = document.getElementById('downloads_heal_preview');
     if (healPreview) healPreview.addEventListener('click', () => runMetadataHeal(true));
     const healRun = document.getElementById('downloads_heal_run');
     if (healRun) healRun.addEventListener('click', () => runMetadataHeal(false));
-    const ssPrepare = document.getElementById('safe_shutdown_prepare');
-    if (ssPrepare) {
-      ssPrepare.addEventListener('click', prepareSafeShutdown);
-      // Reflect the CURRENT quiesced state on load — landing on the page and
-      // seeing a stale "not checked" box would hide that the app is dormant.
-      getSafeShutdownStatus();
-    }
-    const ssCancel = document.getElementById('safe_shutdown_cancel');
-    if (ssCancel) ssCancel.addEventListener('click', cancelSafeShutdown);
-    const ssRefresh = document.getElementById('safe_shutdown_refresh');
-    if (ssRefresh) ssRefresh.addEventListener('click', getSafeShutdownStatus);
     const vocabLoad = document.getElementById('genre_vocab_load');
     if (vocabLoad) {
       vocabLoad.addEventListener('click', loadGenreVocabulary);
@@ -3648,18 +3147,9 @@
   global.addNewUser = addNewUser;
   global.removeUser = removeUser;
   global.updateUserTitle = updateUserTitle;
-  global.toggleEssentiaGenreSettings = toggleEssentiaGenreSettings;
-  global.startEssentiaDownload = startEssentiaDownload;
   global.getRetrySchedulerStatus = getRetrySchedulerStatus;
   global.startRetryScheduler = startRetryScheduler;
   global.stopRetryScheduler = stopRetryScheduler;
-  global.toggleUpcomingSourceEnabled = toggleUpcomingSourceEnabled;
-  global.editUpcomingSource = editUpcomingSource;
-  global.saveUpcomingSourceEdit = saveUpcomingSourceEdit;
-  global.removeUpcomingSource = removeUpcomingSource;
-  global.toggleAddUpcomingSourceForm = toggleAddUpcomingSourceForm;
-  global.addUpcomingSource = addUpcomingSource;
-  global.renderUpcomingSourcesList = renderUpcomingSourcesList;
   global.addExcludedArtist = addExcludedArtist;
   global.removeExcludedArtist = removeExcludedArtist;
   global.loadExcludedArtists = loadExcludedArtists;

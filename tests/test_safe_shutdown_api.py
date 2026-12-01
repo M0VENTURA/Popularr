@@ -265,9 +265,15 @@ def test_config_js_collects_the_block(js: Path) -> None:
     assert "safe_shutdown_auto_cancel" in source
 
 
+def _safe_shutdown_js_bundle(js: Path) -> str:
+    """The card's behaviour lives in its own module now; check both files."""
+    module = js.parent / "config" / "safe-shutdown.js"
+    return _read(js) + "\n" + (_read(module) if module.is_file() else "")
+
+
 @pytest.mark.parametrize("js", CONFIG_JS, ids=lambda p: p.parent.name)
 def test_config_js_calls_both_endpoints(js: Path) -> None:
-    source = _read(js)
+    source = _safe_shutdown_js_bundle(js)
     assert "/api/maintenance/safe-shutdown'" in source, "the prepare endpoint is not called"
     assert "/api/maintenance/safe-shutdown/cancel" in source, "the cancel endpoint is not called"
 
@@ -275,7 +281,7 @@ def test_config_js_calls_both_endpoints(js: Path) -> None:
 @pytest.mark.parametrize("js", CONFIG_JS, ids=lambda p: p.parent.name)
 def test_config_js_shows_the_host_command(js: Path) -> None:
     """The operator needs the next step, not just a status word."""
-    assert "docker compose stop db" in _read(js)
+    assert "docker compose stop db" in _safe_shutdown_js_bundle(js)
 
 
 # ---------------------------------------------------------------------------
