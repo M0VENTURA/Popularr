@@ -234,6 +234,18 @@ class TestTheRealPageRendersTheSchema:
                 group: fields_for_group(group, {}, section="metadata_update")
                 for group in groups("metadata_update")
             },
+            schema_slskd={
+                group: fields_for_group(group, {}, section="slskd")
+                for group in groups("slskd")
+            },
+            schema_search={
+                group: fields_for_group(group, {}, section="search")
+                for group in groups("search")
+            },
+            schema_watcher={
+                group: fields_for_group(group, {}, section="watcher")
+                for group in groups("watcher")
+            },
         )
         all_fields = [field for fields in SCHEMA.values() for field in fields]
         missing = [

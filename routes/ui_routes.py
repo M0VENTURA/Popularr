@@ -4943,6 +4943,19 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
                 group: fields_for_group(group, config, section="metadata_update")
                 for group in groups("metadata_update")
             },
+            # Downloads → slskd, search, watcher.
+            "schema_slskd": {
+                group: fields_for_group(group, config, section="slskd")
+                for group in groups("slskd")
+            },
+            "schema_search": {
+                group: fields_for_group(group, config, section="search")
+                for group in groups("search")
+            },
+            "schema_watcher": {
+                group: fields_for_group(group, config, section="watcher")
+                for group in groups("watcher")
+            },
         }
     except Exception as exc:
         logger.debug("Config schema context unavailable", error=str(exc))
@@ -4968,6 +4981,9 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
             "schema_filesystem": {},
             "schema_essentia": {},
             "schema_metadata_update": {},
+            "schema_slskd": {},
+            "schema_search": {},
+            "schema_watcher": {},
         }
 
 

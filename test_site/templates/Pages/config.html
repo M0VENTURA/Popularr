@@ -569,23 +569,7 @@
       <!-- slskd (Soulseek) -->
       <h6 class="mb-3"><i class="bi bi-music-note-list"></i> slskd (Soulseek)</h6>
       <div class="row g-3">
-        <div class="col-12">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="slskd_enabled" {% if config.get('slskd', {}).get('enabled') %}checked{% endif %}>
-            <label class="form-check-label" for="slskd_enabled">Enabled</label>
-            <small class="form-text text-muted d-block mt-1">P2P peer-to-peer music sharing client</small>
-          </div>
-        </div>
-        <div class="col-12">
-          <label class="form-label" for="slskd_web_url">Web URL</label>
-          <input type="text" class="form-control" id="slskd_web_url" placeholder="http://localhost:5030" value="{{ config.get('slskd', {}).get('web_url', '') }}">
-          <small class="form-text text-muted">slskd web UI / API address.</small>
-        </div>
-        <div class="col-12">
-          <label class="form-label" for="slskd_api_key">API Key</label>
-          <input type="password" class="form-control" id="slskd_api_key" placeholder="API Key" value="{{ config.get('slskd', {}).get('api_key', '') }}">
-          <small class="form-text text-muted">slskd API key (from your slskd config or web UI). Required for search/download features.</small>
-        </div>
+        {% for field in schema_slskd.slskd_conn %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>
@@ -598,36 +582,7 @@
     </div>
     <div class="card-body">
       <div class="row g-3">
-        <div class="col-12 col-md-3">
-          <label class="form-label form-label-sm" for="slskd_min_retry_delay">Min Retry Delay (min)</label>
-          <input type="number" min="1" max="1440" class="form-control form-control-sm" id="slskd_min_retry_delay" placeholder="60" value="{{ config.get('slskd', {}).get('timeouts', {}).get('min_retry_delay_minutes', 60) }}">
-          <small class="form-text text-muted">Shortest wait before retrying a failed transfer.</small>
-        </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label form-label-sm" for="slskd_long_retry_delay">Long Retry Delay (min)</label>
-          <input type="number" min="1" max="10080" class="form-control form-control-sm" id="slskd_long_retry_delay" placeholder="1440" value="{{ config.get('slskd', {}).get('timeouts', {}).get('long_retry_delay_minutes', 1440) }}">
-          <small class="form-text text-muted">Longest wait before retrying a transfer that keeps failing (e.g. after 24 hours).</small>
-        </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label form-label-sm" for="slskd_remotely_queued_timeout">Remotely Queued Timeout (min)</label>
-          <input type="number" min="1" max="1440" class="form-control form-control-sm" id="slskd_remotely_queued_timeout" placeholder="60" value="{{ config.get('slskd', {}).get('timeouts', {}).get('remotely_queued_timeout_minutes', 60) }}">
-          <small class="form-text text-muted">Time a transfer may sit in the remote peer's queue before it is treated as stalled.</small>
-        </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label form-label-sm" for="slskd_active_timeout">Active State Timeout (min)</label>
-          <input type="number" min="1" max="1440" class="form-control form-control-sm" id="slskd_active_timeout" placeholder="240" value="{{ config.get('slskd', {}).get('timeouts', {}).get('active_state_timeout_minutes', 240) }}">
-          <small class="form-text text-muted">Time an in-progress transfer may stay active without completing before it is failed/retried.</small>
-        </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label form-label-sm" for="slskd_inter_item_delay">Inter-Item Delay (s)</label>
-          <input type="number" min="0" max="60" class="form-control form-control-sm" id="slskd_inter_item_delay" placeholder="5" value="{{ config.get('slskd', {}).get('timeouts', {}).get('inter_item_delay_seconds', 5) }}">
-          <small class="form-text text-muted">Pause between starting consecutive queued transfers, to be kind to peers and slskd itself.</small>
-        </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label form-label-sm" for="slskd_search_cleanup_interval">Search Cleanup Interval</label>
-          <input type="number" min="0" max="500" class="form-control form-control-sm" id="slskd_search_cleanup_interval" placeholder="10" value="{{ config.get('slskd', {}).get('search_cleanup_interval', 10) }}">
-          <small class="form-text text-muted">Run the stale-search cleanup once every N Soulseek searches instead of before every one (each cleanup costs an slskd round-trip). Set 0 to disable it.</small>
-        </div>
+        {% for field in schema_slskd.slskd_timeouts %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>
@@ -640,49 +595,15 @@
     </div>
     <div class="card-body">
       <div class="row g-3">
-        <div class="col-12">
-          <label class="form-label" for="downloads_folder">Downloads Folder</label>
-          <input type="text" class="form-control" id="downloads_folder" placeholder="/downloads/Music" value="{{ config.get('downloads', {}).get('folder', '') }}">
-          <div class="form-text">Path to watch for downloaded music files (used by slskd/Soulseek).</div>
-        </div>
-        <div class="col-12">
-          <label class="form-label" for="external_export_path">External Media Export Path</label>
-          <input type="text" class="form-control" id="external_export_path" placeholder="/downloads/External" value="{{ config.get('downloads', {}).get('external_export_path', '') }}">
-          <div class="form-text">Base folder used when exporting a playlist to an external media player via the <em>Browse Playlists</em> page. Each playlist is saved as <code>&lt;this path&gt;/&lt;playlist name&gt;/</code> with FLAC files automatically converted to 320kbps MP3.</div>
-        </div>
-        <div class="col-12 col-md-6">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="downloads_delete_duplicate_files" {% if config.get('features', {}).get('downloads_duplicate_cleanup', {}).get('delete_duplicate_files', True) %}checked{% endif %}>
-            <label class="form-check-label" for="downloads_delete_duplicate_files"><strong>Handle Duplicate Files Automatically</strong></label>
-            <small class="d-block text-muted">Duplicate/false-match files in the configured Downloads folder are deleted. Duplicate tracks found inside the music library are renamed to <code>*.duplicate</code> for review — never deleted.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-6">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="downloads_prune_empty_folders" {% if config.get('features', {}).get('downloads_duplicate_cleanup', {}).get('prune_empty_folders', True) %}checked{% endif %}>
-            <label class="form-check-label" for="downloads_prune_empty_folders"><strong>Prune Empty Downloads Folders During Scan</strong></label>
-            <small class="d-block text-muted">Removes empty folders left behind after duplicate cleanup in Downloads.</small>
-          </div>
-        </div>
+        {% for field in schema_downloads.download_paths %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_features.downloads_cleanup %}{{ render_config_field(field) }}{% endfor %}
 
         <div class="col-12"><hr class="my-2"></div>
         <div class="col-12">
           <h6 class="mb-2"><i class="bi bi-shield-check"></i> Download Quality Filter</h6>
           <small class="text-muted d-block mb-2">Restrict accepted downloads by format and bitrate (for example, FLAC or MP3 320kbps only).</small>
         </div>
-        <div class="col-12 col-md-6">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="downloads_quality_enabled" {% if config.get('downloads', {}).get('quality_filter', {}).get('enabled', False) %}checked{% endif %}>
-            <label class="form-check-label" for="downloads_quality_enabled"><strong>Enable Quality Filter</strong></label>
-          </div>
-        </div>
-        <div class="col-12 col-md-6">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="downloads_quality_reject_others" {% if config.get('downloads', {}).get('quality_filter', {}).get('reject_others', True) %}checked{% endif %}>
-            <label class="form-check-label" for="downloads_quality_reject_others"><strong>Reject Non-matching Files</strong></label>
-            <small class="d-block text-muted">When enabled, files that do not match selected priorities are skipped.</small>
-          </div>
-        </div>
+        {% for field in schema_downloads.quality_filter if field.kind == 'bool' %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12 col-md-4">
           <div class="form-check form-switch mb-2">
             {% set qf_priorities = config.get('downloads', {}).get('quality_filter', {}).get('priorities', []) %}
@@ -707,11 +628,7 @@
             <small class="d-block text-muted">Accept lossless FLAC downloads. Uncheck to reject FLAC files.</small>
           </div>
         </div>
-        <div class="col-12 col-md-4">
-          <label class="form-label" for="downloads_quality_bitrate_tolerance">MP3 Bitrate Tolerance (kbps)</label>
-          <input type="number" class="form-control" id="downloads_quality_bitrate_tolerance" min="0" max="32" step="1" value="{{ config.get('downloads', {}).get('quality_filter', {}).get('bitrate_tolerance', 5) }}">
-          <div class="form-text">Allowed variance around 320kbps (for example, 315-325 with tolerance 5).</div>
-        </div>
+        {% for field in schema_downloads.quality_filter if field.kind == 'number' %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12">
           <small class="text-muted">The two format toggles above replace the stored priority list when you save — priorities for other formats (e.g. MP3 256 kbps) are not preserved.</small>
         </div>
@@ -727,25 +644,7 @@
             queue entry produced are touched.
           </small>
         </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="downloads_heal_enabled" {% if config.get('downloads', {}).get('metadata_heal', {}).get('enabled', False) %}checked{% endif %}>
-            <label class="form-check-label" for="downloads_heal_enabled"><strong>Enable Metadata Heal</strong></label>
-            <small class="d-block text-muted">Corrects the database row and the file's tags together, so the two never disagree.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="downloads_heal_on_startup" {% if config.get('downloads', {}).get('metadata_heal', {}).get('run_on_startup', True) %}checked{% endif %}>
-            <label class="form-check-label" for="downloads_heal_on_startup"><strong>Run When the Queue Starts</strong></label>
-            <small class="d-block text-muted">Runs a healing pass after the queue processor boots. The pass is idempotent, so repeat runs are wasted work rather than damage.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <label class="form-label" for="downloads_heal_limit">Queue Rows Per Run</label>
-          <input type="number" class="form-control" id="downloads_heal_limit" min="0" step="50" value="{{ config.get('downloads', {}).get('metadata_heal', {}).get('limit', 200) }}">
-          <div class="form-text">Cap on entries examined per pass — each release needs a rate-limited MusicBrainz lookup. Use 0 for no cap.</div>
-        </div>
+        {% for field in schema_downloads.metadata_heal %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12">
           <div class="d-flex flex-wrap gap-2 align-items-center">
             <button type="button" class="btn btn-sm btn-outline-secondary" id="downloads_heal_preview">
@@ -770,23 +669,7 @@
     </div>
     <div class="card-body">
       <div class="row g-3">
-        <div class="col-12 col-md-4">
-          <label class="form-label" for="downloads_search_min_bitrate">Quality Floor (kbps)</label>
-          <input type="number" class="form-control" id="downloads_search_min_bitrate" min="96" max="320" step="16" value="{{ config.get('downloads', {}).get('quality', {}).get('min_bitrate', 192) }}">
-          <div class="form-text">Hard minimum bitrate for the first search pass. Lossless files (FLAC/WAV) are always accepted regardless of bitrate.</div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="downloads_search_quality_fallback" {% if config.get('downloads', {}).get('quality', {}).get('allow_low_quality_fallback', False) %}checked{% endif %}>
-            <label class="form-check-label" for="downloads_search_quality_fallback"><strong>Low-Quality Fallback</strong></label>
-            <small class="d-block text-muted">If no result meets the floor after all query variants, re-search down to the fallback bitrate — "better than nothing" for rare releases.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <label class="form-label" for="downloads_search_fallback_bitrate">Fallback Minimum (kbps)</label>
-          <input type="number" class="form-control" id="downloads_search_fallback_bitrate" min="96" max="320" step="16" value="{{ config.get('downloads', {}).get('quality', {}).get('fallback_min_bitrate', 128) }}">
-          <div class="form-text">Lowest acceptable bitrate for the fallback pass (e.g. 128 for old MP3s).</div>
-        </div>
+        {% for field in schema_downloads.search_quality %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12">
           <label class="form-label">Allowed Download Formats</label>
           {% set _af = config.get('downloads', {}).get('quality', {}).get('allowed_formats', ['flac', 'mp3']) %}
@@ -801,13 +684,7 @@
           </div>
           <div class="form-text">Only these container types are accepted as download matches. Anything else (AIFF, ALAC, DSF, APE …) is rejected from the queue rather than imported without metadata — the tag writer supports only MP3, FLAC and M4A. Leave every box unchecked to accept any type.</div>
         </div>
-        <div class="col-12">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="search_fuzzy_enabled" {% if config.get('search', {}).get('fuzzy', {}).get('enabled', True) %}checked{% endif %}>
-            <label class="form-check-label" for="search_fuzzy_enabled"><strong>Typo-Tolerant Library Search</strong></label>
-            <small class="d-block text-muted">Rank library search results with PostgreSQL trigram similarity so typos ("Sipce Girls") still find "Spice Girls". Uses the pg_trgm extension + GIN indexes (migration 010). Disable to fall back to strict substring matching.</small>
-          </div>
-        </div>
+        {% for field in schema_search.search_fuzzy %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12">
           <div class="alert alert-secondary mb-0 py-2">
             <small>
@@ -832,32 +709,7 @@
     </div>
     <div class="card-body">
       <div class="row g-3">
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="watcher_scan_interval">Scan Interval (seconds)</label>
-          <input type="number" class="form-control" id="watcher_scan_interval" placeholder="30" value="{{ config.get('watcher', {}).get('scan_interval', 30) }}" min="10" max="3600">
-          <div class="form-text">How often to check for new files (10-3600 seconds)</div>
-        </div>
-        <div class="col-12">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="watcher_auto_import" {% if config.get('watcher', {}).get('auto_import_enabled', True) %}checked{% endif %}>
-            <label class="form-check-label" for="watcher_auto_import"><strong>Auto Import</strong></label>
-            <small class="d-block text-muted">Automatically import newly detected songs</small>
-          </div>
-        </div>
-        <div class="col-12">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="watcher_auto_popularity" {% if config.get('watcher', {}).get('auto_popularity_scan', True) %}checked{% endif %}>
-            <label class="form-check-label" for="watcher_auto_popularity"><strong>Auto Popularity Scan</strong></label>
-            <small class="d-block text-muted">Automatically scan popularity on new imports</small>
-          </div>
-        </div>
-        <div class="col-12">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="watcher_downloads_enabled" {% if config.get('watcher', {}).get('downloads_watcher_enabled', True) %}checked{% endif %}>
-            <label class="form-check-label" for="watcher_downloads_enabled"><strong>Downloads Watcher</strong></label>
-            <small class="d-block text-muted">Monitor downloads folder for completed files</small>
-          </div>
-        </div>
+        {% for field in schema_watcher.watcher_scan %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>

@@ -2175,6 +2175,230 @@ _METADATA_UPDATE_FIELDS: tuple[ConfigField, ...] = (
     ),
 )
 
+#: Downloads → slskd connection and transfer timeouts.
+_SLSKD_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="enabled", id="slskd_enabled", label="Enabled", kind="bool",
+        default=False, group="slskd_conn", section="slskd",
+        layout="row-switch",
+        help="P2P peer-to-peer music sharing client",
+    ),
+    ConfigField(
+        key="web_url", id="slskd_web_url", label="Web URL", kind="text",
+        default="", group="slskd_conn", section="slskd", layout="row",
+        help="slskd web UI / API address.",
+    ),
+    ConfigField(
+        key="api_key", id="slskd_api_key", label="API Key", kind="password",
+        default="", group="slskd_conn", section="slskd", layout="row",
+        help="slskd API key (from your slskd config or web UI). Required for "
+             "search/download features.",
+    ),
+    ConfigField(
+        key="timeouts.min_retry_delay_minutes", id="slskd_min_retry_delay",
+        label="Min Retry Delay (min)", kind="number", default=60,
+        min=1, max=1440, step=1, group="slskd_timeouts", section="slskd",
+        layout="row",
+        help="Shortest wait before retrying a failed transfer.",
+    ),
+    ConfigField(
+        key="timeouts.long_retry_delay_minutes", id="slskd_long_retry_delay",
+        label="Long Retry Delay (min)", kind="number", default=1440,
+        min=1, max=10080, step=1, group="slskd_timeouts", section="slskd",
+        layout="row",
+        help="Longest wait before retrying a transfer that keeps failing "
+             "(e.g. after 24 hours).",
+    ),
+    ConfigField(
+        key="timeouts.remotely_queued_timeout_minutes",
+        id="slskd_remotely_queued_timeout",
+        label="Remotely Queued Timeout (min)", kind="number", default=60,
+        min=1, max=1440, step=1, group="slskd_timeouts", section="slskd",
+        layout="row",
+        help="Time a transfer may sit in the remote peer's queue before it is "
+             "treated as stalled.",
+    ),
+    ConfigField(
+        key="timeouts.active_state_timeout_minutes", id="slskd_active_timeout",
+        label="Active State Timeout (min)", kind="number", default=240,
+        min=1, max=1440, step=1, group="slskd_timeouts", section="slskd",
+        layout="row",
+        help="Time an in-progress transfer may stay active without completing "
+             "before it is failed/retried.",
+    ),
+    ConfigField(
+        key="timeouts.inter_item_delay_seconds", id="slskd_inter_item_delay",
+        label="Inter-Item Delay (s)", kind="number", default=5,
+        min=0, max=60, step=1, group="slskd_timeouts", section="slskd",
+        layout="row",
+        help="Pause between starting consecutive queued transfers, to be kind to "
+             "peers and slskd itself.",
+    ),
+    ConfigField(
+        key="search_cleanup_interval", id="slskd_search_cleanup_interval",
+        label="Search Cleanup Interval", kind="number", default=10,
+        min=0, max=500, step=1, group="slskd_timeouts", section="slskd",
+        layout="row",
+        help="Run the stale-search cleanup once every N Soulseek searches instead of "
+             "before every one (each cleanup costs an slskd round-trip). Set 0 to "
+             "disable it.",
+    ),
+)
+
+#: Downloads tab → folders, quality filter, metadata heal and search floors.
+#: The quality-filter priority toggles stay hand-written: they are derived from
+#: ``quality_filter.priorities`` by the page, not direct scalar keys.
+_DOWNLOADS_SLICE_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="folder", id="downloads_folder", label="Downloads Folder",
+        kind="text", default="", group="download_paths", section="downloads",
+        layout="row",
+        help="Path to watch for downloaded music files (used by slskd/Soulseek).",
+    ),
+    ConfigField(
+        key="external_export_path", id="external_export_path",
+        label="External Media Export Path", kind="text", default="",
+        group="download_paths", section="downloads", layout="row",
+        help="Base folder used when exporting a playlist to an external media "
+             "player via the <em>Browse Playlists</em> page. Each playlist is saved "
+             "as <code>&lt;this path&gt;/&lt;playlist name&gt;/</code> with FLAC "
+             "files automatically converted to 320kbps MP3.",
+    ),
+    ConfigField(
+        key="quality_filter.enabled", id="downloads_quality_enabled",
+        label="Enable Quality Filter", kind="bool", default=False,
+        group="quality_filter", section="downloads", layout="row-switch",
+        help="",
+    ),
+    ConfigField(
+        key="quality_filter.reject_others", id="downloads_quality_reject_others",
+        label="Reject Non-matching Files", kind="bool", default=True,
+        group="quality_filter", section="downloads", layout="row-switch",
+        help="When enabled, files that do not match selected priorities are "
+             "skipped.",
+    ),
+    ConfigField(
+        key="quality_filter.bitrate_tolerance",
+        id="downloads_quality_bitrate_tolerance",
+        label="MP3 Bitrate Tolerance (kbps)", kind="number", default=5,
+        min=0, max=32, step=1, group="quality_filter", section="downloads",
+        layout="row",
+        help="Allowed variance around 320kbps (for example, 315-325 with "
+             "tolerance 5).",
+    ),
+    ConfigField(
+        key="metadata_heal.enabled", id="downloads_heal_enabled",
+        label="Enable Metadata Heal", kind="bool", default=False,
+        group="metadata_heal", section="downloads", layout="row-switch",
+        help="Corrects the database row and the file's tags together, so the two "
+             "never disagree.",
+    ),
+    ConfigField(
+        key="metadata_heal.run_on_startup", id="downloads_heal_on_startup",
+        label="Run When the Queue Starts", kind="bool", default=True,
+        group="metadata_heal", section="downloads", layout="row-switch",
+        help="Runs a healing pass after the queue processor boots. The pass is "
+             "idempotent, so repeat runs are wasted work rather than damage.",
+    ),
+    ConfigField(
+        key="metadata_heal.limit", id="downloads_heal_limit",
+        label="Queue Rows Per Run", kind="number", default=200,
+        min=0, step=50, group="metadata_heal", section="downloads",
+        layout="row",
+        help="Cap on entries examined per pass — each release needs a rate-limited "
+             "MusicBrainz lookup. Use 0 for no cap.",
+    ),
+    ConfigField(
+        key="quality.min_bitrate", id="downloads_search_min_bitrate",
+        label="Quality Floor (kbps)", kind="number", default=192,
+        min=96, max=320, step=16, group="search_quality", section="downloads",
+        layout="row",
+        help="Hard minimum bitrate for the first search pass. Lossless files "
+             "(FLAC/WAV) are always accepted regardless of bitrate.",
+    ),
+    ConfigField(
+        key="quality.allow_low_quality_fallback",
+        id="downloads_search_quality_fallback",
+        label="Low-Quality Fallback", kind="bool", default=False,
+        group="search_quality", section="downloads", layout="row-switch",
+        help="If no result meets the floor after all query variants, re-search "
+             "down to the fallback bitrate — \"better than nothing\" for rare "
+             "releases.",
+    ),
+    ConfigField(
+        key="quality.fallback_min_bitrate",
+        id="downloads_search_fallback_bitrate",
+        label="Fallback Minimum (kbps)", kind="number", default=128,
+        min=96, max=320, step=16, group="search_quality", section="downloads",
+        layout="row",
+        help="Lowest acceptable bitrate for the fallback pass (e.g. 128 for old "
+             "MP3s).",
+    ),
+)
+
+_FEATURE_FIELDS = _FEATURE_FIELDS + (
+    ConfigField(
+        key="downloads_duplicate_cleanup.delete_duplicate_files",
+        id="downloads_delete_duplicate_files",
+        label="Handle Duplicate Files Automatically", kind="bool", default=True,
+        group="downloads_cleanup", section="features", layout="row-switch",
+        help="Duplicate/false-match files in the configured Downloads folder are "
+             "deleted. Duplicate tracks found inside the music library are renamed "
+             "to <code>*.duplicate</code> for review — never deleted.",
+    ),
+    ConfigField(
+        key="downloads_duplicate_cleanup.prune_empty_folders",
+        id="downloads_prune_empty_folders",
+        label="Prune Empty Downloads Folders During Scan", kind="bool",
+        default=True, group="downloads_cleanup", section="features",
+        layout="row-switch",
+        help="Removes empty folders left behind after duplicate cleanup in "
+             "Downloads.",
+    ),
+)
+
+_SEARCH_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="fuzzy.enabled", id="search_fuzzy_enabled",
+        label="Typo-Tolerant Library Search", kind="bool", default=True,
+        group="search_fuzzy", section="search", layout="row-switch",
+        help="Rank library search results with PostgreSQL trigram similarity so "
+             "typos (\"Sipce Girls\") still find \"Spice Girls\". Uses the pg_trgm "
+             "extension + GIN indexes (migration 010). Disable to fall back to "
+             "strict substring matching.",
+    ),
+)
+
+_WATCHER_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="scan_interval", id="watcher_scan_interval",
+        label="Scan Interval (seconds)", kind="number", default=30,
+        min=10, max=3600, step=1, group="watcher_scan", section="watcher",
+        layout="row",
+        help="How often to check for new files (10-3600 seconds)",
+    ),
+    ConfigField(
+        key="auto_import_enabled", id="watcher_auto_import",
+        label="Auto Import", kind="bool", default=True,
+        group="watcher_scan", section="watcher", layout="row-switch",
+        help="Automatically import newly detected songs",
+    ),
+    ConfigField(
+        key="auto_popularity_scan", id="watcher_auto_popularity",
+        label="Auto Popularity Scan", kind="bool", default=True,
+        group="watcher_scan", section="watcher", layout="row-switch",
+        help="Automatically scan popularity on new imports",
+    ),
+    ConfigField(
+        key="downloads_watcher_enabled", id="watcher_downloads_enabled",
+        label="Downloads Watcher", kind="bool", default=True,
+        group="watcher_scan", section="watcher", layout="row-switch",
+        help="Monitor downloads folder for completed files",
+    ),
+)
+
+_DOWNLOADS_FIELDS = _DOWNLOADS_FIELDS + _DOWNLOADS_SLICE_FIELDS
+
 #: Every field declared in this module, by section. The export/validation use
 #: this; the template asks for one GROUP at a time.
 SCHEMA: dict[str, tuple[ConfigField, ...]] = {
@@ -2196,6 +2420,9 @@ SCHEMA: dict[str, tuple[ConfigField, ...]] = {
     "filesystem": _FILESYSTEM_FIELDS,
     "essentia": _ESSENTIA_FIELDS,
     "metadata_update": _METADATA_UPDATE_FIELDS,
+    "slskd": _SLSKD_FIELDS,
+    "search": _SEARCH_FIELDS,
+    "watcher": _WATCHER_FIELDS,
 }
 
 
