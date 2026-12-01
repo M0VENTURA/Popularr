@@ -529,6 +529,9 @@ class TestTheConfigPlumbing:
         """The Config page is the source of truth for user-editable settings."""
         from pathlib import Path
 
+        from helpers.config_schema import SCHEMA
+
+        schema_ids = {f.id for fields in SCHEMA.values() for f in fields}
         root = Path(__file__).resolve().parents[1]
         for relative in ("test_site/templates/Pages/config.html",
                          "test_site/templates/Pages/config.html"):
@@ -539,7 +542,10 @@ class TestTheConfigPlumbing:
                 "compilation_online_standout_floor_percentile",
                 "compilation_online_standout_floor_stars",
             ):
-                assert key in source, f"{relative} must render {key}"
+                assert key in source or key in schema_ids, (
+                    f"{relative} must render {key}"
+                )
+            assert "schema_single_detection.compilation_online" in source
 
     def test_the_config_js_saves_every_key(self):
         """An input the save path does not read is a dead control."""

@@ -215,6 +215,7 @@ class TestSingleDetectionDefaults:
         assert defaults["star_resync"]["write_file_tags"] is True
         assert defaults["album_star_curve"]["curve_5star_percentile"] == 0.85
         assert defaults["compilation_ladder"]["five_star_listeners"] == 900000
+        assert defaults["compilation_online_catalogue"]["top_tier_min_listeners"] == 250000
 
     def test_nested_value_overrides_the_default(self):
         fields = {

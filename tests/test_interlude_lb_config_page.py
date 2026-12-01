@@ -39,10 +39,18 @@ class TestInterludeLbConfigPageContract:
         ):
             assert field_id in body, f"Config page missing interlude field {field_id}"
 
-        # Defaults baked into the template match popularity_config defaults.
-        assert 'id="interlude_lb_max_duration_s" placeholder="180"' in body
-        assert 'id="interlude_lb_ratio_factor" placeholder="3.0"' in body
-        assert 'id="interlude_lb_min_count" placeholder="500"' in body
+        # Defaults come from the schema now, so check the rendered input tag
+        # rather than assuming a fixed attribute order.
+        import re
+
+        def _tag(field_id: str) -> str:
+            match = re.search(rf'<input[^>]*id="{field_id}"[^>]*>', body)
+            assert match, f"no input rendered for {field_id}"
+            return match.group(0)
+
+        assert 'placeholder="180"' in _tag("interlude_lb_max_duration_s")
+        assert 'placeholder="3.0"' in _tag("interlude_lb_ratio_factor")
+        assert 'placeholder="500"' in _tag("interlude_lb_min_count")
 
     async def test_config_page_prefills_existing_values(self, client, monkeypatch):
         # When config.yaml already carries custom interlude values, the
@@ -76,9 +84,20 @@ class TestInterludeLbConfigPageContract:
 
             # The page is a form (not raw YAML textarea) — value= attributes
             # carry the stored numbers back into the inputs.
-            assert 'id="interlude_lb_max_duration_s" placeholder="180" value="120"' in body
-            assert 'id="interlude_lb_ratio_factor" placeholder="3.0" value="5.0"' in body
-            assert 'id="interlude_lb_min_count" placeholder="500" value="1000"' in body
+            import re
+
+            def _tag(field_id: str) -> str:
+                match = re.search(rf'<input[^>]*id="{field_id}"[^>]*>', body)
+                assert match, f"no input rendered for {field_id}"
+                return match.group(0)
+
+            max_duration = _tag("interlude_lb_max_duration_s")
+            assert 'placeholder="180"' in max_duration
+            assert 'value="120"' in max_duration
+            ratio = _tag("interlude_lb_ratio_factor")
+            assert 'placeholder="3.0"' in ratio and 'value="5.0"' in ratio
+            min_count = _tag("interlude_lb_min_count")
+            assert 'placeholder="500"' in min_count and 'value="1000"' in min_count
         finally:
             clear_config_cache()
             if os.path.exists(tmp_config):

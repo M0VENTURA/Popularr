@@ -946,6 +946,189 @@ _SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
 )
 
 
+_SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
+    # ── 2b · Compilation online catalogue ────────────────────────────────
+    ConfigField(
+        key="compilation_online_catalogue.enabled",
+        id="compilation_online_catalogue_enabled",
+        label="Enabled", kind="bool", default=True,
+        group="compilation_online", section="single_detection",
+        layout="row-switch",
+        help="Default: <strong>On</strong>",
+    ),
+    ConfigField(
+        key="compilation_online_catalogue.min_local_catalogue",
+        id="compilation_online_min_local_catalogue",
+        label="Min Local Catalogue", kind="number", default=5,
+        min=0, max=100, step=1, group="compilation_online",
+        section="single_detection", layout="row",
+        help="Owned songs needed before the local catalogue is trusted instead. "
+             "Default: <strong>5</strong>",
+    ),
+    ConfigField(
+        key="compilation_online_catalogue.min_catalogue_size",
+        id="compilation_online_min_catalogue_size",
+        label="Min Online Catalogue Size", kind="number", default=5,
+        min=1, max=200, step=1, group="compilation_online",
+        section="single_detection", layout="row",
+        help="Artist songs needed online to rank meaningfully. Default: <strong>5</strong>",
+    ),
+    ConfigField(
+        key="compilation_online_catalogue.rank_percentile_5star",
+        id="compilation_online_rank_percentile_5star",
+        label="5★ Rank Percentile", kind="number", default=0.02,
+        min=0, max=1, step=0.01, group="compilation_online",
+        section="single_detection", layout="row",
+        help="Top 2% of the artist's catalogue. Default: <strong>0.02</strong>",
+    ),
+    ConfigField(
+        key="compilation_online_catalogue.rank_percentile_4star",
+        id="compilation_online_rank_percentile_4star",
+        label="4★ Rank Percentile", kind="number", default=0.10,
+        min=0, max=1, step=0.01, group="compilation_online",
+        section="single_detection", layout="row",
+        help="Top 10%. Default: <strong>0.10</strong>",
+    ),
+    ConfigField(
+        key="compilation_online_catalogue.rank_percentile_3star",
+        id="compilation_online_rank_percentile_3star",
+        label="3★ Rank Percentile", kind="number", default=0.35,
+        min=0, max=1, step=0.01, group="compilation_online",
+        section="single_detection", layout="row",
+        help="Top 35%. Default: <strong>0.35</strong>",
+    ),
+    ConfigField(
+        key="compilation_online_catalogue.rank_percentile_2star",
+        id="compilation_online_rank_percentile_2star",
+        label="2★ Rank Percentile", kind="number", default=0.65,
+        min=0, max=1, step=0.01, group="compilation_online",
+        section="single_detection", layout="row",
+        help="Top 65%. Below this is 1★. Default: <strong>0.65</strong>",
+    ),
+    ConfigField(
+        key="compilation_online_catalogue.top_tier_min_score",
+        id="compilation_online_top_tier_min_score",
+        label="5★ Min Score", kind="number", default=55,
+        min=0, max=100, step=0.1, group="compilation_online",
+        section="single_detection", layout="row",
+        help="A compilation's 5★ must also clear this score (or the listener bar). "
+             "Stops a tiny catalogue's #1 being promoted. <strong>0</strong> disables. "
+             "Default: <strong>55</strong>",
+    ),
+    ConfigField(
+        key="compilation_online_catalogue.top_tier_min_listeners",
+        id="compilation_online_top_tier_min_listeners",
+        label="5★ Min Last.fm Listeners", kind="number", default=250000,
+        min=0, step=1000, group="compilation_online",
+        section="single_detection", layout="row",
+        help="A compilation's 5★ must also clear this reach. <strong>Both</strong> 5★ bars "
+             "are required; set one to <strong>0</strong> to ignore it. "
+             "Default: <strong>250000</strong>",
+    ),
+    ConfigField(
+        key="compilation_online_catalogue.high_tier_min_score",
+        id="compilation_online_high_tier_min_score",
+        label="4★ Min Score", kind="number", default=45,
+        min=0, max=100, step=0.1, group="compilation_online",
+        section="single_detection", layout="row",
+        help="A compilation's 4★ must also clear this score, or it falls to the absolute "
+             "star ladder. <strong>0</strong> disables. Default: <strong>45</strong>",
+    ),
+    ConfigField(
+        key="compilation_online_catalogue.high_tier_min_listeners",
+        id="compilation_online_high_tier_min_listeners",
+        label="4★ Min Last.fm Listeners", kind="number", default=1000,
+        min=0, step=100, group="compilation_online",
+        section="single_detection", layout="row",
+        help="A compilation's 4★ must also clear this reach. <strong>Both</strong> 4★ bars "
+             "are required; set one to <strong>0</strong> to ignore it. "
+             "Default: <strong>1000</strong>",
+    ),
+    ConfigField(
+        key="compilation_online_catalogue.standout_floor_percentile",
+        id="compilation_online_standout_floor_percentile",
+        label="Standout Floor Percentile", kind="number", default=0.10,
+        min=0, max=1, step=0.01, group="compilation_online",
+        section="single_detection", layout="row",
+        help="A track in the compilation's own top band (by raw score) floors at the stars "
+             "below, so a deep artist catalogue cannot bury a real hit. <strong>0</strong> "
+             "disables. Default: <strong>0.10</strong>",
+    ),
+    ConfigField(
+        key="compilation_online_catalogue.standout_floor_stars",
+        id="compilation_online_standout_floor_stars",
+        label="Standout Floor Stars", kind="number", default=4,
+        min=1, max=5, step=1, group="compilation_online",
+        section="single_detection", layout="row",
+        help="The floor itself. 5 is not recommended — the artist catalogue owns the top "
+             "tier. Default: <strong>4</strong>",
+    ),
+    # ── 3b · Log-MAD audit ───────────────────────────────────────────────
+    ConfigField(
+        key="log_ratio_enabled", id="log_ratio_enabled",
+        label="Enable Log-MAD audit", kind="bool", default=True,
+        group="log_mad", section="single_detection", layout="row-switch",
+        help="Master switch for the cross-platform playcount audit. "
+             "Default: <strong>on</strong>",
+    ),
+    ConfigField(
+        key="log_ratio_divergence_threshold", id="log_ratio_divergence_threshold",
+        label="Divergence Threshold (log10)", kind="number", default=0.85,
+        min=0.1, max=2.0, step=0.05, group="log_mad",
+        section="single_detection", layout="row",
+        help="~7x relative divergence. <strong>0.85</strong> default; "
+             "<strong>1.00</strong> = 10x (conservative); <strong>0.70</strong> ≈ 5x "
+             "(aggressive)",
+    ),
+    ConfigField(
+        key="log_ratio_reject_lf_min_lb", id="log_ratio_reject_lf_min_lb",
+        label="Min LB listens to distrust LF", kind="number", default=50,
+        min=1, step=10, group="log_mad", section="single_detection", layout="row",
+        help="ListenBrainz must be this healthy before a low-LF track is scored on LB "
+             "only. Default: <strong>50</strong>",
+    ),
+    ConfigField(
+        key="log_ratio_reject_lb_min_lf", id="log_ratio_reject_lb_min_lf",
+        label="Min LF listeners to distrust LB", kind="number", default=100,
+        min=1, step=10, group="log_mad", section="single_detection", layout="row",
+        help="Last.fm must be this healthy before a low-LB track is scored on LF only. "
+             "Default: <strong>100</strong>",
+    ),
+    # ── 3c · Short-interlude ListenBrainz outlier filter ─────────────────
+    ConfigField(
+        key="interlude_lb_outlier_enabled", id="interlude_lb_outlier_enabled",
+        label="Enable interlude LB outlier filter", kind="bool", default=True,
+        group="interlude_filter", section="single_detection", layout="row-switch",
+        help="Master switch for the short-interlude LB/LF ratio audit. "
+             "Default: <strong>on</strong>",
+    ),
+    ConfigField(
+        key="interlude_lb_max_duration_s", id="interlude_lb_max_duration_s",
+        label="Max Interlude Duration (s)", kind="number", default=180,
+        min=10, max=600, step=5, group="interlude_filter",
+        section="single_detection", layout="row",
+        help="Tracks shorter than this are treated as interlude candidates. "
+             "Default: <strong>180</strong>",
+    ),
+    ConfigField(
+        key="interlude_lb_ratio_factor", id="interlude_lb_ratio_factor",
+        label="LB/LF Ratio Factor", kind="number", default=3.0,
+        min=1.0, max=20, step=0.5, group="interlude_filter",
+        section="single_detection", layout="row",
+        help="Track's LB/LF ratio must exceed the album's median ratio by this factor "
+             "before the LB is rejected. Default: <strong>3.0</strong>",
+    ),
+    ConfigField(
+        key="interlude_lb_min_count", id="interlude_lb_min_count",
+        label="Min LB listens", kind="number", default=500,
+        min=10, step=50, group="interlude_filter",
+        section="single_detection", layout="row",
+        help="ListenBrainz must be this healthy before the filter applies — tiny/noisy "
+             "counts are never flagged. Default: <strong>500</strong>",
+    ),
+)
+
+
 def groups(section: str = "playlists") -> list[str]:
     """Every declared group in *section*, in field order."""
     seen: list[str] = []

@@ -391,11 +391,18 @@ class TestACompilationTrackWithNoEvidenceCannotHoldFourStars:
         """§4.1 — every configurable option must appear on the Config page."""
         from pathlib import Path
 
+        from helpers.config_schema import SCHEMA
+
+        schema_ids = {f.id for fields in SCHEMA.values() for f in fields}
         root = Path(__file__).resolve().parents[1]
         for rel in ("test_site/templates/Pages/config.html", "test_site/templates/Pages/config.html"):
             html = (root / rel).read_text(encoding="utf-8")
-            assert "compilation_online_high_tier_min_score" in html, rel
-            assert "compilation_online_high_tier_min_listeners" in html, rel
+            for field_id in (
+                "compilation_online_high_tier_min_score",
+                "compilation_online_high_tier_min_listeners",
+            ):
+                assert field_id in html or field_id in schema_ids, rel
+            assert "schema_single_detection.compilation_online" in html
 
     def test_the_bars_round_trip_through_the_config_js(self) -> None:
         from pathlib import Path

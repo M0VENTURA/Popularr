@@ -2675,88 +2675,8 @@
         their signature song.
       </p>
       <div class="row g-3">
-        <div class="col-12 col-sm-6 col-lg-3 d-flex align-items-end">
-          <div class="form-check">
-            <input class="form-check-input" type="checkbox" id="compilation_online_catalogue_enabled" {% if config.get('single_detection', {}).get('compilation_online_catalogue', {}).get('enabled', 1) %}checked{% endif %}>
-            <label class="form-check-label form-label-sm" for="compilation_online_catalogue_enabled">Enabled</label>
-          </div>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_online_min_local_catalogue">Min Local Catalogue</label>
-          <input type="number" step="1" min="0" max="100" class="form-control form-control-sm" id="compilation_online_min_local_catalogue" placeholder="5" value="{{ config.get('single_detection', {}).get('compilation_online_catalogue', {}).get('min_local_catalogue', 5) }}">
-          <small class="form-text text-muted">Owned songs needed before the local catalogue is trusted instead. Default: <strong>5</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_online_min_catalogue_size">Min Online Catalogue Size</label>
-          <input type="number" step="1" min="1" max="200" class="form-control form-control-sm" id="compilation_online_min_catalogue_size" placeholder="5" value="{{ config.get('single_detection', {}).get('compilation_online_catalogue', {}).get('min_catalogue_size', 5) }}">
-          <small class="form-text text-muted">Artist songs needed online to rank meaningfully. Default: <strong>5</strong></small>
-        </div>
+        {% for field in schema_single_detection.compilation_online %}{{ render_config_field(field) }}{% endfor %}
       </div>
-      <div class="row g-3 mt-1">
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_online_rank_percentile_5star">5★ Rank Percentile</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="compilation_online_rank_percentile_5star" placeholder="0.02" value="{{ config.get('single_detection', {}).get('compilation_online_catalogue', {}).get('rank_percentile_5star', 0.02) }}">
-          <small class="form-text text-muted">Top 2% of the artist's catalogue. Default: <strong>0.02</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_online_rank_percentile_4star">4★ Rank Percentile</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="compilation_online_rank_percentile_4star" placeholder="0.10" value="{{ config.get('single_detection', {}).get('compilation_online_catalogue', {}).get('rank_percentile_4star', 0.10) }}">
-          <small class="form-text text-muted">Top 10%. Default: <strong>0.10</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_online_rank_percentile_3star">3★ Rank Percentile</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="compilation_online_rank_percentile_3star" placeholder="0.35" value="{{ config.get('single_detection', {}).get('compilation_online_catalogue', {}).get('rank_percentile_3star', 0.35) }}">
-          <small class="form-text text-muted">Top 35%. Default: <strong>0.35</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_online_rank_percentile_2star">2★ Rank Percentile</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="compilation_online_rank_percentile_2star" placeholder="0.65" value="{{ config.get('single_detection', {}).get('compilation_online_catalogue', {}).get('rank_percentile_2star', 0.65) }}">
-          <small class="form-text text-muted">Top 65%. Below this is 1★. Default: <strong>0.65</strong></small>
-        </div>
-        {#
-          The two ABSOLUTE guards. The rank percentile above is scale-free, so
-          on a compilation "#1 of 9 songs" reached 5★ at 713 listeners while
-          the album's real hits sat below it — and a heavyweight's deep
-          discography buried their genuine hit. These need an absolute view.
-        #}
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_online_top_tier_min_score">5★ Min Score</label>
-          <input type="number" step="0.1" min="0" max="100" class="form-control form-control-sm" id="compilation_online_top_tier_min_score" placeholder="55" value="{{ config.get('single_detection', {}).get('compilation_online_catalogue', {}).get('top_tier_min_score', 55) }}">
-          <small class="form-text text-muted">A compilation's 5★ must also clear this score (or the listener bar). Stops a tiny catalogue's #1 being promoted. <strong>0</strong> disables. Default: <strong>55</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_online_top_tier_min_listeners">5★ Min Last.fm Listeners</label>
-          <input type="number" step="1000" min="0" class="form-control form-control-sm" id="compilation_online_top_tier_min_listeners" placeholder="250000" value="{{ config.get('single_detection', {}).get('compilation_online_catalogue', {}).get('top_tier_min_listeners', 250000) }}">
-          <small class="form-text text-muted">A compilation's 5★ must also clear this reach. <strong>Both</strong> 5★ bars are required; set one to <strong>0</strong> to ignore it. Default: <strong>250000</strong></small>
-        </div>
-        {#
-          ⭐⭐ THE SAME GUARD ONE TIER DOWN. Demoting a 5★ to 4★ on the bar
-          above left tracks with NO evidence holding 4★ — a 0.0 score and 26
-          listeners reached 4★ because a scale-free "#1 of N" rank got them to
-          5★ first and the gate shaved exactly one tier.
-        #}
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_online_high_tier_min_score">4★ Min Score</label>
-          <input type="number" step="0.1" min="0" max="100" class="form-control form-control-sm" id="compilation_online_high_tier_min_score" placeholder="45" value="{{ config.get('single_detection', {}).get('compilation_online_catalogue', {}).get('high_tier_min_score', 45) }}">
-          <small class="form-text text-muted">A compilation's 4★ must also clear this score, or it falls to the absolute star ladder. <strong>0</strong> disables. Default: <strong>45</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_online_high_tier_min_listeners">4★ Min Last.fm Listeners</label>
-          <input type="number" step="100" min="0" class="form-control form-control-sm" id="compilation_online_high_tier_min_listeners" placeholder="1000" value="{{ config.get('single_detection', {}).get('compilation_online_catalogue', {}).get('high_tier_min_listeners', 1000) }}">
-          <small class="form-text text-muted">A compilation's 4★ must also clear this reach. <strong>Both</strong> 4★ bars are required; set one to <strong>0</strong> to ignore it. Default: <strong>1000</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_online_standout_floor_percentile">Standout Floor Percentile</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="compilation_online_standout_floor_percentile" placeholder="0.10" value="{{ config.get('single_detection', {}).get('compilation_online_catalogue', {}).get('standout_floor_percentile', 0.10) }}">
-          <small class="form-text text-muted">A track in the compilation's own top band (by raw score) floors at the stars below, so a deep artist catalogue cannot bury a real hit. <strong>0</strong> disables. Default: <strong>0.10</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="compilation_online_standout_floor_stars">Standout Floor Stars</label>
-          <input type="number" step="1" min="1" max="5" class="form-control form-control-sm" id="compilation_online_standout_floor_stars" placeholder="4" value="{{ config.get('single_detection', {}).get('compilation_online_catalogue', {}).get('standout_floor_stars', 4) }}">
-          <small class="form-text text-muted">The floor itself. 5 is not recommended — the artist catalogue owns the top tier. Default: <strong>4</strong></small>
-        </div>
-      </div>
-
       <hr class="my-3">
       <h6 class="mb-1">Compilation Absolute Ladder</h6>
       <p class="text-muted small mb-3">
@@ -2825,28 +2745,7 @@
         on Last.fm only.  Singles scans apply this to previously-scored tracks from their stored counts.
       </p>
       <div class="row g-3">
-        <div class="col-12 col-sm-6 col-lg-3">
-          <div class="form-check form-switch mt-2">
-            <input class="form-check-input" type="checkbox" id="log_ratio_enabled" {% if config.get('single_detection', {}).get('log_ratio_enabled', True) %}checked{% endif %}>
-            <label class="form-check-label" for="log_ratio_enabled">Enable Log-MAD audit</label>
-          </div>
-          <small class="form-text text-muted">Master switch for the cross-platform playcount audit. Default: <strong>on</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="log_ratio_divergence_threshold">Divergence Threshold (log10)</label>
-          <input type="number" step="0.05" min="0.1" max="2.0" class="form-control form-control-sm" id="log_ratio_divergence_threshold" placeholder="0.85" value="{{ config.get('single_detection', {}).get('log_ratio_divergence_threshold', 0.85) }}">
-          <small class="form-text text-muted">~7x relative divergence. <strong>0.85</strong> default; <strong>1.00</strong> = 10x (conservative); <strong>0.70</strong> ≈ 5x (aggressive)</small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="log_ratio_reject_lf_min_lb">Min LB listens to distrust LF</label>
-          <input type="number" step="10" min="1" class="form-control form-control-sm" id="log_ratio_reject_lf_min_lb" placeholder="50" value="{{ config.get('single_detection', {}).get('log_ratio_reject_lf_min_lb', 50) }}">
-          <small class="form-text text-muted">ListenBrainz must be this healthy before a low-LF track is scored on LB only. Default: <strong>50</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="log_ratio_reject_lb_min_lf">Min LF listeners to distrust LB</label>
-          <input type="number" step="10" min="1" class="form-control form-control-sm" id="log_ratio_reject_lb_min_lf" placeholder="100" value="{{ config.get('single_detection', {}).get('log_ratio_reject_lb_min_lf', 100) }}">
-          <small class="form-text text-muted">Last.fm must be this healthy before a low-LB track is scored on LF only. Default: <strong>100</strong></small>
-        </div>
+        {% for field in schema_single_detection.log_mad %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
       <hr class="my-3">
@@ -2859,28 +2758,7 @@
         artifact, not real audience.  The LB is rejected and the track scores on Last.fm alone.
       </p>
       <div class="row g-3">
-        <div class="col-12 col-sm-6 col-lg-3">
-          <div class="form-check form-switch mt-2">
-            <input class="form-check-input" type="checkbox" id="interlude_lb_outlier_enabled" {% if config.get('single_detection', {}).get('interlude_lb_outlier_enabled', True) %}checked{% endif %}>
-            <label class="form-check-label" for="interlude_lb_outlier_enabled">Enable interlude LB outlier filter</label>
-          </div>
-          <small class="form-text text-muted">Master switch for the short-interlude LB/LF ratio audit. Default: <strong>on</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="interlude_lb_max_duration_s">Max Interlude Duration (s)</label>
-          <input type="number" step="5" min="10" max="600" class="form-control form-control-sm" id="interlude_lb_max_duration_s" placeholder="180" value="{{ config.get('single_detection', {}).get('interlude_lb_max_duration_s', 180) }}">
-          <small class="form-text text-muted">Tracks shorter than this are treated as interlude candidates. Default: <strong>180</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="interlude_lb_ratio_factor">LB/LF Ratio Factor</label>
-          <input type="number" step="0.5" min="1.0" max="20" class="form-control form-control-sm" id="interlude_lb_ratio_factor" placeholder="3.0" value="{{ config.get('single_detection', {}).get('interlude_lb_ratio_factor', 3.0) }}">
-          <small class="form-text text-muted">Track's LB/LF ratio must exceed the album's median ratio by this factor before the LB is rejected. Default: <strong>3.0</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-3">
-          <label class="form-label form-label-sm" for="interlude_lb_min_count">Min LB listens</label>
-          <input type="number" step="50" min="10" class="form-control form-control-sm" id="interlude_lb_min_count" placeholder="500" value="{{ config.get('single_detection', {}).get('interlude_lb_min_count', 500) }}">
-          <small class="form-text text-muted">ListenBrainz must be this healthy before the filter applies — tiny/noisy counts are never flagged. Default: <strong>500</strong></small>
-        </div>
+        {% for field in schema_single_detection.interlude_filter %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
       <hr class="my-3">
