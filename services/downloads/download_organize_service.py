@@ -120,11 +120,39 @@ def organize_track(track_metadata: dict[str, Any] | int, payload: dict[str, Any]
                     queue_id=queue_item.get("id"),
                     path=track_metadata["file_path"],
                 )
+            # The shared writer resolves the album's existing release id and
+            # folder year onto the queue item. Use the canonical year for the
+            # destination too, or the file lands in a second folder.
+            track_metadata["year"] = (
+                queue_item.get("year") or track_metadata.get("year")
+            )
         except Exception as _tag_exc:
             logger.warning(
                 "Stored metadata not applied before move",
                 queue_id=queue_item.get("id"),
                 error=str(_tag_exc),
+            )
+
+    if not queue_item:
+        # No queue row (a direct "Move to Music" request). Still adopt the
+        # existing album's folder year so the destination matches the album.
+        try:
+            from services.downloads.download_completion_service import (
+                _resolve_album_level_metadata,
+            )
+
+            probe = {
+                "artist": track_metadata.get("artist"),
+                "album_artist": track_metadata.get("album_artist"),
+                "album": track_metadata.get("album"),
+                "year": track_metadata.get("year"),
+            }
+            _resolve_album_level_metadata(probe)
+            track_metadata["year"] = probe.get("year") or track_metadata.get("year")
+        except Exception as _identity_exc:
+            logger.debug(
+                "Organize: album identity resolution failed",
+                album=track_metadata.get("album"), error=str(_identity_exc),
             )
 
     target = build_target_path(
@@ -162,12 +190,26 @@ def organize_track(track_metadata: dict[str, Any] | int, payload: dict[str, Any]
 def _apply_stored_metadata(queue_item: dict[str, Any], file_path: str) -> bool:
     """Best-effort write of the queue item's stored metadata to a file.
 
-    Returns False when nothing was written (empty metadata or the tag writer
-    reported failure) so the caller can surface it instead of moving the file
-    with the downloaded file's own tags.
+    Resolves the album's existing release id/year FIRST, so a manually
+    organized missing track does not keep a second release id (or none) and
+    split the album in Navidrome. Local implementation (rather than delegating)
+    so a tag-writer exception still reaches ``organize_track``'s failure log.
     """
     if not queue_item or not file_path:
         return False
+
+    try:
+        from services.downloads.download_completion_service import (
+            _resolve_album_level_metadata,
+        )
+
+        _resolve_album_level_metadata(queue_item)
+    except Exception as exc:
+        logger.debug(
+            "Organize: album identity resolution failed",
+            album=queue_item.get("album"), error=str(exc),
+        )
+
     meta: dict[str, Any] = {
         "title": queue_item.get("title"),
         "artist": queue_item.get("artist"),
@@ -182,6 +224,8 @@ def _apply_stored_metadata(queue_item: dict[str, Any], file_path: str) -> bool:
         meta["recording_mbid"] = queue_item["recording_mbid"]
     if queue_item.get("release_mbid") or queue_item.get("release_id"):
         meta["release_mbid"] = queue_item.get("release_mbid") or queue_item.get("release_id")
+    if queue_item.get("musicbrainz_releasegroupid"):
+        meta["musicbrainz_releasegroupid"] = queue_item["musicbrainz_releasegroupid"]
     if not meta:
         return False
 

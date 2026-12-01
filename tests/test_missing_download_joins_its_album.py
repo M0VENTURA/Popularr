@@ -53,17 +53,23 @@ def _wipe():
         session.commit()
 
 
-def _seed_existing_track(mbid: str = ALBUM_RELEASE) -> None:
+def _seed_existing_track(
+    mbid: str = ALBUM_RELEASE,
+    *,
+    group: str = "",
+    year: str = "",
+    path: str = "/music/Korn/2011 - The Path of Totality/12. Korn - Fuels the Comedy.mp3",
+) -> None:
     with db_session() as session:
         session.execute(
             text(
                 "INSERT INTO tracks (id, title, artist, album, album_artist, "
-                "track_number, disc_number, file_path, musicbrainz_album_mbid) "
+                "track_number, disc_number, file_path, musicbrainz_album_mbid, "
+                "musicbrainz_releasegroupid, year) "
                 "VALUES ('t1', 'Fuels the Comedy', 'Korn', 'The Path of Totality', "
-                "'Korn', '12', '1', :path, :mbid)"
+                "'Korn', '12', '1', :path, :mbid, :group, :year)"
             ),
-            {"path": "/music/Korn/2011 - The Path of Totality/12. Korn - Fuels the Comedy.mp3",
-             "mbid": mbid},
+            {"path": path, "mbid": mbid, "group": group or None, "year": year or None},
         )
         session.commit()
 
@@ -124,3 +130,36 @@ class TestTheAlbumReleaseWins:
         assert item["release_mbid"] == QUEUED_RELEASE, (
             "a different album's release id must never be adopted"
         )
+
+    def test_a_queued_group_id_matches_the_siblings_group(self) -> None:
+        """The reported shape: the queue's 'release' is really the group id.
+
+        Both are UUIDs. Matching release-to-release and group-to-group only
+        missed the cross case, so the album's real release id was never
+        adopted and Navidrome kept a second release.
+        """
+        _seed_existing_track(group=QUEUED_RELEASE)
+        item = _item(release_mbid=QUEUED_RELEASE, musicbrainz_releasegroupid=None)
+        dcs._resolve_album_level_metadata(item)
+        assert item["release_mbid"] == ALBUM_RELEASE
+
+    def test_a_download_with_no_release_id_adopts_the_album(self) -> None:
+        _seed_existing_track()
+        item = _item(release_mbid=None, release_id=None,
+                     musicbrainz_releasegroupid=None)
+        dcs._resolve_album_level_metadata(item)
+        assert item["release_mbid"] == ALBUM_RELEASE
+
+    def test_it_adopts_the_albums_folder_year(self) -> None:
+        """The destination folder follows the album, not the queued year."""
+        _seed_existing_track(year="2011")
+        item = _item(year="2026")
+        dcs._resolve_album_level_metadata(item)
+        assert item["year"] == "2011", (
+            "a queued/current year would put the file in a second folder"
+        )
+
+    def test_a_new_album_keeps_its_queued_year(self) -> None:
+        item = _item(year="2026")
+        dcs._resolve_album_level_metadata(item)
+        assert item["year"] == "2026"

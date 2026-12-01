@@ -1334,12 +1334,14 @@ def _resolve_album_level_metadata(item: dict[str, Any]) -> dict[str, Any]:
     # instead of introducing a second one. Only when the album has no existing
     # rows (a brand-new album) does the queued release id stand.
     _album_release_mbid = ""
+    _album_year = ""
     try:
         with db_session() as session:
             _row = session.execute(
                 text(
                     """
-                    SELECT musicbrainz_album_mbid
+                    SELECT musicbrainz_album_mbid, file_path,
+                           release_year, year
                     FROM tracks
                     WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist)
                       AND LOWER(COALESCE(album, '')) = LOWER(:album)
@@ -1356,10 +1358,27 @@ def _resolve_album_level_metadata(item: dict[str, Any]) -> dict[str, Any]:
                       -- by an unrelated one). Only a row that IS the queued
                       -- release, or shares its release group, may donate. A row
                       -- naming no release keeps the name-only behaviour.
+                      --
+                      -- ⚠️ BOTH IDENTIFIERS ARE MATCHED AGAINST BOTH COLUMNS.
+                      --
+                      -- Reported: a downloaded file carried the RELEASE-GROUP
+                      -- UUID in musicbrainz_albumid and no separate group. The
+                      -- queued id therefore matched neither this row's release
+                      -- id (correct) nor its group (only compared group-to-
+                      -- group), so adoption was refused and Navidrome kept the
+                      -- file as a second release. A UUID is the same identifier
+                      -- wherever it is written, so the queued release or group
+                      -- is now accepted on either side.
                       AND (
                             (:adopt_release = '' AND :adopt_group = '')
-                         OR (:adopt_release <> '' AND LOWER(COALESCE(musicbrainz_album_mbid, '')) = LOWER(:adopt_release))
-                         OR (:adopt_group <> '' AND LOWER(COALESCE(musicbrainz_releasegroupid, '')) = LOWER(:adopt_group))
+                         OR (:adopt_release <> '' AND (
+                                LOWER(COALESCE(musicbrainz_album_mbid, '')) = LOWER(:adopt_release)
+                             OR LOWER(COALESCE(musicbrainz_releasegroupid, '')) = LOWER(:adopt_release)
+                            ))
+                         OR (:adopt_group <> '' AND (
+                                LOWER(COALESCE(musicbrainz_album_mbid, '')) = LOWER(:adopt_group)
+                             OR LOWER(COALESCE(musicbrainz_releasegroupid, '')) = LOWER(:adopt_group)
+                            ))
                          -- ⭐ THE ORIGINAL MISSING-TRACK CASE.
                          --
                          -- A library row that carries NO release group gives no
@@ -1374,7 +1393,15 @@ def _resolve_album_level_metadata(item: dict[str, Any]) -> dict[str, Any]:
                             AND COALESCE(musicbrainz_album_mbid, '') <> ''
                          )
                       )
-                    ORDER BY id
+                    ORDER BY CASE
+                        WHEN :adopt_release <> ''
+                         AND LOWER(COALESCE(musicbrainz_album_mbid, '')) = LOWER(:adopt_release)
+                            THEN 0
+                        WHEN :adopt_group <> ''
+                         AND LOWER(COALESCE(musicbrainz_releasegroupid, '')) = LOWER(:adopt_group)
+                            THEN 1
+                        ELSE 2
+                    END, id
                     LIMIT 1
                     """
                 ),
@@ -1385,13 +1412,44 @@ def _resolve_album_level_metadata(item: dict[str, Any]) -> dict[str, Any]:
                     "adopt_group": _inherit_group,
                 },
             ).fetchone()
-        if _row and str(_row[0] or "").strip():
-            _album_release_mbid = str(_row[0]).strip()
+        if _row:
+            _mapping = getattr(_row, "_mapping", None) or {}
+            _stored_mbid = str(_mapping.get("musicbrainz_album_mbid") or "").strip()
+            if _stored_mbid:
+                _album_release_mbid = _stored_mbid
+                # The folder that already holds the album is the layout source
+                # of truth. A compilation's track rows can carry different
+                # original years, so the folder year is safer than a tag year
+                # for putting a new file back where the album already lives.
+                try:
+                    from services.downloads.download_organize_helpers import (
+                        _extract_year_for_path,
+                    )
+
+                    _sibling_path = str(_mapping.get("file_path") or "")
+                    _folder_year = _extract_year_for_path(
+                        os.path.basename(os.path.dirname(_sibling_path))
+                    )
+                    if _folder_year == "Unknown":
+                        _folder_year = _extract_year_for_path(
+                            _mapping.get("release_year")
+                            or _mapping.get("year")
+                        )
+                    if _folder_year != "Unknown":
+                        _album_year = _folder_year
+                except Exception:
+                    _album_year = ""
     except Exception as exc:
         logger.debug(
             "Could not read the album's own release id — using the queued one",
             album=item.get("album"), error=str(exc),
         )
+
+    if _album_year:
+        # Every caller reads ``item["year"]`` for both the target folder and the
+        # tags; mutating it here keeps them from disagreeing.
+        item["year"] = _album_year
+        resolved["year"] = _album_year
 
     if _album_release_mbid and _album_release_mbid != release_mbid:
         logger.info(

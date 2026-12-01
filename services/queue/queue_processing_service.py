@@ -1038,6 +1038,42 @@ def organize_group_sync(group_id: Any, metadata: dict[str, Any] | None = None) -
             except Exception:
                 pass
 
+            # The album already in the library owns the release id and folder
+            # year. Resolve BEFORE the target path is built, or a queued
+            # edition/unknown year puts the new file in a second folder and
+            # Navidrome shows a second release.
+            _item_release_mbid = str(item.get("release_mbid") or "").strip()
+            _item_release_group = str(
+                item.get("musicbrainz_releasegroupid") or ""
+            ).strip()
+            try:
+                from services.downloads.download_completion_service import (
+                    _resolve_album_level_metadata,
+                )
+
+                _identity_item = dict(item)
+                _identity_item.update({
+                    "album": resolved_album_name,
+                    "album_artist": resolved_album_artist,
+                    "year": resolved_year,
+                })
+                _resolve_album_level_metadata(_identity_item)
+                resolved_year = str(
+                    _identity_item.get("year") or resolved_year or ""
+                ).strip()
+                _item_release_mbid = str(
+                    _identity_item.get("release_mbid") or _item_release_mbid
+                ).strip()
+                _item_release_group = str(
+                    _identity_item.get("musicbrainz_releasegroupid")
+                    or _item_release_group
+                ).strip()
+            except Exception as _identity_exc:
+                logger.debug(
+                    "Group organize: album identity resolution failed",
+                    queue_id=item_id, error=str(_identity_exc),
+                )
+
             try:
                 embedded_metadata = read_mp3_metadata(file_path) or {}
             except Exception:
@@ -1099,6 +1135,10 @@ def organize_group_sync(group_id: Any, metadata: dict[str, Any] | None = None) -
                     item_disc_number, multi_disc=group_multi_disc
                 ),
             }
+            if _item_release_mbid:
+                file_metadata["release_mbid"] = _item_release_mbid
+            if _item_release_group:
+                file_metadata["musicbrainz_releasegroupid"] = _item_release_group
             if not update_file_metadata(file_path, file_metadata):
                 logger.warning(
                     "Group organize: source tag write failed — copy may keep downloaded tags",
