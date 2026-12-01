@@ -1967,12 +1967,23 @@ def _apply_album_relative_normalization(album_results: list[dict[str, Any]], is_
             # remapped or written by a track-scoped scan.
             continue
         remapped = apply_album_relative_popularity(raw, raw_scores)
+        # ⭐ TWO COLUMNS, TWO QUESTIONS.
+        # ``popularity`` is album-relative (stars/standout decisions);
+        # ``final_score`` stays the pre-remap blend so it is comparable ACROSS
+        # albums and artists. Writing the remap into final_score is what let a
+        # lower-listener track on one album outrank a major hit on another.
+        _previous_final = float(tr.get("final_score") or 0)
+        tr["final_score"] = raw
+        _final_restored = abs(_previous_final - raw) > 0.001
+
         if abs(remapped - float(tr.get("popularity_score") or 0)) > 0.001:
             tr["popularity_score"] = remapped
-            tr["final_score"] = remapped
+            tr["popularity"] = remapped
             tr["popularity_adjusted"] = True
             rows.append(tr)
             changed += 1
+        elif _final_restored:
+            rows.append(tr)
 
     if rows:
         _persist_album_relative_scores(rows)
@@ -2054,6 +2065,7 @@ def _apply_track_artist_relative_normalization(album_results: list[dict[str, Any
 
         if abs(remapped - float(tr.get("popularity_score") or 0)) > 0.001:
             tr["popularity_score"] = remapped
+            tr["popularity"] = remapped
             tr["_artist_relative_score"] = remapped
             tr["popularity_adjusted"] = True
             changed += 1
@@ -2084,14 +2096,25 @@ def _persist_album_relative_scores(rows: list[dict[str, Any]]) -> None:
         tid = str(tr.get("track_id") or "")
         if not tid:
             continue
-        params.append({"s": float(tr.get("final_score") or 0), "id": tid})
+        _relative = tr.get("popularity")
+        if _relative is None:
+            _relative = tr.get("popularity_score")
+        if _relative is None:
+            # Legacy/manual callers carry only final_score; never zero their
+            # relative column in the same write.
+            _relative = tr.get("final_score")
+        params.append({
+            "p": float(_relative or 0),
+            "f": float(tr.get("final_score") or 0),
+            "id": tid,
+        })
     if not params:
         return
     try:
         with db_session() as session:
             session.execute(
                 text(
-                    "UPDATE tracks SET final_score = :s, popularity = :s "
+                    "UPDATE tracks SET popularity = :p, final_score = :f "
                     "WHERE CAST(id AS TEXT) = :id"
                 ),
                 params,

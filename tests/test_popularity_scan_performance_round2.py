@@ -147,7 +147,7 @@ class TestThePersistLoopsAreBatched:
         )
         _sql, params = executed[0]
         assert isinstance(params, list) and len(params) == 12
-        assert params[0] == {"s": 10.0, "id": "0"}
+        assert params[0] == {"p": 10.0, "f": 10.0, "id": "0"}
 
     def test_marking_issues_one_statement(self, monkeypatch):
         runner = importlib.import_module("services.popularity.scan_stage_runner")
@@ -186,7 +186,7 @@ class TestThePersistLoopsAreBatched:
             [{"track_id": "", "final_score": 1.0}, {"track_id": "ok", "final_score": 2.0}]
         )
         _sql, params = executed[0]
-        assert params == [{"s": 2.0, "id": "ok"}]
+        assert params == [{"p": 2.0, "f": 2.0, "id": "ok"}]
 
 
 # ---------------------------------------------------------------------------

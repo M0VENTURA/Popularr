@@ -176,7 +176,7 @@ class TestTheRemapIsIdempotentOnlyWithTheRawBlend:
         expected = _remap_all(RAW)
         tracks = [
             {"track_id": f"t{i}", "_raw_combined": raw, "popularity_score": stored,
-             "final_score": stored}
+             "final_score": raw}
             for i, (raw, stored) in enumerate(zip(RAW, expected))
         ]
 
