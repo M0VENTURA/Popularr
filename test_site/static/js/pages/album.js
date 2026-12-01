@@ -3579,43 +3579,107 @@
    */
   function renderCsvMismatches(mismatches) {
     const host = document.getElementById('albumCsvMismatches');
-    if (!host) return;
-    if (!Array.isArray(mismatches) || !mismatches.length) {
+    const tbody = document.getElementById('albumTracksTbody');
+    // Idempotent: a second upload replaces the previous inline diffs.
+    document.querySelectorAll('.csv-diff-row').forEach((el) => el.remove());
+    document.querySelectorAll('.csv-mismatch-badge').forEach((el) => el.remove());
+    if (host) {
       host.innerHTML = '';
       host.classList.add('d-none');
-      return;
     }
+    if (!Array.isArray(mismatches) || !mismatches.length) return;
 
-    const rows = mismatches.map(function (m) {
-      const number = esc(String(m.track_number || '—'));
-      const current = esc(String(m.current_title || ''));
+    const unplaced = [];
+    mismatches.forEach(function (m) {
+      const trackId = String(m.track_id || '');
+      const row = tbody && trackId
+        ? tbody.querySelector(`tr[data-track-id="${CSS.escape(trackId)}"]`)
+        : null;
+      if (!row) {
+        unplaced.push(m);
+        return;
+      }
+
+      const currentTitle = esc(String(m.current_title || ''));
       const csvTitle = esc(String(m.csv_title || ''));
       const currentArtist = esc(String(m.current_artist || ''));
       const csvArtist = esc(String(m.csv_artist || ''));
 
-      const cells = [];
+      const diffs = [];
       if (m.title_differs) {
-        cells.push(
-          `<div><span class="text-muted">Title:</span> ${current}`
+        diffs.push(
+          `<div><span class="text-muted">Title:</span> ${currentTitle}`
           + ` <i class="bi bi-arrow-right" aria-hidden="true"></i> ${csvTitle}</div>`
         );
       }
       if (m.artist_differs) {
-        cells.push(
+        diffs.push(
           `<div><span class="text-muted">Artist:</span> ${currentArtist}`
           + ` <i class="bi bi-arrow-right" aria-hidden="true"></i> ${csvArtist}</div>`
         );
       }
-      return `<li class="mb-1"><span class="badge bg-secondary me-1">${number}</span>`
-        + `${cells.join('')}</li>`;
-    }).join('');
 
-    host.classList.remove('d-none');
-    host.innerHTML =
-      `<div class="alert alert-warning py-2 px-3 mb-2 small">`
-      + `<strong>${mismatches.length} existing track(s) differ from the CSV.</strong> `
-      + `Nothing has been changed — compare and edit the ones you want.`
-      + `<ul class="mb-0 mt-2 ps-3">${rows}</ul></div>`;
+      const titleCell = row.cells && row.cells[1];
+      if (titleCell) {
+        const badge = document.createElement('span');
+        badge.className = 'badge bg-warning text-dark ms-1 csv-mismatch-badge';
+        badge.style.fontSize = '0.65rem';
+        badge.textContent = 'CSV differs';
+        badge.title = [
+          m.title_differs ? `Title: ${m.current_title || ''} → ${m.csv_title || ''}` : '',
+          m.artist_differs ? `Artist: ${m.current_artist || ''} → ${m.csv_artist || ''}` : '',
+        ].filter(Boolean).join(' | ');
+        const anchor = titleCell.querySelector('a');
+        if (anchor) anchor.insertAdjacentElement('afterend', badge);
+        else titleCell.insertAdjacentElement('afterbegin', badge);
+      }
+
+      const diffRow = document.createElement('tr');
+      diffRow.className = 'csv-diff-row';
+      diffRow.dataset.trackId = trackId;
+      diffRow.innerHTML = `
+        <td colspan="5" style="padding:0.3rem 0.75rem;border-top:none;">
+          <div class="d-flex align-items-start gap-2 flex-wrap rounded px-2 py-1 bg-warning bg-opacity-10">
+            <small class="text-warning-emphasis">
+              <i class="bi bi-filetype-csv me-1"></i><strong>CSV:</strong>
+            </small>
+            <small class="text-muted">${diffs.join('')}</small>
+          </div>
+        </td>`;
+      row.insertAdjacentElement('afterend', diffRow);
+    });
+
+    // A mismatch whose row is not rendered (filtered by release scope) still
+    // has to be visible somewhere; keep the old list only for those leftovers.
+    if (host && unplaced.length) {
+      const rows = unplaced.map(function (m) {
+        const number = esc(String(m.track_number || '—'));
+        const cells = [];
+        if (m.title_differs) {
+          cells.push(
+            `<div><span class="text-muted">Title:</span> `
+            + `${esc(String(m.current_title || ''))} `
+            + `<i class="bi bi-arrow-right" aria-hidden="true"></i> `
+            + `${esc(String(m.csv_title || ''))}</div>`
+          );
+        }
+        if (m.artist_differs) {
+          cells.push(
+            `<div><span class="text-muted">Artist:</span> `
+            + `${esc(String(m.current_artist || ''))} `
+            + `<i class="bi bi-arrow-right" aria-hidden="true"></i> `
+            + `${esc(String(m.csv_artist || ''))}</div>`
+          );
+        }
+        return `<li class="mb-1"><span class="badge bg-secondary me-1">${number}</span>`
+          + `${cells.join('')}</li>`;
+      }).join('');
+      host.classList.remove('d-none');
+      host.innerHTML =
+        `<div class="alert alert-warning py-2 px-3 mb-2 small">`
+        + `<strong>${unplaced.length} CSV difference(s) are on rows not shown here.</strong>`
+        + `<ul class="mb-0 mt-2 ps-3">${rows}</ul></div>`;
+    }
   }
 
   /** Upload a CSV tracklist as this custom album's missing-track source. */
@@ -3661,7 +3725,7 @@
           let extra = '';
           if (mismatches.length) {
             extra = ` <span class="text-warning">${mismatches.length} existing `
-              + `track(s) differ from the CSV — review them below.</span>`;
+              + `track(s) differ from the CSV — highlighted in the tracklist.</span>`;
           }
           status.innerHTML = `<span class="text-success">Tracklist imported — `
             + `<strong>${n}</strong> track(s) missing from the library (of ${read} read). `

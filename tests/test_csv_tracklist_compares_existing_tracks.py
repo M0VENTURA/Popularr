@@ -172,6 +172,24 @@ class TestTheReportShape:
         assert out[0]["track_id"] == "track-abc"
 
 
+class TestTheMismatchIsShownInline:
+    def test_csv_diffs_are_inserted_under_the_track_row(self) -> None:
+        import pathlib
+
+        source = (
+            pathlib.Path(__file__).resolve().parent.parent
+            / "test_site/static/js/pages/album.js"
+        ).read_text(encoding="utf-8")
+        block = source[source.index("function renderCsvMismatches"):]
+        block = block[:block.index("async function uploadAlbumCsvTracklist")]
+        assert "csv-diff-row" in block
+        assert "renderCsvMismatches" in source
+        assert "insertAdjacentElement('afterend', diffRow)" in block, (
+            "the CSV diff must go inline under its track, not only in the "
+            "upload area"
+        )
+
+
 class TestTheImportLoadsTheArtistItCompares:
     def test_the_library_query_selects_artist(self) -> None:
         """Without this column every row compared with a blank artist.
