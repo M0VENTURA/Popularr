@@ -8,10 +8,12 @@ removal during scanning.
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, Iterable
 
 import structlog
+from sqlalchemy import text
 
+from db.engine import db_session
 from db.repositories.scan_repository import (
     normalize_existing_artist_rows,
     sanitize_artist_file_paths_and_duplicates,
@@ -20,6 +22,47 @@ from db.repositories.tracks import delete_tracks_by_id
 from helpers.logging_config import log_unified
 
 logger = structlog.get_logger(__name__)
+
+
+def _ids_with_unconfirmed_local_edits(track_ids: Iterable[str]) -> set[str]:
+    """Rows whose metadata was saved locally but whose files were not verified.
+
+    ``metadata_dirty_for_navidrome`` is set by the album save BEFORE its file
+    phase and cleared only when a later tag sync confirms the files match. A
+    row still carrying it holds a correction Navidrome has never seen — deleting
+    it because Navidrome stopped reporting its old id is exactly how a failed
+    file write lost the database edits.
+    """
+    ids = sorted({str(value) for value in track_ids or [] if str(value or "").strip()})
+    if not ids:
+        return set()
+    protected: set[str] = set()
+    # Chunked: SQLite's bound-parameter limit is 999.
+    for start in range(0, len(ids), 400):
+        chunk = ids[start:start + 400]
+        placeholders = ", ".join(f":id{i}" for i in range(len(chunk)))
+        params = {f"id{i}": value for i, value in enumerate(chunk)}
+        try:
+            with db_session() as session:
+                rows = session.execute(
+                    text(
+                        "SELECT CAST(id AS TEXT) FROM tracks "
+                        f"WHERE CAST(id AS TEXT) IN ({placeholders}) "
+                        "AND COALESCE(metadata_dirty_for_navidrome, FALSE) = TRUE"
+                    ),
+                    params,
+                ).fetchall()
+        except Exception as exc:
+            # Cannot tell: preserve NOTHING would risk the data. Everything in
+            # this chunk is kept for this pass.
+            logger.warning(
+                "Could not check local-edit protection — preserving stale rows",
+                error=str(exc), count=len(chunk),
+            )
+            protected.update(chunk)
+            continue
+        protected.update(str(row[0]) for row in rows or [] if row and row[0])
+    return protected
 
 
 def normalize_existing_artist_rows_safe(*, artist_name: str, canonical_artist_name: str) -> None:
@@ -89,6 +132,21 @@ def cleanup_stale_album_tracks_if_needed(
     if not stale_ids:
         return
 
+    protected = _ids_with_unconfirmed_local_edits(stale_ids)
+    if protected:
+        logger.warning(
+            "[NAVIDROME_IMPORT] Preserving stale rows with unconfirmed local edits",
+            artist=artist_name,
+            album=album_name,
+            count=len(protected),
+            track_ids=sorted(protected)[:8],
+            hint="the database edit was never confirmed in the file tags; "
+                 "saving the album again (or a tag sync) will write them",
+        )
+        stale_ids -= protected
+        if not stale_ids:
+            return
+
     # A failed DELETE must not abort the rest of the artist's cleanup (other
     # albums still need pruning), but it must NOT be silent either — the
     # repository re-raises, so log the failure loudly and carry on.
@@ -135,6 +193,18 @@ def cleanup_stale_artist_tracks_if_needed(
     stale_ids = existing_track_ids - navidrome_track_ids
     if not stale_ids:
         return
+
+    protected = _ids_with_unconfirmed_local_edits(stale_ids)
+    if protected:
+        logger.warning(
+            "[NAVIDROME_IMPORT] Preserving stale rows with unconfirmed local edits",
+            artist=artist_name,
+            count=len(protected),
+            track_ids=sorted(protected)[:8],
+        )
+        stale_ids -= protected
+        if not stale_ids:
+            return
 
     try:
         removed = delete_tracks_by_id(stale_ids, context=f"artist '{artist_name}'")
