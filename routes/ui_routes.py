@@ -2507,69 +2507,33 @@ async def album_detail(album_path: str) -> Any:
     if request.method == "POST":
         form = await request.form
 
-        new_title = (form.get("album_title") or "").strip()
-        new_artist = (form.get("album_artist") or "").strip()
-        release_year = (form.get("release_year") or "").strip()
-        # The album's ORIGINAL year (the release group's first release), which
-        # is what ``year`` stores so a reissue groups with the original
-        # pressing.  The edition's own year is ``release_year``.
-        original_year = (form.get("album_originalyear") or "").strip()
-        # SPECIFIC release/edition name, e.g. "Experience: Expanded
-        # (Remixes and B-Sides)".  Distinct from the release-GROUP name, which
-        # lives in the album's ``album`` column.
-        release_title = (form.get("album_release_title") or "").strip()
-        album_type = (form.get("album_type") or "").strip()
-        track_artist = (form.get("track_artist") or "").strip()
-        track_composer = (form.get("track_composer") or "").strip()
-        track_comment = (form.get("track_comment") or "").strip()
-        # ⚠️ TWO field names for the release MBID, and the second one was the
-        # reason the artist page's "Edit Release" modal silently discarded it.
-        #
-        # The ALBUM page renders ``name="album_mbid"``; the artist page's edit
-        # modal sent the value as ``mbid``. Nothing read ``mbid`` here, so the
-        # modal's MBID box was write-only — the user typed an id, saved, and
-        # the field was thrown away with no error ("Save Changes" still
-        # reported success). Accept both rather than pick a winner, since
-        # either caller may be the one posting.
-        album_mbid = (
-            form.get("album_mbid") or form.get("musicbrainz_release_id") or form.get("mbid") or ""
-        ).strip()
-        album_rg_mbid = (
-            form.get("album_release_group_mbid")
-            or form.get("musicbrainz_release_group_id")
-            or form.get("release_group_mbid")
-            or ""
-        ).strip()
-        discogs_id = (form.get("album_discogs_id") or "").strip()
-        artist_mbid = (form.get("artist_mbid") or "").strip()
-        genres_str = (form.get("album_genres") or "").strip()
-        cover_url = (form.get("cover_art_url") or "").strip()
+        # Parsed by the migration contract: aliases, presence-gated clears and
+        # the staged review payload live there, not in this route.
+        from services.albums.album_save_contract import AlbumSaveInput
 
-        # ── Identifier fields: PRESENT, not truthy ─────────────────────────
-        # An emptied identifier box is a request to REMOVE the stored value.
-        # The writes below used to be ``if album_mbid:`` / ``if artist_mbid:``,
-        # so deleting an MBID and saving simply omitted the column and the old
-        # value stayed — the reported "it doesn't remove them". Presence of the
-        # form field is what distinguishes "leave it alone" (field absent, e.g.
-        # a partial caller) from "clear it" (field present and empty).
-        _album_mbid_field = next(
-            (key for key in ("album_mbid", "musicbrainz_release_id", "mbid") if key in form),
-            None,
-        )
-        _album_rg_field = next(
-            (
-                key
-                for key in (
-                    "album_release_group_mbid",
-                    "musicbrainz_release_group_id",
-                    "release_group_mbid",
-                )
-                if key in form
-            ),
-            None,
-        )
-        _artist_mbid_present = "artist_mbid" in form
-        _discogs_present = "album_discogs_id" in form
+        parsed = AlbumSaveInput.from_form(form)
+        new_title = parsed.new_title
+        new_artist = parsed.new_artist
+        release_year = parsed.release_year
+        original_year = parsed.original_year
+        release_title = parsed.release_title
+        album_type = parsed.album_type
+        track_artist = parsed.track_artist
+        track_composer = parsed.track_composer
+        track_comment = parsed.track_comment
+        album_mbid = parsed.album_mbid
+        album_rg_mbid = parsed.album_rg_mbid
+        discogs_id = parsed.discogs_id
+        artist_mbid = parsed.artist_mbid
+        genres_str = parsed.genres_str
+        cover_url = parsed.cover_url
+
+        # Presence, not truthiness, distinguishes "leave it alone" from
+        # "clear it" (emptied identifier boxes).
+        _album_mbid_field = parsed.album_mbid_field
+        _album_rg_field = parsed.album_rg_field
+        _artist_mbid_present = parsed.artist_mbid_present
+        _discogs_present = parsed.discogs_present
 
         # The page renders ONE "Artist ID" box from the first non-empty of
         # these two columns (see the render's ``first_value``). Remember which
@@ -2625,35 +2589,9 @@ async def album_detail(album_path: str) -> Any:
         # save — see services/metadata/metadata_proposal_service.py for the
         # shape, which is {"<track_id>": {"changes": [{"field", "value"|"proposed", ...}]}}.
         #
-        # A malformed payload must never break the whole save: the album-level
-        # fields still apply, and the staged part is simply skipped.
-        _staged_updates: dict[str, dict[str, Any]] = {}
-        _staged_raw = (form.get("staged_track_updates") or "").strip()
-        if _staged_raw:
-            try:
-                _parsed = json.loads(_staged_raw)
-                if isinstance(_parsed, dict):
-                    for _tid, _entry in _parsed.items():
-                        if not isinstance(_entry, dict):
-                            continue
-                        _changes: dict[str, Any] = {}
-                        for _change in _entry.get("changes") or []:
-                            if not isinstance(_change, dict):
-                                continue
-                            _field_name = str(_change.get("field") or "").strip()
-                            if not _field_name:
-                                continue
-                            if "value" in _change:
-                                _changes[_field_name] = _change["value"]
-                            else:
-                                _changes[_field_name] = _change.get("proposed")
-                            # A cover verdict carries the original artist too.
-                            if _change.get("original_cover_artist"):
-                                _changes["original_cover_artist"] = _change["original_cover_artist"]
-                        if _changes:
-                            _staged_updates[str(_tid)] = _changes
-            except (TypeError, ValueError) as _staged_err:
-                logger.debug("Staged track updates were not valid JSON", error=str(_staged_err))
+        # A malformed payload never breaks the whole save: the contract ignores
+        # it, and the album-level fields still apply.
+        _staged_updates: dict[str, dict[str, Any]] = parsed.staged_updates
 
         # Columns a staged review may write. Whitelisted (never derived from
         # request input) so a crafted payload cannot reach an arbitrary column.
