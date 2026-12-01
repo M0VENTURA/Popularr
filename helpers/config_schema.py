@@ -50,6 +50,9 @@ class ConfigField:
     #: to live at the root; saves write ``logging.level`` now, but existing
     #: config files still carry the old spelling.
     fallback: str = ""
+    #: Inline handler for controls that drive another panel (Essentia's genre
+    #: settings). Kept as an attribute so the behaviour is not lost in migration.
+    onchange: str = ""
 
 
 _PLAYLIST_FIELDS: tuple[ConfigField, ...] = (
@@ -1959,6 +1962,219 @@ _FILESYSTEM_FIELDS: tuple[ConfigField, ...] = (
     ),
 )
 
+#: File Management → Essentia mood/genre scan.
+_ESSENTIA_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="script_path", id="essentia_script_path",
+        label="Script Path (tag_music.py)", kind="text", default="",
+        group="essentia_main", section="essentia", layout="row",
+        help="Absolute path to <code>tag_music.py</code>. Leave blank to use the "
+             "Docker default.",
+    ),
+    ConfigField(
+        key="models_dir", id="essentia_models_dir", label="Models Directory",
+        kind="text", default="", group="essentia_main", section="essentia",
+        layout="row",
+        help="Directory containing the Essentia <code>.pb</code> / <code>.json</code> "
+             "model files. Leave blank for Docker default.",
+    ),
+    ConfigField(
+        key="mood_threshold", id="essentia_mood_threshold",
+        label="Mood Threshold (raw probability)", kind="number", default=0.005,
+        min=0.001, max=0.5, step=0.001, group="essentia_main",
+        section="essentia", layout="row",
+        help="Minimum activation probability for a mood tag (0.001 – 0.5). "
+             "0.005 = 0.5% — good starting point. Lower = more tags, potentially "
+             "noisier.",
+    ),
+    ConfigField(
+        key="per_file_timeout", id="essentia_per_file_timeout",
+        label="Per-File Timeout (seconds)", kind="number", default=300,
+        min=30, max=3600, step=1, group="essentia_main", section="essentia",
+        layout="row",
+        help="Maximum time to wait for Essentia to process one file before skipping "
+             "it (30 – 3600 s). Increase for slow hardware or large FLAC files. "
+             "Default: 300.",
+    ),
+    ConfigField(
+        key="json_output_dir", id="essentia_json_output_dir",
+        label="JSON Output Directory (optional)", kind="text", default="",
+        group="essentia_main", section="essentia", layout="row",
+        help="Optional path where Essentia writes JSON sidecars. Leave blank to "
+             "auto-detect sidecars next to each audio file.",
+    ),
+    ConfigField(
+        key="tag_moods", id="essentia_tag_moods", label="Tag Moods",
+        kind="bool", default=True, group="essentia_main", section="essentia",
+        layout="row-switch",
+        help="Write mood tags using the MTG-Jamendo mood model. On by default. "
+             "Disable for a genres-only run.",
+    ),
+    ConfigField(
+        key="parse_json_features", id="essentia_parse_json_features",
+        label="Import BPM & Danceability from JSON", kind="bool", default=True,
+        group="essentia_main", section="essentia", layout="row-switch",
+        help="Read BPM and danceability from Essentia sidecar JSON files when "
+             "available.",
+    ),
+    ConfigField(
+        key="delete_json_after_import", id="essentia_delete_json_after_import",
+        label="Delete JSON after import", kind="bool", default=True,
+        group="essentia_main", section="essentia", layout="row-switch",
+        help="Remove sidecar JSON files after successful BPM/danceability import.",
+    ),
+    ConfigField(
+        key="tag_genres", id="essentia_tag_genres", label="Tag Genres",
+        kind="bool", default=False, group="essentia_main", section="essentia",
+        layout="row-switch", onchange="toggleEssentiaGenreSettings()",
+        help="Also write genre tags using the Discogs-400 genre model. Requires "
+             "genre model files in the models directory. Off by default "
+             "(mood-only).",
+    ),
+    ConfigField(
+        key="num_genres", id="essentia_num_genres", label="Number of Genres",
+        kind="number", default=3, min=1, max=10, step=1,
+        group="essentia_genres", section="essentia", layout="row",
+        help="How many genre tags to write per track (1–10). Default: 3.",
+    ),
+    ConfigField(
+        key="genre_threshold", id="essentia_genre_threshold",
+        label="Genre Threshold (%)", kind="number", default=15.0,
+        min=1, max=50, step=0.5, group="essentia_genres", section="essentia",
+        layout="row",
+        help="Minimum genre confidence in percent (1–50%). 15% = balanced. "
+             "Default: 15.",
+    ),
+    ConfigField(
+        key="genre_format", id="essentia_genre_format", label="Genre Format",
+        kind="select", default="parent_child", group="essentia_genres",
+        section="essentia", layout="row",
+        options=(
+            ("parent_child", "Rock - Alternative Rock (parent_child)"),
+            ("child_parent", "Alternative Rock - Rock (child_parent)"),
+            ("child_only", "Alternative Rock (child_only)"),
+            ("raw", "Rock---Alternative Rock (raw)"),
+        ),
+        help="How genre tags are formatted when written to files.",
+    ),
+)
+
+#: File Management → Updating Metadata.
+_METADATA_UPDATE_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="album_name_source", id="metadata_update_album_name_source",
+        label="Album Name Source", kind="select", default="dedupe",
+        group="metadata_update_main", section="metadata_update", layout="row-wide",
+        options=(
+            ("dedupe", "Repair only (keep edition)"),
+            ("release_group", "Release Group (MusicBrainz)"),
+            ("album", "Album name (cleaned, edition stripped)"),
+        ),
+        help="The album name will be cleaned up with the <strong>Name</strong> during "
+             "the <strong>Popularity Scan</strong>: repeated edition markers are "
+             "stripped. Choose <strong>Album name</strong> to keep the current name "
+             "(cleaned) or <strong>Release Name</strong> to prefer the MusicBrainz "
+             "release title when a confident match exists.",
+    ),
+    ConfigField(
+        key="album_name_update_target", id="metadata_update_album_name_target",
+        label="Album Name Update Target", kind="select", default="db",
+        group="metadata_update_main", section="metadata_update", layout="row-wide",
+        options=(
+            ("db", "Database only"),
+            ("files", "Files (database + file tags)"),
+        ),
+        help="<strong>Database only</strong> updates the tracks table. "
+             "<strong>Files</strong> updates the tracks table AND rewrites the ALBUM "
+             "tag on the audio files — Navidrome reads file tags, so it then "
+             "re-serves the new name too.",
+    ),
+    ConfigField(
+        key="apply_during_scan", id="metadata_update_apply_during_scan",
+        label="Apply Metadata during Scan", kind="select", default=True,
+        group="metadata_update_main", section="metadata_update", layout="row-wide",
+        options=(
+            ("true", "Apply automatically (current behaviour)"),
+            ("false", "Recommend only — save or discard later"),
+        ),
+        help="<strong>Recommend only</strong> stops the scan writing MusicBrainz "
+             "metadata. The changes it would have made are stored against the "
+             "album's tracks instead and offered on the album and artist pages, "
+             "where each one can be <strong>saved or discarded</strong>. Nothing is "
+             "written until you say so.",
+    ),
+    ConfigField(
+        key="update_on_files.album_name", id="metadata_update_field_album_name",
+        label="Album Name", kind="bool", default=False,
+        group="metadata_update_fields", section="metadata_update",
+        layout="check", help="",
+    ),
+    ConfigField(
+        key="update_on_files.year", id="metadata_update_field_year",
+        label="Year", kind="bool", default=False,
+        group="metadata_update_fields", section="metadata_update",
+        layout="check", help="",
+    ),
+    ConfigField(
+        key="update_on_files.album_artist", id="metadata_update_field_album_artist",
+        label="Album Artist", kind="bool", default=False,
+        group="metadata_update_fields", section="metadata_update",
+        layout="check", help="",
+    ),
+    ConfigField(
+        key="update_on_files.genres", id="metadata_update_field_genres",
+        label="Genres", kind="bool", default=False,
+        group="metadata_update_fields", section="metadata_update",
+        layout="check", help="",
+    ),
+    ConfigField(
+        key="update_on_files.cover_art", id="metadata_update_field_cover_art",
+        label="Cover Art", kind="bool", default=False,
+        group="metadata_update_fields", section="metadata_update",
+        layout="check", help="",
+    ),
+    ConfigField(
+        key="update_on_files.lyrics", id="metadata_update_field_lyrics",
+        label="Lyrics", kind="bool", default=False,
+        group="metadata_update_fields", section="metadata_update",
+        layout="check", help="",
+    ),
+    ConfigField(
+        key="album_mbid_guard.enabled",
+        id="metadata_update_mbid_guard_enabled",
+        label="Guard", kind="select", default=True,
+        group="mbid_guard", section="metadata_update", layout="row-wide",
+        options=(("true", "Enabled (recommended)"), ("false", "Disabled")),
+        help="Disabling restores the old behaviour: a stored MusicBrainz ID is "
+             "trusted as-is, with nothing checked against the album's own tags.",
+    ),
+    ConfigField(
+        key="album_mbid_guard.min_similarity",
+        id="metadata_update_mbid_guard_min_similarity",
+        label="Minimum Similarity", kind="number", default=0.65,
+        min=0.05, max=1, step=0.05, group="mbid_guard",
+        section="metadata_update", layout="row-wide",
+        help="0.65 keeps legitimate variation matching — edition markers, "
+             "&quot;&amp;&quot;/&quot;feat.&quot; credits, &quot;Vol. 1&quot; vs "
+             "&quot;Volume 1&quot;, punctuation and case are all normalised away "
+             "first. Lower it only if real albums are refused.",
+    ),
+    ConfigField(
+        key="album_mbid_guard.allow_disc_folders",
+        id="metadata_update_mbid_guard_allow_disc_folders",
+        label="Multi-Folder Albums", kind="select", default=True,
+        group="mbid_guard", section="metadata_update", layout="row-wide",
+        options=(
+            ("true", "Allow for disc folders only (CD1, Disc 2)"),
+            ("false", "Never — one folder per album"),
+        ),
+        help="An album may span several folders only when every extra folder is a "
+             "disc folder of the same parent (a genuine multi-disc release). Any "
+             "other multi-folder album is two albums sharing a name, and unifying "
+             "them is refused.",
+    ),
+)
+
 #: Every field declared in this module, by section. The export/validation use
 #: this; the template asks for one GROUP at a time.
 SCHEMA: dict[str, tuple[ConfigField, ...]] = {
@@ -1978,6 +2194,8 @@ SCHEMA: dict[str, tuple[ConfigField, ...]] = {
     "downloads": _DOWNLOADS_FIELDS,
     "tagging": _TAGGING_FIELDS,
     "filesystem": _FILESYSTEM_FIELDS,
+    "essentia": _ESSENTIA_FIELDS,
+    "metadata_update": _METADATA_UPDATE_FIELDS,
 }
 
 
@@ -2012,6 +2230,8 @@ def _as_field_dict(field: ConfigField, config: dict[str, Any] | None) -> dict[st
     value = field_value(field, config)
     if field.kind == "csv" and isinstance(value, (list, tuple)):
         value = ", ".join(str(part) for part in value)
+    if field.kind == "select" and isinstance(value, bool):
+        value = "true" if value else "false"
     return {
         "key": field.key,
         "id": field.id,
@@ -2028,6 +2248,7 @@ def _as_field_dict(field: ConfigField, config: dict[str, Any] | None) -> dict[st
         "options": field.options,
         "css_class": field.css_class,
         "name": field.name,
+        "onchange": field.onchange,
     }
 
 
@@ -2095,6 +2316,8 @@ def validate_schema_config(config: dict[str, Any] | None) -> str | None:
                 continue
             if field.kind == "select":
                 allowed = [option[0] for option in field.options]
+                if isinstance(value, bool):
+                    value = "true" if value else "false"
                 if str(value) not in allowed:
                     return (
                         f"{field.label}: {value!r} is not one of "

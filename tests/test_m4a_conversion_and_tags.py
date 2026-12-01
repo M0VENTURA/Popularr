@@ -206,11 +206,20 @@ class TestMp4Atoms:
 class TestTheWiring:
     @pytest.mark.parametrize("template", TEMPLATES)
     def test_the_dropdown_offers_m4a(self, template: Path):
-        html = template.read_text(encoding="utf-8")
-        assert 'value="flac_to_m4a"' in html, (
+        from helpers.config_schema import SCHEMA
+
+        field = next(
+            f for f in SCHEMA["downloads"] if f.id == "downloads_conversion_mode"
+        )
+        values = [value for value, _ in field.options]
+        labels = [label for _, label in field.options]
+        assert "flac_to_m4a" in values, (
             f"{template.name} never offers FLAC to M4A, so the mode cannot be chosen"
         )
-        assert "FLAC to M4A" in html
+        assert any("FLAC to M4A" in label for label in labels)
+        html = template.read_text(encoding="utf-8")
+        if template.name == "config.html":
+            assert "schema_downloads.conversion" in html
 
     def test_the_organize_path_stopped_whitelisting_modes_by_hand(self):
         """An inline whitelist silently downgraded unknown modes to mp3."""

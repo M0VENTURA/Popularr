@@ -1554,82 +1554,10 @@
     <div class="card-body">
       <p class="text-muted small mb-3">The Essentia scan runs entirely on-device — no internet required. It processes each audio file through TensorFlow models and writes <code>MOOD</code> and/or <code>GENRE</code> tags back to the file and database. The official Docker image bundles the script and all models; leave the paths below blank to use the bundled defaults.</p>
       <div class="row g-3">
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="essentia_script_path">Script Path <span class="text-muted fw-normal">(tag_music.py)</span></label>
-          <input type="text" class="form-control" id="essentia_script_path" placeholder="/opt/Essentia-to-Metadata/tag_music.py" value="{{ config.get('essentia', {}).get('script_path', '') }}">
-          <div class="form-text">Absolute path to <code>tag_music.py</code>. Leave blank to use the Docker default.</div>
-        </div>
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="essentia_models_dir">Models Directory</label>
-          <input type="text" class="form-control" id="essentia_models_dir" placeholder="/opt/essentia_models" value="{{ config.get('essentia', {}).get('models_dir', '') }}">
-          <div class="form-text">Directory containing the Essentia <code>.pb</code> / <code>.json</code> model files. Leave blank for Docker default.</div>
-        </div>
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="essentia_mood_threshold">Mood Threshold <span class="text-muted fw-normal">(raw probability)</span></label>
-          <input type="number" class="form-control" id="essentia_mood_threshold" placeholder="0.005" value="{{ config.get('essentia', {}).get('mood_threshold', 0.005) }}" min="0.001" max="0.5" step="0.001">
-          <div class="form-text">Minimum activation probability for a mood tag (0.001 – 0.5). 0.005 = 0.5% — good starting point. Lower = more tags, potentially noisier.</div>
-        </div>
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="essentia_per_file_timeout">Per-File Timeout (seconds)</label>
-          <input type="number" class="form-control" id="essentia_per_file_timeout" placeholder="300" value="{{ config.get('essentia', {}).get('per_file_timeout', 300) }}" min="30" max="3600">
-          <div class="form-text">Maximum time to wait for Essentia to process one file before skipping it (30 – 3600 s). Increase for slow hardware or large FLAC files. Default: 300.</div>
-        </div>
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="essentia_json_output_dir">JSON Output Directory <span class="text-muted fw-normal">(optional)</span></label>
-          <input type="text" class="form-control" id="essentia_json_output_dir" placeholder="/music/.essentia-json" value="{{ config.get('essentia', {}).get('json_output_dir', '') }}">
-          <div class="form-text">Optional path where Essentia writes JSON sidecars. Leave blank to auto-detect sidecars next to each audio file.</div>
-        </div>
-        <div class="col-12">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="essentia_tag_moods" {% if config.get('essentia', {}).get('tag_moods', True) %}checked{% endif %}>
-            <label class="form-check-label" for="essentia_tag_moods"><strong>Tag Moods</strong></label>
-            <small class="d-block text-muted">Write mood tags using the MTG-Jamendo mood model. On by default. Disable for a genres-only run.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-6">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="essentia_parse_json_features" {% if config.get('essentia', {}).get('parse_json_features', True) %}checked{% endif %}>
-            <label class="form-check-label" for="essentia_parse_json_features"><strong>Import BPM &amp; Danceability from JSON</strong></label>
-            <small class="d-block text-muted">Read BPM and danceability from Essentia sidecar JSON files when available.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-6">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="essentia_delete_json_after_import" {% if config.get('essentia', {}).get('delete_json_after_import', True) %}checked{% endif %}>
-            <label class="form-check-label" for="essentia_delete_json_after_import"><strong>Delete JSON after import</strong></label>
-            <small class="d-block text-muted">Remove sidecar JSON files after successful BPM/danceability import.</small>
-          </div>
-        </div>
-        <div class="col-12">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="essentia_tag_genres" {% if config.get('essentia', {}).get('tag_genres', False) %}checked{% endif %} onchange="toggleEssentiaGenreSettings()">
-            <label class="form-check-label" for="essentia_tag_genres"><strong>Tag Genres</strong></label>
-            <small class="d-block text-muted">Also write genre tags using the Discogs-400 genre model. Requires genre model files in the models directory. Off by default (mood-only).</small>
-          </div>
-        </div>
+        {% for field in schema_essentia.essentia_main %}{{ render_config_field(field) }}{% endfor %}
         <div id="essentia-genre-settings" class="{{ '' if config.get('essentia', {}).get('tag_genres', False) else 'd-none' }} col-12">
           <div class="row g-3">
-            <div class="col-12 col-md-4">
-              <label class="form-label" for="essentia_num_genres">Number of Genres</label>
-              <input type="number" class="form-control" id="essentia_num_genres" placeholder="3" value="{{ config.get('essentia', {}).get('num_genres', 3) }}" min="1" max="10">
-              <div class="form-text">How many genre tags to write per track (1–10). Default: 3.</div>
-            </div>
-            <div class="col-12 col-md-4">
-              <label class="form-label" for="essentia_genre_threshold">Genre Threshold (%)</label>
-              <input type="number" class="form-control" id="essentia_genre_threshold" placeholder="15" value="{{ config.get('essentia', {}).get('genre_threshold', 15.0) }}" min="1" max="50" step="0.5">
-              <div class="form-text">Minimum genre confidence in percent (1–50%). 15% = balanced. Default: 15.</div>
-            </div>
-            <div class="col-12 col-md-4">
-              <label class="form-label" for="essentia_genre_format">Genre Format</label>
-              <select class="form-select" id="essentia_genre_format">
-                {% set gfmt = config.get('essentia', {}).get('genre_format', 'parent_child') %}
-                <option value="parent_child" {% if gfmt == 'parent_child' %}selected{% endif %}>Rock - Alternative Rock (parent_child)</option>
-                <option value="child_parent" {% if gfmt == 'child_parent' %}selected{% endif %}>Alternative Rock - Rock (child_parent)</option>
-                <option value="child_only"   {% if gfmt == 'child_only'   %}selected{% endif %}>Alternative Rock (child_only)</option>
-                <option value="raw"          {% if gfmt == 'raw'          %}selected{% endif %}>Rock---Alternative Rock (raw)</option>
-              </select>
-              <div class="form-text">How genre tags are formatted when written to files.</div>
-            </div>
+            {% for field in schema_essentia.essentia_genres %}{{ render_config_field(field) }}{% endfor %}
           </div>
         </div>
         <!-- Download Essentia Models & Script -->
@@ -1658,78 +1586,17 @@
     </div>
     <div class="card-body">
       <div class="row g-3">
+        {% for field in schema_metadata_update.metadata_update_main %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="metadata_update_album_name_source">Album Name Source</label>
-          <select class="form-select form-select-sm" id="metadata_update_album_name_source">
-            <option value="dedupe" {% if (config.get('metadata_update', {}) or {}).get('album_name_source', 'dedupe') == 'dedupe' %}selected{% endif %}>Repair only (keep edition)</option>
-            <option value="release_group" {% if (config.get('metadata_update', {}) or {}).get('album_name_source', 'dedupe') in ('release_group', 'release') %}selected{% endif %}>Release Group (MusicBrainz)</option>
-            <option value="album" {% if (config.get('metadata_update', {}) or {}).get('album_name_source', 'dedupe') == 'album' %}selected{% endif %}>Album name (cleaned, edition stripped)</option>
-          </select>
-          <small class="form-text text-muted">
-            The album name will be cleaned up with the <strong>Name</strong> during the <strong>Popularity Scan</strong>:
-            repeated edition markers are stripped ("Doomsday Machine (reissue) (reissue) (reissue)" → "Doomsday Machine").
-            Choose <strong>Album name</strong> to keep the current name (cleaned) or <strong>Release Name</strong> to
-            prefer the MusicBrainz release title when a confident match exists.
-          </small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="metadata_update_album_name_target">Album Name Update Target</label>
-          <select class="form-select form-select-sm" id="metadata_update_album_name_target">
-            <option value="db" {% if (config.get('metadata_update', {}) or {}).get('album_name_update_target', 'db') == 'db' %}selected{% endif %}>Database only</option>
-            <option value="files" {% if (config.get('metadata_update', {}) or {}).get('album_name_update_target', 'db') == 'files' %}selected{% endif %}>Files (database + file tags)</option>
-          </select>
-          <small class="form-text text-muted">
-            <strong>Database only</strong> updates the tracks table. <strong>Files</strong> updates the tracks table
-            AND rewrites the ALBUM tag on the audio files — Navidrome reads file tags, so it then re-serves the new
-            name too.
-          </small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="metadata_update_apply_during_scan">Apply Metadata during Scan</label>
-          <select class="form-select form-select-sm" id="metadata_update_apply_during_scan">
-            <option value="true" {% if (config.get('metadata_update', {}) or {}).get('apply_during_scan', true) %}selected{% endif %}>Apply automatically (current behaviour)</option>
-            <option value="false" {% if not (config.get('metadata_update', {}) or {}).get('apply_during_scan', true) %}selected{% endif %}>Recommend only — save or discard later</option>
-          </select>
-          <small class="form-text text-muted">
-            <strong>Recommend only</strong> stops the scan writing MusicBrainz metadata. The changes it would
-            have made are stored against the album's tracks instead and offered on the album and artist pages,
-            where each one can be <strong>saved or discarded</strong>. Nothing is written until you say so.
-          </small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm">Update on Files during Scan</label>          <div class="border rounded p-2" style="background: rgba(0,0,0,.15);">
-            {% set mu_fields = (config.get('metadata_update', {}) or {}).get('update_on_files', {}) %}
-            <div class="form-check form-check-sm">
-              <input class="form-check-input" type="checkbox" id="metadata_update_field_album_name" {% if mu_fields.get('album_name', false) %}checked{% endif %}>
-              <label class="form-check-label small" for="metadata_update_field_album_name">Album Name</label>
-            </div>
-            <div class="form-check form-check-sm">
-              <input class="form-check-input" type="checkbox" id="metadata_update_field_year" {% if mu_fields.get('year', false) %}checked{% endif %}>
-              <label class="form-check-label small" for="metadata_update_field_year">Year</label>
-            </div>
-            <div class="form-check form-check-sm">
-              <input class="form-check-input" type="checkbox" id="metadata_update_field_album_artist" {% if mu_fields.get('album_artist', false) %}checked{% endif %}>
-              <label class="form-check-label small" for="metadata_update_field_album_artist">Album Artist</label>
-            </div>
-            <div class="form-check form-check-sm">
-              <input class="form-check-input" type="checkbox" id="metadata_update_field_genres" {% if mu_fields.get('genres', false) %}checked{% endif %}>
-              <label class="form-check-label small" for="metadata_update_field_genres">Genres</label>
-            </div>
-            <div class="form-check form-check-sm">
-              <input class="form-check-input" type="checkbox" id="metadata_update_field_cover_art" {% if mu_fields.get('cover_art', false) %}checked{% endif %}>
-              <label class="form-check-label small" for="metadata_update_field_cover_art">Cover Art</label>
-            </div>
-            <div class="form-check form-check-sm">
-              <input class="form-check-input" type="checkbox" id="metadata_update_field_lyrics" {% if mu_fields.get('lyrics', false) %}checked{% endif %}>
-              <label class="form-check-label small" for="metadata_update_field_lyrics">Lyrics</label>
-            </div>
+          <label class="form-label form-label-sm">Update on Files during Scan</label>
+          <div class="border rounded p-2" style="background: rgba(0,0,0,.15);">
+            {% for field in schema_metadata_update.metadata_update_fields %}{{ render_config_field(field) }}{% endfor %}
           </div>
           <small class="form-text text-muted">Which fields the scan writes to the audio FILES (the database is always updated during the scan). When a field is off, file tags are left untouched for that field.</small>
         </div>
       </div>
 
       <!-- Album MBID sanity guard -->
-      {% set mbid_guard = (config.get('metadata_update', {}) or {}).get('album_mbid_guard', {}) %}
       <div class="row g-3 mt-1 pt-3 border-top">
         <div class="col-12">
           <label class="form-label form-label-sm mb-1">MusicBrainz Album ID Guard</label>
@@ -1741,31 +1608,7 @@
             compare, so the update proceeds and is logged as unverified — an outage must not silently break the action.
           </small>
         </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="metadata_update_mbid_guard_enabled">Guard</label>
-          <select class="form-select form-select-sm" id="metadata_update_mbid_guard_enabled">
-            <option value="true" {% if mbid_guard.get('enabled', true) %}selected{% endif %}>Enabled (recommended)</option>
-            <option value="false" {% if not mbid_guard.get('enabled', true) %}selected{% endif %}>Disabled</option>
-          </select>
-          <small class="form-text text-muted">Disabling restores the old behaviour: a stored MusicBrainz ID is trusted as-is, with nothing checked against the album's own tags.</small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="metadata_update_mbid_guard_min_similarity">Minimum Similarity</label>
-          <input type="number" class="form-control form-control-sm" id="metadata_update_mbid_guard_min_similarity"
-                 min="0.05" max="1" step="0.05" value="{{ mbid_guard.get('min_similarity', 0.65) }}">
-          <small class="form-text text-muted">
-            0.65 keeps legitimate variation matching — edition markers, "&amp;"/"feat." credits, "Vol. 1" vs
-            "Volume 1", punctuation and case are all normalised away first. Lower it only if real albums are refused.
-          </small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="metadata_update_mbid_guard_allow_disc_folders">Multi-Folder Albums</label>
-          <select class="form-select form-select-sm" id="metadata_update_mbid_guard_allow_disc_folders">
-            <option value="true" {% if mbid_guard.get('allow_disc_folders', true) %}selected{% endif %}>Allow for disc folders only (CD1, Disc 2)</option>
-            <option value="false" {% if not mbid_guard.get('allow_disc_folders', true) %}selected{% endif %}>Never — one folder per album</option>
-          </select>
-          <small class="form-text text-muted">An album may span several folders only when every extra folder is a disc folder of the same parent (a genuine multi-disc release). Any other multi-folder album is two albums sharing a name, and unifying them is refused.</small>
-        </div>
+        {% for field in schema_metadata_update.mbid_guard %}{{ render_config_field(field) }}{% endfor %}
       </div>
       <div class="alert alert-secondary mb-0 mt-3 py-2">
         <small class="text-muted">

@@ -51,13 +51,18 @@
     {% endif %}
   {% elif field.layout == 'bare-switch' %}
     <div class="form-check form-switch mb-0">
-      <input class="form-check-input" type="checkbox" id="{{ field.id }}" {% if field.value %}checked{% endif %}>
+      <input class="form-check-input" type="checkbox" id="{{ field.id }}" {% if field.value %}checked{% endif %}{% if field.onchange %} onchange="{{ field.onchange }}"{% endif %}>
       <label class="form-check-label form-label-sm" for="{{ field.id }}">{{ field.label|safe }}</label>
+    </div>
+  {% elif field.layout == 'check' %}
+    <div class="form-check form-check-sm">
+      <input class="form-check-input" type="checkbox" id="{{ field.id }}" {% if field.value %}checked{% endif %}{% if field.onchange %} onchange="{{ field.onchange }}"{% endif %}>
+      <label class="form-check-label small" for="{{ field.id }}">{{ field.label|safe }}</label>
     </div>
   {% elif field.layout == 'row-switch' %}
     <div class="col-12 col-sm-6 col-lg-3">
       <div class="form-check form-switch mt-3">
-        <input class="form-check-input" type="checkbox" id="{{ field.id }}" {% if field.value %}checked{% endif %}>
+        <input class="form-check-input" type="checkbox" id="{{ field.id }}" {% if field.value %}checked{% endif %}{% if field.onchange %} onchange="{{ field.onchange }}"{% endif %}>
         <label class="form-check-label form-label-sm" for="{{ field.id }}">{{ field.label|safe }}</label>
       </div>
       <small class="form-text text-muted">{{ field.help|safe }}</small>

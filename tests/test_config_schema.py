@@ -226,6 +226,14 @@ class TestTheRealPageRendersTheSchema:
                 group: fields_for_group(group, {}, section="filesystem")
                 for group in groups("filesystem")
             },
+            schema_essentia={
+                group: fields_for_group(group, {}, section="essentia")
+                for group in groups("essentia")
+            },
+            schema_metadata_update={
+                group: fields_for_group(group, {}, section="metadata_update")
+                for group in groups("metadata_update")
+            },
         )
         all_fields = [field for fields in SCHEMA.values() for field in fields]
         missing = [
