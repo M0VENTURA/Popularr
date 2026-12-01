@@ -31,6 +31,50 @@ def build_album_summary(
     missing = get_missing_tracks_from_db(artist, album) or {}
     duplicates = find_duplicate_tracks(artist, album, release_mbid) or {}
 
+    # File-path and release-group health use the same rows the album page
+    # renders, so the combined read model can eventually replace the separate
+    # server-side warnings too.
+    health: dict[str, Any] = {
+        "path_mismatch_count": 0,
+        "path_reference": "",
+        "path_folder_count": 0,
+        "release_group_count": 0,
+    }
+    try:
+        from db.engine import db_session
+        from services.metadata.album_path_repair_service import (
+            classify_album_path_mismatches,
+        )
+        from sqlalchemy import text
+
+        with db_session() as session:
+            rows = [
+                dict(r._mapping)
+                for r in session.execute(
+                    text(
+                        "SELECT id, title, album, album_artist, artist, file_path, "
+                        "musicbrainz_releasegroupid FROM tracks "
+                        "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
+                        "  AND LOWER(COALESCE(album, '')) = LOWER(:album)"
+                    ),
+                    {"artist": artist, "album": album},
+                ).fetchall() or []
+            ]
+        path = classify_album_path_mismatches(rows, album)
+        groups = {
+            str(row.get("musicbrainz_releasegroupid") or "").strip().casefold()
+            for row in rows
+            if str(row.get("musicbrainz_releasegroupid") or "").strip()
+        }
+        health.update({
+            "path_mismatch_count": int(path.get("mismatch_count") or 0),
+            "path_reference": str(path.get("reference") or ""),
+            "path_folder_count": int(path.get("folder_count") or 0),
+            "release_group_count": len(groups),
+        })
+    except Exception:
+        pass
+
     return {
         "success": True,
         "artist": artist,
@@ -39,4 +83,5 @@ def build_album_summary(
         "duplicates": duplicates,
         "missing_count": int(missing.get("missing_count") or 0),
         "duplicate_count": int(duplicates.get("duplicate_group_count") or 0),
+        "health": health,
     }

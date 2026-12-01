@@ -3961,8 +3961,9 @@
       console.warn('Could not refresh album tracklist findings:', error);
     }
 
-    // Duplicates are a local library fact — flag them too (idempotent).
-    await loadAlbumDuplicateFlags();
+    // Duplicates are a local library fact — refresh them through the combined
+    // findings read model (idempotent).
+    await loadAlbumFindings();
   }
 
   /**

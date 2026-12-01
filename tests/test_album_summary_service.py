@@ -28,3 +28,6 @@ def test_it_returns_both_findings_and_counts(monkeypatch):
     assert out["duplicate_count"] == 1
     assert out["missing"]["missing_tracks"][0]["title"] == "Gone"
     assert out["duplicates"]["duplicates"][0]["count"] == 2
+    assert "health" in out
+    assert "path_mismatch_count" in out["health"]
+    assert "release_group_count" in out["health"]
