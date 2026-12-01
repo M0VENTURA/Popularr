@@ -35,6 +35,9 @@ from pathlib import Path
 import pytest
 
 import routes.ui_routes as ui
+import services.albums.album_save_file_phase as file_phase
+from services.albums import album_save_coordinator as coordinator
+from services.metadata import album_save_service as album_primitives
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_SOURCE = (REPO_ROOT / "routes" / "ui_routes.py").read_text(encoding="utf-8")
@@ -135,12 +138,19 @@ class TestThePhasesRunInAnOrderThatPreservesTheReview:
             "the file writes are not bounded — one album could put every track "
             "on the disk (or the network mount) at once"
         )
-        # And the route hands ITS writer in, so a patch on the route still wins.
+        # …and the route no longer re-wraps the phase. A test that wants to
+        # intercept a write retargets to the service ("writer or
+        # _write_album_track_file_tags" above, resolved at call time).
         route_flat = " ".join(UI_SOURCE.split())
-        assert "writer=_write_album_track_file_tags" in route_flat, (
-            "the route's writer seam was dropped — a monkeypatched "
-            "_write_album_track_file_tags would no longer intercept the writes"
-        )
+        for wrapper in (
+            "def _write_album_track_file_tags",
+            "def _write_album_track_files_bounded",
+            "def _run_album_file_sync_phases",
+        ):
+            assert wrapper not in route_flat, (
+                f"the route re-grew a {wrapper!r} seam — the phase has TWO "
+                "entry points again, and a patch on one would miss the other"
+            )
 
     def test_the_route_does_no_writing_inline(self):
         """The writes must live in the phases, not be duplicated in the route."""
@@ -166,15 +176,23 @@ class TestThePhasesRunInAnOrderThatPreservesTheReview:
 # 2. Phase behaviour
 # ===========================================================================
 class TestPersistPhase:
+    """``persist_album_track_payloads`` — the service the route hands its writer.
+
+    The service is patched directly now: the route no longer keeps a
+    ``_persist_album_track_payloads`` wrapper, it passes its ``upsert_tracks_bulk``
+    to the service as ``write_bulk`` (which is what these tests exercise).
+    """
+
     def test_empty_batch_is_a_no_op(self):
-        assert ui._persist_album_track_payloads([]) == (0, 0)
+        assert album_primitives.persist_album_track_payloads([]) == (0, 0)
 
-    def test_success_reports_every_row(self, monkeypatch):
-        monkeypatch.setattr(ui, "upsert_tracks_bulk", lambda payloads: True)
+    def test_success_reports_every_row(self):
         payloads = [{"id": "t1", "title": "x"}, {"id": "t2", "title": "y"}]
-        assert ui._persist_album_track_payloads(payloads) == (2, 0)
+        assert album_primitives.persist_album_track_payloads(
+            payloads, write_bulk=lambda p: True,
+        ) == (2, 0)
 
-    def test_one_transaction_for_the_whole_album(self, monkeypatch):
+    def test_one_transaction_for_the_whole_album(self):
         """The batch goes through ONE ``upsert_tracks_bulk`` call.
 
         The old per-track helper opened a session + commit for every row —
@@ -187,48 +205,63 @@ class TestPersistPhase:
             seen.append(list(payloads))
             return True
 
-        monkeypatch.setattr(ui, "upsert_tracks_bulk", _record)
         payloads = [{"id": "t1"}, {"id": "t2"}, {"id": "t3"}]
-        ui._persist_album_track_payloads(payloads)
+        album_primitives.persist_album_track_payloads(payloads, write_bulk=_record)
         assert len(seen) == 1, "the album must be written in ONE bulk call"
         assert seen[0] == payloads
 
-    def test_a_rejected_row_is_reported_not_swallowed(self, monkeypatch):
+    def test_a_rejected_row_is_reported_not_swallowed(self):
         def _boom(_payloads):
             raise ValueError("invalid input syntax for type json")
 
-        monkeypatch.setattr(ui, "upsert_tracks_bulk", _boom)
-
-        updated, failed = ui._persist_album_track_payloads([{"id": "t1"}])
+        updated, failed = album_primitives.persist_album_track_payloads(
+            [{"id": "t1"}], write_bulk=_boom,
+        )
 
         assert (updated, failed) == (0, 1), (
             "a refused write is counted as db_failures, never reported as a "
             "successful no-op save"
         )
 
-    def test_a_partial_batch_is_reported_as_a_failure(self, monkeypatch):
+    def test_a_partial_batch_is_reported_as_a_failure(self):
         # ``upsert_tracks_bulk`` returns False when ANY row failed (each bad
         # row is logged with its track_id by the repository). The batch is
         # then reported as failed rather than "no changes were made".
-        monkeypatch.setattr(ui, "upsert_tracks_bulk", lambda payloads: False)
-        assert ui._persist_album_track_payloads([{"id": "t1"}, {"id": "t2"}]) == (0, 2)
+        assert album_primitives.persist_album_track_payloads(
+            [{"id": "t1"}, {"id": "t2"}], write_bulk=lambda payloads: False,
+        ) == (0, 2)
 
 
 class TestGenresPhase:
-    def test_rows_and_failures_are_reported_separately(self, monkeypatch):
-        _patch_genres(monkeypatch, rows=3)
+    """The album genre fill — through the BATCH service the save really calls.
 
-        rows, failed = ui._apply_album_track_genres("t1", "Rock, Punk")
+    ⚠️ MIGRATED with the implementation. ``routes.ui_routes._apply_album_track_genres``
+    (one track, one session, one commit) is gone: the save fills every bare
+    track in ONE UPDATE, through
+    ``services.metadata.album_save_service.apply_album_track_genres_batch``. The
+    musical-genre / affiliation coverage moved with it (see
+    ``tests/test_only_musical_genres_propagate.py`` and
+    ``tests/test_album_cover_genre_does_not_leak.py``), so nothing is lost here —
+    these are the counters, the failure accounting and the "database only" rule.
+    """
+
+    def test_rows_and_failures_are_reported_separately(self, monkeypatch):
+        session = _genre_session(monkeypatch, rowcount=3)
+
+        rows, failed = album_primitives.apply_album_track_genres_batch(
+            ["t1"], "Rock, Punk",
+        )
 
         assert (rows, failed) == (3, 0)
-        assert ui._apply_album_track_genres("t1", "  ") == (0, 0), (
+        assert len(session.calls) == 1, "the fill must be ONE statement"
+        assert album_primitives.apply_album_track_genres_batch(["t1"], "  ") == (0, 0), (
             "no genres → nothing to write"
         )
 
     def test_a_rejected_write_is_counted(self, monkeypatch):
-        _patch_genres(monkeypatch, rows=0, raise_error=True)
+        _genre_session(monkeypatch, error=True)
 
-        rows, failed = ui._apply_album_track_genres("t1", "Rock")
+        rows, failed = album_primitives.apply_album_track_genres_batch(["t1"], "Rock")
 
         assert (rows, failed) == (0, 1), (
             "a JSONB rejection must be counted, or a genres-only save looks "
@@ -242,13 +275,17 @@ class TestGenresPhase:
         there were two writers for one tag, and the edit only survived an
         import because the file happened to be updated alongside it.
         """
-        def _fail(_path, _tags):
+        import services.metadata.tag_file_service as tfs
+
+        def _fail(*_args, **_kwargs):
             raise AssertionError("the album save must not write genre tags")
 
-        monkeypatch.setattr(ui, "update_file_tags", _fail)
-        _patch_genres(monkeypatch, rows=1)
+        monkeypatch.setattr(tfs, "update_file_tags", _fail)
+        _genre_session(monkeypatch, rowcount=1)
 
-        rows, failed = ui._apply_album_track_genres("t1", "Rock; Punk")
+        rows, failed = album_primitives.apply_album_track_genres_batch(
+            ["t1"], "Rock; Punk",
+        )
 
         assert (rows, failed) == (1, 0), (
             "the database write must still happen even though the file is off-limits"
@@ -256,46 +293,66 @@ class TestGenresPhase:
 
     def test_the_file_helpers_are_not_even_reached(self, monkeypatch):
         """No path resolution either — this phase is database-only end to end."""
-        def _fail(_path):
-            raise AssertionError("the album save must not resolve a file path for genres")
+        import services.metadata.tag_file_service as tfs
 
-        monkeypatch.setattr(ui, "resolve_music_file_path", _fail)
-        _patch_genres(monkeypatch, rows=1)
+        def _fail(*_args, **_kwargs):
+            raise AssertionError(
+                "the album save must not resolve a file path for genres"
+            )
 
-        assert ui._apply_album_track_genres("t1", "Rock") == (1, 0)
+        monkeypatch.setattr(tfs, "resolve_music_file_path", _fail)
+        session = _genre_session(monkeypatch, rowcount=1)
+
+        assert album_primitives.apply_album_track_genres_batch(["t1"], "Rock") == (1, 0)
+        # …and the statement it DID run is a DB-only UPDATE of ``genres``:
+        # ``manual_genres`` is a per-track SOURCE and must never be stamped.
+        sql, _params = session.calls[0]
+        assert sql.startswith("UPDATE tracks SET genres"), sql
+        assert "manual_genres" not in sql
 
 
 class TestFileTagPhase:
-    def test_no_file_path_is_reported_as_not_written(self, monkeypatch):
-        monkeypatch.setattr(ui, "resolve_music_file_path", lambda p: "")
+    """Drive ``services.albums.album_save_file_phase.write_album_track_file_tags``.
 
-        ok, path = ui._write_album_track_file_tags(
+    The route's same-named wrapper is gone, so the primitives the phase needs
+    (``resolve_music_file_path`` / ``build_tag_updates`` / ``update_file_tags``)
+    are handed over as an explicit :class:`AlbumFilePhaseHooks` — exactly what
+    the route does in production.
+    """
+
+    @staticmethod
+    def _hooks(*, path="/music/a.mp3", build=None, write=None):
+        return file_phase.AlbumFilePhaseHooks(
+            resolve_music_file_path=lambda _p: path,
+            build_tag_updates=build or (lambda payload: {"title": "y"}),
+            update_file_tags=write or (lambda _path, _tags, force=False: True),
+        )
+
+    def test_no_file_path_is_reported_as_not_written(self):
+        ok, path = file_phase.write_album_track_file_tags(
             "t1", {"file_path": "x"}, {"title": "y"},
             strip_disc_numbers=False,
+            hooks=self._hooks(path=""),
         )
 
         assert (ok, path) == (False, "")
         assert ok is False, "the caller counts this as file_sync_failures"
 
-    def test_the_cover_genre_convention_survives_the_extraction(self, monkeypatch):
+    def test_the_cover_genre_convention_survives_the_extraction(self):
         seen: list[dict] = []
-        monkeypatch.setattr(ui, "resolve_music_file_path", lambda p: "/music/a.mp3")
-        monkeypatch.setattr(ui, "build_tag_updates", lambda payload: {"title": "y"})
-        # ``force=True`` is part of the writer contract: an explicit album save
-        # is AUTHORITATIVE for the fields it submits.
-        monkeypatch.setattr(
-            ui, "update_file_tags",
-            lambda path, tags, force=False: seen.append(tags) or True,
+        hooks = self._hooks(
+            write=lambda _path, tags, force=False: seen.append(dict(tags)) or True,
         )
 
-        ui._write_album_track_file_tags(
+        file_phase.write_album_track_file_tags(
             "t1", {"file_path": "x"}, {"title": "y", "is_cover": True},
             strip_disc_numbers=False,
+            hooks=hooks,
         )
 
         assert seen and seen[0].get("genre") == "Cover"
 
-    def test_the_disc_clear_is_album_wide_not_per_track(self, monkeypatch):
+    def test_the_disc_clear_is_album_wide_not_per_track(self):
         """One album-wide decision decides the frame; the writer honours it.
 
         ⚠️ RE-BASELINED to the current contract. The writer used to take a second
@@ -308,20 +365,19 @@ class TestFileTagPhase:
         clear on ``True`` and leave the frame alone on ``False``.
         """
         seen: list[dict] = []
-        monkeypatch.setattr(ui, "resolve_music_file_path", lambda p: "/music/a.mp3")
-        monkeypatch.setattr(ui, "build_tag_updates", lambda payload: {"title": "y"})
-        monkeypatch.setattr(
-            ui, "update_file_tags",
-            lambda path, tags, force=False: seen.append(tags) or True,
+        hooks = self._hooks(
+            write=lambda _path, tags, force=False: seen.append(dict(tags)) or True,
         )
 
-        ui._write_album_track_file_tags(
+        file_phase.write_album_track_file_tags(
             "t1", {"file_path": "x"}, {"title": "y"},
             strip_disc_numbers=True,
+            hooks=hooks,
         )
-        ui._write_album_track_file_tags(
+        file_phase.write_album_track_file_tags(
             "t1", {"file_path": "x"}, {"title": "y"},
             strip_disc_numbers=False,
+            hooks=hooks,
         )
 
         assert seen[0].get("disc_number") == "", (
@@ -437,17 +493,47 @@ class TestGenresSurviveANavidromeImport:
         )
 
 
-def _patch_genres(monkeypatch: pytest.MonkeyPatch, *, rows: int, raise_error: bool = False):
-    """Replace the DB genre writer with a controllable one."""
+class _GenreResult:
+    def __init__(self, rowcount: int) -> None:
+        self.rowcount = rowcount
 
-    def _write(*, track_id, genres_str, **_kwargs):
-        if raise_error:
+
+class _GenreSession:
+    """Records the statements the batch genre fill runs."""
+
+    def __init__(self, *, rowcount: int, error: bool) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self._rowcount = rowcount
+        self._error = error
+
+    def execute(self, statement, params=None):
+        self.calls.append((str(statement), dict(params or {})))
+        if self._error:
             raise ValueError("invalid input syntax for type json")
-        return rows
+        return _GenreResult(self._rowcount)
 
-    import db.repositories.metadata as meta
+    def __enter__(self):
+        return self
 
-    monkeypatch.setattr(meta, "update_track_genres", _write)
+    def __exit__(self, *_exc):
+        return False
+
+
+def _genre_session(
+    monkeypatch: pytest.MonkeyPatch, *,
+    rowcount: int = 1, error: bool = False,
+) -> _GenreSession:
+    """Point the batch fill's session factory at a recording fake.
+
+    ``apply_album_track_genres_batch`` imports ``db_session`` from
+    ``db.engine`` at call time (so the album save's write never rides on the
+    route's read-only test session), which is why the patch goes there.
+    """
+    import db.engine as engine
+
+    session = _GenreSession(rowcount=rowcount, error=error)
+    monkeypatch.setattr(engine, "db_session", lambda *a, **kw: session)
+    return session
 
 
 # ===========================================================================
@@ -468,7 +554,7 @@ class TestTheSaveCannotOutliveTheOriginTimeout:
     """
 
     def test_the_backfill_deadline_sits_inside_the_origin_timeout(self):
-        assert ui._MB_BACKFILL_DEADLINE_SECONDS < 100, (
+        assert coordinator.MB_BACKFILL_DEADLINE_SECONDS < 100, (
             "the enrichment deadline must leave room for the rest of the save "
             "inside Cloudflare's 100s — a deadline that reaches the limit "
             "just moves the 524 somewhere else"
@@ -569,17 +655,19 @@ class TestTheFilePhaseRunsConcurrentlyButBounded:
                 state["active"] -= 1
             return (True, f"/music/{track_id}.mp3")
 
-        monkeypatch.setattr(ui, "_write_album_track_file_tags", _slow)
+        # The per-file writer is the SERVICE's now (the route no longer wraps
+        # it), and the pool resolves it at call time.
+        monkeypatch.setattr(file_phase, "_write_album_track_file_tags", _slow)
 
         started = _time.monotonic()
-        results = ui._write_album_track_files_bounded(self._jobs(8))
+        results = file_phase.write_album_track_files_bounded(self._jobs(8))
         elapsed = _time.monotonic() - started
 
         assert state["peak"] >= 2, (
             "the file writes are sequential again — that is exactly the wall "
             "clock the 524 was caused by"
         )
-        assert state["peak"] <= ui._FILE_WRITE_CONCURRENCY, (
+        assert state["peak"] <= file_phase.FILE_WRITE_CONCURRENCY, (
             "the pool is not bounding the writes: one album could put every "
             "track on the disk (or the network mount) at once"
         )
@@ -594,9 +682,9 @@ class TestTheFilePhaseRunsConcurrentlyButBounded:
         def _echo(track_id, track, payload, *, strip_disc_numbers):
             return (True, f"/music/{track_id}.mp3")
 
-        monkeypatch.setattr(ui, "_write_album_track_file_tags", _echo)
+        monkeypatch.setattr(file_phase, "_write_album_track_file_tags", _echo)
 
-        results = ui._write_album_track_files_bounded(self._jobs(5))
+        results = file_phase.write_album_track_files_bounded(self._jobs(5))
 
         assert [path for _ok, path in results] == [
             f"/music/t{i}.mp3" for i in range(5)
@@ -609,9 +697,9 @@ class TestTheFilePhaseRunsConcurrentlyButBounded:
                 raise RuntimeError("disk went away")
             return (True, f"/music/{track_id}.mp3")
 
-        monkeypatch.setattr(ui, "_write_album_track_file_tags", _sometimes)
+        monkeypatch.setattr(file_phase, "_write_album_track_file_tags", _sometimes)
 
-        results = ui._write_album_track_files_bounded(self._jobs(4))
+        results = file_phase.write_album_track_files_bounded(self._jobs(4))
 
         assert results[2] == (False, ""), (
             "the crashing track must report a failure the counter can see"
@@ -621,4 +709,4 @@ class TestTheFilePhaseRunsConcurrentlyButBounded:
         )
 
     def test_an_empty_album_writes_nothing(self):
-        assert ui._write_album_track_files_bounded([]) == []
+        assert file_phase.write_album_track_files_bounded([]) == []

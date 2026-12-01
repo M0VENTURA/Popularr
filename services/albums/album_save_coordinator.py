@@ -37,6 +37,25 @@ the database phase ran out of budget, so the response says so and does NOT fall
 through to flashes that would claim a completed save. Everything request-scoped —
 the flash texts, their order, the redirect scope — stays in the route.
 
+TIMING SEMANTICS (read this before comparing the phase log's numbers)
+--------------------------------------------------------------------
+* ``total_ms`` starts at COORDINATOR ENTRY (the ``time.monotonic()`` taken at
+  the top of :meth:`AlbumSaveCoordinator.save`), not at the start of the HTTP
+  request. It therefore covers the MusicBrainz backfill, the DATABASE phase and
+  the FILE/COVER/DISK phase — and nothing the route did before handing over
+  (form parsing, the track load) or after it returns (flashes, redirect).
+* ``write_loop_ms`` covers the DATABASE PHASE ALONE: it is measured from just
+  before ``run_db_phase`` is dispatched and stopped as soon as it returns (or
+  is abandoned). It is NOT "the write loop plus the file writes", and it does
+  not include the backfill that preceded it — that is ``mb_backfill_ms``.
+* The file phase is timed separately, in
+  ``services/albums/album_save_file_phase.py``: ``file_tags_ms`` is the inline
+  disk phase's wall time (0 when it was backgrounded or abandoned),
+  ``tag_writes_ms`` / ``cover_embed_ms`` are its two passes.
+* ``total_ms`` is an upper bound on the sum of the parts, not an equality: it
+  also holds the uncovered gaps (the phase-log construction itself) and, when
+  the disk phase is abandoned, the time spent waiting for the budget to expire.
+
 ⚠️ THIS IS A MOVE, NOT A REWRITE. The order (backfill → DB → file), both
 deadlines, the backgrounding decision, every log line and the exact values
 handed to each phase are the behaviour ``album_detail`` had. Every comment
@@ -117,8 +136,10 @@ def fetch_album_mb_backfill(
     inline on ``album_detail``'s event loop is what made saving metadata time
     out and stalled every other request in the same hypercorn worker.
 
-    The route keeps a same-named seam (``ui_routes._fetch_album_mb_backfill``)
-    that delegates here, so a patch on either module still intercepts the call.
+    The route keeps NO same-named seam any more: it hands this function to
+    :class:`AlbumSaveCoordinatorHooks` directly, looked up on its own globals at
+    call time, so ``monkeypatch.setattr(ui_routes, "fetch_album_mb_backfill", …)``
+    and a patch on THIS module's name both intercept the call.
     """
     out: dict[str, Any] = {
         "albumartist_mbid": "",
@@ -195,12 +216,15 @@ class AlbumSaveCoordinatorHooks:
 
     ⚠️ ``fetch_mb_backfill`` and the two phase runners are PASSED IN for the
     same reason :class:`AlbumSaveHooks` exists: the album-page tests replace
-    module-level names on ``routes.ui_routes`` (the tag writer, the bulk writer,
-    the live-state helpers, and the backfill itself), and a hard import here
-    would silently defeat ``monkeypatch.setattr``.
+    module-level names on ``routes.ui_routes`` (the tag writer's primitives, the
+    bulk writer, the live-state helpers, the backfill and the phase runners),
+    and a hard import here would silently defeat ``monkeypatch.setattr``.
 
     The defaults are the production implementations, so a coordinator is usable —
-    and testable — without a route.
+    and testable — without a route. They are ALSO the names a test can patch
+    instead (``services.albums.album_save_coordinator.fetch_album_mb_backfill``
+    etc.), which is what the seam-free tests do: the route passes its globals in,
+    so either module's binding intercepts.
     """
 
     fetch_mb_backfill: Callable[
@@ -244,6 +268,17 @@ class AlbumSaveOutcome:
     #: going, but this request confirmed nothing and must not claim it did.
     db_abandoned: bool = False
     #: Where the time went, in milliseconds, for the phase log.
+    #:
+    #: ``mb_backfill_ms`` — the MusicBrainz backfill only (0 when the
+    #: release-change gate skipped it).
+    #: ``write_loop_ms`` — the DATABASE PHASE ALONE, measured from just before
+    #: ``run_db_phase`` is dispatched to just after it returns/abandons. It does
+    #: NOT include the file writes and it does NOT include the backfill.
+    #: ``total_ms`` — the WHOLE save, measured from COORDINATOR ENTRY (the first
+    #: ``time.monotonic()`` in ``save()``), so backfill + database + file phase.
+    #: It excludes the route's own work before the hand-over (form parsing, the
+    #: track load) and after it (flashes, redirect), and it is an UPPER BOUND on
+    #: the parts rather than their sum.
     mb_backfill_ms: float = 0.0
     write_loop_ms: float = 0.0
     total_ms: float = 0.0

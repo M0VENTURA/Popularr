@@ -6,7 +6,7 @@ the reported timeout. All filled tracks receive the same list.
 
 from __future__ import annotations
 
-from routes import ui_routes
+from services.metadata import album_save_service as album_primitives
 
 
 class _Result:
@@ -33,7 +33,7 @@ def test_many_tracks_share_one_update(monkeypatch):
     from db import engine
     monkeypatch.setattr(engine, "db_session", lambda: session)
 
-    rows, failed = ui_routes._apply_album_track_genres_batch(
+    rows, failed = album_primitives.apply_album_track_genres_batch(
         ["1", "2", "3"], "Rock, Pop"
     )
 
@@ -47,6 +47,7 @@ def test_many_tracks_share_one_update(monkeypatch):
 
 def test_no_tracks_is_a_no_op(monkeypatch):
     session = _Session()
-    monkeypatch.setattr(ui_routes, "db_session", lambda: session)
-    assert ui_routes._apply_album_track_genres_batch([], "Rock") == (0, 0)
+    from db import engine
+    monkeypatch.setattr(engine, "db_session", lambda: session)
+    assert album_primitives.apply_album_track_genres_batch([], "Rock") == (0, 0)
     assert session.calls == []

@@ -91,8 +91,9 @@ def album_type_is_live_state(raw: str | None) -> bool:
     its ``(Acoustic)`` titles stripped on every save — the acoustic half of the
     same report.
 
-    ``routes.ui_routes._album_type_is_live_state`` delegates here so there is one
-    definition.
+    This is the ONE definition: the database phase calls it directly, and the
+    route keeps no delegate for it (a one-line wrapper with no caller outlived
+    the move and was removed).
     """
     return bool(re.search(r"\b(?:live|acoustic|unplugged)\b", str(raw or "").lower()))
 

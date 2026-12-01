@@ -316,33 +316,50 @@ def test_album_detail_is_offloaded_and_not_an_offender():
     """
     src = (ROUTES_DIR / "ui_routes.py").read_text(encoding="utf-8")
 
-    # The blocking work now lives in plain functions, called through a thread.
-    # The backfill's IMPLEMENTATION moved into the save's coordinator; the route
-    # keeps the same-named seam and hands it in, so the coordinator's
-    # ``asyncio.to_thread`` is what keeps it off the event loop.
-    assert "def _fetch_album_mb_backfill" in src
+    # The blocking work lives in plain functions, called through a thread.
+    # The backfill's IMPLEMENTATION moved into the save's coordinator, and the
+    # route hands that function in through its hooks (no route-side wrapper), so
+    # the coordinator's ``asyncio.to_thread`` is what keeps it off the event loop.
     coordinator = (
         ROUTES_DIR.parent
         / "services"
         / "albums"
         / "album_save_coordinator.py"
     ).read_text(encoding="utf-8")
+    assert "def fetch_album_mb_backfill" in coordinator, (
+        "the album save's MusicBrainz backfill is no longer a plain (sync) "
+        "function — an async one would be awaited on the loop, not offloaded"
+    )
+    assert "fetch_mb_backfill=fetch_album_mb_backfill" in src, (
+        "the route no longer hands the coordinator its backfill seam — a patch "
+        "on either module would stop intercepting the save"
+    )
     assert re.search(r"asyncio\.to_thread\(\s*hooks\.fetch_mb_backfill", coordinator), (
         "the MusicBrainz backfill is no longer off the event loop"
     )
     # The COVER download moved with the album save's file phase into
-    # ``services/albums/album_save_file_phase.py``; its seam is still a plain
-    # function in the route, and the service still awaits it through a thread.
-    assert "def _resolve_album_cover_bytes" in src
+    # ``services/albums/album_save_file_phase.py``; it is a plain function there
+    # and the phase still awaits it through a thread.
     file_phase = (
         ROUTES_DIR.parent
         / "services"
         / "albums"
         / "album_save_file_phase.py"
     ).read_text(encoding="utf-8")
+    assert "def _resolve_album_cover_bytes(" in file_phase, (
+        "the cover fetch is no longer a plain (sync) function in the file phase"
+    )
     assert re.search(
         r"asyncio\.to_thread\(\s*hooks\.resolve_cover_bytes", file_phase
     ), "the cover download is no longer off the event loop"
+    for wrapper in (
+        "def _fetch_album_mb_backfill",
+        "def _resolve_album_cover_bytes",
+    ):
+        assert wrapper not in src, (
+            f"the route re-grew a {wrapper!r} seam — the implementation lives "
+            "in the service, and a second copy would drift from it"
+        )
 
     assert "ui_routes.py::album_detail" not in _KNOWN_OFFENDERS, (
         "album_detail must not be re-added to the allow-list - it is fixed"

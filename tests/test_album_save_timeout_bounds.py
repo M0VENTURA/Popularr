@@ -286,7 +286,8 @@ class TestTheWaitsAreBounded:
 
         The backfill and its deadline moved together, with the rest of the
         orchestration, into ``services/albums/album_save_coordinator.py``; the
-        route hands in its own ``_fetch_album_mb_backfill`` seam.
+        route hands the coordinator's own ``fetch_album_mb_backfill`` in through
+        its hooks (there is no route-side wrapper any more).
         """
         source = _raw(COORDINATOR)
         assert (
@@ -308,7 +309,7 @@ class TestTheWaitsAreBounded:
         """
         flat = " ".join(_raw(FILE_PHASE).split())
         assert (
-            "await asyncio.wait_for( asyncio.to_thread(hooks.run_sync_phases, "
+            'await asyncio.wait_for( asyncio.to_thread(file_payload["runner"], '
             "file_payload), timeout=result.disk_budget_seconds, )"
         ) in flat, "the inline disk phase is unbounded (or not using the budget)"
         # The budget is computed from the remaining total, floored and capped.
@@ -335,12 +336,17 @@ class TestTheWaitsAreBounded:
 
         Everything ahead of the disk phase is bounded but NOT free: the backfill
         (15s) and the cover fetch (12s) run first, so a budget at or near 100s
-        would be no budget at all.
+        would be no budget at all. The constants are read from the modules that
+        OWN them — the route keeps no copies.
         """
-        import routes.ui_routes as ui
+        from services.albums import album_save_coordinator as coordinator
+        from services.albums import album_save_file_phase as file_phase
 
-        before_it = ui._MB_BACKFILL_DEADLINE_SECONDS + ui._COVER_FETCH_DEADLINE_SECONDS
-        assert ui._INLINE_DISK_BUDGET_SECONDS < 100.0 - before_it, (
+        before_it = (
+            coordinator.MB_BACKFILL_DEADLINE_SECONDS
+            + file_phase.COVER_FETCH_DEADLINE_SECONDS
+        )
+        assert file_phase.INLINE_DISK_BUDGET_SECONDS < 100.0 - before_it, (
             "the disk budget plus the phases ahead of it can still exceed "
             "Cloudflare's 100s origin timeout"
         )
@@ -435,19 +441,19 @@ class TestTheAbandonedPhaseIsReported:
 
 class TestTheRunnerReportsItsSteps:
     def test_it_returns_per_step_timings(self):
-        import routes.ui_routes as ui
+        from services.albums import album_save_file_phase as file_phase
 
-        result = ui._run_album_file_sync_phases({"file_jobs": []})
+        result = file_phase.run_album_file_sync_phases({"file_jobs": []})
         assert "tags_ms" in result
         assert "cover_ms" in result
         assert result["tags_ms"] >= 0
         assert result["cover_ms"] >= 0
 
     def test_an_empty_album_is_still_cheap(self):
-        import routes.ui_routes as ui
+        from services.albums import album_save_file_phase as file_phase
 
         t0 = time.monotonic()
-        result = ui._run_album_file_sync_phases({"file_jobs": []})
+        result = file_phase.run_album_file_sync_phases({"file_jobs": []})
         assert time.monotonic() - t0 < 1.0
         assert result["file_failures"] == 0
         assert result["tracks"] == 0

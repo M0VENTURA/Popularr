@@ -17,6 +17,7 @@ These tests pin the contract the route depends on:
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 import pytest
@@ -488,12 +489,24 @@ class TestTheLiveStatePredicate:
     def test_ordinary_types_are_not(self, value):
         assert album_type_is_live_state(value) is False
 
-    def test_the_route_delegate_agrees(self):
-        """``ui_routes._album_type_is_live_state`` delegates here."""
-        from routes.ui_routes import _album_type_is_live_state
+    def test_the_route_keeps_no_second_matcher(self):
+        """ONE implementation: the DATABASE phase calls this predicate.
 
-        for value in ("album+live", "album", "Delivery", None):
-            assert _album_type_is_live_state(value) == album_type_is_live_state(value)
+        ``ui_routes._album_type_is_live_state`` was a one-line delegate with no
+        caller left once the phase moved; it is gone, and a re-grown copy would
+        be a second definition that can drift (the word-boundary fix lived in
+        the very matcher it delegated to).
+        """
+        from services.albums import album_save_service as service_module
+
+        assert "album_type_is_live_state(" in inspect.getsource(service_module)
+
+        import routes.ui_routes as ui_routes
+
+        assert not hasattr(ui_routes, "_album_type_is_live_state"), (
+            "the route grew a live-state matcher again — the save's predicate "
+            "belongs to the database phase, which is its only caller"
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -82,23 +82,42 @@ class TestThePropagatableGenreRule:
 
 
 class TestTheAlbumSaveFillOnlyWritesMusicalGenres:
+    """The album save's fan-out — through the BATCH fill it really calls.
+
+    ``routes.ui_routes._apply_album_track_genres`` is gone; the save fills every
+    bare track with
+    ``services.metadata.album_save_service.apply_album_track_genres_batch``, so
+    that is what these drive. The assertion is unchanged in strength: it captures
+    the genre string that WOULD be written and requires the markers to be gone.
+    """
+
     def _apply(self, genres_str):
-        """Drive the real album-save fill with the write stubbed."""
-        import db.repositories.metadata as mdrepo
-        import routes.ui_routes as ui
+        """Drive the real album-save fill with the session stubbed."""
+        import db.engine as engine
+        from services.metadata import album_save_service as primitives
 
         written: list[str] = []
-        original = mdrepo.update_track_genres
 
-        def _fake(track_id=None, genres_str="", write_manual=True, **kwargs):
-            written.append(genres_str)
-            return 1
+        class _Result:
+            rowcount = 1
 
-        mdrepo.update_track_genres = _fake
+        class _Session:
+            def execute(self, statement, params=None):
+                written.append(str((params or {})["genres"]))
+                return _Result()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        original = engine.db_session
+        engine.db_session = lambda *a, **kw: _Session()
         try:
-            ui._apply_album_track_genres("t1", genres_str)
+            primitives.apply_album_track_genres_batch(["t1"], genres_str)
         finally:
-            mdrepo.update_track_genres = original
+            engine.db_session = original
         return written
 
     def test_a_musical_album_list_fills_the_track(self):

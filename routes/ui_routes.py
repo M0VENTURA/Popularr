@@ -60,7 +60,6 @@ from services.albums.album_save_contract import STAGED_WRITABLE as _STAGED_WRITA
 # call, in that order, behind ONE ``save()``. The handler resolves the context
 # and then only flashes and redirects.
 from services.albums.album_save_coordinator import (
-    MB_BACKFILL_DEADLINE_SECONDS,
     AlbumSaveCoordinatorHooks,
     fetch_album_mb_backfill,
     run_album_save,
@@ -76,17 +75,8 @@ from services.albums.album_save_service import (
 # only the flashes and the redirect.
 from services.albums.album_save_file_phase import (
     AlbumFilePhaseHooks,
-    COVER_FETCH_DEADLINE_SECONDS,
     FILE_GENRE_TAG_FIELDS,
-    FILE_WRITE_CONCURRENCY,
-    INLINE_DISK_BUDGET_SECONDS,
-    INLINE_DISK_MIN_SECONDS,
-    SAVE_TOTAL_BUDGET_SECONDS,
-    resolve_album_cover_bytes,
     run_album_file_phase,
-    run_album_file_sync_phases,
-    write_album_track_file_tags,
-    write_album_track_files_bounded,
 )
 from services.enrichment.genre_tag_aggregator import (
     get_album_genre_sources,
@@ -148,36 +138,6 @@ _FALLBACK_AFFILIATION_FILTER = frozenset({
 
 def _fallback_is_affiliation_tag(value: Any) -> bool:
     return str(value or "").strip().lower() in _FALLBACK_AFFILIATION_FILTER
-
-
-def _album_type_is_live_state(raw: str | None) -> bool:
-    """True when an album-type string describes a LIVE-state release.
-
-    "Live state" covers the forms the tagging pipeline applies and the revert in
-    ``album_detail`` undoes: live, acoustic and unplugged.
-    (``helpers.normalization_service.strip_live_acoustic_suffix`` strips all
-    three, so they must be recognised together or the revert deletes a label it
-    does not consider live.)
-
-    ⚠️ WORD BOUNDARIES, not a substring test. The type strings arrive in several
-    shapes — ``album+live`` from the Album Type select, ``Live`` / ``Live Album``
-    / ``(live)`` from older writes and the classifier — and a bare substring
-    check both misses some of them and matches words that merely CONTAIN a
-    marker: ``"delivery"`` contains ``"live"``, so a naive check would classify
-    an album called *Delivery* as a live release and strip its titles.
-
-    The OLD guard here tested only the two ``+live`` / ``(live)`` spellings, so
-    an ``album+acoustic`` release was treated as an ordinary studio album and had
-    its "(Acoustic)" titles stripped on every save — the acoustic half of the
-    same report.
-
-    ⚠️ DELEGATES to ``services.albums.album_save_service`` — the database phase
-    moved there and it is the caller that needs the predicate, so the definition
-    moved with it rather than being copied.
-    """
-    from services.albums.album_save_service import album_type_is_live_state
-
-    return album_type_is_live_state(raw)
 
 
 # ===========================================================================
@@ -1631,305 +1591,6 @@ def _values_equal(a: Any, b: Any) -> bool:
     return a == b
 
 
-def _fetch_album_mb_backfill(
-    album_mbid: str,
-    album_type: str,
-    release_values: dict[str, str],
-) -> dict[str, Any]:
-    """MusicBrainz backfill for one album save — BLOCKING, call via a thread.
-
-    ⚠️ DELEGATES to ``services/albums/album_save_coordinator.py``, which owns
-    the two MusicBrainz calls and the per-recording track map. The coordinator
-    resolves the backfill through this module-level seam (see
-    ``AlbumSaveCoordinatorHooks.fetch_mb_backfill``), so a patch on THIS name is
-    the one the save actually calls.
-
-    The implementation moved with the save's orchestration: the deadline, the
-    worker thread and the "only when the release changed" gate all live there
-    now. What is left here is the seam, because it is what the timeout guard and
-    the route's tests reach for.
-    """
-    return fetch_album_mb_backfill(album_mbid, album_type, release_values)
-
-
-#: Genre-family keys a tag payload can carry. Owned by the album save's FILE
-#: phase (``services/albums/album_save_file_phase.py``); re-exported here because
-#: this module's track-page save applies the same strip to its own file write.
-_FILE_GENRE_TAG_FIELDS = FILE_GENRE_TAG_FIELDS
-
-
-def _track_keeps_its_own_genres(
-    track: dict[str, Any],
-    staged: dict[str, Any] | None = None,
-) -> bool:
-    """Whether this track's genres outrank the album's genre list.
-
-    ⚠️ DELEGATES to ``services.metadata.album_save_service`` — the recheck fills
-    genres the same way, so the "a track with its own evidence keeps it" rule
-    must live in ONE place.
-
-    NOTE: the album save itself now runs inside
-    ``services/albums/album_save_service.py``, which calls the same service
-    function. This seam is kept for the module's other callers and for tests
-    that patch it.
-    """
-    from services.metadata.album_save_service import track_keeps_its_own_genres
-
-    return track_keeps_its_own_genres(track, staged)
-
-
-def _apply_album_track_genres_batch(
-    track_ids: list[Any], genres_str: str,
-) -> tuple[int, int]:
-    """Fill the album genre list onto many bare tracks in ONE UPDATE.
-
-    ⚠️ DELEGATES to ``services.metadata.album_save_service`` — the recheck fills
-    genres through the same statement, so a 100-track compilation pays one
-    UPDATE from either caller.
-
-    NOTE: the album save's database phase moved to
-    ``services/albums/album_save_service.py`` and calls that service function
-    directly; this seam is kept for the module's other callers and for tests.
-    """
-    from services.metadata.album_save_service import (
-        apply_album_track_genres_batch,
-    )
-
-    return apply_album_track_genres_batch(track_ids, genres_str)
-
-
-def _apply_album_track_genres(track_id: Any, genres_str: str) -> tuple[int, int]:
-    """Write one track's genre chips to the **database only**.
-
-    Only ever called for a track with NO genre evidence of its own — see
-    ``_track_keeps_its_own_genres`` — so this is a fill, and the value lands
-    in ``genres`` alone (never ``manual_genres``, which is per-track).
-
-    Returns ``(rows_written, failed)``.
-
-    ⚠️ Deliberately does NOT touch the audio file. File genres belong to the
-    popularity scan, which syncs them DB → file via
-    ``album_tag_sync_service.sync_album_file_tags``; writing them here meant
-    two writers for the same tag, and the save's own value only survives a
-    Navidrome import because the file had been updated too.
-
-    Genres bypass ``payload`` and are counted separately — otherwise a
-    genres-only save reports "No changes were made". A JSONB rejection or a
-    connection blip must not vanish silently either: it is counted and logged
-    at WARNING.
-
-    ⚠️ The ALBUM's genre list may not carry a per-TRACK affiliation marker.
-    "Cover" (and Live/Acoustic/…) describes ONE recording's performance, and
-    this fill writes the album's list onto a track that has no genre evidence
-    of its own — so a "Cover" in the album list lands on every non-cover
-    track. That is the reported "albums are still assigning the cover genre to
-    non cover tracks if the tag is attached to a album genres". The album-level
-    sources are filtered too (see ``get_album_genre_sources``), so this is the
-    LAST line of defence for a list that reached the form by any other route.
-
-    ⚠️⭐ ONLY MUSICAL GENRES PROPAGATE. The Christmas/Holiday family is
-    excluded here as well: it describes the ALBUM's occasion, not a fact about
-    a track that has no genres of its own. A Christmas compilation must not
-    stamp "Christmas" (or "Holiday") on every one of its tracks — the
-    reported "Holiday, Christmas, Cover shouldn't automatically assign to all
-    tracks if the track doesn't have any genres. Only musical genres should
-    propagate to all tracks."
-
-    ⚠️ The filter FAILS CLOSED. If the helper cannot be imported, the
-    affiliation markers are still dropped (by name) — a filter that silently
-    stopped filtering would re-open exactly the bug this guards.
-    """
-    genres_list = [
-        g.strip()
-        for g in re.split(r"[,;/\\]+", genres_str)
-        if g.strip()
-    ]
-    try:
-        from services.enrichment.genre_aggregation_service import (
-            is_propagatable_genre,
-        )
-    except Exception as exc:
-        logger.debug("Album save: affiliation filter unavailable", error=str(exc))
-        is_propagatable_genre = _fallback_is_affiliation_tag
-
-    genres_list = [g for g in genres_list if is_propagatable_genre(g)]
-    if not genres_list:
-        return 0, 0
-
-    rows = 0
-    failed = 0
-    from db.repositories.metadata import update_track_genres
-
-    try:
-        # ``write_manual=False``: the album's list may fill a track's display
-        # genres but must never become its ``manual_genres`` — that column is
-        # a per-track SOURCE the aggregators read back, so stamping it with
-        # the album blend would fabricate manual genres for every track.
-        rows = update_track_genres(
-            track_id=track_id, genres_str=", ".join(genres_list),
-            write_manual=False,
-        ) or 0
-    except Exception as genre_err:
-        failed = 1
-        logger.warning(
-            "Album save: genre write FAILED",
-            track_id=track_id, error=str(genre_err),
-        )
-    return rows, failed
-
-
-def _persist_album_track_payloads(
-    payloads: list[dict[str, Any]],
-) -> tuple[int, int]:
-    """Write every collected track payload in ONE session + commit.
-
-    ⚠️ DELEGATES to ``services.metadata.album_save_service``. The recheck writes
-    payloads the same way, and a second implementation would eventually diverge
-    — most damagingly on the "refused write must never read as no changes"
-    contract below.
-
-    Returns ``(updated, failed)``. One TRANSACTION, not one per row, and the
-    authority stamp is written before any file phase so a stale Navidrome import
-    cannot reverse the correction.
-
-    ⚠️ ``upsert_tracks_bulk`` IS PASSED IN, not imported by the service. The
-    writer lives in ``services.metadata.album_save_service``, whose module-level
-    binding is the one a test patches; leaving the service to import it itself
-    would make ``monkeypatch.setattr(ui, "upsert_tracks_bulk", …)`` silently
-    ineffective, and the save-phase tests legitimately stub it to count calls.
-
-    NOTE: the album save's database phase moved to
-    ``services/albums/album_save_service.py``, which passes the same writer
-    through ``AlbumSaveHooks`` (that is why a patch on this module still
-    reaches the save). This seam is kept for the module's other callers.
-    """
-    from services.metadata.album_save_service import persist_album_track_payloads
-
-    return persist_album_track_payloads(payloads, write_bulk=upsert_tracks_bulk)
-
-
-def _album_file_phase_hooks() -> AlbumFilePhaseHooks:
-    """The album FILE phase's seam: pass THIS module's callables in.
-
-    ⚠️ WHY: the album-page tests patch this module's
-    ``update_file_tags`` / ``resolve_music_file_path`` / ``build_tag_updates``
-    and this module's ``_write_album_track_file_tags`` /
-    ``_write_album_track_files_bounded`` / ``_run_album_file_sync_phases``.
-    The phase itself lives in ``services/albums/album_save_file_phase.py``; if it
-    imported its own copies of those, every one of those patches would be
-    silently ineffective (the save would keep writing files for real).
-    """
-    return AlbumFilePhaseHooks(
-        resolve_music_file_path=resolve_music_file_path,
-        build_tag_updates=build_tag_updates,
-        update_file_tags=update_file_tags,
-        run_sync_phases=_run_album_file_sync_phases,
-    )
-
-
-def _write_album_track_file_tags(
-    track_id: Any,
-    track: dict[str, Any],
-    payload: dict[str, Any],
-    *,
-    strip_disc_numbers: bool,
-    hooks: AlbumFilePhaseHooks | None = None,
-) -> tuple[bool, str]:
-    """Write one track's tags to its audio file. Returns ``(ok, file_path)``.
-
-    ⚠️ DELEGATES to ``services/albums/album_save_file_phase.py``, which owns the
-    phase's conventions (the "Cover" genre, the single-disc ``disc_number`` clear
-    and the Release Name → ``albumversion`` write/clear — see its docstring).
-    This wrapper is the monkeypatch seam the album/file-write tests use, and it
-    hands this module's tag-writer primitives to the service.
-    """
-    return write_album_track_file_tags(
-        track_id,
-        track,
-        payload,
-        strip_disc_numbers=strip_disc_numbers,
-        hooks=hooks or _album_file_phase_hooks(),
-    )
-
-
-def _write_album_track_files_bounded(
-    jobs: list[tuple[Any, dict, dict, bool]],
-    *,
-    hooks: AlbumFilePhaseHooks | None = None,
-) -> list[tuple[bool, str]]:
-    """Run one album save's per-track FILE writes, bounded. SYNC.
-
-    ⚠️ DELEGATES to ``services/albums/album_save_file_phase.py``, which owns the
-    pool, the concurrency cap and the crash isolation. ``_write_album_track_file_tags``
-    is passed IN so a patch on this module still intercepts every write.
-    """
-    return write_album_track_files_bounded(
-        jobs,
-        hooks=hooks or _album_file_phase_hooks(),
-        writer=_write_album_track_file_tags,
-    )
-
-
-def _run_album_file_sync_phases(
-    payload: dict[str, Any],
-    *,
-    hooks: AlbumFilePhaseHooks | None = None,
-) -> dict[str, Any]:
-    """The album save's DISK phase: file tags → cover art → Navidrome rescan.
-
-    ⚠️ DELEGATES to ``services/albums/album_save_file_phase.py``, which owns the
-    ordering, the rescan and the "pending" clear. It stays SYNC and keeps its
-    dict payload because the background album-file-sync service calls it on its
-    own thread (``payload["runner"]``), exactly as before.
-
-    ``_write_album_track_files_bounded`` is passed IN so a patch on this module
-    still intercepts the writes.
-    """
-    return run_album_file_sync_phases(
-        payload,
-        hooks=hooks or _album_file_phase_hooks(),
-        write_files=_write_album_track_files_bounded,
-    )
-
-
-def _resolve_album_cover_bytes(
-    cover_url: str,
-    album_mbid: str,
-    album_rg_mbid: str,
-) -> tuple[bytes | None, str]:
-    """Fetch the image bytes for an album save — BLOCKING, call via a thread.
-
-    ⚠️ DELEGATES to ``services/albums/album_save_file_phase.py``, which owns the
-    three shapes the album page can submit (``data:`` URL, plain HTTP(S) URL, or
-    the Cover Art Archive by release/release-group MBID).
-    """
-    return resolve_album_cover_bytes(cover_url, album_mbid, album_rg_mbid)
-
-
-#: How long an album save may wait for the MusicBrainz enrichment.
-#:
-#: The deadline itself lives WITH the orchestration in
-#: ``services/albums/album_save_coordinator.py`` and is re-exported here because
-#: the timeout guards read it from this module next to the other phase budgets.
-_MB_BACKFILL_DEADLINE_SECONDS = MB_BACKFILL_DEADLINE_SECONDS
-
-#: The album FILE/COVER/DISK phase's tuning — the write concurrency, the cover
-#: fetch deadline, the inline disk budget and the save's total ceiling — lives
-#: WITH the phase in ``services/albums/album_save_file_phase.py``. Re-exported
-#: here because the coordinator's DATABASE-phase deadline is measured against the
-#: same total ceiling, and because the timeout tests read these names from this
-#: module.
-_FILE_WRITE_CONCURRENCY = FILE_WRITE_CONCURRENCY
-_COVER_FETCH_DEADLINE_SECONDS = COVER_FETCH_DEADLINE_SECONDS
-_INLINE_DISK_BUDGET_SECONDS = INLINE_DISK_BUDGET_SECONDS
-_INLINE_DISK_MIN_SECONDS = INLINE_DISK_MIN_SECONDS
-_SAVE_TOTAL_BUDGET_SECONDS = SAVE_TOTAL_BUDGET_SECONDS
-
-#: Floor for the database half lives WITH the phase that enforces it
-#: (``DB_PHASE_MIN_SECONDS`` in ``services/albums/album_save_coordinator.py``).
-#: No re-export here: the coordinator is its only reader, and a route-level copy
-#: outlived the block that used to compute the deadline.
-
 # A release-group MBID is the identity of a RELEASE — the same album NAME can
 # belong to several of them (a re-issue, a deluxe edition), and a single
 # release's tracks can carry several different YEARS (a compilation credits the
@@ -2364,16 +2025,31 @@ async def album_detail(album_path: str) -> Any:
             track_carries_live_state=track_carries_live_state,
             revert_track_live_state=revert_track_live_state,
         )
-        # ⚠️ AND THE COORDINATOR'S SEAMS, for the same reason: this module's
-        # backfill and its two phase runners are handed in, so a patch on any of
-        # those names still intercepts the save. The file hooks carry this
-        # module's tag-writer primitives (see ``_album_file_phase_hooks``).
+        # ⚠️ AND THE COORDINATOR'S SEAMS, for the same reason: the backfill and
+        # both phase runners are handed in, so a patch on ANY of those names —
+        # here or on the services that own them — still intercepts the save.
+        #
+        # The backfill is the coordinator's own function, looked up on THIS
+        # module's globals at call time, so ``monkeypatch.setattr(ui_routes,
+        # "fetch_album_mb_backfill", …)`` is honoured without a wrapper.
+        #
+        # The file hooks carry this module's tag-writer primitives
+        # (``update_file_tags`` / ``build_tag_updates`` /
+        # ``resolve_music_file_path``) for the same reason: the album-page tests
+        # patch them here, and the file phase would otherwise reach its own
+        # copies. Everything else in that phase — the per-file writer, the
+        # bounded pool, the runner, the cover fetch — is the service's, which is
+        # what ``monkeypatch.setattr(file_phase, …)`` intercepts.
         _save_coordinator_hooks = AlbumSaveCoordinatorHooks(
-            fetch_mb_backfill=_fetch_album_mb_backfill,
+            fetch_mb_backfill=fetch_album_mb_backfill,
             run_db_phase=run_album_db_phase,
             run_file_phase=run_album_file_phase,
             db_hooks=_db_hooks,
-            file_hooks=_album_file_phase_hooks(),
+            file_hooks=AlbumFilePhaseHooks(
+                resolve_music_file_path=resolve_music_file_path,
+                build_tag_updates=build_tag_updates,
+                update_file_tags=update_file_tags,
+            ),
         )
 
         # ── The save itself: MB backfill → DATABASE → FILE/COVER/DISK ───────
@@ -3419,7 +3095,7 @@ async def track_detail(track_id: str) -> Any:
                             # Genre-family tags are DB-only on manual edits —
                             # the popularity/finalise scan owns the file write
                             # (same policy as the album save).
-                            for _genre_field in _FILE_GENRE_TAG_FIELDS:
+                            for _genre_field in FILE_GENRE_TAG_FIELDS:
                                 tags_to_write.pop(_genre_field, None)
                             if tags_to_write:
                                 file_write_success = await asyncio.to_thread(

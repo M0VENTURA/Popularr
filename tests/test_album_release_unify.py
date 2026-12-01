@@ -102,13 +102,24 @@ class TestTheRepairIsWiredIn:
         assert "_bulk_ok" in source
 
     def test_the_album_save_repairs_a_malformed_release_id(self):
+        """⚠️ RE-BASELINED to the migration: the save's repair moved.
+
+        The predicate and the fan-out live in the save's DATABASE phase now
+        (``services/albums/album_save_service.py``) and the contract
+        (``AlbumSaveInput.album_mbid_is_group``); the route resolves and hands
+        the values over, so it reads BOTH rather than the old inline flag.
+        """
         import inspect
 
         import routes.ui_routes as ui
+        from services.albums import album_save_service as service
 
-        source = inspect.getsource(ui)
-        assert "_album_mbid_is_group" in source
-        assert "unify_album_release_identity" in source
+        route_source = inspect.getsource(ui)
+        assert "parsed.album_mbid_is_group" in route_source, (
+            "the route no longer repairs a release id that equals its group"
+        )
+        service_source = inspect.getsource(service)
+        assert "unify_album_release_identity" in service_source
 
 
 class TestOneReleaseForTheAlbum:

@@ -54,7 +54,9 @@ from pathlib import Path
 
 import pytest
 
-from routes.ui_routes import _album_type_is_live_state
+from services.albums.album_save_service import (
+    album_type_is_live_state as _album_type_is_live_state,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 UI_ROUTES = REPO_ROOT / "routes" / "ui_routes.py"
@@ -140,13 +142,14 @@ class TestLiveStateTypeDetection:
 
     def test_the_matcher_uses_word_boundaries(self):
         """Pin the mechanism, because a substring version passes most cases."""
-        # The canonical definition moved with the save's database phase;
-        # ``ui_routes._album_type_is_live_state`` delegates to it.
+        # The canonical definition lives with the save's database phase, which
+        # is its only caller — the route's delegate is gone, so there is ONE
+        # implementation to keep honest.
         from services.albums.album_save_service import album_type_is_live_state
 
         src = _code_only(inspect.getsource(album_type_is_live_state))
         assert "\\b" in src, (
-            "_album_type_is_live_state stopped using word boundaries, so "
+            "album_type_is_live_state stopped using word boundaries, so "
             "'Delivery' / 'Alive' would now match as live releases"
         )
 

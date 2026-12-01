@@ -35,7 +35,9 @@ class TestTrackPageSave:
         source = _read("routes/ui_routes.py")
         block = source[source.index("tags_to_write = build_tags_to_write_local(update_values)"):]
         block = block[:block.index("if tags_to_write:")]
-        assert "for _genre_field in _FILE_GENRE_TAG_FIELDS" in block
+        # The genre-family key set is the FILE PHASE's (the route imports it
+        # under its public name now that no local alias is kept).
+        assert "for _genre_field in FILE_GENRE_TAG_FIELDS" in block
 
     def test_full_form_posts_false_for_unchecked_boxes(self) -> None:
         html = _read("test_site/templates/Pages/track_detail.html")

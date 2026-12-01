@@ -73,9 +73,9 @@ def test_a_finished_save_clears_the_pending_flag(db_session):
 
 
 def test_the_disk_phase_clears_after_a_successful_write_and_rescan():
-    # The disk phase moved to services/albums/album_save_file_phase.py; the
-    # route's ``_run_album_file_sync_phases`` is now a delegating seam, so the
-    # "pending" clear is read from the module that performs it.
+    # The disk phase moved to services/albums/album_save_file_phase.py, and the
+    # route's delegating ``_run_album_file_sync_phases`` seam was removed with
+    # it, so the "pending" clear is read from the module that performs it.
     import services.albums.album_save_file_phase as file_phase
 
     source = inspect.getsource(file_phase.run_album_file_sync_phases)

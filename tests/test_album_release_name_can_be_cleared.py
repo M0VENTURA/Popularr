@@ -76,25 +76,34 @@ def album_field_block() -> str:
 
 @pytest.fixture
 def captured_tags(monkeypatch) -> list[dict[str, Any]]:
-    """Run ``_write_album_track_file_tags`` with the disk write intercepted."""
-    from routes import ui_routes
+    """Run the file phase's tag writer with the disk write intercepted.
+
+    The route's ``_write_album_track_file_tags`` wrapper is gone: the phase is
+    driven directly, with the primitives it would be handed in production.
+    """
+    from services.albums import album_save_file_phase as file_phase
 
     captured: list[dict[str, Any]] = []
-    monkeypatch.setattr(ui_routes, "resolve_music_file_path", lambda _p: "/music/x.flac")
-    monkeypatch.setattr(
-        ui_routes,
-        "update_file_tags",
-        lambda _path, tags, force=False: (captured.append(dict(tags)), True)[1],
+    hooks = file_phase.AlbumFilePhaseHooks(
+        resolve_music_file_path=lambda _p: "/music/x.flac",
+        update_file_tags=lambda _path, tags, force=False: (
+            captured.append(dict(tags)) or True
+        ),
     )
+    _file_phase_hooks["hooks"] = hooks
     return captured
 
 
-def _write(payload: dict[str, Any], *, strip_disc_numbers: bool = False) -> None:
-    from routes import ui_routes
+_file_phase_hooks: dict[str, Any] = {}
 
-    ui_routes._write_album_track_file_tags(
+
+def _write(payload: dict[str, Any], *, strip_disc_numbers: bool = False) -> None:
+    from services.albums import album_save_file_phase as file_phase
+
+    file_phase.write_album_track_file_tags(
         "t1", {"file_path": "x.flac"}, payload,
         strip_disc_numbers=strip_disc_numbers,
+        hooks=_file_phase_hooks["hooks"],
     )
 
 

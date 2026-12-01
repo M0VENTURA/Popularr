@@ -36,6 +36,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from routes import ui_routes as ui  # noqa: E402
+from services.metadata import album_save_service as album_primitives  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -43,6 +44,13 @@ from routes import ui_routes as ui  # noqa: E402
 # ---------------------------------------------------------------------------
 
 class TestTrackEvidenceOutranksTheAlbumList:
+    """``track_keeps_its_own_genres`` — the service the save calls.
+
+    The route's same-named wrapper is gone; the album save's DATABASE phase
+    imports this function directly (``services/albums/album_save_service.py``),
+    so that is the one under test.
+    """
+
     @pytest.mark.parametrize(
         ("column", "value"),
         [
@@ -63,7 +71,7 @@ class TestTrackEvidenceOutranksTheAlbumList:
     )
     def test_any_track_source_wins(self, column: str, value):
         track = {column: value}
-        assert ui._track_keeps_its_own_genres(track) is True, column
+        assert album_primitives.track_keeps_its_own_genres(track) is True, column
 
     @pytest.mark.parametrize(
         ("column", "value"),
@@ -80,19 +88,23 @@ class TestTrackEvidenceOutranksTheAlbumList:
     )
     def test_empty_markers_are_not_evidence(self, column: str, value):
         """Only a track with NOTHING at all may receive the album's list."""
-        assert ui._track_keeps_its_own_genres({column: value}) is False
+        assert album_primitives.track_keeps_its_own_genres({column: value}) is False
 
     def test_a_bare_track_loses_to_the_album_list(self):
-        assert ui._track_keeps_its_own_genres({"id": "t1", "title": "x"}) is False
+        assert album_primitives.track_keeps_its_own_genres(
+            {"id": "t1", "title": "x"},
+        ) is False
 
     def test_a_staged_mb_genre_counts_as_evidence(self):
         """The Lookup-MBID review lands later in the SAME save — the album
         list must not win the race and contradict it."""
         staged = {"musicbrainz_genres": "Hardcore"}
-        assert ui._track_keeps_its_own_genres({"id": "t1"}, staged) is True
+        assert album_primitives.track_keeps_its_own_genres({"id": "t1"}, staged) is True
 
     def test_an_empty_staged_value_does_not(self):
-        assert ui._track_keeps_its_own_genres({"id": "t1"}, {"musicbrainz_genres": ""}) is False
+        assert album_primitives.track_keeps_its_own_genres(
+            {"id": "t1"}, {"musicbrainz_genres": ""},
+        ) is False
 
 
 # ---------------------------------------------------------------------------
@@ -139,10 +151,16 @@ class TestTheAlbumFillNeverTouchesManualGenres:
     def test_the_fill_writes_genres_only(self, db_session):
         """The album's list may fill a bare track — but ``manual_genres`` is a
         per-track SOURCE the aggregators read back; stamping it with an
-        album-wide value is how the old overwrite made itself permanent."""
+        album-wide value is how the old overwrite made itself permanent.
+
+        Driven through the BATCH fill the save actually calls (the route's
+        per-track ``_apply_album_track_genres`` is gone), against the real rows.
+        """
         _seed(db_session, "gprec-fill")
 
-        rows, failed = ui._apply_album_track_genres("gprec-fill", "Rock, Pop")
+        rows, failed = album_primitives.apply_album_track_genres_batch(
+            ["gprec-fill"], "Rock, Pop",
+        )
 
         assert (rows, failed) == (1, 0)
         after = _row(db_session, "gprec-fill")
@@ -308,8 +326,22 @@ class TestTheSaveSaysWhatItDid:
         assert "track_keeps_its_own_genres(track, _staged_for_track)" in source
         assert "kept their own track-level genres" in source
 
-    def test_the_fill_passes_write_manual_off(self):
-        source = (REPO_ROOT / "routes" / "ui_routes.py").read_text(encoding="utf-8")
-        assert "write_manual=False" in source, (
+    def test_the_fill_never_writes_manual_genres(self):
+        """The batch statement sets ``genres`` and nothing else.
+
+        ``manual_genres`` is a per-track SOURCE (the aggregators read it back),
+        so an album-wide list stamped there would fabricate evidence for every
+        track. The old per-track helper opted out with ``write_manual=False``;
+        the batch fill makes the same promise structurally — one column.
+        """
+        source = (
+            REPO_ROOT / "services" / "metadata" / "album_save_service.py"
+        ).read_text(encoding="utf-8")
+        fn = source[source.index("def apply_album_track_genres_batch("):]
+        fn = fn[: fn.index("\ndef ", fn.index("return 0, 1"))]
+        assert "UPDATE tracks SET genres = :genres" in fn, (
+            "the album save's genre fill must write ``genres`` only"
+        )
+        assert "manual_genres" not in fn, (
             "the album save must opt out of writing manual_genres"
         )

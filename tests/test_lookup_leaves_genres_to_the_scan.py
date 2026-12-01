@@ -37,19 +37,38 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from routes import ui_routes as ui  # noqa: E402
+from services.albums import album_save_file_phase as file_phase  # noqa: E402
 
 
 @pytest.fixture
 def file_writes(monkeypatch):
-    """Capture what reaches update_file_tags from the album save's file phase."""
+    """Capture what reaches update_file_tags from the album save's file phase.
+
+    The route's ``_write_album_track_file_tags`` wrapper is gone, so the phase is
+    driven directly with the primitives it would be given in production.
+    """
     seen: list[tuple[str, dict]] = []
-    monkeypatch.setattr(ui, "resolve_music_file_path", lambda p: "/music/x.mp3" if p else None)
-    monkeypatch.setattr(
-        ui, "update_file_tags",
-        lambda path, tags, force=False: (seen.append((str(path), dict(tags))) or True),
+    hooks = file_phase.AlbumFilePhaseHooks(
+        resolve_music_file_path=lambda p: "/music/x.mp3" if p else None,
+        update_file_tags=(
+            lambda path, tags, force=False: (
+                seen.append((str(path), dict(tags))) or True
+            )
+        ),
     )
+    file_phase_test_hooks["hooks"] = hooks
     return seen
+
+
+file_phase_test_hooks: dict[str, object] = {}
+
+
+def _write(track_id, track, payload, *, strip_disc_numbers=False):
+    return file_phase.write_album_track_file_tags(
+        track_id, track, payload,
+        strip_disc_numbers=strip_disc_numbers,
+        hooks=file_phase_test_hooks["hooks"],
+    )
 
 
 GENRE_KEYS = ("genres", "genre", "musicbrainz_genres", "lastfm_tags", "manual_genres")
@@ -59,7 +78,7 @@ class TestTheLookupNeverWritesGenresToFiles:
     def test_a_staged_mb_genre_stays_out_of_the_file(self, file_writes):
         """THE reported path: Lookup MBID stages a per-track MB genre, the
         save persists it to the table — and must write nothing to disk."""
-        ok, path = ui._write_album_track_file_tags(
+        ok, path = _write(
             "t1",
             {"file_path": "/music/x.mp3"},
             {"title": "Car Underwater", "musicbrainz_genres": "Hardcore, Punk"},
@@ -76,7 +95,7 @@ class TestTheLookupNeverWritesGenresToFiles:
 
     def test_every_genre_family_key_is_stripped(self, file_writes):
         """Whatever genre shape the payload carries, the file sees none of it."""
-        ui._write_album_track_file_tags(
+        _write(
             "t1",
             {"file_path": "/music/x.mp3"},
             {
@@ -105,7 +124,7 @@ class TestTheCoverMarkerIsUnaffected:
     def test_a_cover_verdict_still_writes_its_marker(self, file_writes):
         """CONTROL — the Cover marker is the cover convention, not genre
         data; it is set AFTER the strip."""
-        ok, _path = ui._write_album_track_file_tags(
+        ok, _path = _write(
             "t1",
             {"file_path": "/music/x.mp3"},
             {"title": "T", "is_cover": True},
@@ -116,7 +135,7 @@ class TestTheCoverMarkerIsUnaffected:
         assert file_writes[0][1].get("genre") == "Cover"
 
     def test_the_marker_wins_even_when_the_payload_had_genres(self, file_writes):
-        ui._write_album_track_file_tags(
+        _write(
             "t1",
             {"file_path": "/music/x.mp3"},
             {"title": "T", "is_cover": True, "musicbrainz_genres": "Hardcore"},

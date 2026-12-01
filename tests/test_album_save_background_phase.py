@@ -35,6 +35,7 @@ from pathlib import Path
 import pytest
 
 from routes import ui_routes as ui
+from services.albums import album_save_file_phase as file_phase
 from services.metadata import album_file_sync_service as afs
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -94,7 +95,7 @@ def recorded(monkeypatch):
         calls["rescan_reason"] = reason
         return True
 
-    monkeypatch.setattr(ui, "_write_album_track_file_tags", _fake_write)
+    monkeypatch.setattr(file_phase, "_write_album_track_file_tags", _fake_write)
     monkeypatch.setattr(
         "services.enrichment.album_art_service.apply_album_art_to_tracks", _fake_embed
     )
@@ -106,7 +107,7 @@ def recorded(monkeypatch):
 
 def _payload(*, tracks: int = 3, cover: bool = False, rescan: bool = True, runner=None):
     return {
-        "runner": runner if runner is not None else ui._run_album_file_sync_phases,
+        "runner": runner if runner is not None else file_phase.run_album_file_sync_phases,
         "file_jobs": [
             # ``(track_id, track_row, payload, strip_disc_numbers)`` — the
             # shape ``AlbumSaveResult.file_jobs`` reports and
@@ -129,7 +130,7 @@ def _payload(*, tracks: int = 3, cover: bool = False, rescan: bool = True, runne
 def test_the_disk_phase_writes_every_track(recorded) -> None:
     order, _ = recorded
 
-    result = ui._run_album_file_sync_phases(_payload(tracks=5))
+    result = file_phase.run_album_file_sync_phases(_payload(tracks=5))
 
     assert result["file_failures"] == 0
     assert result["tracks"] == 5
@@ -146,7 +147,7 @@ def test_the_rescan_runs_AFTER_the_file_writes(recorded) -> None:
     """
     order, _ = recorded
 
-    ui._run_album_file_sync_phases(_payload(tracks=4))
+    file_phase.run_album_file_sync_phases(_payload(tracks=4))
 
     assert order[-1] == "rescan", f"the rescan must be LAST, got {order}"
     assert all(o.startswith("tag:") for o in order[:-1]), order
@@ -155,7 +156,7 @@ def test_the_rescan_runs_AFTER_the_file_writes(recorded) -> None:
 def test_the_rescan_runs_after_the_cover_embed(recorded) -> None:
     order, _ = recorded
 
-    ui._run_album_file_sync_phases(_payload(tracks=2, cover=True))
+    file_phase.run_album_file_sync_phases(_payload(tracks=2, cover=True))
 
     assert order.index("cover") < order.index("rescan")
 
@@ -164,7 +165,7 @@ def test_the_cover_embed_uses_the_TARGET_names(recorded) -> None:
     """The album may be being renamed, and the embed looks its rows up by name."""
     _, calls = recorded
 
-    ui._run_album_file_sync_phases(_payload(tracks=1, cover=True))
+    file_phase.run_album_file_sync_phases(_payload(tracks=1, cover=True))
 
     assert calls["cover_args"] == ("Portishead", "Dummy")
 
@@ -173,7 +174,7 @@ def test_no_rescan_when_the_payload_says_so(recorded) -> None:
     """``should_rescan`` is decided from the DATABASE half's counters."""
     order, _ = recorded
 
-    ui._run_album_file_sync_phases(_payload(tracks=2, rescan=False))
+    file_phase.run_album_file_sync_phases(_payload(tracks=2, rescan=False))
 
     assert "rescan" not in order
 
@@ -182,9 +183,9 @@ def test_a_failed_tag_write_is_counted(monkeypatch) -> None:
     def _fails(track_id, track, payload, *, strip_disc_numbers):
         return (False, "")
 
-    monkeypatch.setattr(ui, "_write_album_track_file_tags", _fails)
+    monkeypatch.setattr(file_phase, "_write_album_track_file_tags", _fails)
 
-    result = ui._run_album_file_sync_phases(_payload(tracks=3, rescan=False))
+    result = file_phase.run_album_file_sync_phases(_payload(tracks=3, rescan=False))
 
     assert result["file_failures"] == 3
 
@@ -200,7 +201,7 @@ def test_a_cover_embed_failure_does_not_lose_the_tag_writes(recorded, monkeypatc
         "services.enrichment.album_art_service.apply_album_art_to_tracks", _boom
     )
 
-    result = ui._run_album_file_sync_phases(_payload(tracks=3, cover=True))
+    result = file_phase.run_album_file_sync_phases(_payload(tracks=3, cover=True))
 
     assert result["file_failures"] == 0
     assert result["cover_embedded"] == 0
@@ -413,7 +414,9 @@ class TestTheSaveDecidesInlineOrBackground:
     def test_the_inline_path_is_unchanged(self) -> None:
         """A small album must still finish its tags inside the request."""
         flat = " ".join(self._file_phase().split())
-        assert "await asyncio.wait_for( asyncio.to_thread(hooks.run_sync_phases, file_payload)," in flat, (
+        # The runner is the payload's, which CARRIES the caller's hooks; that is
+        # what keeps a route-supplied tag writer in the inner per-file write.
+        assert 'await asyncio.wait_for( asyncio.to_thread(file_payload["runner"], file_payload),' in flat, (
             "the inline path must still run the SAME disk phase, off the event loop"
         )
         assert "if not result.backgrounded:" in self._file_phase()

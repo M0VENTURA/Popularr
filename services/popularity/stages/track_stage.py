@@ -578,7 +578,8 @@ def _album_top_genres(
         # One track's "cover" source would make every sparse sibling inherit
         # it, and the Christmas/Holiday family describes the album's occasion
         # rather than a fact about a track with no genres of its own. Same
-        # rule as the album save's fill (ui_routes._apply_album_track_genres).
+        # rule as the album save's fill
+        # (album_save_service.apply_album_track_genres_batch).
         return [g for g in top if is_propagatable_genre(g)]
     except Exception:
         return []

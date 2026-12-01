@@ -38,14 +38,21 @@ REMAINING COUPLING (deliberate)
 * The route still owns the DB phase's budget; that one is a property of the
   request. Only the DISK budget (what is left of the total) moved.
 * The tag writer's primitives are supplied through :class:`AlbumFilePhaseHooks`
-  so a test that patches ``routes.ui_routes.update_file_tags`` (or the per-file
-  writer / the bounded pool / the runner) still reaches the call — the same
-  reason ``AlbumSaveHooks`` exists in the DB phase.
+  so a test that patches ``routes.ui_routes.update_file_tags`` (or
+  ``build_tag_updates`` / ``resolve_music_file_path``) still reaches the call —
+  the same reason ``AlbumSaveHooks`` exists in the DB phase.
+* The phase's own seams (``_write_album_track_file_tags``,
+  ``_write_album_track_files_bounded``, ``_run_album_file_sync_phases``,
+  ``_resolve_album_cover_bytes``) are reachable as module attributes, which is
+  where a test patches them. The ROUTE keeps no wrappers for them: it passes its
+  tag-writer primitives and nothing else, so this module is the one
+  implementation of each step.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -190,6 +197,29 @@ def _accepts_keyword(fn: Callable[..., Any], name: str) -> bool:
     )
 
 
+def _runner_carrying(
+    hooks: AlbumFilePhaseHooks,
+) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """The payload's ``runner``, with this save's ``hooks`` bound into it.
+
+    ⚠️ WHY THIS EXISTS. ``payload["runner"]`` is called with ONE argument — by
+    the inline ``asyncio.to_thread`` and by the background service's own thread
+    alike — while the disk phase needs the caller's tag-writer primitives. If
+    the runner were handed over bare, the inner per-file write would fall back
+    to this module's DEFAULT primitives, so a route-supplied
+    ``update_file_tags`` / ``resolve_music_file_path`` would be silently
+    replaced (the save would write files for real in a test that stubbed them,
+    and would stop honouring the route's own bindings in production).
+
+    A runner that predates the ``hooks`` parameter (a test double) is passed
+    through untouched, exactly as the per-file writer is.
+    """
+    runner = hooks.run_sync_phases
+    if _accepts_keyword(runner, "hooks"):
+        return functools.partial(runner, hooks=hooks)
+    return runner
+
+
 def _write_album_track_file_tags(
     track_id: Any,
     track: dict[str, Any],
@@ -309,10 +339,11 @@ def _write_album_track_files_bounded(
     counter still attributes the right file to the right track. One track
     blowing up must not cost the rest of the album its tags.
 
-    ⚠️ ``writer`` is the CALLER's per-file writer when supplied. The route passes
-    its own module-level ``_write_album_track_file_tags`` so a test that patches
-    ``routes.ui_routes._write_album_track_file_tags`` still intercepts every
-    write this pool makes.
+    ⚠️ ``writer`` is the CALLER's per-file writer when supplied. The default is
+    THIS module's ``_write_album_track_file_tags``, resolved at call time, so
+    ``monkeypatch.setattr(album_save_file_phase, "_write_album_track_file_tags",
+    …)`` intercepts every write this pool makes. The route no longer wraps the
+    phase: it hands in its tag-writer PRIMITIVES through the ``hooks`` instead.
     """
     if not jobs:
         return []
@@ -437,8 +468,9 @@ def _run_album_file_sync_phases(
     would put the old metadata back. Backgrounding the writes without moving the
     rescan would have introduced exactly that bug.
 
-    ⚠️ ``write_files`` is the CALLER's bounded pool when supplied, for the same
-    monkeypatch reason documented on ``_write_album_track_files_bounded``.
+    ⚠️ ``write_files`` is the CALLER's bounded pool when supplied; the default is
+    THIS module's ``_write_album_track_files_bounded``, resolved at call time, so
+    a patch on this module's name still intercepts the writes.
     """
     jobs = payload.get("file_jobs") or []
     _tags_started = time.monotonic()
@@ -536,10 +568,14 @@ class AlbumFilePhaseHooks:
     ⚠️ WHY THESE ARE INJECTED rather than imported at the call site. The
     album-page tests patch ``routes.ui_routes.update_file_tags`` /
     ``resolve_music_file_path`` / ``build_tag_updates`` (the tag writer's
-    primitives) and ``routes.ui_routes._write_album_track_file_tags`` (the
-    per-file seam); a hard import here would make every one of those patches
-    silently ineffective. The defaults are the production implementations, so
-    the phase is usable — and testable — without a route.
+    primitives); a hard import here would make those patches silently
+    ineffective. The defaults are the production implementations, so the phase is
+    usable — and testable — without a route.
+
+    Everything ELSE in this phase (the per-file writer, the bounded pool, the
+    runner, the cover fetch) deliberately defaults to THIS module's names rather
+    than being injected: the route no longer wraps them, so a test retargets to
+    ``services.albums.album_save_file_phase`` and patches the name here.
     """
 
     resolve_music_file_path: Callable[[Any], str | None] = resolve_music_file_path
@@ -630,7 +666,13 @@ class AlbumFilePhaseResult:
     should_rescan: bool = False
     #: The budget the inline phase ran under, for the phase log.
     disk_budget_seconds: float = 0.0
-    #: Wall time of the inline disk phase (0 when it never ran).
+    #: ⚠️ TIMING SEMANTICS. These are measured HERE, around this phase only:
+    #: ``file_write_ms`` is the whole inline disk phase's wall time (0 when it
+    #: never ran — backgrounded or abandoned), and ``tags_ms`` / ``cover_ms``
+    #: are its two passes. They do NOT include the MusicBrainz backfill or the
+    #: database phase; the save's ``total_ms`` (which starts at COORDINATOR
+    #: ENTRY) and its ``write_loop_ms`` (the database phase alone) are documented
+    #: on ``AlbumSaveOutcome`` in ``services/albums/album_save_coordinator.py``.
     file_write_ms: float = 0.0
     #: The two passes, timed separately — "the save is slow" must name one.
     tags_ms: float = 0.0
@@ -732,7 +774,10 @@ async def run_album_file_phase(
     )
 
     file_payload: dict[str, Any] = {
-        "runner": hooks.run_sync_phases,
+        # The runner CARRIES these hooks (see ``_runner_carrying``): both the
+        # inline path below and the background service call it with the payload
+        # alone, and the inner per-file write must keep the caller's primitives.
+        "runner": _runner_carrying(hooks),
         "file_jobs": context.file_jobs,
         # The TARGET names — the album may be being renamed, and the cover
         # embed looks its rows up by name.
@@ -795,7 +840,7 @@ async def run_album_file_phase(
         result.disk_budget_seconds = inline_disk_budget(context.save_started)
         try:
             _disk = await asyncio.wait_for(
-                asyncio.to_thread(hooks.run_sync_phases, file_payload),
+                asyncio.to_thread(file_payload["runner"], file_payload),
                 timeout=result.disk_budget_seconds,
             )
         except (asyncio.TimeoutError, TimeoutError):
