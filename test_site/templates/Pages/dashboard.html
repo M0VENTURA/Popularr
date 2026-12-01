@@ -433,6 +433,27 @@
 
                 </div><!-- /recentHistoryContent -->
             </div><!-- /recentHistoryCard -->
+
+            {#
+              Navidrome listening state. Endpoints: /api/navidrome/now-playing
+              and /api/navidrome/play-queue. Read-only on purpose — the queue is
+              shared across clients (phone, web player), so Popularr must not
+              fight another client for it.
+            #}
+            <div class="card shadow-sm" id="navidromeActivityCard">
+                <div class="card-header py-2 border-secondary d-flex justify-content-between align-items-center">
+                    <h6 class="mb-0 d-flex align-items-center gap-1">
+                        <i class="bi bi-play-circle text-success" aria-hidden="true"></i> Listening Now
+                    </h6>
+                    <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" id="navidromeActivityRefresh" title="Refresh">
+                        <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+                    </button>
+                </div>
+                <div class="card-body p-2 p-md-3" id="navidromeActivityBody">
+                    <div class="text-muted small" id="navidromeNowPlaying">Nothing playing on Navidrome.</div>
+                    <div class="border-top border-secondary mt-2 pt-2 small" id="navidromePlayQueue"></div>
+                </div>
+            </div>
             
         </div>
     </div>
@@ -500,4 +521,5 @@
    row markup. Loaded BEFORE dashboard.js, which delegates to it. #}
 <script src="{{ versioned_static('js/services/activity-feed.js') }}"></script>
 <script src="{{ versioned_static('js/pages/dashboard.js') }}"></script>
+<script src="{{ versioned_static('js/pages/navidrome-activity.js') }}"></script>
 {% endblock %}

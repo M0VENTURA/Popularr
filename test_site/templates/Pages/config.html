@@ -247,6 +247,11 @@
                   <input type="password" class="form-control form-control-sm user-nav-password" placeholder="••••••••" value="{{ user.get('pass', '') }}">
                   <small class="form-text text-muted">Navidrome password (or Subsonic token) for the user above. Stored in config.yaml.</small>
                 </div>
+                <div class="col-12">
+                  <label class="form-label form-label-sm">Music Folder ID <span class="text-muted">(optional)</span></label>
+                  <input type="text" class="form-control form-control-sm user-nav-music-folder" placeholder="e.g. 1" value="{{ user.get('music_folder_id', '') }}">
+                  <small class="form-text text-muted">Restrict imports and search to one Navidrome library. Leave empty for a single-library server. The ids come from <code>/api/navidrome/music-folders</code>.</small>
+                </div>
               </div>
             </div>
             

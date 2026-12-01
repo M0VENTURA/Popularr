@@ -94,6 +94,51 @@ class ArtistBioService:
             return None
 
 
+def get_navidrome_artist_info(artist_name: str) -> dict[str, Any]:
+    """``getArtistInfo2`` for an artist name, or ``{}`` when unavailable.
+
+    Navidrome performs the external lookup itself (when configured), so the
+    biography and ``largeImageUrl`` are valid fallbacks when Wikidata/Artwork
+    services or a paid Last.fm key return nothing.
+    """
+    name = str(artist_name or "").strip()
+    if not name:
+        return {}
+    try:
+        from services.scanning.navidrome_scan_service import get_nav_client
+
+        client = get_nav_client()
+        found = (
+            client.search(name, artist_count=5, album_count=0, song_count=0)
+            .get("artists", [])
+            or []
+        )
+        target = name.casefold()
+        for artist in found:
+            if not isinstance(artist, dict):
+                continue
+            if str(artist.get("name") or "").strip().casefold() != target:
+                continue
+            artist_id = str(artist.get("id") or "")
+            if artist_id:
+                return client.get_artist_info2(artist_id) or {}
+        return {}
+    except Exception as exc:
+        logger.debug("Navidrome artist info unavailable", artist=name, error=str(exc))
+        return {}
+
+
+def _navidrome_artist_biography(artist_name: str) -> Optional[str]:
+    """Biography from Navidrome's ``getArtistInfo2``, when it has one."""
+    bio = str(
+        (get_navidrome_artist_info(artist_name) or {}).get("biography") or ""
+    ).strip()
+    return bio or None
+
+
 def get_artist_biography(artist_name: str) -> Optional[str]:
-    """Convenience function to retrieve an artist biography."""
-    return ArtistBioService().get_artist_biography(artist_name)
+    """Retrieve an artist biography: Wikidata/Wikipedia, then Navidrome."""
+    bio = ArtistBioService().get_artist_biography(artist_name)
+    if bio:
+        return bio
+    return _navidrome_artist_biography(artist_name)

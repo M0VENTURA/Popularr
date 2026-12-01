@@ -65,8 +65,10 @@ class PlaylistRecommender:
 
     def _generate_similar_artists_playlists(self) -> list[dict[str, Any]]:
         playlists: list[dict[str, Any]] = []
-        if not self.lastfm or not self.db:
+        if not self.db:
             return playlists
+        if not self.lastfm:
+            return self._generate_similar_artists_from_navidrome()
 
         try:
             recs = self.lastfm.get_recommendations()
@@ -91,6 +93,70 @@ class PlaylistRecommender:
         except Exception as exc:
             logger.debug("Failed to generate similar-artist playlists: %s", exc)
 
+        return playlists[:5]
+
+    def _generate_similar_artists_from_navidrome(self) -> list[dict[str, Any]]:
+        """Last.fm-free fallback: let Navidrome supply similar/top songs.
+
+        Navidrome calls the external metadata provider itself (when configured),
+        so recommendations keep working when the paid Last.fm key is absent or
+        exhausted.
+        """
+        try:
+            from services.scanning.navidrome_scan_service import get_nav_client
+
+            client = get_nav_client()
+        except Exception:
+            return []
+
+        playlists: list[dict[str, Any]] = []
+        try:
+            with self.db() as session:
+                seeds = session.execute(text(
+                    "SELECT artist FROM tracks "
+                    "WHERE artist IS NOT NULL AND artist != '' "
+                    "GROUP BY artist ORDER BY COUNT(*) DESC LIMIT 5"
+                )).fetchall()
+        except Exception as exc:
+            logger.debug("Navidrome recommendation seeds unavailable: %s", exc)
+            return []
+
+        for (seed,) in seeds:
+            name = str(seed or "").strip()
+            if not name:
+                continue
+            try:
+                found = client.search(name, artist_count=1, album_count=0, song_count=0)
+                artists = found.get("artists") or []
+                artist_id = str((artists[0] or {}).get("id") or "") if artists else ""
+                if not artist_id:
+                    continue
+                songs = client.get_similar_songs2(artist_id, count=50)
+                if len(songs) < 10:
+                    songs = songs + client.get_top_songs(name, count=50)
+                related: list[str] = [name]
+                for song in songs:
+                    artist_name = str(song.get("artist") or "").strip()
+                    if artist_name and artist_name not in related:
+                        related.append(artist_name)
+                track_ids = self._get_track_ids_for_artists(related)
+                if len(track_ids) < 10:
+                    continue
+                playlists.append({
+                    "name": f"🎨 {name} & Similar Artists",
+                    "description": (
+                        f"Top tracks from {name} and "
+                        f"{max(0, len(related) - 1)} related artists (Navidrome)"
+                    ),
+                    "type": "similar_artists",
+                    "seed_artist": name,
+                    "artists": related,
+                    "track_count": len(track_ids),
+                    "track_ids": track_ids,
+                    "icon": "🎨",
+                })
+            except Exception as exc:
+                logger.debug("Navidrome recommendation failed for %s: %s", name, exc)
         return playlists[:5]
 
     # ------------------------------------------------------------------

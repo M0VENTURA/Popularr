@@ -172,6 +172,7 @@
     const _schedJobs = _sched.jobs || {};
 
     const navidrome_users = [];
+    const existingUsers = (global.pageConfig && global.pageConfig.navidrome_users) || [];
     document.querySelectorAll('.user-card').forEach((card) => {
       const user = {
         user: card.querySelector('.user-nav-username').value,
@@ -181,6 +182,19 @@
         lastfm_username: card.querySelector('.user-lastfm-username').value,
         listenbrainz_user_token: card.querySelector('.user-listenbrainz-token').value
       };
+      const folderInput = card.querySelector('.user-nav-music-folder');
+      if (folderInput) {
+        user.music_folder_id = folderInput.value.trim();
+      } else {
+        // Cards rendered before the field existed: never drop a configured
+        // library just because the form cannot show it.
+        const previous = existingUsers.find(
+          (item) => item.user === user.user && (item.base_url || '') === user.base_url
+        );
+        if (previous && previous.music_folder_id) {
+          user.music_folder_id = previous.music_folder_id;
+        }
+      }
       if (user.user && user.base_url) {
         navidrome_users.push(user);
       }

@@ -421,6 +421,58 @@ def sync_playlist_by_name(
                     result["partial"] = True
                     result["reconciliation_complete"] = False
                     result["needs_navidrome_import"] = True
+
+                    # ── Self-heal once: index the files, then retry the write.
+                    # Dropped ids are usually files Navidrome has not indexed.
+                    # One bounded scan + one retry turns the old manual advice
+                    # ("run a Navidrome scan") into an automatic recovery.
+                    if dropped and not result.get("scan_retry_attempted"):
+                        result["scan_retry_attempted"] = True
+                        try:
+                            trigger = getattr(client, "trigger_and_wait_for_scan", None)
+                            if callable(trigger) and trigger(
+                                poll_interval_seconds=5.0,
+                                max_wait_seconds=180.0,
+                            ):
+                                retried = client.update_playlist_songs(
+                                    primary_id,
+                                    song_ids,
+                                    current_count=len(stored),
+                                    owner=str(primary.get("owner") or ""),
+                                    playlist_name=name,
+                                )
+                                retry_stored = (
+                                    _current_song_ids(client, primary_id)
+                                    if retried else None
+                                )
+                                if retry_stored == song_ids:
+                                    result["dropped_ids"] = []
+                                    result["extra_ids"] = []
+                                    result["stored_song_ids"] = retry_stored
+                                    result["partial"] = False
+                                    result["reconciliation_complete"] = True
+                                    result["needs_navidrome_import"] = False
+                                    result["success"] = True
+                                    result["scan_retry_recovered"] = True
+                                    from helpers.logging_config import log_unified
+
+                                    log_unified(
+                                        f"[PLAYLISTS] Recovered '{name}' after a "
+                                        "Navidrome scan (stale ids refreshed)"
+                                    )
+                                elif retry_stored is not None:
+                                    _retry_stored = set(retry_stored)
+                                    dropped = [i for i in song_ids if i not in _retry_stored]
+                                    extra = [i for i in retry_stored if i not in set(song_ids)]
+                                    result["dropped_ids"] = dropped
+                                    result["extra_ids"] = extra
+                                    result["stored_song_ids"] = retry_stored
+                        except Exception as _retry_exc:
+                            logger.debug(
+                                "[PLAYLISTS] scan-and-retry failed",
+                                name=name, playlist_id=primary_id,
+                                error=str(_retry_exc),
+                            )
                     _new_rejections = record_rejected_song_ids(
                         _server, name, dropped,
                     )
@@ -529,6 +581,38 @@ def sync_playlist_by_name(
                             stored=len(stored_ids),
                             dropped_ids=dropped[:8],
                         )
+
+                    # Same self-heal as the update path: index the files, retry once.
+                    if dropped and not result.get("scan_retry_attempted"):
+                        result["scan_retry_attempted"] = True
+                        try:
+                            trigger = getattr(client, "trigger_and_wait_for_scan", None)
+                            if callable(trigger) and trigger(
+                                poll_interval_seconds=5.0,
+                                max_wait_seconds=180.0,
+                            ):
+                                retried = client.update_playlist_songs(
+                                    pid,
+                                    song_ids,
+                                    current_count=len(stored_ids),
+                                    owner=str(_playlist.get("owner") or ""),
+                                    playlist_name=name,
+                                )
+                                retry_stored = (
+                                    _current_song_ids(client, pid) if retried else None
+                                )
+                                if retry_stored == song_ids:
+                                    result["dropped_ids"] = []
+                                    result["partial"] = False
+                                    result["needs_navidrome_import"] = False
+                                    result["success"] = True
+                                    result["scan_retry_recovered"] = True
+                        except Exception as _retry_exc:
+                            logger.debug(
+                                "[PLAYLISTS] create scan-and-retry failed",
+                                name=name, playlist_id=pid,
+                                error=str(_retry_exc),
+                            )
             elif _stored_count_raw is not None:
                 try:
                     _stored_count = int(_stored_count_raw)

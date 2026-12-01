@@ -56,6 +56,7 @@ def get_nav_client() -> NavidromeClient:
         base_url=cfg["base_url"],
         username=cfg["user"],
         password=cfg["pass"],
+        music_folder_id=cfg.get("music_folder_id", ""),
     )
 
     return _nav_client_cache

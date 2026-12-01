@@ -333,9 +333,9 @@
    * because the button sits beside the type list and may be pressed with
    * nothing selected.
    */
-  async function triggerNavidromeRescan() {
+  async function triggerNavidromeRescan(full = false) {
     const status = el('scanSheetStatus');
-    const button = el('scanNavidromeRescanBtn');
+    const button = el(full ? 'scanNavidromeFullRescanBtn' : 'scanNavidromeRescanBtn');
     const withBusy = (global.buttonState && global.buttonState.withBusy)
       ? global.buttonState.withBusy
       : ((_b, _l, fn) => fn());
@@ -346,10 +346,13 @@
 
     return withBusy(button, 'Triggering…', async () => {
       try {
-        const data = await global.api.postJson('/api/navidrome/scan/start', {});
+        const data = await global.api.postJson(
+          `/api/navidrome/scan/start${full ? '?full=1' : ''}`,
+          {},
+        );
         if (status) {
           status.innerHTML = data.success
-            ? '<span class="text-success">Navidrome server rescan triggered.</span>'
+            ? `<span class="text-success">Navidrome ${full ? 'full ' : ''}rescan triggered.</span>`
             : `<span class="text-danger">${esc(data.error || 'Failed')}</span>`;
         }
       } catch (error) {
@@ -618,7 +621,10 @@
       el('scanSheetRunBtn').addEventListener('click', run);
     }
     if (el('scanNavidromeRescanBtn')) {
-      el('scanNavidromeRescanBtn').addEventListener('click', triggerNavidromeRescan);
+      el('scanNavidromeRescanBtn').addEventListener('click', () => triggerNavidromeRescan(false));
+    }
+    if (el('scanNavidromeFullRescanBtn')) {
+      el('scanNavidromeFullRescanBtn').addEventListener('click', () => triggerNavidromeRescan(true));
     }
     // The sheet's scope comes from the template, so a page that includes it
     // with a different `scan_scope_kind` is correct before any JS runs.

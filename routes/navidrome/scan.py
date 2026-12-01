@@ -34,8 +34,9 @@ def api_start_navidrome_scan() -> Any:
     if not client:
         return jsonify({"success": False, "error": "Navidrome not configured"})
 
+    full_scan = form_bool(request.args.get("full"))
     try:
-        completed = client.trigger_and_wait_for_scan()
+        completed = client.trigger_and_wait_for_scan(full_scan=full_scan)
     except Exception as exc:
         logger.error("Navidrome manual scan failed", error=str(exc), exc_info=True)
         return jsonify({"success": False, "error": str(exc)})

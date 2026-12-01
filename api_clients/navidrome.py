@@ -303,6 +303,7 @@ class NavidromeClient:
         http_session: Any = None,
         use_token_auth: bool = True,
         is_import: bool = False,
+        music_folder_id: str | None = None,
     ):
         self.base_url = str(base_url or "").rstrip("/")
         if self.base_url and not re.match(r"^https?://", self.base_url, re.IGNORECASE):
@@ -320,11 +321,30 @@ class NavidromeClient:
         #: construction is what separates the two, rather than trying to infer
         #: intent from the endpoint name alone.
         self.is_import = bool(is_import)
+        #: Restrict enumeration/search to ONE Navidrome library. Empty means
+        #: "whatever the account can see", which is right for single-library
+        #: servers. Multi-library installations need the id from getMusicFolders,
+        #: otherwise an import only ever sees the default library.
+        if music_folder_id is None:
+            # Default to the primary account's configured library, so every
+            # existing construction site picks it up without being touched.
+            try:
+                from helpers.config_helpers import get_navidrome_first_user
+
+                music_folder_id = (
+                    get_navidrome_first_user() or {}
+                ).get("music_folder_id", "")
+            except Exception:
+                music_folder_id = ""
+        self.music_folder_id = str(music_folder_id or "").strip()
         self._stats_cache: dict[str, Any] | None = None
         self._last_stats_time = 0.0
         # Session token for Navidrome's NATIVE API (playlist artwork upload,
         # ``/auth/login``).  Cached per client and dropped on a 401.
         self._native_token: str = ""
+
+    def _music_folder_params(self) -> dict[str, Any]:
+        return {"musicFolderId": self.music_folder_id} if self.music_folder_id else {}
 
     def _defer_for_import(self, endpoint: str) -> bool:
         """True when this request should be skipped because an import is running.
@@ -550,7 +570,9 @@ class NavidromeClient:
     # ------------------------------------------------------------------
     def get_artists(self, artist_ids: list[str] | None = None) -> list[dict[str, Any]]:
         try:
-            data = self._get_subsonic_response("getArtists", timeout=60)
+            data = self._get_subsonic_response(
+                "getArtists", timeout=60, **self._music_folder_params()
+            )
             index_groups = data.get("artists", {}).get("index", []) or []
             filter_ids = set(artist_ids or [])
             artists: list[dict[str, Any]] = []
@@ -580,6 +602,7 @@ class NavidromeClient:
                     type="alphabeticalByName",
                     size=size,
                     offset=offset,
+                    **self._music_folder_params(),
                 )
                 page = data.get("albumList2", {}).get("album", []) or []
                 if not page:
@@ -601,6 +624,7 @@ class NavidromeClient:
                 type=list_type,
                 size=min(int(size or 200), 500),
                 offset=offset,
+                **self._music_folder_params(),
             )
             return data.get("albumList2", {}).get("album", []) or []
         except Exception as exc:
@@ -648,7 +672,9 @@ class NavidromeClient:
         # release without notice. Keep get_indexes()/get_albums() as the
         # documented fallback paths for full-library enumeration.
         try:
-            params: dict[str, Any] = {"offset": offset, "size": size}
+            params: dict[str, Any] = {
+                "offset": offset, "size": size, **self._music_folder_params()
+            }
             ts = _coerce_modified_ts(modified)
             if ts is not None:
                 params["modified"] = ts
@@ -660,7 +686,7 @@ class NavidromeClient:
 
     def get_indexes(self, if_modified_since: Any = None) -> dict[str, Any]:
         try:
-            params: dict[str, Any] = {}
+            params: dict[str, Any] = {**self._music_folder_params()}
             ts = _coerce_modified_ts(if_modified_since)
             if ts is not None:
                 # ifModifiedSince is documented as milliseconds since epoch.
@@ -1209,9 +1235,18 @@ class NavidromeClient:
                          navidrome_id=navidrome_id, error=str(exc))
             return False
 
-    def start_scan(self) -> bool:
+    def start_scan(self, full_scan: bool = False) -> bool:
+        """Start a Navidrome library scan.
+
+        ``full_scan`` asks Navidrome to ignore its mtime cache and re-read every
+        file. Use it only for recovery (stale/missing IDs after a rebuild); a
+        normal scan already picks up changed files.
+        """
         try:
-            data = self._get_subsonic_response("startScan", timeout=10)
+            params: dict[str, Any] = {}
+            if full_scan:
+                params["fullScan"] = "true"
+            data = self._get_subsonic_response("startScan", timeout=10, **params)
             return data.get("status") == "ok"
         except Exception as exc:
             logger.error("Failed to start Navidrome scan", error=str(exc))
@@ -1237,6 +1272,7 @@ class NavidromeClient:
         *,
         poll_interval_seconds: float = 5.0,
         max_wait_seconds: float = 1800.0,
+        full_scan: bool = False,
     ) -> bool:
         """Trigger a Navidrome library rescan and WAIT for verifiable completion.
 
@@ -1301,7 +1337,14 @@ class NavidromeClient:
                     return False
                 _time.sleep(poll_interval_seconds)
 
-            if not self.start_scan():
+            # Only pass the new keyword when it is needed: the drain/trigger
+            # path is also driven by small client doubles and older subclasses.
+            started = (
+                self.start_scan(full_scan=True)
+                if full_scan
+                else self.start_scan()
+            )
+            if not started:
                 logger.warning("Navidrome startScan failed — remote sync not verified")
                 return False
 
@@ -1489,6 +1532,7 @@ class NavidromeClient:
                 artistCount=artist_count,
                 albumCount=album_count,
                 songCount=song_count,
+                **self._music_folder_params(),
             )
             result = data.get("searchResult3", {}) or {}
             return {
@@ -1556,6 +1600,201 @@ class NavidromeClient:
     def supports_opensubsonic(self) -> bool:
         exts = self.get_supported_extensions()
         return len(exts) > 0
+
+    # ------------------------------------------------------------------
+    # OpenSubsonic / Subsonic discovery and enrichment
+    # ------------------------------------------------------------------
+    def get_music_folders(self) -> list[dict[str, Any]]:
+        """Libraries the authenticated account can see (getMusicFolders)."""
+        try:
+            data = self._get_subsonic_response("getMusicFolders", timeout=15)
+            return data.get("musicFolders", {}).get("musicFolder", []) or []
+        except Exception as exc:
+            logger.debug("Failed to fetch Navidrome music folders", error=str(exc))
+            return []
+
+    def get_lyrics_for_song(
+        self,
+        song_id: str,
+        *,
+        artist: str = "",
+        title: str = "",
+    ) -> dict[str, str]:
+        """Lyrics for one song, Navidrome-first.
+
+        Prefers OpenSubsonic ``getLyricsBySongId`` (structured, may be synced),
+        then legacy ``getLyrics`` (artist+title). Returns
+        ``{"plain", "synced", "source"}``; both values empty when none.
+        """
+        def _from_structured(entries: list[dict[str, Any]]) -> dict[str, str]:
+            best_plain = ""
+            best_synced = ""
+            for entry in entries or []:
+                lines = entry.get("line") or []
+                values = [
+                    str(line.get("value") or "")
+                    for line in lines
+                    if isinstance(line, dict) and str(line.get("value") or "")
+                ]
+                plain = "\n".join(values)
+                synced = ""
+                if entry.get("synced"):
+                    parts: list[str] = []
+                    for line in lines:
+                        if not isinstance(line, dict):
+                            continue
+                        value = str(line.get("value") or "")
+                        if not value:
+                            continue
+                        start = line.get("start")
+                        if start is None:
+                            parts.append(value)
+                            continue
+                        # OpenSubsonic ``start`` is MILLISECONDS; LRC uses
+                        # centiseconds.
+                        total_cs = int(round(float(start) / 10.0))
+                        minutes, rem = divmod(total_cs, 6000)
+                        seconds, centis = divmod(rem, 100)
+                        parts.append(f"[{minutes:02d}:{seconds:02d}.{centis:02d}]{value}")
+                    synced = "\n".join(parts)
+                if synced and not best_synced:
+                    best_synced = synced
+                    best_plain = best_plain or plain
+                if plain and not best_plain:
+                    best_plain = plain
+            return {"plain": best_plain, "synced": best_synced}
+
+        try:
+            data = self._get_subsonic_response(
+                "getLyricsBySongId", timeout=15, id=song_id
+            )
+            entries = (data.get("lyricsList") or {}).get("structuredLyrics") or []
+            parsed = _from_structured(entries)
+            if parsed["plain"] or parsed["synced"]:
+                return {**parsed, "source": "navidrome"}
+        except Exception as exc:
+            logger.debug("Navidrome structured lyrics unavailable", song_id=song_id, error=str(exc))
+
+        try:
+            params: dict[str, Any] = {}
+            if artist:
+                params["artist"] = artist
+            if title:
+                params["title"] = title
+            if params:
+                data = self._get_subsonic_response("getLyrics", timeout=15, **params)
+                value = str((data.get("lyrics") or {}).get("value") or "").strip()
+                if value:
+                    return {"plain": value, "synced": "", "source": "navidrome"}
+        except Exception as exc:
+            logger.debug("Navidrome legacy lyrics unavailable", song_id=song_id, error=str(exc))
+        return {"plain": "", "synced": "", "source": ""}
+
+    def get_artist_info2(self, artist_id: str) -> dict[str, Any]:
+        try:
+            data = self._get_subsonic_response(
+                "getArtistInfo2", timeout=20, id=artist_id
+            )
+            return data.get("artistInfo2", {}) or {}
+        except Exception as exc:
+            logger.debug("Navidrome artist info unavailable", artist_id=artist_id, error=str(exc))
+            return {}
+
+    def get_album_info2(self, album_id: str) -> dict[str, Any]:
+        try:
+            data = self._get_subsonic_response(
+                "getAlbumInfo2", timeout=20, id=album_id
+            )
+            return data.get("albumInfo", {}) or {}
+        except Exception as exc:
+            logger.debug("Navidrome album info unavailable", album_id=album_id, error=str(exc))
+            return {}
+
+    def get_similar_songs2(self, artist_id: str, count: int = 20) -> list[dict[str, Any]]:
+        try:
+            data = self._get_subsonic_response(
+                "getSimilarSongs2", timeout=20, id=artist_id, count=count
+            )
+            return data.get("similarSongs2", {}).get("song", []) or []
+        except Exception as exc:
+            logger.debug("Navidrome similar songs unavailable", artist_id=artist_id, error=str(exc))
+            return []
+
+    def get_top_songs(self, artist: str, count: int = 50) -> list[dict[str, Any]]:
+        try:
+            data = self._get_subsonic_response(
+                "getTopSongs", timeout=20, artist=artist, count=count
+            )
+            return data.get("topSongs", {}).get("song", []) or []
+        except Exception as exc:
+            logger.debug("Navidrome top songs unavailable", artist=artist, error=str(exc))
+            return []
+
+    def get_now_playing(self) -> list[dict[str, Any]]:
+        try:
+            data = self._get_subsonic_response("getNowPlaying", timeout=15)
+            return data.get("nowPlaying", {}).get("entry", []) or []
+        except Exception as exc:
+            logger.debug("Navidrome now-playing unavailable", error=str(exc))
+            return []
+
+    def get_play_queue(self) -> dict[str, Any]:
+        try:
+            data = self._get_subsonic_response("getPlayQueue", timeout=15)
+            queue = data.get("playQueue", {}) or {}
+            if isinstance(queue, dict):
+                return queue
+            return {}
+        except Exception as exc:
+            logger.debug("Navidrome play queue unavailable", error=str(exc))
+            return {}
+
+    def save_play_queue(
+        self,
+        song_ids: list[str],
+        *,
+        current: str | None = None,
+        position_ms: int | None = None,
+    ) -> bool:
+        # Subsonic takes the song ids as REPEATED ``id`` parameters.
+        params: dict[str, Any] = {"id": list(song_ids or [])}
+        if current:
+            params["current"] = current
+        if position_ms is not None:
+            params["position"] = int(position_ms)
+        try:
+            data = self._get_subsonic_response("savePlayQueue", timeout=15, **params)
+            return data.get("status") == "ok"
+        except Exception as exc:
+            logger.debug("Navidrome play queue save failed", error=str(exc))
+            return False
+
+    def get_bookmarks(self) -> list[dict[str, Any]]:
+        try:
+            data = self._get_subsonic_response("getBookmarks", timeout=15)
+            return data.get("bookmarks", {}).get("bookmark", []) or []
+        except Exception as exc:
+            logger.debug("Navidrome bookmarks unavailable", error=str(exc))
+            return []
+
+    def create_bookmark(self, song_id: str, position_ms: int, comment: str = "") -> bool:
+        params: dict[str, Any] = {"id": song_id, "position": int(position_ms)}
+        if comment:
+            params["comment"] = comment
+        try:
+            data = self._get_subsonic_response("createBookmark", timeout=15, **params)
+            return data.get("status") == "ok"
+        except Exception as exc:
+            logger.debug("Navidrome bookmark create failed", song_id=song_id, error=str(exc))
+            return False
+
+    def delete_bookmark(self, song_id: str) -> bool:
+        try:
+            data = self._get_subsonic_response("deleteBookmark", timeout=15, id=song_id)
+            return data.get("status") == "ok"
+        except Exception as exc:
+            logger.debug("Navidrome bookmark delete failed", song_id=song_id, error=str(exc))
+            return False
 
     # ------------------------------------------------------------------
     # Compatibility forwarding methods

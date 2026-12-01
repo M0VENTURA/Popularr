@@ -1308,7 +1308,12 @@ async def api_track_apply_mb_release(track_id: str) -> Any:
 
 @track_bp.route("/<track_id>/lyrics/fetch", methods=["POST"])
 async def api_fetch_track_lyrics(track_id: str) -> Any:
-    """Fetch plain + synced lyrics from LRCLIB and store them on the track."""
+    """Fetch lyrics for a track: Navidrome first, LRCLIB as the fallback.
+
+    Navidrome serves lyrics embedded in the file and sidecar files, so for most
+    libraries this returns the exact lyrics the file carries with no external
+    request. LRCLIB is only consulted when Navidrome has nothing.
+    """
     try:
         with db_session() as session:
             row = session.execute(
@@ -1319,20 +1324,39 @@ async def api_fetch_track_lyrics(track_id: str) -> Any:
                 return jsonify({"error": "Track not found"}), 404
             track = dict(row._mapping)
 
-        result = fetch_lyrics(
-            track_name=str(track.get("title") or ""),
-            artist_name=str(track.get("artist") or ""),
-            album_name=str(track.get("album") or "") or None,
-            duration=(
-                float(track["duration"])
-                if track.get("duration")
-                else None
-            ),
-        )
-        plain = result.get("plain") or ""
-        synced = result.get("synced") or ""
+        plain = synced = ""
+        source = ""
+        try:
+            from services.scanning.navidrome_scan_service import get_nav_client
+
+            nav = get_nav_client().get_lyrics_for_song(
+                str(track_id),
+                artist=str(track.get("artist") or ""),
+                title=str(track.get("title") or ""),
+            )
+            plain = nav.get("plain") or ""
+            synced = nav.get("synced") or ""
+            source = nav.get("source") or ""
+        except Exception as exc:
+            logger.debug("Navidrome lyrics lookup skipped", track_id=track_id, error=str(exc))
+
         if not plain and not synced:
-            return jsonify({"found": False, "lyrics": None, "synced": False, "source": "lrclib"})
+            result = fetch_lyrics(
+                track_name=str(track.get("title") or ""),
+                artist_name=str(track.get("artist") or ""),
+                album_name=str(track.get("album") or "") or None,
+                duration=(
+                    float(track["duration"])
+                    if track.get("duration")
+                    else None
+                ),
+            )
+            plain = result.get("plain") or ""
+            synced = result.get("synced") or ""
+            source = "lrclib" if (plain or synced) else ""
+
+        if not plain and not synced:
+            return jsonify({"found": False, "lyrics": None, "synced": False, "source": source or "lrclib"})
 
         stored = synced or plain
         with db_session() as session:
@@ -1346,7 +1370,7 @@ async def api_fetch_track_lyrics(track_id: str) -> Any:
             "synced": bool(synced),
             "plain": plain,
             "synced_lrc": synced,
-            "source": "lrclib",
+            "source": source or "lrclib",
         })
     except Exception as exc:
         logger.error("Lyrics fetch failed", track_id=track_id, error=str(exc))

@@ -3438,6 +3438,10 @@ def get_navidrome_users_normalized() -> list[dict[str, str]]:
             "base_url": str(u.get("base_url", "") or "").rstrip("/"),
             "user": str(u.get("user", u.get("username", "")) or ""),
             "pass": str(u.get("pass", u.get("password", "")) or ""),
+            # Optional: restrict this account to one Navidrome library
+            # (id from getMusicFolders). Empty keeps the old single-library
+            # behaviour.
+            "music_folder_id": str(u.get("music_folder_id", "") or "").strip(),
         }
         if entry["base_url"]:
             normalized.append(entry)
@@ -3474,7 +3478,12 @@ def get_navidrome_first_user() -> dict[str, str]:
     user = os.environ.get("NAV_USER", "").strip()
     pw = os.environ.get("NAV_PASS", "").strip()
     if base_url and user and pw:
-        return {"base_url": base_url, "user": user, "pass": pw}
+        return {
+            "base_url": base_url,
+            "user": user,
+            "pass": pw,
+            "music_folder_id": os.environ.get("NAV_MUSIC_FOLDER_ID", "").strip(),
+        }
     return {}
 
 

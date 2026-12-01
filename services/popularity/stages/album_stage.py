@@ -978,6 +978,27 @@ def _fetch_artist_metadata(artist: str) -> dict[str, Any]:
         except Exception as exc:
             Logger.warning("[ENRICH] artist image lookup failed", error=_safe_error(exc), **context)
 
+        if not result["image_url"]:
+            try:
+                from services.enrichment.artist_bio_service import (
+                    get_navidrome_artist_info,
+                )
+
+                info = _call_with_heartbeat(
+                    "artist_metadata.navidrome_image",
+                    get_navidrome_artist_info,
+                    artist,
+                    log_context=context,
+                )
+                result["image_url"] = str(
+                    (info or {}).get("largeImageUrl") or ""
+                ) or None
+            except Exception as exc:
+                Logger.debug(
+                    "[ENRICH] Navidrome artist image unavailable",
+                    error=_safe_error(exc), **context,
+                )
+
     _members_fresh = False
     if result.get("members") and result.get("members_last_updated"):
         try:

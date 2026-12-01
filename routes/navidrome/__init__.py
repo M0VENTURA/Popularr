@@ -33,6 +33,7 @@ def get_navidrome_client() -> NavidromeClient | None:
                 base_url=match.get("base_url", ""),
                 username=match.get("user", match.get("username", "")),
                 password=match.get("pass", match.get("password", "")),
+                music_folder_id=match.get("music_folder_id", ""),
             )
 
     # 2. Multi-user — first user as fallback (no session)
@@ -44,6 +45,7 @@ def get_navidrome_client() -> NavidromeClient | None:
                 base_url=base_url,
                 username=first.get("user", first.get("username", "")),
                 password=first.get("pass", first.get("password", "")),
+                music_folder_id=first.get("music_folder_id", ""),
             )
 
     # 3. Legacy single-user config
@@ -58,6 +60,7 @@ def get_navidrome_client() -> NavidromeClient | None:
     return None
 
 
+from routes.navidrome import activity  # noqa: E402,F401
 from routes.navidrome import playlists  # noqa: E402,F401
 from routes.navidrome import ratings  # noqa: E402,F401
 from routes.navidrome import scan  # noqa: E402,F401
