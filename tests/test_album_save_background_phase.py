@@ -376,6 +376,16 @@ class TestTheSaveDecidesInlineOrBackground:
         assert "_file_backgrounded = False" in save
         assert "running it inline" in save
 
+    def test_the_database_phase_is_bounded(self) -> None:
+        """A large album on a slow/recovering DB must not hold the request."""
+        save = self._save()
+        assert "asyncio.to_thread(_album_db_phase)" in save
+        assert "_DB_PHASE_MIN_SECONDS" in save, (
+            "the database half needs a deadline derived from the total save budget"
+        )
+        assert "database phase exceeded its budget" in save
+        assert "still finishing in the background" in save
+
     def test_should_rescan_comes_from_the_database_half(self) -> None:
         """The background thread cannot see the handler's counters."""
         save = self._save()

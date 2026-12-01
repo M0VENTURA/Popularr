@@ -2290,6 +2290,13 @@ _SAVE_TOTAL_BUDGET_SECONDS = 85.0
 #: abandons its tagging instantly just because the DB phase was slow.
 _INLINE_DISK_MIN_SECONDS = 5.0
 
+#: Floor for the database half. It is synchronous work in a worker thread (one
+#: bulk payload build + one bulk upsert), but a large album against a slow or
+#: recovering database can still outlive the origin timeout. Bounding the AWAIT
+#: does not stop the thread — it commits on its own — but it keeps the response
+#: under Cloudflare's 100s line instead of being cut off with nothing returned.
+_DB_PHASE_MIN_SECONDS = 10.0
+
 # A release-group MBID is the identity of a RELEASE — the same album NAME can
 # belong to several of them (a re-issue, a deluxe edition), and a single
 # release's tracks can carry several different YEARS (a compilation credits the
@@ -3456,7 +3463,54 @@ async def album_detail(album_path: str) -> Any:
             except Exception as _skip_lookup_err:
                 logger.debug("Album lookup-skip flag write failed", error=str(_skip_lookup_err))
 
-        await asyncio.to_thread(_album_db_phase)
+        # ⚠️ BOUNDED. Running it off the event loop stopped it stalling the
+        # worker, but it was still UNBOUNDED: a large album against a slow or
+        # recovering database held the response past the proxy timeout. The
+        # worker keeps going after this expires (it is one bulk commit); the
+        # response just stops waiting and says so.
+        _db_budget = max(
+            _DB_PHASE_MIN_SECONDS,
+            _SAVE_TOTAL_BUDGET_SECONDS - (time.monotonic() - _save_started),
+        )
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(_album_db_phase), timeout=_db_budget
+            )
+        except (asyncio.TimeoutError, TimeoutError):
+            logger.warning(
+                "Album save: database phase exceeded its budget — the commit "
+                "continues in the worker thread",
+                artist=artist_name,
+                album=album_name,
+                tracks=len(tracks),
+                budget_seconds=round(_db_budget, 1),
+            )
+            log_unified(
+                f"⏱ Album save: database phase for {len(tracks)} track(s) is "
+                f"still running after {_db_budget:.0f}s — responding now so the "
+                "request does not hit the proxy timeout; file tags are NOT "
+                "written by this request"
+            )
+            try:
+                await flash(
+                    "The album save is still finishing in the background. File "
+                    "tags were not written by this request — reload in a moment "
+                    "and save again (or let the next scan write them).",
+                    "warning",
+                )
+            except Exception:
+                pass
+            _redirect_scope = f"/{album_rg_filter}" if album_rg_filter else ""
+            return redirect(
+                url_for(
+                    "ui.album_detail",
+                    album_path=(
+                        f"{new_artist or artist_name}/{new_title or album_name}"
+                        f"{_redirect_scope}"
+                    ),
+                )
+                + "#tab-details"
+            )
 
         # The database half is done — recorded here so the phase log can still
         # separate the DB loop from everything that touches the disk.

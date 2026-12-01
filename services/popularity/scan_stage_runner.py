@@ -24,6 +24,7 @@ from sqlalchemy import bindparam, text
 socket.setdefaulttimeout(30.0)
 
 # Database
+from db.engine import DatabaseUnavailable as _DatabaseUnavailable
 from db.engine import db_session
 from db.repositories.popularity_cache import upsert_track_popularity_bulk
 from db.repositories.tracks import DeferredPersistSink, upsert_tracks_bulk
@@ -2875,6 +2876,21 @@ def run_scan(
 
     try:
         for album_index, album_row in enumerate(albums, start=1):
+            # A DB outage is INFRASTRUCTURE, not this album's failure. Abort at
+            # the album boundary and let the artist pipeline pause/retry instead
+            # of walking every remaining album into a recovering database.
+            try:
+                from db.engine import (
+                    DatabaseUnavailable,
+                    db_outage_retry_after,
+                    is_db_outage_active,
+                )
+
+                if is_db_outage_active():
+                    raise DatabaseUnavailable(db_outage_retry_after())
+            except ImportError:
+                pass
+
             if effective_stop_file and is_stop_requested(effective_stop_file):
                 _close_artist_section(_section_artist)
                 log_unified("Scan stopped by user request")
@@ -4288,6 +4304,21 @@ def run_scan(
                             )
                     except Exception:
                         pass
+                    # ⚠️ A DATABASE OUTAGE MUST END THE ARTIST, NOT EACH ALBUM.
+                    # Swallowing this made the scan walk every remaining album
+                    # into a recovering database, logging the same failure and
+                    # writing nothing. Re-raise so the artist pipeline can pause
+                    # for the breaker (and abort after its configured wait).
+                    _db_failure = False
+                    try:
+                        from db.engine import DatabaseUnavailable as _DbUnavailable
+
+                        _db_failure = isinstance(exc, _DbUnavailable)
+                    except Exception:
+                        pass
+                    _exc_text = str(exc).lower()
+                    if _db_failure or "database unavailable" in _exc_text or "recovering from a restart" in _exc_text:
+                        raise
 
                 for _track_i, ((_prepared, _tc, _opts, _frozen), track_result) in enumerate(zip(_track_jobs, _track_results_ordered)):
                     if track_result is not None:
@@ -5012,6 +5043,13 @@ def run_scan(
                     except Exception as exc:
                         logger.debug("Per-album provisional star post failed", artist=artist, album=album, error=str(exc))
 
+            except _DatabaseUnavailable:
+                # ⚠️ INFRASTRUCTURE, NOT THIS ALBUM. The per-album island below
+                # logs and continues, which is right for a bad track or a
+                # provider error but wrong for a database outage: it would keep
+                # the scan walking every remaining album into a recovering
+                # database. Let the artist pipeline pause/abort instead.
+                raise
             except Exception as _album_exc:
                 # Flush anything already buffered so a mid-album crash doesn't
                 # discard completed track writes.
