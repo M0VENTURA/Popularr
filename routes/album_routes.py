@@ -1065,11 +1065,12 @@ def api_album_duplicate_tracks() -> Any:
     """
     artist = request.args.get("artist", "").strip()
     album = request.args.get("album", "").strip()
+    release_mbid = request.args.get("release_mbid", "").strip()
     if not artist or not album:
         return jsonify({"error": "artist and album required"}), 400
     try:
         from services.metadata.album_missing_service import find_duplicate_tracks
-        return jsonify(find_duplicate_tracks(artist, album))
+        return jsonify(find_duplicate_tracks(artist, album, release_mbid))
     except Exception as exc:
         logger.error("Failed to find duplicate tracks", error=str(exc))
         return jsonify({"error": str(exc)}), 500

@@ -862,7 +862,9 @@ def _version_recommendation(
         }
 
 
-def find_duplicate_tracks(artist: str, album: str) -> dict[str, Any]:
+def find_duplicate_tracks(
+    artist: str, album: str, release_mbid: str = ""
+) -> dict[str, Any]:
     """Tracks on THIS album that exist more than once (downloaded twice).
 
     Same duplicate definition the artist-corrections page uses
@@ -965,6 +967,61 @@ def find_duplicate_tracks(artist: str, album: str) -> dict[str, Any]:
                     _expected_duration.setdefault(key, float(md.get("duration") or 0))
     except Exception as exc:
         logger.debug("Expected-duration lookup failed", error=str(exc))
+
+    # ⭐ THE MISSING TABLE ONLY HOLDS MISSING TRACKS. A duplicate group is two
+    # PRESENT copies, so there is often no expected length at all — the release
+    # tracklist is then the only reference. Use the linked release (the page
+    # passes its MBID) and cache/read it through the shared release service.
+    # Only do this when a duplicate group actually exists.
+    if grouped:
+        _has_group = any(len(rows) >= 2 for rows in grouped.values())
+        _needs_reference = any(
+            _title_match_key(title) not in _expected_duration
+            for (title, _artist), rows in grouped.items()
+            if len(rows) >= 2
+        )
+        if _has_group and _needs_reference:
+            _release_id = str(release_mbid or "").strip()
+            if not _release_id:
+                try:
+                    with db_session() as session:
+                        _row = session.execute(
+                            text(
+                                "SELECT musicbrainz_album_mbid FROM tracks "
+                                "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
+                                "  AND LOWER(COALESCE(album, '')) = LOWER(:album) "
+                                "  AND TRIM(COALESCE(musicbrainz_album_mbid, '')) <> '' "
+                                "LIMIT 1"
+                            ),
+                            {"artist": artist, "album": album},
+                        ).fetchone()
+                    _release_id = str(_row[0] or "").strip() if _row else ""
+                except Exception as exc:
+                    logger.debug("Duplicate release-id lookup failed", error=str(exc))
+            if _release_id:
+                try:
+                    from helpers.normalization_service import (
+                        track_duration_seconds,
+                    )
+                    from services.downloads.download_matching_service import (
+                        get_musicbrainz_release_metadata,
+                    )
+
+                    _release = get_musicbrainz_release_metadata(_release_id) or {}
+                    for _mt in _release.get("tracks") or []:
+                        if not isinstance(_mt, dict):
+                            continue
+                        _key = _title_match_key(str(_mt.get("title") or ""))
+                        _seconds = track_duration_seconds(
+                            _mt.get("duration") or _mt.get("mb_duration")
+                        )
+                        if _key and _seconds and _key not in _expected_duration:
+                            _expected_duration[_key] = float(_seconds)
+                except Exception as exc:
+                    logger.debug(
+                        "Duplicate release-length lookup failed",
+                        release_mbid=_release_id, error=str(exc),
+                    )
 
     for (title, track_artist), tracks in grouped.items():
         if len(tracks) < 2:

@@ -2240,6 +2240,9 @@
 
         comparisonData = data;
         displayComparison(data);
+        // The comparison now knows the release's own track lengths; re-evaluate
+        // duplicate Keep/Delete badges against them.
+        loadAlbumDuplicateFlags();
       } catch (error) {
         showBanner(
           '<i class="bi bi-x-circle-fill"></i>' +
@@ -3889,10 +3892,14 @@
     if (!artist || !album) return;
 
     let data;
+    const releaseMbid = linkedReleaseMbid();
     try {
       data = await global.api.getJson(
         `/api/album/duplicate-tracks?artist=${encodeURIComponent(artist)}`
         + `&album=${encodeURIComponent(album)}`
+        + (releaseMbid
+          ? `&release_mbid=${encodeURIComponent(releaseMbid)}`
+          : '')
       );
     } catch (_e) {
       return; // non-fatal

@@ -124,11 +124,24 @@ def score_duplicate_copies(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _length_seconds(value: Any) -> float:
+    """Normalise seconds OR MusicBrainz milliseconds to seconds.
+
+    ``tracks.duration`` is seconds, but the release's own length (the
+    ``missing_album_tracks`` reference and MusicBrainz's ``length``) is
+    milliseconds. Comparing them raw made an exact match look wildly different,
+    so every two-copy album with lengths 3:19/3:09 returned a tie instead of
+    naming the correct version.
+    """
     try:
-        seconds = float(value)
-    except (TypeError, ValueError):
-        return 0.0
-    return seconds if seconds > 0 else 0.0
+        from helpers.normalization_service import track_duration_seconds
+
+        return float(track_duration_seconds(value) or 0.0)
+    except Exception:
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError):
+            return 0.0
+        return seconds if seconds > 0 else 0.0
 
 
 #: Two copies whose lengths differ by less than this are the same length. Round

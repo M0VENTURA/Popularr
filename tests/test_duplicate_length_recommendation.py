@@ -40,6 +40,20 @@ class TestLengthDecidesWhenQualityTies:
         assert rec["confidence"] == "length"
         assert "4:05" in rec["reason"], rec["reason"]
 
+    def test_a_reference_in_musicbrainz_milliseconds_still_matches(self):
+        """The reference is often ms (MusicBrainz) while the rows are seconds.
+
+        Comparing them raw made an exact 4:05 copy look 4 minutes off, so a
+        two-copy album always tied instead of showing Keep/Delete.
+        """
+        rec = _recommend([
+            _copy("right", 245),
+            _copy("wrong", 189),
+        ], expected=245000)
+        assert rec["keep_track_id"] == "right", rec
+        assert rec["remove_track_ids"] == ["wrong"]
+        assert rec["confidence"] == "length"
+
     def test_a_live_take_longer_than_the_studio_version_is_the_outlier(self):
         rec = _recommend([
             _copy("studio", 245),
