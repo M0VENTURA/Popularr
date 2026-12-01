@@ -1278,6 +1278,9 @@ class TestConfigJsParity:
         assert "selection: collectGenreSelectionConfig()" in source
 
     def test_it_calls_the_vocabulary_endpoints(self, js: Path) -> None:
+        module = js.parent / "config" / "genre-vocabulary.js"
         source = js.read_text(encoding="utf-8")
+        if module.is_file():
+            source += "\n" + module.read_text(encoding="utf-8")
         assert "/api/maintenance/genre-vocabulary" in source
         assert "/api/maintenance/genre-vocabulary/reset" in source
