@@ -2349,7 +2349,7 @@
         row.dataset.mbComp = JSON.stringify(trackComp);
         row.dataset.mbField = field;
         row.innerHTML = `
-          <td colspan="6" style="padding:0.3rem 0.75rem;border-top:none;">
+          <td colspan="5" style="padding:0.3rem 0.75rem;border-top:none;">
             <div class="d-flex align-items-center gap-2 flex-wrap rounded px-2 py-1 mb-suggest-row">
               <small class="text-warning-emphasis">
                 <i class="bi bi-lightning-fill me-1"></i><strong>MusicBrainz:</strong>
@@ -2466,6 +2466,9 @@
     // ``onclick`` handler failed ("openAlbumLookupModal is not defined"). Reuse
     // the existing binding — do not add a second ``const``.
     const payload = {
+      // The persisted ``missing_album_tracks`` id, when this row came from the
+      // server list. The Hide button uses it to persist the dismissal.
+      missing_id: trackComp.missing_id || null,
       // The TRACK's performer, never the album's artist: on a compilation
       // pageArtist() is "Various Artists", and a queue row searched under it
       // finds nothing (see tests/test_compilation_track_artist.py).
@@ -2503,7 +2506,23 @@
     });
     row.querySelector('.mb-hide-missing').addEventListener('click', function () {
       const tr = this.closest('tr');
-      if (tr) tr.remove();
+      const btn = this;
+      btn.disabled = true;
+      global.api.postJson('/api/album/ignore-missing-track', {
+        id: payload.missing_id || null,
+        artist: payload.album_artist || pageArtist(),
+        album: payload.album || pageAlbum(),
+        title: payload.title || '',
+        disc_number: payload.disc_number || 1,
+      }).then((data) => {
+        if (!data || data.success === false) {
+          throw new Error((data && data.error) || 'Could not ignore this track');
+        }
+        if (tr) tr.remove();
+      }).catch((error) => {
+        btn.disabled = false;
+        notifyError(error && error.message ? error.message : 'Could not ignore this track');
+      });
     });
 
     return row;
@@ -2600,7 +2619,7 @@
       const subRow = document.createElement('tr');
       subRow.className = 'mb-extra-row';
       subRow.innerHTML = `
-        <td colspan="6" style="padding:0.3rem 0.75rem;border-top:none;">
+        <td colspan="5" style="padding:0.3rem 0.75rem;border-top:none;">
           <div class="d-flex align-items-center gap-2 flex-wrap rounded px-2 py-1 mb-extra-note">
             <small class="text-secondary">
               <i class="bi bi-question-circle-fill me-1"></i><strong>MusicBrainz:</strong>
@@ -3476,6 +3495,7 @@
   function missingRowToTrackComp(row) {
     return {
       matched: false,
+      missing_id: row.id || null,
       mb_title: row.title || '',
       // ⚠️⚠️ THE TRACK'S OWN PERFORMER. This field was DROPPED here, and that
       // one omission is the reported "various artist collections are adding to
@@ -4055,13 +4075,16 @@
     const ask = (global.ui && typeof global.ui.confirm === 'function')
       ? global.ui.confirm
       : null;
+    const confirmMessage =
+      'Every track and file in "' + album + '" will be written to this '
+      + 'page\'s release. Any other release id in the folder is replaced.';
+    // Never auto-confirm a bulk tag/file rewrite just because the themed
+    // dialog failed to load. Fall back to the native prompt instead.
     const confirmed = ask ? await ask({
       title: 'Merge releases?',
-      message:
-        'Every track and file in "' + album + '" will be written to this '
-        + 'page\'s release. Any other release id in the folder is replaced.',
+      message: confirmMessage,
       confirmLabel: 'Merge',
-    }) : true;
+    }) : global.confirm(confirmMessage);
     if (!confirmed) return;
 
     const label = btn.innerHTML;

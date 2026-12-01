@@ -100,9 +100,14 @@
                     <strong class="small text-uppercase text-muted">Data quality</strong>
                     <span id="correctionsSummary" class="badge bg-secondary">Checking…</span>
                 </div>
-                <div class="form-check form-switch mb-0">
-                    <input class="form-check-input" type="checkbox" id="correctionsOnlyToggle" role="switch" aria-controls="artistDataQualityCard">
-                    <label class="form-check-label small" for="correctionsOnlyToggle">Show only artists needing fixes</label>
+                <div class="d-flex align-items-center gap-3 flex-wrap">
+                    <input type="search" id="artistSearchInput" class="form-control form-control-sm"
+                           placeholder="Filter artists…" autocomplete="off"
+                           aria-label="Filter artists" style="max-width: 240px;">
+                    <div class="form-check form-switch mb-0">
+                        <input class="form-check-input" type="checkbox" id="correctionsOnlyToggle" role="switch" aria-controls="artistDataQualityCard">
+                        <label class="form-check-label small" for="correctionsOnlyToggle">Show only artists needing fixes</label>
+                    </div>
                 </div>
             </div>
             <div id="correctionsFilterEmpty" class="alert alert-success mx-3 mb-3 py-2 small d-none">

@@ -107,7 +107,7 @@
                     <div class="small text-muted text-uppercase fw-semibold" style="font-size:0.65rem;">BPM / Key</div>
                     <div class="fw-bold small text-info">
                         {% if track.bpm %}{{ (track.bpm)|round(0)|int }}{% else %}—{% endif %}
-                        {% if track.musical_key %}<span class="text-muted mx-1">|</span> {{ track.musical_key }}{% endif %}
+                        {% if track.key %}<span class="text-muted mx-1">|</span> {{ track.key }}{% endif %}
                     </div>
                 </div>
             </div>
@@ -321,26 +321,32 @@
                                 <div class="d-flex flex-wrap gap-3 mb-4">
                                     <div class="form-check">
                                         <input type="checkbox" class="form-check-input" id="alternate_take" name="alternate_take" {% if track.alternate_take == 1 %}checked{% endif %}>
+<input type="hidden" name="alternate_take" value="false">
                                         <label class="form-check-label small" for="alternate_take">Alt Version</label>
                                     </div>
                                     <div class="form-check">
                                         <input type="checkbox" class="form-check-input" id="is_compilation" name="is_compilation" {% if track.is_compilation == 1 %}checked{% endif %}>
+<input type="hidden" name="is_compilation" value="false">
                                         <label class="form-check-label small" for="is_compilation">Compilation</label>
                                     </div>
                                     <div class="form-check">
                                         <input type="checkbox" class="form-check-input" id="is_live" name="is_live" {% if track.is_live == 1 %}checked{% endif %}>
+<input type="hidden" name="is_live" value="false">
                                         <label class="form-check-label small" for="is_live">Live</label>
                                     </div>
                                     <div class="form-check">
                                         <input type="checkbox" class="form-check-input" id="is_acoustic" name="is_acoustic" {% if track.is_acoustic == 1 %}checked{% endif %}>
+<input type="hidden" name="is_acoustic" value="false">
                                         <label class="form-check-label small" for="is_acoustic">Acoustic</label>
                                     </div>
                                     <div class="form-check">
                                         <input type="checkbox" class="form-check-input" id="is_remix" name="is_remix" {% if track.is_remix == 1 %}checked{% endif %}>
+<input type="hidden" name="is_remix" value="false">
                                         <label class="form-check-label small" for="is_remix">Remix</label>
                                     </div>
                                     <div class="form-check">
                                         <input type="checkbox" class="form-check-input" id="album_context_live" name="album_context_live" {% if track.album_context_live == 1 %}checked{% endif %}>
+<input type="hidden" name="album_context_live" value="false">
                                         <label class="form-check-label small" for="album_context_live" title="The album this track belongs to is a live release">Album is Live</label>
                                     </div>
                                 </div>
@@ -430,7 +436,7 @@
                                     </div>
                                 </div>
                                 <hr class="my-3">
-                                {% set _rec = track.mbid or track.musicbrainz_trackid %}
+                                {% set _rec = track.recording_mbid or track.mbid or track.musicbrainz_trackid %}
                                 {% set _rel = track.musicbrainz_album_mbid or track.musicbrainz_albumid %}
                                 {% set _art = track.musicbrainz_artist_id or track.musicbrainz_artistid or track.artist_mbid %}
                                 {% set _rg = track.musicbrainz_releasegroupid %}
@@ -510,6 +516,7 @@
                                 <hr class="my-3 border-secondary">
                                 <label for="stars" class="form-label small fw-semibold text-muted text-uppercase mb-1">Manual Star Rating Override</label>
                                 <select class="form-select form-select-sm" id="stars" name="stars" style="max-width: 260px;">
+                                    <option value="" {% if track.stars is none %}selected{% endif %}>Unset — no manual rating</option>
                                     <option value="0" {% if track.stars == 0 %}selected{% endif %}>☆☆☆☆☆ — Auto / 0 Stars</option>
                                     <option value="1" {% if track.stars == 1 %}selected{% endif %}>★☆☆☆☆ — 1 Star</option>
                                     <option value="2" {% if track.stars == 2 %}selected{% endif %}>★★☆☆☆ — 2 Stars</option>
@@ -520,10 +527,12 @@
                                 <hr class="my-3 border-secondary">
                                 <div class="form-check">
                                     <input type="checkbox" class="form-check-input" id="exclude_from_stats" name="exclude_from_stats" {% if track.exclude_from_stats %}checked{% endif %}>
+<input type="hidden" name="exclude_from_stats" value="false">
                                     <label class="form-check-label small" for="exclude_from_stats" title="Keep this track out of popularity stats and rating curves">Exclude from stats</label>
                                 </div>
                                 <div class="form-check">
                                     <input type="checkbox" class="form-check-input" id="popularity_frozen" name="popularity_frozen" {% if track.popularity_frozen %}checked{% endif %}>
+<input type="hidden" name="popularity_frozen" value="false">
                                     <label class="form-check-label small" for="popularity_frozen" title="Stop the scan refreshing this track's popularity">Freeze popularity</label>
                                 </div>
                             </div>
@@ -544,6 +553,7 @@
                                         </select>
                                         <div class="form-check">
                                             <input type="checkbox" class="form-check-input" id="single_manual_override" name="single_manual_override" {% if track.single_manual_override %}checked{% endif %}>
+<input type="hidden" name="single_manual_override" value="false">
                                             <label class="form-check-label extra-small text-muted" for="single_manual_override">Lock (prevent auto-overwrite)</label>
                                         </div>
                                     </div>
@@ -560,9 +570,9 @@
                                         </div>
                                         <div class="form-check">
                                             <input type="checkbox" class="form-check-input" id="cover_manual_override" name="cover_manual_override" {% if track.cover_manual_override %}checked{% endif %}>
+<input type="hidden" name="cover_manual_override" value="false">
                                             <label class="form-check-label extra-small text-muted" for="cover_manual_override">Lock (prevent auto-overwrite)</label>
                                         </div>
-                                        <input type="hidden" name="is_cover" value="{% if track.is_cover %}on{% endif %}">
                                     </div>
                                 </div>
 

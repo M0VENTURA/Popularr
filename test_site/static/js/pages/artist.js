@@ -46,9 +46,9 @@ function artistGetJson(path) {
 document.addEventListener('DOMContentLoaded', () => {
   const artistName = getArtistName();
   if (artistName) {
-    loadArtistBio(artistName);
-    loadSinglesCount(artistName);
-    loadSimilarArtists(artistName);
+    // These three are served by the artist page itself now (bio, singles,
+    // merged similar artists). Re-fetching them either no-op'd or overwrote
+    // the server data with a narrower source.
     loadArtistFavouriteState(artistName);
     loadArtistCoveredBy(artistName);
   }
@@ -140,13 +140,34 @@ window.artistPage.toggleTracklist = function(artist, album) {
 let currentDownloadAlbum = { artist: null, album: null };
 function openDownloadSearch(artistName, albumName) {
   currentDownloadAlbum = { artist: artistName, album: albumName };
-  document.getElementById('downloadArtistName').textContent = artistName + (albumName ? ' - ' + albumName : '');
+  const modalEl = document.getElementById('downloadModal');
+  // The artist payload does not currently render every download backend, so
+  // this action can be clicked with no modal on the page. Say so instead of
+  // throwing "Modal(null)".
+  if (!modalEl) {
+    if (window.toast && window.toast.warning) {
+      window.toast.warning('Download search is not configured for the artist page.');
+    }
+    return;
+  }
+  const nameEl = document.getElementById('downloadArtistName');
+  if (nameEl) {
+    nameEl.textContent = artistName + (albumName ? ' - ' + albumName : '');
+  }
   const query = albumName ? artistName + ' ' + albumName : artistName;
   const qbitInput = document.getElementById('qbitSearchInput');
-  if (qbitInput) { qbitInput.value = query; document.getElementById('qbitResults').innerHTML = ''; }
+  if (qbitInput) {
+    qbitInput.value = query;
+    const qbitResults = document.getElementById('qbitResults');
+    if (qbitResults) qbitResults.innerHTML = '';
+  }
   const slskdInput = document.getElementById('slskdSearchInput');
-  if (slskdInput) { slskdInput.value = query; document.getElementById('slskdResults').innerHTML = ''; }
-  new bootstrap.Modal(document.getElementById('downloadModal')).show();
+  if (slskdInput) {
+    slskdInput.value = query;
+    const slskdResults = document.getElementById('slskdResults');
+    if (slskdResults) slskdResults.innerHTML = '';
+  }
+  new bootstrap.Modal(modalEl).show();
 }
 
 function performQbitSearch() {
@@ -411,14 +432,21 @@ async function toggleArtistFavourite(artist) {
 function loadArtistCoveredBy(artist) {
   const container = document.getElementById('artistCoveredByContainer');
   if (!container) return;
+  const badge = document.getElementById('artistCoveredByCount');
+  const setCount = (value) => {
+    if (badge) badge.textContent = value;
+  };
   artistGetJson(`/api/artist/covered-by?artist=${encodeURIComponent(artist)}`)
     .then((data) => {
       const count = (data && data.covers && data.covers.length) || 0;
+      setCount(String(count));
       container.innerHTML = count > 0
         ? `<p class="p-3 mb-0">${count} covers in library.</p>`
         : '<p class="p-3 mb-0 text-muted">No covers found.</p>';
     })
     .catch(() => {
+      setCount('—');
+      if (badge) badge.title = 'Could not load the covers count';
       container.innerHTML = '<p class="p-3 mb-0 text-muted">Could not load covers.</p>';
     });
 }

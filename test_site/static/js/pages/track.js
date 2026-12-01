@@ -554,18 +554,23 @@
       status.className = className;
     };
 
-    setStatus('Searching LRCLIB…', 'small text-muted');
+    setStatus('Searching Navidrome / LRCLIB…', 'small text-muted');
     try {
       const data = await global.api.postJson(
         `/api/track/${encodeURIComponent(trackId)}/lyrics/fetch`, {}
       );
       if (!data.found) {
-        setStatus(data.error || 'No lyrics found on LRCLIB.', 'small text-warning');
+        setStatus(data.error || 'No lyrics found in Navidrome or LRCLIB.', 'small text-warning');
         return;
       }
       const textarea = document.getElementById('lyrics');
       if (textarea) textarea.value = data.lyrics || '';
-      setStatus(data.synced ? '✓ Saved (synced LRC)' : '✓ Saved (plain)', 'small text-success');
+      setStatus(
+        data.synced
+          ? '✓ Saved to database (synced LRC) — press Save Changes to write the file tag.'
+          : '✓ Saved to database (plain) — press Save Changes to write the file tag.',
+        'small text-success',
+      );
     } catch (error) {
       setStatus('Network error: ' + error.message, 'small text-danger');
     }

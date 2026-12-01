@@ -4541,13 +4541,14 @@ async def track_detail(track_id: str) -> Any:
                 for field_name in flag_fields:
                     if field_name not in existing_columns:
                         continue
+                    # Presence-gated: a partial POST must not clear flags it
+                    # never rendered. The full track form posts a hidden
+                    # ``false`` beside every checkbox so unchecked still
+                    # persists as false.
+                    if field_name not in form:
+                        continue
                     update_values[field_name] = normalize_flag_for_column(
                         field_name, parse_bool(form.get(field_name)), column_types,
-                    )
-
-                if "single_manual_override" in existing_columns:
-                    update_values["single_manual_override"] = normalize_flag_for_column(
-                        "single_manual_override", True, column_types,
                     )
 
                 if update_values:
@@ -4646,6 +4647,34 @@ async def track_detail(track_id: str) -> Any:
 
                     db.commit()
 
+                    # Protect the DB correction from an older Navidrome index
+                    # immediately, exactly like the API/modal save path. The
+                    # page used to skip this, so its own Save State card showed
+                    # "No" and the next import could revert the edit.
+                    _authority_fields = {
+                        "title", "artist", "album", "album_artist", "writer",
+                        "work", "genres", "year", "track_number", "disc_number",
+                        "mbid", "recording_mbid", "musicbrainz_trackid", "isrc",
+                        "is_cover", "original_cover_artist", "alternate_take",
+                        "is_compilation", "is_live", "is_acoustic", "is_remix",
+                        "musicbrainz_albumid", "musicbrainz_album_mbid",
+                        "musicbrainz_artistid", "musicbrainz_albumartistid",
+                        "musicbrainz_releasegroupid",
+                        "musicbrainz_releasetrackid", "musicbrainz_workid",
+                    }
+                    if any(field in update_values for field in _authority_fields):
+                        try:
+                            from services.scanning.reconciliation import (
+                                mark_local_tags_written_for_track_ids,
+                            )
+
+                            mark_local_tags_written_for_track_ids([track_id])
+                        except Exception as stamp_err:
+                            logger.debug(
+                                "Track metadata authority stamp failed",
+                                track_id=track_id, error=str(stamp_err),
+                            )
+
                     if any(f in update_values for f in ("is_live", "is_acoustic")) \
                             and not (update_values.get("is_live") or update_values.get("is_acoustic")):
                         # Guarded for the same reason as the album save path:
@@ -4665,11 +4694,27 @@ async def track_detail(track_id: str) -> Any:
                     if resolved_path:
                         try:
                             tags_to_write = build_tags_to_write_local(update_values)
+                            # Genre-family tags are DB-only on manual edits —
+                            # the popularity/finalise scan owns the file write
+                            # (same policy as the album save).
+                            for _genre_field in _FILE_GENRE_TAG_FIELDS:
+                                tags_to_write.pop(_genre_field, None)
                             if tags_to_write:
                                 file_write_success = await asyncio.to_thread(
                                     write_tags_to_file, resolved_path, tags_to_write,
                                 )
                                 if file_write_success:
+                                    try:
+                                        from services.scanning.navidrome_rescan_service import (
+                                            request_rescan,
+                                        )
+
+                                        request_rescan("track metadata save")
+                                    except Exception as _scan_exc:
+                                        logger.debug(
+                                            "Track page rescan request failed",
+                                            track_id=track_id, error=str(_scan_exc),
+                                        )
                                     await flash("Track metadata updated and written to the audio file.", "success")
                                 else:
                                     await flash("Track metadata updated, but writing tags failed.", "warning")

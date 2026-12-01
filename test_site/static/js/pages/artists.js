@@ -19,6 +19,8 @@
 (function (global) {
   'use strict';
 
+  let artistSearchQuery = '';
+
   function overlay() {
     return document.getElementById('metroJumpOverlay');
   }
@@ -266,17 +268,16 @@
    */
   function applyCorrectionsFilter(onlyProblems) {
     const filtered = onlyProblems === true;
+    const query = artistSearchQuery.trim().toLowerCase();
 
     document.querySelectorAll('[data-artist-key]').forEach((row) => {
       const flagged = row.hasAttribute('data-needs-fixing');
-      row.style.display = filtered && !flagged ? 'none' : '';
+      const name = (row.getAttribute('data-artist-key') || '').toLowerCase();
+      const matches = !query || name.includes(query);
+      row.style.display = !matches || (filtered && !flagged) ? 'none' : '';
     });
 
     document.querySelectorAll('.artist-letter-section').forEach((section) => {
-      if (!filtered) {
-        section.style.display = '';
-        return;
-      }
       const anyVisible = Array.from(section.querySelectorAll('[data-artist-key]'))
         .some((row) => row.style.display !== 'none');
       section.style.display = anyVisible ? '' : 'none';
@@ -311,6 +312,13 @@
     const toggle = document.getElementById('correctionsOnlyToggle');
     if (toggle) {
       toggle.addEventListener('change', () => applyCorrectionsFilter(toggle.checked));
+    }
+    const search = document.getElementById('artistSearchInput');
+    if (search) {
+      search.addEventListener('input', () => {
+        artistSearchQuery = search.value || '';
+        applyCorrectionsFilter(toggle ? toggle.checked : false);
+      });
     }
     // ⚠️ DON'T FETCH AT DOMContentLoaded. The artists page server-renders up to
     // ~1000 rows plus an avatar request per artist; the corrections aggregate
