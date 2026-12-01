@@ -1642,20 +1642,6 @@ _QUEUE_MATCHING_FIELDS: tuple[ConfigField, ...] = (
              "they cannot disagree. Default: <strong>5s</strong>",
     ),
     ConfigField(
-        key="matching.detect_live_tracks", id="queue_detect_live",
-        label="Detect Live Tracks", kind="bool", default=True,
-        group="queue_matching", section="queue", layout="row-switch",
-        help="Treats \"(Live)\" variants as different recordings so they don't "
-             "false-match the studio track.",
-    ),
-    ConfigField(
-        key="matching.detect_remix_tracks", id="queue_detect_remix",
-        label="Detect Remix Tracks", kind="bool", default=True,
-        group="queue_matching", section="queue", layout="row-switch",
-        help="Treats \"(Remix)\" / \"(Mix)\" variants as different recordings when "
-             "matching queue items.",
-    ),
-    ConfigField(
         key="matching.detect_compilations", id="queue_detect_compilations",
         label="Detect Compilations", kind="bool", default=True,
         group="queue_matching", section="queue", layout="row-switch",

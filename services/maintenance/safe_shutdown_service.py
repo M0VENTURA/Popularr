@@ -501,7 +501,14 @@ def prepare_for_database_shutdown(
     if drain:
         result["drain"] = wait_for_quiescence()
 
-    result["database"] = release_database_connections()
+    if get_safe_shutdown_config().get("release_connections", True):
+        result["database"] = release_database_connections()
+    else:
+        result["database"] = {
+            "success": True,
+            "released": False,
+            "reason": "release_connections disabled in config",
+        }
     result.update(safe_shutdown_status())
     result["success"] = True
 
