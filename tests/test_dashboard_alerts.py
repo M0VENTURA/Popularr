@@ -255,14 +255,18 @@ class TestAutoRestartIsConfigurable:
     )
     def test_the_config_page_exposes_the_controls(self, template: pathlib.Path):
         """The Config page is the source of truth: no option without a control."""
+        from helpers.config_schema import SCHEMA
+
         src = template.read_text(encoding="utf-8")
-        assert 'id="queue_auto_restart_enabled"' in src, (
+        ids = {f.id for fields in SCHEMA.values() for f in fields}
+        assert "queue_auto_restart_enabled" in ids or 'id="queue_auto_restart_enabled"' in src, (
             f"{template}: no on/off control for the queue auto-restart"
         )
-        assert 'id="queue_auto_restart_cooldown_seconds"' in src, (
-            f"{template}: no cooldown control for the queue auto-restart"
-        )
-        assert "'auto_restart'" in src or '"auto_restart"' in src, (
+        assert (
+            "queue_auto_restart_cooldown_seconds" in ids
+            or 'id="queue_auto_restart_cooldown_seconds"' in src
+        ), f"{template}: no cooldown control for the queue auto-restart"
+        assert "schema_queue.queue_auto_restart" in src, (
             f"{template}: the controls do not read queue.auto_restart from the config"
         )
 

@@ -246,6 +246,10 @@ class TestTheRealPageRendersTheSchema:
                 group: fields_for_group(group, {}, section="watcher")
                 for group in groups("watcher")
             },
+            schema_scheduler={
+                group: fields_for_group(group, {}, section="scheduler")
+                for group in groups("scheduler")
+            },
         )
         all_fields = [field for fields in SCHEMA.values() for field in fields]
         missing = [

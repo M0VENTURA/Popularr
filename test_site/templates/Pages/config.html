@@ -722,41 +722,7 @@
     </div>
     <div class="card-body">
       <div class="row g-3">
-        <div class="col-12 col-md-6 col-lg-4">
-          <label class="form-label form-label-sm" for="queue_search_backoff_hours">Search Miss Backoff (hours)</label>
-          <input type="text" class="form-control form-control-sm" id="queue_search_backoff_hours" placeholder="4, 12, 24" value="{{ config.get('queue', {}).get('search_backoff_hours', [4, 12, 24])|join(', ') }}">
-          <small class="form-text text-muted">Escalating wait between searches when a track finds <strong>no results</strong>. The first miss waits the first value, the second miss the next, and so on; once the miss count passes the list length, the item moves to the <strong>Search Miss Retry Day</strong> slot below instead of repeating every 24h. Default: <strong>4, 12, 24</strong></small>
-        </div>
-        <div class="col-12 col-md-6 col-lg-4">
-          <label class="form-label form-label-sm" for="queue_failure_retry_delay_minutes">Failure Retry Delay (minutes)</label>
-          <input type="number" min="1" max="10080" class="form-control form-control-sm" id="queue_failure_retry_delay_minutes" placeholder="30" value="{{ config.get('queue', {}).get('failure_retry_delay_minutes', 30) }}">
-          <small class="form-text text-muted">Wait before retrying a failed <strong>transfer or processing</strong> error (peer rejection, timeout, no file found). The item returns to <strong>Queued</strong> immediately but is only re-picked after this window. Default: <strong>30</strong></small>
-        </div>
-        <div class="col-12 col-md-6 col-lg-4">
-          <label class="form-label form-label-sm" for="queue_pre_release_retry_weekday">Pre-Release Rescan Day</label>
-          {% set q_weekday = config.get('queue', {}).get('pre_release_retry_weekday', 4) %}
-          <select class="form-select form-select-sm" id="queue_pre_release_retry_weekday">
-            {% for day_idx, day_name in [(0, 'Monday'), (1, 'Tuesday'), (2, 'Wednesday'), (3, 'Thursday'), (4, 'Friday'), (5, 'Saturday'), (6, 'Sunday')] %}
-            <option value="{{ day_idx }}" {% if q_weekday == day_idx %}selected{% endif %}>{{ day_name }}</option>
-            {% endfor %}
-          </select>
-          <small class="form-text text-muted">Albums with a <strong>future release date</strong> are searched once per week on this day (06:00 UTC) until the release drops. Default: <strong>Friday</strong></small>
-        </div>
-        <div class="col-12 col-md-6 col-lg-4">
-          <label class="form-label form-label-sm" for="queue_miss_retry_weekday">Search Miss Retry Day</label>
-          {% set q_miss_day = config.get('queue', {}).get('miss_retry_weekday', 3) %}
-          <select class="form-select form-select-sm" id="queue_miss_retry_weekday">
-            {% for day_idx, day_name in [(0, 'Monday'), (1, 'Tuesday'), (2, 'Wednesday'), (3, 'Thursday'), (4, 'Friday'), (5, 'Saturday'), (6, 'Sunday')] %}
-            <option value="{{ day_idx }}" {% if q_miss_day == day_idx %}selected{% endif %}>{{ day_name }}</option>
-            {% endfor %}
-          </select>
-          <small class="form-text text-muted">After the backoff tiers are exhausted, a persistently-unfindable track is re-searched <strong>once per week</strong> on this day — default <strong>Thursday</strong>, the evening before Friday's release day when fresh uploads appear. The item still returns to the queue automatically.</small>
-        </div>
-        <div class="col-12 col-md-6 col-lg-4">
-          <label class="form-label form-label-sm" for="queue_miss_retry_time">Search Miss Retry Time (UTC)</label>
-          <input type="text" class="form-control form-control-sm" id="queue_miss_retry_time" placeholder="18:00" value="{{ config.get('queue', {}).get('miss_retry_time', '18:00') }}">
-          <small class="form-text text-muted">Clock (00:00–23:59, UTC) for the weekly miss retry. Default: <strong>18:00</strong>. If today is the retry day and the time has already passed, the retry moves to next week.</small>
-        </div>
+        {% for field in schema_queue.queue_retry %}{{ render_config_field(field) }}{% endfor %}
       </div>
       <div class="alert alert-secondary mb-0 mt-3 py-2">
         <small class="text-muted">
@@ -778,31 +744,7 @@
     </div>
     <div class="card-body">
       <div class="row g-3">
-        <div class="col-12 col-md-6 col-lg-4">
-          <label class="form-label form-label-sm" for="queue_search_max_wait_seconds">Primary Search Wait (seconds)</label>
-          <input type="number" min="1" max="600" class="form-control form-control-sm" id="queue_search_max_wait_seconds" placeholder="150" value="{{ config.get('queue', {}).get('search_max_wait_seconds', 150) }}">
-          <small class="form-text text-muted">Ceiling for the <strong>first</strong> query of a track (full artist – title). Polling stops as soon as slskd reports the search complete. Default: <strong>150</strong></small>
-        </div>
-        <div class="col-12 col-md-6 col-lg-4">
-          <label class="form-label form-label-sm" for="queue_fallback_search_max_wait_seconds">Fallback Search Wait (seconds)</label>
-          <input type="number" min="1" max="300" class="form-control form-control-sm" id="queue_fallback_search_max_wait_seconds" placeholder="20" value="{{ config.get('queue', {}).get('fallback_search_max_wait_seconds', 20) }}">
-          <small class="form-text text-muted">Ceiling for every <strong>alternative</strong> query (dropped words, bare title…). Kept short — up to 20 fallbacks per track, and each full wait adds up. Default: <strong>20</strong></small>
-        </div>
-        <div class="col-12 col-md-6 col-lg-4">
-          <label class="form-label form-label-sm" for="queue_search_empty_abort_seconds">Stop Empty Search After (seconds)</label>
-          <input type="number" min="0" max="600" class="form-control form-control-sm" id="queue_search_empty_abort_seconds" placeholder="90" value="{{ config.get('queue', {}).get('search_empty_abort_seconds', 90) }}">
-          <small class="form-text text-muted">A search that has streamed <strong>zero results</strong> for this long is cancelled and the next query is tried, instead of waiting out the ceiling (slskd keeps empty searches running until they time out). <strong>0 disables</strong>. Default: <strong>90</strong></small>
-        </div>
-        <div class="col-12 col-md-6 col-lg-4">
-          <label class="form-label form-label-sm" for="queue_search_empty_shrink_after">Shrink Waits After N Empty Queries</label>
-          <input type="number" min="0" max="20" class="form-control form-control-sm" id="queue_search_empty_shrink_after" placeholder="4" value="{{ config.get('queue', {}).get('search_empty_shrink_after', 4) }}">
-          <small class="form-text text-muted">After this many <strong>consecutive empty</strong> queries, the remaining fallbacks wait only the Shrunken Wait — every more-specific variant already found nothing. <strong>0 disables</strong>. Default: <strong>4</strong></small>
-        </div>
-        <div class="col-12 col-md-6 col-lg-4">
-          <label class="form-label form-label-sm" for="queue_search_shrunken_wait_seconds">Shrunken Wait (seconds)</label>
-          <input type="number" min="1" max="120" class="form-control form-control-sm" id="queue_search_shrunken_wait_seconds" placeholder="8" value="{{ config.get('queue', {}).get('search_shrunken_wait_seconds', 8) }}">
-          <small class="form-text text-muted">The reduced wait used once the shrink threshold is hit. Combined with the empty-search abort this is what takes a hopeless track from ~9 minutes of searching down to ~2-3. Default: <strong>8</strong></small>
-        </div>
+        {% for field in schema_queue.queue_search_tuning %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>
@@ -821,18 +763,7 @@
         when it last happened.
       </p>
       <div class="row g-3">
-        <div class="col-12 col-md-6 col-lg-4">
-          <label class="form-label form-label-sm" for="queue_auto_restart_cooldown_seconds">Cooldown Between Auto-Restarts (seconds)</label>
-          <input type="number" min="30" max="86400" class="form-control form-control-sm" id="queue_auto_restart_cooldown_seconds" placeholder="300" value="{{ config.get('queue', {}).get('auto_restart', {}).get('cooldown_seconds', 300) }}">
-          <small class="form-text text-muted">Minimum gap between <strong>automatic</strong> restarts, so a problem that makes every cycle fail cannot turn into a restart loop. The manual <strong>Restart Processor</strong> button is never blocked. Minimum: <strong>30</strong>. Default: <strong>300</strong></small>
-        </div>
-        <div class="col-12">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="queue_auto_restart_enabled" {% if config.get('queue', {}).get('auto_restart', {}).get('enabled', True) %}checked{% endif %}>
-            <label class="form-check-label" for="queue_auto_restart_enabled"><strong>Restart the Processor Automatically When It Stops</strong></label>
-            <small class="d-block text-muted">On by default. Turn this off if you would rather restart the processor yourself — the Restart button on the Downloads page keeps working either way.</small>
-          </div>
-        </div>
+        {% for field in schema_queue.queue_auto_restart %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>
@@ -848,11 +779,7 @@
       <h6 class="mb-3"><i class="bi bi-arrow-repeat"></i> Download Retry Scheduler</h6>
       <p class="text-muted small">Automatically retry failed downloads at regular intervals.  When enabled, the system checks for failed downloads and attempts to re-queue them.</p>
       <div class="row g-3">
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="retry_scheduler_interval">Retry Interval (seconds)</label>
-          <input type="number" class="form-control" id="retry_scheduler_interval" placeholder="60" value="{{ config.get('features', {}).get('retry_scheduler', {}).get('interval_seconds', 60) }}" min="10" max="7200">
-          <div class="form-text">Retry checks run inside the queue processor tick (Watcher Scan Interval). This value is the requested cadence (10-7200s, default 60); the effective check rate follows the processor schedule.</div>
-        </div>
+        {% for field in schema_features.scheduler_retry if field.kind == 'number' %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12 col-md-6">
           <label class="form-label">Scheduler Status</label>
           <div class="input-group">
@@ -868,13 +795,7 @@
             </span>
           </div>
         </div>
-        <div class="col-12">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="retry_scheduler_enabled" {% if config.get('features', {}).get('retry_scheduler', {}).get('auto_start', True) %}checked{% endif %}>
-            <label class="form-check-label" for="retry_scheduler_enabled"><strong>Auto-Start on Boot</strong></label>
-            <small class="d-block text-muted">Master toggle: when off, failed downloads are never retried automatically (manual Retry buttons still work).</small>
-          </div>
-        </div>
+        {% for field in schema_features.scheduler_retry if field.kind == 'bool' %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12">
           <div class="alert alert-info mb-0">
             <strong><i class="bi bi-info-circle"></i> Status:</strong> <span id="schedulerStatusDetail">Checking...</span>
@@ -886,18 +807,7 @@
       <h6 class="mb-3"><i class="bi bi-broom"></i> Queue Cleanup Scheduler</h6>
       <p class="text-muted small">Automatically removes duplicate queue rows older than 24 hours and clears album groups once all tracks are Completed or In Collection.</p>
       <div class="row g-3">
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="queue_cleanup_scheduler_interval_minutes">Cleanup Interval (minutes)</label>
-          <input type="number" class="form-control" id="queue_cleanup_scheduler_interval_minutes" placeholder="60" value="{{ config.get('features', {}).get('download_queue_cleanup_scheduler', {}).get('interval_minutes', 60) }}" min="5" max="10080">
-          <div class="form-text">How often automatic cleanup runs (5 to 10080 minutes)</div>
-        </div>
-        <div class="col-12 col-md-6 d-flex align-items-end">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="queue_cleanup_scheduler_enabled" {% if config.get('features', {}).get('download_queue_cleanup_scheduler', {}).get('enabled', True) %}checked{% endif %}>
-            <label class="form-check-label" for="queue_cleanup_scheduler_enabled"><strong>Enable Auto Queue Cleanup</strong></label>
-            <small class="d-block text-muted">Starts automatically with the app and follows the configured interval</small>
-          </div>
-        </div>
+        {% for field in schema_features.cleanup_scheduler %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>
@@ -913,60 +823,16 @@
         <div class="col-12">
           <h6 class="mb-2"><i class="bi bi-calendar2-week"></i> Scheduled Upcoming-Releases Pipeline</h6>
           <p class="text-muted small mb-2">Runs the daily Wikipedia scrape (03:00) and the weekly MusicBrainz release-group refresh for collection artists (Sunday 04:00). Manual buttons on the Upcoming Releases page always work regardless of this toggle.</p>
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="upcoming_releases_scan_enabled" {% if config.get('features', {}).get('upcoming_releases_scan_enabled', True) %}checked{% endif %}>
-            <label class="form-check-label" for="upcoming_releases_scan_enabled"><strong>Enable Automatic Upcoming Releases Scans</strong></label>
-          </div>
+          {% for field in schema_features.upcoming_automation if field.kind == 'bool' %}{{ render_config_field(field) }}{% endfor %}
         </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label" for="upcoming_releases_purge_days">Stale Purge (days)</label>
-          <input type="number" class="form-control" id="upcoming_releases_purge_days" placeholder="30" value="{{ config.get('features', {}).get('upcoming_releases_purge_days', 30) }}" min="1" max="365">
-          <div class="form-text">Releases older than this are removed each daily cycle unless bookmarked, queued or imported.</div>
-        </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label" for="upcoming_releases_lookback_days">Show Last (days)</label>
-          <input type="number" class="form-control" id="upcoming_releases_lookback_days" placeholder="28" value="{{ config.get('features', {}).get('upcoming_releases_lookback_days', 28) }}" min="0" max="365">
-          <div class="form-text">How far back the Upcoming Releases table shows. <strong>28 days = the last 4 weeks.</strong> The refresh stores more than this is shown; anything outside is reported as "outside this window".</div>
-        </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label" for="upcoming_releases_lookahead_days">Show Next (days)</label>
-          <input type="number" class="form-control" id="upcoming_releases_lookahead_days" placeholder="14" value="{{ config.get('features', {}).get('upcoming_releases_lookahead_days', 14) }}" min="0" max="365">
-          <div class="form-text">How far ahead the Upcoming Releases table shows. <strong>14 days = the next 2 weeks.</strong> The refresh stores up to 120 days ahead; raise this to see further out.</div>
-        </div>
+        {% for field in schema_features.upcoming_automation if field.kind == 'number' %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12"><hr class="my-2"></div>
         <div class="col-12">
           <h6 class="mb-2"><i class="bi bi-calendar2-week"></i> Daily MusicBrainz Artist Release Refresh</h6>
           <p class="text-muted small mb-2">Once per daily scheduler cycle, search MusicBrainz for newly announced/recent releases for artists in your collection and add them to Dashboard upcoming/recent cards.</p>
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="daily_musicbrainz_release_scan_enabled" {% if config.get('features', {}).get('daily_musicbrainz_release_scan_enabled', True) %}checked{% endif %}>
-            <label class="form-check-label" for="daily_musicbrainz_release_scan_enabled"><strong>Enable Daily MusicBrainz Artist Release Refresh</strong></label>
-          </div>
+          {% for field in schema_features.daily_mb if field.kind == 'bool' %}{{ render_config_field(field) }}{% endfor %}
         </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label" for="daily_musicbrainz_release_lookback_days">Lookback (days)</label>
-          <input type="number" class="form-control" id="daily_musicbrainz_release_lookback_days" placeholder="42" value="{{ config.get('features', {}).get('daily_musicbrainz_release_lookback_days', 42) }}" min="1" max="365">
-          <div class="form-text">How far back to look for recently released albums when building "recent" dashboard cards.</div>
-        </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label" for="daily_musicbrainz_release_lookahead_days">Lookahead (days)</label>
-          <input type="number" class="form-control" id="daily_musicbrainz_release_lookahead_days" placeholder="120" value="{{ config.get('features', {}).get('daily_musicbrainz_release_lookahead_days', 120) }}" min="1" max="365">
-          <div class="form-text">How far ahead to look for announced/upcoming releases when building "upcoming" dashboard cards.</div>
-        </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label" for="daily_musicbrainz_release_max_artists">Max Artists / Run</label>
-          <input type="number" class="form-control" id="daily_musicbrainz_release_max_artists" placeholder="5000" value="{{ config.get('features', {}).get('daily_musicbrainz_release_max_artists', 5000) }}" min="1" max="5000">
-          <div class="form-text">Cap on how many artists are queried per daily cycle — raise for large libraries, lower to save API quota.</div>
-        </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label" for="daily_musicbrainz_release_per_artist_limit">Releases / Artist</label>
-          <input type="number" class="form-control" id="daily_musicbrainz_release_per_artist_limit" placeholder="100" value="{{ config.get('features', {}).get('daily_musicbrainz_release_per_artist_limit', 100) }}" min="10" max="250">
-          <div class="form-text">Max releases fetched per artist per run.</div>
-        </div>
-        <div class="col-12 col-md-3">
-          <label class="form-label" for="daily_musicbrainz_release_global_limit">Global Discovery Limit</label>
-          <input type="number" class="form-control" id="daily_musicbrainz_release_global_limit" placeholder="200" value="{{ config.get('features', {}).get('daily_musicbrainz_release_global_limit', 200) }}" min="0" max="300">
-          <div class="form-text">Upcoming releases found from ANY artist (not just your collection). Split across albums, EPs and singles, nearest release first. Set 0 to disable.</div>
-        </div>
+        {% for field in schema_features.daily_mb if field.kind == 'number' %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>
@@ -1050,21 +916,7 @@
     <div class="card-body">
       {% set sch_jobs = ((config.get('scheduler', {}) or {}).get('jobs', {}) or {}) %}
       <div class="row g-3">
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="scheduler_library_sync_interval_minutes">Library Sync Interval (minutes)</label>
-          <input type="number" step="1" min="0" max="10080" class="form-control form-control-sm" id="scheduler_library_sync_interval_minutes" value="{{ (sch_jobs.get('library_sync', {}) or {}).get('interval_minutes', 360) }}">
-          <small class="form-text text-muted">Re-imports new and changed Navidrome rows so the library stays in step. <strong>0 = never</strong> (equivalent to unticking <strong>Auto Import</strong> on the Watcher Service card). Default: <strong>360</strong> (6&nbsp;h)</small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="scheduler_popularity_scan_interval_minutes">Popularity Scan Interval (minutes)</label>
-          <input type="number" step="1" min="0" max="10080" class="form-control form-control-sm" id="scheduler_popularity_scan_interval_minutes" value="{{ (sch_jobs.get('popularity_scan', {}) or {}).get('interval_minutes', 1440) }}">
-          <small class="form-text text-muted">Runs the <strong>Popularity</strong> mode only — never Finalise, Metadata, Singles or Essentia. <strong>0 = never</strong> (equivalent to unticking <strong>Auto Popularity Scan</strong>). Default: <strong>1440</strong> (24&nbsp;h)</small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="scheduler_navidrome_import_interval_minutes">Navidrome Import Interval (minutes)</label>
-          <input type="number" step="1" min="0" max="10080" class="form-control form-control-sm" id="scheduler_navidrome_import_interval_minutes" value="{{ (sch_jobs.get('navidrome_import', {}) or {}).get('interval_minutes', 240) }}">
-          <small class="form-text text-muted">Runs the same <strong>Import</strong> as the dashboard button, so <code>tracks</code> follows your library on its own. <strong>0 = never.</strong> Default: <strong>240</strong> (4&nbsp;h). Other scans keep running; their incidental Navidrome traffic is paused while the import runs.</small>
-        </div>
+        {% for field in schema_scheduler.scheduler_jobs %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12 col-sm-6 col-lg-4">
           <label class="form-label form-label-sm">Not scheduled from here</label>
           <div class="border rounded p-2 small text-muted" style="background: rgba(0,0,0,.15);">
@@ -1094,118 +946,7 @@
     </div>
     <div class="card-body">
       <div class="row g-3">
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_album_skip_days">Full Scan Rescan Window (days)</label>
-          <input type="number" step="1" min="0" max="365" class="form-control form-control-sm feature-field" name="feature_album_skip_days" value="{{ config.get('features', {}).get('album_skip_days', 7) }}" id="feature_album_skip_days">
-          <small class="form-text text-muted">Albums scanned by a <strong>full scan</strong> within this many days are skipped. Set to <strong>0 to always rescan</strong>. Default: <strong>7</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_popularity_skip_days">Popularity Scan Window (days)</label>
-          <input type="number" step="1" min="0" max="365" class="form-control form-control-sm feature-field" name="feature_popularity_skip_days" value="{{ config.get('features', {}).get('popularity_skip_days', 7) }}" id="feature_popularity_skip_days">
-          <small class="form-text text-muted">Albums re-scored by the <strong>Popularity</strong> scan option within this many days are skipped. Set to <strong>0 to always run</strong>. Default: <strong>7</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_singles_skip_days">Singles Scan Window (days)</label>
-          <input type="number" step="1" min="0" max="365" class="form-control form-control-sm feature-field" name="feature_singles_skip_days" value="{{ config.get('features', {}).get('singles_skip_days', 7) }}" id="feature_singles_skip_days">
-          <small class="form-text text-muted">Albums whose <strong>Singles</strong> scan ran within this many days are skipped (verdicts are also reused per-track inside their freshness TTL). Set to <strong>0 to always run</strong>. Default: <strong>7</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_genre_skip_days">Genre Scan Window (days)</label>
-          <input type="number" step="1" min="0" max="365" class="form-control form-control-sm feature-field" name="feature_genre_skip_days" value="{{ config.get('features', {}).get('genre_skip_days', 7) }}" id="feature_genre_skip_days">
-          <small class="form-text text-muted">Albums whose <strong>Genres</strong> scan ran within this many days are skipped. A genre pass retries any empty online source (MusicBrainz, Discogs, ListenBrainz, Last.fm). Default: <strong>7</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_forced_finalise_skip_days">Forced Finalise Minimum Interval (days)</label>
-          <input type="number" step="1" min="0" max="365" class="form-control form-control-sm feature-field" name="feature_forced_finalise_skip_days" value="{{ config.get('features', {}).get('forced_finalise_skip_days', 0) }}" id="feature_forced_finalise_skip_days">
-          <small class="form-text text-muted">Even a <strong>forced</strong> finalise pass skips an album finalised within this many days. Set to <strong>0 to always force</strong>. Default: <strong>0</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_forced_singles_skip_days">Forced Singles Minimum Interval (days)</label>
-          <input type="number" step="1" min="0" max="365" class="form-control form-control-sm feature-field" name="feature_forced_singles_skip_days" value="{{ config.get('features', {}).get('forced_singles_skip_days', 0) }}" id="feature_forced_singles_skip_days">
-          <small class="form-text text-muted">Even a <strong>forced</strong> singles pass skips an album checked within this many days. Set to <strong>0 to always force</strong>. Default: <strong>0</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_metadata_skip_days">Metadata Scan Window (days)</label>
-          <input type="number" step="1" min="0" max="365" class="form-control form-control-sm feature-field" name="feature_metadata_skip_days" value="{{ config.get('features', {}).get('metadata_skip_days', 0) }}" id="feature_metadata_skip_days">
-          <small class="form-text text-muted">Albums whose <strong>Metadata</strong> scan ran within this many days are skipped. Set to <strong>0 to always run</strong> (default — metadata stays fresh).</small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_old_album_age_months">Old Album Age Threshold (months)</label>
-          <input type="number" step="1" min="1" max="600" class="form-control form-control-sm feature-field" name="feature_old_album_age_months" value="{{ config.get('features', {}).get('old_album_age_months', 48) }}" id="feature_old_album_age_months">
-          <small class="form-text text-muted">Albums released before this age (in months) are <strong>old albums</strong> and use the longer old-album windows below — their popularity changes far less often. Default: <strong>48</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_album_old_album_skip_days">Full Scan Old-Album Window (days)</label>
-          <input type="number" step="1" min="0" max="365" class="form-control form-control-sm feature-field" name="feature_album_old_album_skip_days" value="{{ config.get('features', {}).get('album_old_album_skip_days', 30) }}" id="feature_album_old_album_skip_days">
-          <small class="form-text text-muted">Old albums skipped by a <strong>full scan</strong> for this many days. Default: <strong>30</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_popularity_old_album_skip_days">Popularity Old-Album Window (days)</label>
-          <input type="number" step="1" min="0" max="365" class="form-control form-control-sm feature-field" name="feature_popularity_old_album_skip_days" value="{{ config.get('features', {}).get('popularity_old_album_skip_days', 30) }}" id="feature_popularity_old_album_skip_days">
-          <small class="form-text text-muted">Old albums re-scored by the <strong>Popularity</strong> scan for this many days. Default: <strong>30</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_singles_old_album_skip_days">Singles Old-Album Window (days)</label>
-          <input type="number" step="1" min="0" max="365" class="form-control form-control-sm feature-field" name="feature_singles_old_album_skip_days" value="{{ config.get('features', {}).get('singles_old_album_skip_days', 30) }}" id="feature_singles_old_album_skip_days">
-          <small class="form-text text-muted">Old albums whose <strong>Singles</strong> scan ran for this many days. Default: <strong>30</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_metadata_old_album_skip_days">Metadata Old-Album Window (days)</label>
-          <input type="number" step="1" min="0" max="365" class="form-control form-control-sm feature-field" name="feature_metadata_old_album_skip_days" value="{{ config.get('features', {}).get('metadata_old_album_skip_days', 30) }}" id="feature_metadata_old_album_skip_days">
-          <small class="form-text text-muted">Old albums whose <strong>Metadata</strong> scan ran for this many days. Default: <strong>30</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_missing_release_tracklist_limit">Missing-Release Tracklists per Artist</label>
-          <input type="number" step="1" min="0" max="200" class="form-control form-control-sm feature-field" name="feature_missing_release_tracklist_limit" value="{{ config.get('features', {}).get('missing_release_tracklist_limit', 10) }}" id="feature_missing_release_tracklist_limit">
-          <small class="form-text text-muted">Missing releases per artist whose <strong>tracklist</strong> is fetched and cached in the background by the missing-releases sweep, so the artist page's expander loads them instantly. The sweep already pauses whenever a popularity scan is running. Each tracklist costs up to <strong>3 MusicBrainz requests</strong> against the shared 1&nbsp;req/s budget. Set to <strong>0 to disable</strong>. Default: <strong>10</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_prefetch_cache_days">Artist Prefetch Cache Window (days)</label>
-          <input type="number" step="1" min="0" max="365" class="form-control form-control-sm feature-field" name="feature_prefetch_cache_days" value="{{ config.get('features', {}).get('prefetch_cache_days', 7) }}" id="feature_prefetch_cache_days">
-          <small class="form-text text-muted">How long an artist's <strong>prefetched</strong> data (Last.fm/ListenBrainz popularity, MusicBrainz/Discogs releases, similar artists) stays fresh before a non-forced scan re-fetches it. When fresh, the prefetch is a pure database read and costs no API calls. Set to <strong>0 to always re-fetch</strong>. Default: <strong>7</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_album_skip_min_tracks">Minimum Tracks for Album Skip Check</label>
-          <input type="number" step="1" min="1" max="100" class="form-control form-control-sm feature-field" name="feature_album_skip_min_tracks" value="{{ config.get('features', {}).get('album_skip_min_tracks', 1) }}" id="feature_album_skip_min_tracks">
-          <small class="form-text text-muted">Albums below this track count are not treated as valid albums by the skip check. Default: <strong>1</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_skip_unchanged_albums">Skip Unchanged Albums</label>
-          <select class="form-select form-select-sm feature-field" name="feature_skip_unchanged_albums" id="feature_skip_unchanged_albums">
-            <option value="true" {% if config.get('features', {}).get('skip_unchanged_albums', True) %}selected{% endif %}>True</option>
-            <option value="false" {% if not config.get('features', {}).get('skip_unchanged_albums', True) %}selected{% endif %}>False</option>
-          </select>
-          <small class="form-text text-muted">Skip albums whose tracks are all already scored and singles-assessed, even inside the window. Default: <strong>True</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_run_singles_on_skipped_albums">Run Singles Detection on Skipped Albums</label>
-          <select class="form-select form-select-sm feature-field" name="feature_run_singles_on_skipped_albums" id="feature_run_singles_on_skipped_albums">
-            <option value="true" {% if config.get('features', {}).get('run_singles_on_skipped_albums', False) %}selected{% endif %}>True</option>
-            <option value="false" {% if not config.get('features', {}).get('run_singles_on_skipped_albums', False) %}selected{% endif %}>False</option>
-          </select>
-          <small class="form-text text-muted">An already-scanned album is still visited when any track has <strong>no</strong> singles verdict, so a track the scan missed (an abandoned worker, a track added later, a detection that errored) is never skipped for ever. Only the tracks without a verdict do lookups — the rest are cached. Off by default: it costs Discogs/MusicBrainz calls.</small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_cover_detection_enabled">Flag Cover Songs During Scans</label>
-          <select class="form-select form-select-sm feature-field" name="feature_cover_detection_enabled" id="feature_cover_detection_enabled">
-            <option value="true" {% if config.get('features', {}).get('cover_detection_enabled', True) %}selected{% endif %}>True</option>
-            <option value="false" {% if not config.get('features', {}).get('cover_detection_enabled', True) %}selected{% endif %}>False</option>
-          </select>
-          <small class="form-text text-muted">MusicBrainz work-history lookup + "(Artist Cover)" renames. Turn off to skip the per-track cover pass entirely. Default: <strong>True</strong></small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="feature_deep_genre_search">Deep Genre Search (Discogs / MB fallback)</label>
-          <select class="form-select form-select-sm feature-field" name="feature_deep_genre_search" id="feature_deep_genre_search">
-            <option value="true" {% if config.get('features', {}).get('deep_genre_search', False) %}selected{% endif %}>True</option>
-            <option value="false" {% if not config.get('features', {}).get('deep_genre_search', False) %}selected{% endif %}>False</option>
-          </select>
-          <small class="form-text text-muted">During metadata scans, fetch genres from Discogs and fall back to MusicBrainz recording text search when the track has no MBIDs. Each genre-less track can cost up to 3 rate-limited API calls, so this defaults to <strong>False</strong> for scan speed; enable it for deeper genre coverage. Genres still populate from Navidrome, the batched ListenBrainz tags, and cached MusicBrainz recordings.</small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="mature_track_min_age_years">Mature Track Freeze Cutoff (years)</label>
-          <input type="number" min="1" max="50" class="form-control form-control-sm" id="mature_track_min_age_years" placeholder="2" value="{{ config.get('features', {}).get('mature_track_min_age_years', 2) }}">
-          <small class="form-text text-muted">Tracks at or above this age keep their existing Last.fm-backed popularity unless listener data is missing. Default: <strong>2</strong></small>
-        </div>
+        {% for field in schema_features.scan_behaviour %}{{ render_config_field(field) }}{% endfor %}
       </div>
       {% set rw = config.get('features', {}) %}
       <div class="border rounded p-3 mt-3" id="rescan-windows-summary">

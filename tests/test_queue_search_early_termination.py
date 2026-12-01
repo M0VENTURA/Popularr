@@ -91,11 +91,12 @@ class TestQueueSearchTuningConfig:
         from helpers import config_helpers
         tuning = config_helpers.get_queue_search_tuning()
         assert tuning == {
-            "search_max_wait_seconds": 150,
+            "search_max_wait_seconds": 60,
             "fallback_search_max_wait_seconds": 20,
-            "search_empty_abort_seconds": 90.0,
+            "search_empty_abort_seconds": 30.0,
             "search_empty_shrink_after": 4,
             "search_shrunken_wait_seconds": 8,
+            "max_fallback_queries": 4,
         }
 
     def test_overrides(self, monkeypatch):
@@ -411,10 +412,13 @@ class TestConfigPageSurface:
         "test_site/templates/Pages/config.html",
     ])
     def test_template_renders_every_tuning_input(self, template):
+        from helpers.config_schema import SCHEMA
+
         src = _read(template)
+        ids = {f.id for f in SCHEMA["queue"]}
+        assert "schema_queue.queue_search_tuning" in src
         for input_id in _SEARCH_TUNING_IDS:
-            assert f'id="{input_id}"' in src, f"{template} missing {input_id}"
-            assert f'for="{input_id}"' in src, f"{template} missing label for {input_id}"
+            assert input_id in ids, f"{template} missing {input_id}"
 
     @pytest.mark.parametrize("collector", [
         "test_site/static/js/pages/config.js",

@@ -83,7 +83,8 @@
                step="{{ field.step if field.step is not none else 1 }}"
                {% if field.min is not none %}min="{{ field.min }}"{% endif %}
                {% if field.max is not none %}max="{{ field.max }}"{% endif %}
-               class="form-control form-control-sm"
+               class="form-control form-control-sm{% if field.css_class %} {{ field.css_class }}{% endif %}"
+               {% if field.name %}name="{{ field.name }}"{% endif %}
                id="{{ field.id }}"
                placeholder="{{ field.default }}"
                value="{{ field.value }}">
@@ -91,7 +92,9 @@
         <textarea class="form-control form-control-sm" id="{{ field.id }}" rows="3"
                   placeholder="{{ field.default }}">{{ field.value }}</textarea>
       {% else %}
-        <input type="text" class="form-control form-control-sm" id="{{ field.id }}"
+        <input type="text" class="form-control form-control-sm{% if field.css_class %} {{ field.css_class }}{% endif %}"
+               {% if field.name %}name="{{ field.name }}"{% endif %}
+               id="{{ field.id }}"
                placeholder="{{ field.default }}" value="{{ field.value }}">
       {% endif %}
       <span class="help-text">{{ field.help|safe }}</span>

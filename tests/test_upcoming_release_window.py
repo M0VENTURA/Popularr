@@ -231,8 +231,12 @@ class TestConfigPageExposesTheWindow:
         "upcoming_releases_lookahead_days",
     ])
     def test_the_input_exists(self, rel: str, element_id: str):
+        from helpers.config_schema import SCHEMA
+
         source = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        assert f'id="{element_id}"' in source, f"{rel}: missing #{element_id}"
+        ids = {f.id for f in SCHEMA["features"]}
+        assert element_id in ids, f"{rel}: missing #{element_id}"
+        assert "schema_features.upcoming_automation" in source
 
     @pytest.mark.parametrize("rel", COLLECTORS)
     @pytest.mark.parametrize("key", [
@@ -246,9 +250,11 @@ class TestConfigPageExposesTheWindow:
 
     @pytest.mark.parametrize("rel", TEMPLATES)
     def test_the_defaults_match_the_shipped_behaviour(self, rel: str):
-        source = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        assert "upcoming_releases_lookback_days', 28" in source
-        assert "upcoming_releases_lookahead_days', 14" in source
+        from helpers.config_schema import SCHEMA
+
+        by_id = {f.id: f for f in SCHEMA["features"]}
+        assert by_id["upcoming_releases_lookback_days"].default == 28
+        assert by_id["upcoming_releases_lookahead_days"].default == 14
 
     @pytest.mark.parametrize("rel", COLLECTORS)
     def test_the_collector_defaults_match(self, rel: str):
@@ -283,10 +289,13 @@ class TestConfigPageExposesTheWindow:
 
     @pytest.mark.parametrize("rel", TEMPLATES)
     def test_the_help_text_states_the_intent(self, rel: str):
-        source = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        block = source[source.index('id="upcoming_releases_lookback_days"'):]
-        block = block[:block.index("</div>") + 6]
-        assert "weeks" in block.lower() or "days" in block.lower()
+        from helpers.config_schema import SCHEMA
+
+        field = next(
+            f for f in SCHEMA["features"]
+            if f.id == "upcoming_releases_lookback_days"
+        )
+        assert "weeks" in field.help.lower() or "days" in field.help.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -300,12 +309,11 @@ class TestPurgeWindowCoherence:
         If N < M the purge silently deletes rows the display window still wants
         to show. The defaults must not fight each other.
         """
-        source = (REPO_ROOT / "test_site" / "templates" / "pages" / "config.html").read_text(encoding="utf-8")
-        purge_block = source[source.index('id="upcoming_releases_purge_days"'):]
-        purge_default = int(purge_block.split('placeholder="')[1].split('"')[0])
+        from helpers.config_schema import SCHEMA
 
-        display_source = source[source.index('id="upcoming_releases_lookback_days"'):]
-        display_default = int(display_source.split('placeholder="')[1].split('"')[0])
+        by_id = {f.id: f for f in SCHEMA["features"]}
+        purge_default = int(by_id["upcoming_releases_purge_days"].default)
+        display_default = int(by_id["upcoming_releases_lookback_days"].default)
 
         assert purge_default >= display_default, (
             f"purge default ({purge_default}d) is shorter than the display "

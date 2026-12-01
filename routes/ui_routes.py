@@ -4956,6 +4956,10 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
                 group: fields_for_group(group, config, section="watcher")
                 for group in groups("watcher")
             },
+            "schema_scheduler": {
+                group: fields_for_group(group, config, section="scheduler")
+                for group in groups("scheduler")
+            },
         }
     except Exception as exc:
         logger.debug("Config schema context unavailable", error=str(exc))
@@ -4984,6 +4988,7 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
             "schema_slskd": {},
             "schema_search": {},
             "schema_watcher": {},
+            "schema_scheduler": {},
         }
 
 

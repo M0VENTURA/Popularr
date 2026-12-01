@@ -2399,6 +2399,428 @@ _WATCHER_FIELDS: tuple[ConfigField, ...] = (
 
 _DOWNLOADS_FIELDS = _DOWNLOADS_FIELDS + _DOWNLOADS_SLICE_FIELDS
 
+_WEEKDAYS = (
+    ("0", "Monday"), ("1", "Tuesday"), ("2", "Wednesday"),
+    ("3", "Thursday"), ("4", "Friday"), ("5", "Saturday"), ("6", "Sunday"),
+)
+
+_QUEUE_EXTRA_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="search_backoff_hours", id="queue_search_backoff_hours",
+        label="Search Miss Backoff (hours)", kind="csv",
+        default=[4, 12, 24], group="queue_retry", section="queue",
+        layout="row",
+        help="Escalating wait between searches when a track finds <strong>no "
+             "results</strong>. The first miss waits the first value, the second miss "
+             "the next, and so on; once the miss count passes the list length, the item "
+             "moves to the <strong>Search Miss Retry Day</strong> slot below. "
+             "Default: <strong>4, 12, 24</strong>",
+    ),
+    ConfigField(
+        key="failure_retry_delay_minutes", id="queue_failure_retry_delay_minutes",
+        label="Failure Retry Delay (minutes)", kind="number", default=30,
+        min=1, max=10080, step=1, group="queue_retry", section="queue",
+        layout="row",
+        help="Wait before retrying a failed <strong>transfer or processing</strong> "
+             "error (peer rejection, timeout, no file found). The item returns to "
+             "<strong>Queued</strong> immediately but is only re-picked after this "
+             "window. Default: <strong>30</strong>",
+    ),
+    ConfigField(
+        key="pre_release_retry_weekday", id="queue_pre_release_retry_weekday",
+        label="Pre-Release Rescan Day", kind="select", default=4,
+        options=_WEEKDAYS, group="queue_retry", section="queue", layout="row",
+        help="Albums with a <strong>future release date</strong> are searched once per "
+             "week on this day (06:00 UTC) until the release drops. "
+             "Default: <strong>Friday</strong>",
+    ),
+    ConfigField(
+        key="miss_retry_weekday", id="queue_miss_retry_weekday",
+        label="Search Miss Retry Day", kind="select", default=3,
+        options=_WEEKDAYS, group="queue_retry", section="queue", layout="row",
+        help="After the backoff tiers are exhausted, a persistently-unfindable track "
+             "is re-searched <strong>once per week</strong> on this day — default "
+             "<strong>Thursday</strong>, the evening before Friday's release day when "
+             "fresh uploads appear. The item still returns to the queue automatically.",
+    ),
+    ConfigField(
+        key="miss_retry_time", id="queue_miss_retry_time",
+        label="Search Miss Retry Time (UTC)", kind="text", default="18:00",
+        group="queue_retry", section="queue", layout="row",
+        help="Clock (00:00–23:59, UTC) for the weekly miss retry. "
+             "Default: <strong>18:00</strong>. If today is the retry day and the time "
+             "has already passed, the retry moves to next week.",
+    ),
+    ConfigField(
+        key="search_max_wait_seconds", id="queue_search_max_wait_seconds",
+        label="Primary Search Wait (seconds)", kind="number", default=60,
+        min=1, max=600, step=1, group="queue_search_tuning", section="queue",
+        layout="row",
+        help="Ceiling for the <strong>first</strong> query of a track (full artist – "
+             "title). Polling stops as soon as slskd reports the search complete. "
+             "Default: <strong>60</strong>",
+    ),
+    ConfigField(
+        key="fallback_search_max_wait_seconds",
+        id="queue_fallback_search_max_wait_seconds",
+        label="Fallback Search Wait (seconds)", kind="number", default=20,
+        min=1, max=300, step=1, group="queue_search_tuning", section="queue",
+        layout="row",
+        help="Ceiling for every <strong>alternative</strong> query (dropped words, "
+             "bare title…). Kept short — up to 20 fallbacks per track, and each full "
+             "wait adds up. Default: <strong>20</strong>",
+    ),
+    ConfigField(
+        key="search_empty_abort_seconds", id="queue_search_empty_abort_seconds",
+        label="Stop Empty Search After (seconds)", kind="number", default=30,
+        min=0, max=600, step=1, group="queue_search_tuning", section="queue",
+        layout="row",
+        help="A search that has streamed <strong>zero results</strong> for this long is "
+             "cancelled and the next query is tried, instead of waiting out the "
+             "ceiling. <strong>0 disables</strong>. Default: <strong>30</strong>",
+    ),
+    ConfigField(
+        key="search_empty_shrink_after", id="queue_search_empty_shrink_after",
+        label="Shrink Waits After N Empty Queries", kind="number", default=4,
+        min=0, max=20, step=1, group="queue_search_tuning", section="queue",
+        layout="row",
+        help="After this many <strong>consecutive empty</strong> queries, the remaining "
+             "fallbacks wait only the Shrunken Wait. <strong>0 disables</strong>. "
+             "Default: <strong>4</strong>",
+    ),
+    ConfigField(
+        key="search_shrunken_wait_seconds",
+        id="queue_search_shrunken_wait_seconds",
+        label="Shrunken Wait (seconds)", kind="number", default=8,
+        min=1, max=120, step=1, group="queue_search_tuning", section="queue",
+        layout="row",
+        help="The reduced wait used once the shrink threshold is hit. Combined with "
+             "the empty-search abort this is what takes a hopeless track from ~9 "
+             "minutes of searching down to ~2-3. Default: <strong>8</strong>",
+    ),
+    ConfigField(
+        key="auto_restart.cooldown_seconds",
+        id="queue_auto_restart_cooldown_seconds",
+        label="Cooldown Between Auto-Restarts (seconds)", kind="number",
+        default=300, min=30, max=86400, step=1, group="queue_auto_restart",
+        section="queue", layout="row",
+        help="Minimum gap between <strong>automatic</strong> restarts, so a problem "
+             "that makes every cycle fail cannot turn into a restart loop. Minimum: "
+             "<strong>30</strong>. Default: <strong>300</strong>",
+    ),
+    ConfigField(
+        key="auto_restart.enabled", id="queue_auto_restart_enabled",
+        label="Restart the Processor Automatically When It Stops", kind="bool",
+        default=True, group="queue_auto_restart", section="queue",
+        layout="row-switch",
+        help="On by default. Turn this off if you would rather restart the processor "
+             "yourself — the Restart button on the Downloads page keeps working either "
+             "way.",
+    ),
+)
+
+#: Downloads → Scheduled Scans card (``scheduler.jobs.*``).
+_SCHEDULER_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="jobs.library_sync.interval_minutes",
+        id="scheduler_library_sync_interval_minutes",
+        label="Library Sync Interval (minutes)", kind="number", default=360,
+        min=0, max=10080, step=1, group="scheduler_jobs", section="scheduler",
+        layout="row-wide",
+        help="Re-imports new and changed Navidrome rows so the library stays in step. "
+             "<strong>0 = never</strong> (equivalent to unticking <strong>Auto "
+             "Import</strong> on the Watcher Service card). Default: "
+             "<strong>360</strong> (6 h)",
+    ),
+    ConfigField(
+        key="jobs.popularity_scan.interval_minutes",
+        id="scheduler_popularity_scan_interval_minutes",
+        label="Popularity Scan Interval (minutes)", kind="number", default=1440,
+        min=0, max=10080, step=1, group="scheduler_jobs", section="scheduler",
+        layout="row-wide",
+        help="Runs the <strong>Popularity</strong> mode only — never Finalise, "
+             "Metadata, Singles or Essentia. <strong>0 = never</strong>. "
+             "Default: <strong>1440</strong> (24 h)",
+    ),
+    ConfigField(
+        key="jobs.navidrome_import.interval_minutes",
+        id="scheduler_navidrome_import_interval_minutes",
+        label="Navidrome Import Interval (minutes)", kind="number", default=240,
+        min=0, max=10080, step=1, group="scheduler_jobs", section="scheduler",
+        layout="row-wide",
+        help="Runs the same <strong>Import</strong> as the dashboard button, so "
+             "<code>tracks</code> follows your library on its own. <strong>0 = "
+             "never.</strong> Default: <strong>240</strong> (4 h).",
+    ),
+)
+
+#: Downloads tab → scheduler/automation flags and scan behaviour (features.*).
+_FEATURE_FIELDS = _FEATURE_FIELDS + (
+    ConfigField(
+        key="retry_scheduler.interval_seconds", id="retry_scheduler_interval",
+        label="Retry Interval (seconds)", kind="number", default=60,
+        min=10, max=7200, step=1, group="scheduler_retry", section="features",
+        layout="row",
+        help="Retry checks run inside the queue processor tick (Watcher Scan "
+             "Interval). This value is the requested cadence (10-7200s, default 60); "
+             "the effective check rate follows the processor schedule.",
+    ),
+    ConfigField(
+        key="retry_scheduler.auto_start", id="retry_scheduler_enabled",
+        label="Auto-Start on Boot", kind="bool", default=True,
+        group="scheduler_retry", section="features", layout="row-switch",
+        help="Master toggle: when off, failed downloads are never retried "
+             "automatically (manual Retry buttons still work).",
+    ),
+    ConfigField(
+        key="download_queue_cleanup_scheduler.interval_minutes",
+        id="queue_cleanup_scheduler_interval_minutes",
+        label="Cleanup Interval (minutes)", kind="number", default=60,
+        min=5, max=10080, step=1, group="cleanup_scheduler", section="features",
+        layout="row",
+        help="How often automatic cleanup runs (5 to 10080 minutes)",
+    ),
+    ConfigField(
+        key="download_queue_cleanup_scheduler.enabled",
+        id="queue_cleanup_scheduler_enabled",
+        label="Enable Auto Queue Cleanup", kind="bool", default=True,
+        group="cleanup_scheduler", section="features", layout="row-switch",
+        help="Starts automatically with the app and follows the configured interval",
+    ),
+    ConfigField(
+        key="upcoming_releases_scan_enabled", id="upcoming_releases_scan_enabled",
+        label="Enable Automatic Upcoming Releases Scans", kind="bool",
+        default=True, group="upcoming_automation", section="features",
+        layout="row-switch", help="",
+    ),
+    ConfigField(
+        key="upcoming_releases_purge_days", id="upcoming_releases_purge_days",
+        label="Stale Purge (days)", kind="number", default=30,
+        min=1, max=365, step=1, group="upcoming_automation",
+        section="features", layout="row",
+        help="Releases older than this are removed each daily cycle unless "
+             "bookmarked, queued or imported.",
+    ),
+    ConfigField(
+        key="upcoming_releases_lookback_days", id="upcoming_releases_lookback_days",
+        label="Show Last (days)", kind="number", default=28,
+        min=0, max=365, step=1, group="upcoming_automation",
+        section="features", layout="row",
+        help="How far back the Upcoming Releases table shows. <strong>28 days = the "
+             "last 4 weeks.</strong>",
+    ),
+    ConfigField(
+        key="upcoming_releases_lookahead_days", id="upcoming_releases_lookahead_days",
+        label="Show Next (days)", kind="number", default=14,
+        min=0, max=365, step=1, group="upcoming_automation",
+        section="features", layout="row",
+        help="How far ahead the Upcoming Releases table shows. <strong>14 days = the "
+             "next 2 weeks.</strong>",
+    ),
+    ConfigField(
+        key="daily_musicbrainz_release_scan_enabled",
+        id="daily_musicbrainz_release_scan_enabled",
+        label="Enable Daily MusicBrainz Artist Release Refresh", kind="bool",
+        default=True, group="daily_mb", section="features", layout="row-switch",
+        help="",
+    ),
+    ConfigField(
+        key="daily_musicbrainz_release_lookback_days",
+        id="daily_musicbrainz_release_lookback_days",
+        label="Lookback (days)", kind="number", default=42,
+        min=1, max=365, step=1, group="daily_mb", section="features",
+        layout="row",
+        help="How far back to look for recently released albums when building "
+             "\"recent\" dashboard cards.",
+    ),
+    ConfigField(
+        key="daily_musicbrainz_release_lookahead_days",
+        id="daily_musicbrainz_release_lookahead_days",
+        label="Lookahead (days)", kind="number", default=120,
+        min=1, max=365, step=1, group="daily_mb", section="features",
+        layout="row",
+        help="How far ahead to look for announced/upcoming releases when building "
+             "\"upcoming\" dashboard cards.",
+    ),
+    ConfigField(
+        key="daily_musicbrainz_release_max_artists",
+        id="daily_musicbrainz_release_max_artists",
+        label="Max Artists / Run", kind="number", default=5000,
+        min=1, max=5000, step=1, group="daily_mb", section="features",
+        layout="row",
+        help="Cap on how many artists are queried per daily cycle — raise for large "
+             "libraries, lower to save API quota.",
+    ),
+    ConfigField(
+        key="daily_musicbrainz_release_per_artist_limit",
+        id="daily_musicbrainz_release_per_artist_limit",
+        label="Releases / Artist", kind="number", default=100,
+        min=10, max=250, step=1, group="daily_mb", section="features",
+        layout="row",
+        help="Max releases fetched per artist per run.",
+    ),
+    ConfigField(
+        key="daily_musicbrainz_release_global_limit",
+        id="daily_musicbrainz_release_global_limit",
+        label="Global Discovery Limit", kind="number", default=200,
+        min=0, max=300, step=1, group="daily_mb", section="features",
+        layout="row",
+        help="Upcoming releases found from ANY artist (not just your collection). "
+             "Split across albums, EPs and singles, nearest release first. Set 0 to "
+             "disable.",
+    ),
+)
+
+#: Scan-behaviour fields: the page JS collects these by ``.feature-field`` +
+#: ``name="feature_<key>"``, so both attributes are carried on the schema.
+def _scan_feature(
+    key: str, label: str, default, *, kind: str = "number",
+    min: float | None = None, max: float | None = None,
+    options: tuple[tuple[str, str], ...] = (),
+    help: str = "",
+) -> ConfigField:
+    return ConfigField(
+        key=key, id=f"feature_{key}", label=label, kind=kind, default=default,
+        min=min, max=max, step=1 if kind == "number" else None,
+        group="scan_behaviour", section="features", layout="row",
+        options=options, css_class="feature-field", name=f"feature_{key}",
+        help=help,
+    )
+
+
+_SCAN_BEHAVIOUR_FIELDS: tuple[ConfigField, ...] = (
+    _scan_feature(
+        "album_skip_days", "Full Scan Rescan Window (days)", 7, min=0, max=365,
+        help="Albums scanned by a <strong>full scan</strong> within this many days "
+             "are skipped. Set to <strong>0 to always rescan</strong>. "
+             "Default: <strong>7</strong>",
+    ),
+    _scan_feature(
+        "popularity_skip_days", "Popularity Scan Window (days)", 7, min=0, max=365,
+        help="Albums re-scored by the <strong>Popularity</strong> scan option within "
+             "this many days are skipped. Set to <strong>0 to always run</strong>. "
+             "Default: <strong>7</strong>",
+    ),
+    _scan_feature(
+        "singles_skip_days", "Singles Scan Window (days)", 7, min=0, max=365,
+        help="Albums whose <strong>Singles</strong> scan ran within this many days "
+             "are skipped. Set to <strong>0 to always run</strong>. "
+             "Default: <strong>7</strong>",
+    ),
+    _scan_feature(
+        "genre_skip_days", "Genre Scan Window (days)", 7, min=0, max=365,
+        help="Albums whose <strong>Genres</strong> scan ran within this many days "
+             "are skipped. Default: <strong>7</strong>",
+    ),
+    _scan_feature(
+        "forced_finalise_skip_days", "Forced Finalise Minimum Interval (days)", 0,
+        min=0, max=365,
+        help="Even a <strong>forced</strong> finalise pass skips an album finalised "
+             "within this many days. Set to <strong>0 to always force</strong>. "
+             "Default: <strong>0</strong>",
+    ),
+    _scan_feature(
+        "forced_singles_skip_days", "Forced Singles Minimum Interval (days)", 0,
+        min=0, max=365,
+        help="Even a <strong>forced</strong> singles pass skips an album checked "
+             "within this many days. Set to <strong>0 to always force</strong>. "
+             "Default: <strong>0</strong>",
+    ),
+    _scan_feature(
+        "metadata_skip_days", "Metadata Scan Window (days)", 0, min=0, max=365,
+        help="Albums whose <strong>Metadata</strong> scan ran within this many days "
+             "are skipped. Set to <strong>0 to always run</strong> (default).",
+    ),
+    _scan_feature(
+        "old_album_age_months", "Old Album Age Threshold (months)", 48,
+        min=1, max=600,
+        help="Albums released before this age (in months) are <strong>old "
+             "albums</strong> and use the longer old-album windows below. "
+             "Default: <strong>48</strong>",
+    ),
+    _scan_feature(
+        "album_old_album_skip_days", "Full Scan Old-Album Window (days)", 30,
+        min=0, max=365,
+        help="Old albums skipped by a <strong>full scan</strong> for this many days. "
+             "Default: <strong>30</strong>",
+    ),
+    _scan_feature(
+        "popularity_old_album_skip_days",
+        "Popularity Old-Album Window (days)", 30, min=0, max=365,
+        help="Old albums re-scored by the <strong>Popularity</strong> scan for this "
+             "many days. Default: <strong>30</strong>",
+    ),
+    _scan_feature(
+        "singles_old_album_skip_days", "Singles Old-Album Window (days)", 30,
+        min=0, max=365,
+        help="Old albums whose <strong>Singles</strong> scan ran for this many days. "
+             "Default: <strong>30</strong>",
+    ),
+    _scan_feature(
+        "metadata_old_album_skip_days", "Metadata Old-Album Window (days)", 30,
+        min=0, max=365,
+        help="Old albums whose <strong>Metadata</strong> scan ran for this many days. "
+             "Default: <strong>30</strong>",
+    ),
+    _scan_feature(
+        "missing_release_tracklist_limit",
+        "Missing-Release Tracklists per Artist", 10, min=0, max=200,
+        help="Missing releases per artist whose <strong>tracklist</strong> is fetched "
+             "and cached in the background by the missing-releases sweep. Set to "
+             "<strong>0 to disable</strong>. Default: <strong>10</strong>",
+    ),
+    _scan_feature(
+        "prefetch_cache_days", "Artist Prefetch Cache Window (days)", 7,
+        min=0, max=365,
+        help="How long an artist's <strong>prefetched</strong> data stays fresh before "
+             "a non-forced scan re-fetches it. Set to <strong>0 to always "
+             "re-fetch</strong>. Default: <strong>7</strong>",
+    ),
+    _scan_feature(
+        "album_skip_min_tracks", "Minimum Tracks for Album Skip Check", 1,
+        min=1, max=100,
+        help="Albums below this track count are not treated as valid albums by the "
+             "skip check. Default: <strong>1</strong>",
+    ),
+    _scan_feature(
+        "skip_unchanged_albums", "Skip Unchanged Albums", True, kind="select",
+        options=(("true", "True"), ("false", "False")),
+        help="Skip albums whose tracks are all already scored and singles-assessed, "
+             "even inside the window. Default: <strong>True</strong>",
+    ),
+    _scan_feature(
+        "run_singles_on_skipped_albums",
+        "Run Singles Detection on Skipped Albums", False, kind="select",
+        options=(("true", "True"), ("false", "False")),
+        help="An already-scanned album is still visited when any track has "
+             "<strong>no</strong> singles verdict. Off by default: it costs "
+             "Discogs/MusicBrainz calls.",
+    ),
+    _scan_feature(
+        "cover_detection_enabled", "Flag Cover Songs During Scans", True,
+        kind="select", options=(("true", "True"), ("false", "False")),
+        help="MusicBrainz work-history lookup + \"(Artist Cover)\" renames. Turn off "
+             "to skip the per-track cover pass entirely. Default: <strong>True</strong>",
+    ),
+    _scan_feature(
+        "deep_genre_search", "Deep Genre Search (Discogs / MB fallback)", False,
+        kind="select", options=(("true", "True"), ("false", "False")),
+        help="During metadata scans, fetch genres from Discogs and fall back to "
+             "MusicBrainz recording text search when the track has no MBIDs. Each "
+             "genre-less track can cost up to 3 rate-limited API calls. Default: "
+             "<strong>False</strong>",
+    ),
+    _scan_feature(
+        "mature_track_min_age_years", "Mature Track Freeze Cutoff (years)", 2,
+        min=1, max=50,
+        help="Tracks at or above this age keep their existing Last.fm-backed "
+             "popularity unless listener data is missing. Default: <strong>2</strong>",
+    ),
+)
+
+_QUEUE_FIELDS = _QUEUE_MATCHING_FIELDS + _QUEUE_EXTRA_FIELDS
+_FEATURE_FIELDS = _FEATURE_FIELDS + _SCAN_BEHAVIOUR_FIELDS
+
 #: Every field declared in this module, by section. The export/validation use
 #: this; the template asks for one GROUP at a time.
 SCHEMA: dict[str, tuple[ConfigField, ...]] = {
@@ -2410,7 +2832,7 @@ SCHEMA: dict[str, tuple[ConfigField, ...]] = {
     "maintenance": _MAINTENANCE_FIELDS,
     "popularity": _POPULARITY_FIELDS,
     "matching": _MATCHING_FIELDS,
-    "queue": _QUEUE_MATCHING_FIELDS,
+    "queue": _QUEUE_FIELDS,
     "lastfm": _LASTFM_FIELDS,
     "api_integrations": _API_FIELDS,
     "navidrome": _NAVIDROME_FIELDS,
@@ -2423,6 +2845,7 @@ SCHEMA: dict[str, tuple[ConfigField, ...]] = {
     "slskd": _SLSKD_FIELDS,
     "search": _SEARCH_FIELDS,
     "watcher": _WATCHER_FIELDS,
+    "scheduler": _SCHEDULER_FIELDS,
 }
 
 

@@ -268,15 +268,17 @@ class TestScheduledScansAreOnTheConfigPage:
     )
     def test_the_input_reads_its_config_key(self, field_id, default):
         """The input must render FROM config.yaml, not from a hardcoded value."""
+        from helpers.config_schema import SCHEMA
+
+        field = next(f for f in SCHEMA["scheduler"] if f.id == field_id)
         source = _read(CONFIG_HTML)
-        assert f'id="{field_id}"' in source, f"missing input {field_id}"
-        idx = source.index(f'id="{field_id}"')
-        window = source[max(0, idx - 400): idx + 400]
-        assert "scheduler" in window and "jobs" in window, (
-            f"{field_id} must be prefilled from config scheduler.jobs, or a "
-            "saved value would not round-trip"
+        assert "schema_scheduler.scheduler_jobs" in source, f"missing input {field_id}"
+        assert field.key.startswith("jobs.") and field.key.endswith(
+            ".interval_minutes"
+        ), f"{field_id} must read scheduler.jobs, or a save would not round-trip"
+        assert field.default == default, (
+            f"the documented default {default} must be visible"
         )
-        assert str(default) in window, f"the documented default {default} must be visible"
 
     def test_the_card_says_the_job_is_not_a_scan_button(self):
         source = _read(CONFIG_HTML)
