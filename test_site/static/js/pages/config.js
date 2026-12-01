@@ -4,8 +4,8 @@
    management.
 
    Self-contained cards live in js/pages/config/*.js and load BEFORE this file:
-     safe-shutdown.js, essentia.js, upcoming-sources.js,
-     retry-scheduler.js, metadata-heal.js.
+     safe-shutdown.js, essentia.js, upcoming-sources.js, retry-scheduler.js,
+     metadata-heal.js, users.js, excluded-artists.js, strip-keywords.js.
 
    Load order:
        utils/dom.js  →  utils/api.js  →  utils/poller.js
@@ -865,86 +865,7 @@
     }
   }
 
-  // ── Excluded playlist artists ───────────────────────────────────────────
-
-  let configExcludedArtists = [];
-
-  function normaliseExcludedArtist(name) {
-    return String(name || '').trim().toLowerCase();
-  }
-
-  function loadExcludedArtists() {
-    const playlists = (global.pageConfig && global.pageConfig.playlists) || {};
-    const fromConfig = playlists.excluded_artists || [];
-    configExcludedArtists = Array.from(fromConfig)
-      .map((a) => String(a).trim())
-      .filter(Boolean);
-    renderExcludedArtists();
-  }
-
-  function renderExcludedArtists() {
-    const list = document.getElementById('excludedArtistsList');
-    if (!list) return;
-    list.innerHTML = '';
-    if (configExcludedArtists.length === 0) {
-      list.innerHTML = '<span class="text-muted small">No artists excluded.</span>';
-      return;
-    }
-    configExcludedArtists.forEach((artist) => {
-      const badge = document.createElement('span');
-      badge.className = 'badge bg-secondary d-flex align-items-center gap-2';
-      badge.innerHTML = `
-        ${esc(artist)}
-        <button type="button" class="btn-close btn-close-white" aria-label="Remove" onclick="removeExcludedArtist('${esc(String(artist).replace(/'/g, "\\'"))}')"></button>
-      `;
-      list.appendChild(badge);
-    });
-  }
-
-  function addExcludedArtist() {
-    const input = document.getElementById('newExcludedArtistInput');
-    if (!input) return;
-    const name = input.value.trim();
-    if (!name) {
-      showToast('Warning', 'Please enter an artist name', 'warning');
-      return;
-    }
-    const key = normaliseExcludedArtist(name);
-    if (configExcludedArtists.some((a) => normaliseExcludedArtist(a) === key)) {
-      showToast('Warning', 'This artist is already excluded', 'warning');
-      return;
-    }
-    configExcludedArtists.push(name);
-    input.value = '';
-    input.focus();
-    renderExcludedArtists();
-  }
-
-  function removeExcludedArtist(name) {
-    configExcludedArtists = configExcludedArtists.filter((a) => a !== name);
-    renderExcludedArtists();
-  }
-
   // ── Utility functions (preserved) ───────────────────────────────────────
-
-  const DEFAULT_STRIP_KEYWORDS = [
-    'remastered', 'remaster', 'remastered 2022', 'remastered 2023', 'remastered 2024',
-    'remastered 2025', 'remastered 2021', 'remastered 2020', 'remastered 2019',
-    'remastered 2018', 'remastered 2017', 'remastered 2016', 'remastered 2015',
-    'remastered 2014', 'remastered 2013', 'remastered 2012', 'remastered 2011',
-    'remastered 2010', 'remastered 2009', 'remastered 2008', 'remastered 2007',
-    'remastered 2006', 'remastered 2005', 'remastered 2004', 'remastered 2003',
-    'remastered 2002', 'remastered 2001', 'remastered 2000', 'remastered 1999',
-    'remastered 1998', 'remastered 1997', 'remastered 1996', 'remastered 1995',
-    'remastered 1994', 'remastered 1993', 'remastered 1992', 'remastered 1991',
-    'remastered 1990', 'remastered 1989', 'remastered 1988', 'remastered 1987',
-    'remastered 1986', 'remastered 1985', 'remastered 1984', 'remastered 1983',
-    'remastered 1982', 'remastered 1981', 'remastered 1980',
-    'radio edit', 'radio version', 'single edit', 'album version',
-    'extended version', 'extended mix', 'club mix', 'dub mix',
-    'instrumental', 'a cappella', 'karaoke version', 'backing track',
-    'explicit', 'clean', 'bonus track', 'bonus', 'edit'
-  ];
 
   // ── User context ─────────────────────────────────────────────────────────
 
@@ -956,72 +877,6 @@
       notice.classList.remove('d-none');
     }
   }
-
-  // ── Search filter keywords ───────────────────────────────────────────────
-
-  function initializeStripKeywords() {
-    const config = global.pageConfig || {};
-    const keywords = config.strip_parentheses_filters || [];
-    const keywordsList = document.getElementById('stripKeywordsList');
-    if (!keywordsList) return;
-    const displayKeywords = keywords.length > 0 ? keywords : DEFAULT_STRIP_KEYWORDS;
-    displayKeywords.forEach((keyword) => addKeywordBadge(keyword));
-  }
-
-  function addKeywordBadge(keyword) {
-    const list = document.getElementById('stripKeywordsList');
-    if (!list) return;
-    const badge = document.createElement('span');
-    badge.className = 'badge bg-primary d-flex align-items-center gap-2';
-    badge.innerHTML = `
-      ${esc(keyword)}
-      <button type="button" class="btn-close btn-close-white" aria-label="Remove" onclick="removeKeywordBadge(this)"></button>
-    `;
-    list.appendChild(badge);
-  }
-
-  function removeKeywordBadge(btn) {
-    const badge = btn.closest('.badge');
-    if (badge) badge.remove();
-  }
-
-  function addStripKeyword() {
-    const input = document.getElementById('newKeywordInput');
-    if (!input) return;
-    const keyword = input.value.trim().toLowerCase();
-    if (!keyword) {
-      showToast('Error', 'Please enter a keyword', 'warning');
-      return;
-    }
-    const existingKeywords = Array.from(document.querySelectorAll('#stripKeywordsList .badge'))
-      .map((el) => {
-        const text = el.textContent.trim();
-        return text.substring(0, text.length - 1).trim();
-      });
-    if (existingKeywords.map((k) => k.toLowerCase()).includes(keyword.toLowerCase())) {
-      showToast('Warning', 'This keyword already exists', 'warning');
-      return;
-    }
-    addKeywordBadge(keyword);
-    input.value = '';
-    input.focus();
-  }
-
-  function resetStripKeywords() {
-    if (!confirm('Reset search filter keywords to system defaults?')) return;
-    const list = document.getElementById('stripKeywordsList');
-    if (!list) return;
-    list.innerHTML = '';
-    DEFAULT_STRIP_KEYWORDS.forEach((keyword) => addKeywordBadge(keyword));
-    showToast('Success', 'Keywords reset to defaults', 'success');
-  }
-
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && document.activeElement && document.activeElement.id === 'newKeywordInput') {
-      e.preventDefault();
-      addStripKeyword();
-    }
-  });
 
   // ── Field readers ────────────────────────────────────────────────────────
   //
@@ -1414,7 +1269,9 @@
         exclude_christmas_from_playlists: getChecked('playlists_exclude_christmas', true),
         christmas_playlist_marker: getValue('playlists_christmas_marker', 'christmas') || 'christmas',
         genre_playlists_name_template: getValue('playlists_genre_name_template', '{genre} - Top Tracks'),
-        excluded_artists: [...configExcludedArtists],
+        excluded_artists: window.getExcludedArtistsForSave
+          ? window.getExcludedArtistsForSave()
+          : (((global.pageConfig || {}).playlists || {}).excluded_artists || []),
       },
       navidrome: Object.assign(
         {},
@@ -2274,82 +2131,6 @@
     }
   }
 
-  // ── Multi-user management (preserved) ───────────────────────────────────
-
-  function addNewUser() {
-    const container = document.getElementById('usersContainer');
-    const emptyMessage = document.getElementById('emptyUsersMessage');
-    if (emptyMessage) emptyMessage.remove();
-    const existingCards = container.querySelectorAll('.user-card');
-    const userIndex = existingCards.length;
-
-    const userCard = document.createElement('div');
-    userCard.className = 'user-card mb-4 p-3 border rounded';
-    userCard.setAttribute('data-user-index', userIndex);
-    userCard.innerHTML = `
-      <div class="d-flex justify-content-between align-items-center mb-3">
-        <h6 class="mb-0">User ${userIndex + 1}: <span class="user-display-value">New User</span></h6>
-        <button type="button" class="btn btn-sm btn-outline-danger" onclick="removeUser(${userIndex})">
-          <i class="bi bi-trash"></i> Remove
-        </button>
-      </div>
-      <div class="mb-3">
-        <h6 class="text-primary mb-2"><i class="bi bi-music-note-beamed"></i> Navidrome</h6>
-        <div class="row g-2">
-          <div class="col-12">
-            <label class="form-label form-label-sm">Display Name</label>
-            <input type="text" class="form-control form-control-sm user-display-name" placeholder="My Name" onchange="updateUserTitle(this)">
-          </div>
-          <div class="col-12">
-            <label class="form-label form-label-sm">Navidrome Base URL</label>
-            <input type="text" class="form-control form-control-sm user-nav-url" placeholder="http://localhost:4533">
-          </div>
-          <div class="col-12 col-sm-6">
-            <label class="form-label form-label-sm">Username</label>
-            <input type="text" class="form-control form-control-sm user-nav-username" placeholder="username">
-          </div>
-          <div class="col-12 col-sm-6">
-            <label class="form-label form-label-sm">Password</label>
-            <input type="password" class="form-control form-control-sm user-nav-password" placeholder="••••••••">
-          </div>
-        </div>
-      </div>
-      <div class="mb-3">
-        <h6 class="text-info mb-2"><i class="bi bi-database-fill"></i> Last.fm</h6>
-        <div class="row g-2">
-          <div class="col-12">
-            <label class="form-label form-label-sm">Last.fm Username</label>
-            <input type="text" class="form-control form-control-sm user-lastfm-username" placeholder="lastfm_username">
-            <small class="form-text text-muted">Your Last.fm username (for personalized recommendations)</small>
-          </div>
-        </div>
-      </div>
-      <div class="mb-3">
-        <h6 class="text-secondary mb-2"><i class="bi bi-headphones"></i> ListenBrainz</h6>
-        <div class="row g-2">
-          <div class="col-12">
-            <label class="form-label form-label-sm">ListenBrainz User Token</label>
-            <input type="text" class="form-control form-control-sm user-listenbrainz-token" placeholder="listenbrainz_user_token">
-            <small class="form-text text-muted">Your ListenBrainz personal token from <a href="https://listenbrainz.org/settings/" target="_blank">listenbrainz.org/settings/</a></small>
-          </div>
-        </div>
-      </div>
-    `;
-    container.appendChild(userCard);
-  }
-
-  function removeUser(idx) {
-    const userCards = document.querySelectorAll('.user-card');
-    if (userCards[idx]) userCards[idx].remove();
-  }
-
-  function updateUserTitle(displayNameInput) {
-    const userCard = displayNameInput.closest('.user-card');
-    if (!userCard) return;
-    const displayValue = userCard.querySelector('.user-display-value');
-    if (displayValue) displayValue.textContent = displayNameInput.value.trim() || 'New User';
-  }
-
   // ── Genre selection engine ────────────────────────────────────────────
 
   // The canonical-vocabulary engine's settings. Kept separate from the legacy
@@ -2897,9 +2678,6 @@
   document.addEventListener('DOMContentLoaded', function () {
     initPlaylistDependentGroups();
     initConfigPagePolish();
-    if (document.getElementById('stripKeywordsList')) {
-      initializeStripKeywords();
-    }
     if (document.getElementById('downloads_file_name_format')) {
       updateFileNameFormatPreview();
     }
@@ -2944,9 +2722,6 @@
     if (gpPreview && document.getElementById('genre_playlist_resync_state')) {
       pollGenrePlaylistPreview(true);
     }
-    if (document.getElementById('excludedArtistsList')) {
-      loadExcludedArtists();
-    }
   });
 
   global.config = {
@@ -2960,16 +2735,7 @@
   global.saveConfig = saveConfig;
   global.saveRawYaml = saveRawYaml;
   global.setActiveUserContext = setActiveUserContext;
-  global.addStripKeyword = addStripKeyword;
-  global.removeKeywordBadge = removeKeywordBadge;
-  global.resetStripKeywords = resetStripKeywords;
   global.updateFileNameFormatPreview = updateFileNameFormatPreview;
   global.syncRatingsNow = syncRatingsNow;
   global.toggleSyncRatingsToAllUsers = toggleSyncRatingsToAllUsers;
-  global.addNewUser = addNewUser;
-  global.removeUser = removeUser;
-  global.updateUserTitle = updateUserTitle;
-  global.addExcludedArtist = addExcludedArtist;
-  global.removeExcludedArtist = removeExcludedArtist;
-  global.loadExcludedArtists = loadExcludedArtists;
 })(window);
