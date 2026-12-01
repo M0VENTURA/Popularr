@@ -1076,6 +1076,25 @@ def api_album_duplicate_tracks() -> Any:
         return jsonify({"error": str(exc)}), 500
 
 
+@album_bp.route("/summary", methods=["GET"])
+def api_album_summary() -> Any:
+    """One read for the album page's missing and duplicate findings."""
+    artist = request.args.get("artist", "").strip()
+    album = request.args.get("album", "").strip()
+    release_mbid = request.args.get("release_mbid", "").strip()
+    if not artist or not album:
+        return jsonify({"success": False, "error": "artist and album required"}), 400
+    try:
+        from services.metadata.album_summary_service import build_album_summary
+
+        return jsonify(build_album_summary(artist, album, release_mbid))
+    except Exception as exc:
+        logger.error(
+            "Album summary failed", artist=artist, album=album, error=str(exc)
+        )
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
 @album_bp.route("/title-mismatches", methods=["GET"])
 def api_album_title_mismatches() -> Any:
     """Compare library track titles against the full MusicBrainz release tracklist."""
