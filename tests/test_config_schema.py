@@ -190,6 +190,18 @@ class TestTheRealPageRendersTheSchema:
                 group: fields_for_group(group, {}, section="popularity")
                 for group in groups("popularity")
             },
+            schema_matching={
+                group: fields_for_group(group, {}, section="matching")
+                for group in groups("matching")
+            },
+            schema_queue={
+                group: fields_for_group(group, {}, section="queue")
+                for group in groups("queue")
+            },
+            schema_lastfm={
+                group: fields_for_group(group, {}, section="lastfm")
+                for group in groups("lastfm")
+            },
         )
         all_fields = [field for fields in SCHEMA.values() for field in fields]
         missing = [

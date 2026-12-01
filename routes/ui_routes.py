@@ -4896,6 +4896,19 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
                 group: fields_for_group(group, config, section="popularity")
                 for group in groups("popularity")
             },
+            # Matching → track/queue thresholds and Last.fm advanced.
+            "schema_matching": {
+                group: fields_for_group(group, config, section="matching")
+                for group in groups("matching")
+            },
+            "schema_queue": {
+                group: fields_for_group(group, config, section="queue")
+                for group in groups("queue")
+            },
+            "schema_lastfm": {
+                group: fields_for_group(group, config, section="lastfm")
+                for group in groups("lastfm")
+            },
         }
     except Exception as exc:
         logger.debug("Config schema context unavailable", error=str(exc))
@@ -4910,6 +4923,9 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
             "schema_album_save": {},
             "schema_maintenance": {},
             "schema_popularity": {},
+            "schema_matching": {},
+            "schema_queue": {},
+            "schema_lastfm": {},
         }
 
 

@@ -1585,6 +1585,145 @@ _POPULARITY_FIELDS: tuple[ConfigField, ...] = (
     ),
 )
 
+#: Matching tab → Track Matching thresholds.
+_MATCHING_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="fuzzy_threshold", id="matching_fuzzy_threshold",
+        label="Fuzzy Threshold", kind="number", default=0.80,
+        min=0, max=1, step=0.05, group="matching_core", section="matching",
+        layout="row-wide",
+        help="Minimum fuzzy string-similarity for a candidate to be considered a "
+             "match. Default: <strong>0.80</strong>",
+    ),
+    ConfigField(
+        key="score_threshold", id="matching_score_threshold",
+        label="Score Threshold", kind="number", default=0.60,
+        min=0, max=1, step=0.05, group="matching_core", section="matching",
+        layout="row-wide",
+        help="Minimum combined match score before a provider result is accepted. "
+             "Default: <strong>0.60</strong>",
+    ),
+)
+
+#: Matching tab → Queue Matching.
+_QUEUE_MATCHING_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="matching.threshold", id="queue_match_threshold",
+        label="Match Threshold", kind="number", default=0.65,
+        min=0, max=1, step=0.05, group="queue_matching", section="queue",
+        layout="row",
+        help="Minimum score to accept a match. Default: <strong>0.65</strong>",
+    ),
+    ConfigField(
+        key="matching.partial_match", id="queue_match_partial",
+        label="Partial Match Score", kind="number", default=0.7,
+        min=0, max=1, step=0.05, group="queue_matching", section="queue",
+        layout="row",
+        help="Score for partial (artist-only) matches. Default: <strong>0.7</strong>",
+    ),
+    ConfigField(
+        key="matching.strict_duration_sec", id="queue_strict_duration",
+        label="Strict Duration Tolerance (sec)", kind="number", default=2,
+        min=0, max=30, step=1, group="queue_matching", section="queue",
+        layout="row",
+        help="Exact-match duration tolerance. Default: <strong>2s</strong>",
+    ),
+    ConfigField(
+        key="matching.tolerance_duration_sec", id="queue_tolerance_duration",
+        label="Tolerance Duration (sec)", kind="number", default=5,
+        min=0, max=60, step=1, group="queue_matching", section="queue",
+        layout="row",
+        help="How close two lengths must be to count as the SAME recording. Governs "
+             "the queue's download check, whether a library file stands in for a "
+             "download, and the album page's \"Length differs\" notice — one number, so "
+             "they cannot disagree. Default: <strong>5s</strong>",
+    ),
+    ConfigField(
+        key="matching.detect_live_tracks", id="queue_detect_live",
+        label="Detect Live Tracks", kind="bool", default=True,
+        group="queue_matching", section="queue", layout="row-switch",
+        help="Treats \"(Live)\" variants as different recordings so they don't "
+             "false-match the studio track.",
+    ),
+    ConfigField(
+        key="matching.detect_remix_tracks", id="queue_detect_remix",
+        label="Detect Remix Tracks", kind="bool", default=True,
+        group="queue_matching", section="queue", layout="row-switch",
+        help="Treats \"(Remix)\" / \"(Mix)\" variants as different recordings when "
+             "matching queue items.",
+    ),
+    ConfigField(
+        key="matching.detect_compilations", id="queue_detect_compilations",
+        label="Detect Compilations", kind="bool", default=True,
+        group="queue_matching", section="queue", layout="row-switch",
+        help="Identifies compilation tracks so \"Various Artists\" releases match "
+             "correctly instead of being treated as a single artist.",
+    ),
+)
+
+#: Matching tab → Last.fm Advanced.
+_LASTFM_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="min_artist_plays", id="lastfm_min_artist_plays",
+        label="Min Artist Plays", kind="number", default=20,
+        min=1, max=1000, step=1, group="lastfm_advanced", section="lastfm",
+        layout="row",
+        help="Minimum playcount for an artist to be included in similar-artist "
+             "recommendations. Higher = fewer, more established recommendations.",
+    ),
+    ConfigField(
+        key="min_similarity_score", id="lastfm_min_similarity",
+        label="Min Similarity Score", kind="number", default=0.46,
+        min=0, max=1, step=0.01, group="lastfm_advanced", section="lastfm",
+        layout="row",
+        help="Only recommend similar artists with a Last.fm similarity score at or "
+             "above this value (0-1). Lower = more (but looser) recommendations.",
+    ),
+    ConfigField(
+        key="max_similar_per_artist", id="lastfm_max_similar",
+        label="Max Similar / Artist", kind="number", default=5,
+        min=1, max=50, step=1, group="lastfm_advanced", section="lastfm",
+        layout="row",
+        help="How many similar artists are fetched per source artist for "
+             "recommendations.",
+    ),
+    ConfigField(
+        key="max_albums_per_artist", id="lastfm_max_albums",
+        label="Max Albums / Artist", kind="number", default=5,
+        min=1, max=50, step=1, group="lastfm_advanced", section="lastfm",
+        layout="row",
+        help="Top albums fetched per artist when building artist/album pages.",
+    ),
+    ConfigField(
+        key="recent_months", id="lastfm_recent_months", label="Recent Months",
+        kind="number", default=3, min=1, max=24, step=1,
+        group="lastfm_advanced", section="lastfm", layout="row",
+        help="Look-back window (months) used for recent-listens-based features such "
+             "as recent-album recommendations.",
+    ),
+    ConfigField(
+        key="cache_ttl_hours", id="lastfm_cache_ttl", label="Cache TTL (hours)",
+        kind="number", default=24, min=1, max=720, step=1,
+        group="lastfm_advanced", section="lastfm", layout="row",
+        help="How long Last.fm API responses are cached. Lower TTL = fresher data "
+             "but more API calls.",
+    ),
+    ConfigField(
+        key="max_retries", id="lastfm_max_retries", label="Max Retries",
+        kind="number", default=3, min=0, max=10, step=1,
+        group="lastfm_advanced", section="lastfm", layout="row",
+        help="Times a failed Last.fm request is retried before giving up.",
+    ),
+    ConfigField(
+        key="rate_limit_delay", id="lastfm_rate_limit",
+        label="Rate Limit Delay (s)", kind="number", default=0.5,
+        min=0, max=10, step=0.1, group="lastfm_advanced", section="lastfm",
+        layout="row",
+        help="Delay between Last.fm API calls to respect rate limits. Increase if "
+             "you hit 429 errors during scans.",
+    ),
+)
+
 #: Every field declared in this module, by section. The export/validation use
 #: this; the template asks for one GROUP at a time.
 SCHEMA: dict[str, tuple[ConfigField, ...]] = {
@@ -1595,6 +1734,9 @@ SCHEMA: dict[str, tuple[ConfigField, ...]] = {
     "album_save": _ALBUM_SAVE_FIELDS,
     "maintenance": _MAINTENANCE_FIELDS,
     "popularity": _POPULARITY_FIELDS,
+    "matching": _MATCHING_FIELDS,
+    "queue": _QUEUE_MATCHING_FIELDS,
+    "lastfm": _LASTFM_FIELDS,
 }
 
 

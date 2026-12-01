@@ -1917,16 +1917,7 @@
     </div>
     <div class="card-body">
       <div class="row g-3">
-        <div class="col-12 col-md-4">
-          <label class="form-label form-label-sm" for="matching_fuzzy_threshold">Fuzzy Threshold</label>
-          <input type="number" step="0.05" min="0" max="1" class="form-control form-control-sm" id="matching_fuzzy_threshold" placeholder="0.80" value="{{ config.get('matching', {}).get('fuzzy_threshold', 0.80) }}">
-          <small class="form-text text-muted">Minimum fuzzy string-similarity for a candidate to be considered a match. Default: <strong>0.80</strong></small>
-        </div>
-        <div class="col-12 col-md-4">
-          <label class="form-label form-label-sm" for="matching_score_threshold">Score Threshold</label>
-          <input type="number" step="0.05" min="0" max="1" class="form-control form-control-sm" id="matching_score_threshold" placeholder="0.60" value="{{ config.get('matching', {}).get('score_threshold', 0.60) }}">
-          <small class="form-text text-muted">Minimum combined match score before a provider result is accepted. Default: <strong>0.60</strong></small>
-        </div>
+        {% for field in schema_matching.matching_core %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>
@@ -1939,43 +1930,7 @@
     </div>
     <div class="card-body">
       <div class="row g-3">
-        <div class="col-12 col-md-4">
-          <label class="form-label form-label-sm" for="queue_match_threshold">Match Threshold</label>
-          <input type="number" step="0.05" min="0" max="1" class="form-control form-control-sm" id="queue_match_threshold" placeholder="0.65" value="{{ config.get('queue', {}).get('matching', {}).get('threshold', 0.65) }}">
-          <small class="form-text text-muted">Minimum score to accept a match. Default: <strong>0.65</strong></small>
-        </div>
-        <div class="col-12 col-md-4">
-          <label class="form-label form-label-sm" for="queue_match_partial">Partial Match Score</label>
-          <input type="number" step="0.05" min="0" max="1" class="form-control form-control-sm" id="queue_match_partial" placeholder="0.7" value="{{ config.get('queue', {}).get('matching', {}).get('partial_match', 0.7) }}">
-          <small class="form-text text-muted">Score for partial (artist-only) matches. Default: <strong>0.7</strong></small>
-        </div>
-        <div class="col-12 col-md-4">
-          <label class="form-label form-label-sm" for="queue_strict_duration">Strict Duration Tolerance (sec)</label>
-          <input type="number" min="0" max="30" class="form-control form-control-sm" id="queue_strict_duration" placeholder="2" value="{{ config.get('queue', {}).get('matching', {}).get('strict_duration_sec', 2) }}">
-          <small class="form-text text-muted">Exact-match duration tolerance. Default: <strong>2s</strong></small>
-        </div>
-        <div class="col-12 col-md-4">
-          <label class="form-label form-label-sm" for="queue_tolerance_duration">Tolerance Duration (sec)</label>
-          <input type="number" min="0" max="60" class="form-control form-control-sm" id="queue_tolerance_duration" placeholder="5" value="{{ config.get('queue', {}).get('matching', {}).get('tolerance_duration_sec', 5) }}">
-          <small class="form-text text-muted">How close two lengths must be to count as the SAME recording. Governs the queue's download check, whether a library file stands in for a download, and the album page's "Length differs" notice — one number, so they cannot disagree. Default: <strong>5s</strong></small>
-        </div>
-        <div class="col-12">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="queue_detect_live" {% if config.get('queue', {}).get('matching', {}).get('detect_live_tracks', True) %}checked{% endif %}>
-            <label class="form-check-label" for="queue_detect_live"><strong>Detect Live Tracks</strong></label>
-            <small class="d-block text-muted">Treats "(Live)" variants as different recordings so they don't false-match the studio track.</small>
-          </div>
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="queue_detect_remix" {% if config.get('queue', {}).get('matching', {}).get('detect_remix_tracks', True) %}checked{% endif %}>
-            <label class="form-check-label" for="queue_detect_remix"><strong>Detect Remix Tracks</strong></label>
-            <small class="d-block text-muted">Treats "(Remix)" / "(Mix)" variants as different recordings when matching queue items.</small>
-          </div>
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="queue_detect_compilations" {% if config.get('queue', {}).get('matching', {}).get('detect_compilations', True) %}checked{% endif %}>
-            <label class="form-check-label" for="queue_detect_compilations"><strong>Detect Compilations</strong></label>
-            <small class="d-block text-muted">Identifies compilation tracks so "Various Artists" releases match correctly instead of being treated as a single artist.</small>
-          </div>
-        </div>
+        {% for field in schema_queue.queue_matching %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>
@@ -2046,46 +2001,7 @@
     </div>
     <div class="card-body">
       <div class="row g-3">
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="lastfm_min_artist_plays">Min Artist Plays</label>
-          <input type="number" min="1" max="1000" class="form-control form-control-sm" id="lastfm_min_artist_plays" placeholder="20" value="{{ config.get('lastfm', {}).get('min_artist_plays', 20) }}">
-          <small class="form-text text-muted">Minimum playcount for an artist to be included in similar-artist recommendations. Higher = fewer, more established recommendations.</small>
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="lastfm_min_similarity">Min Similarity Score</label>
-          <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="lastfm_min_similarity" placeholder="0.46" value="{{ config.get('lastfm', {}).get('min_similarity_score', 0.46) }}">
-          <small class="form-text text-muted">Only recommend similar artists with a Last.fm similarity score at or above this value (0-1). Lower = more (but looser) recommendations.</small>
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="lastfm_max_similar">Max Similar / Artist</label>
-          <input type="number" min="1" max="50" class="form-control form-control-sm" id="lastfm_max_similar" placeholder="5" value="{{ config.get('lastfm', {}).get('max_similar_per_artist', 5) }}">
-          <small class="form-text text-muted">How many similar artists are fetched per source artist for recommendations.</small>
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="lastfm_max_albums">Max Albums / Artist</label>
-          <input type="number" min="1" max="50" class="form-control form-control-sm" id="lastfm_max_albums" placeholder="5" value="{{ config.get('lastfm', {}).get('max_albums_per_artist', 5) }}">
-          <small class="form-text text-muted">Top albums fetched per artist when building artist/album pages.</small>
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="lastfm_recent_months">Recent Months</label>
-          <input type="number" min="1" max="24" class="form-control form-control-sm" id="lastfm_recent_months" placeholder="3" value="{{ config.get('lastfm', {}).get('recent_months', 3) }}">
-          <small class="form-text text-muted">Look-back window (months) used for recent-listens-based features such as recent-album recommendations.</small>
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="lastfm_cache_ttl">Cache TTL (hours)</label>
-          <input type="number" min="1" max="720" class="form-control form-control-sm" id="lastfm_cache_ttl" placeholder="24" value="{{ config.get('lastfm', {}).get('cache_ttl_hours', 24) }}">
-          <small class="form-text text-muted">How long Last.fm API responses are cached. Lower TTL = fresher data but more API calls.</small>
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="lastfm_max_retries">Max Retries</label>
-          <input type="number" min="0" max="10" class="form-control form-control-sm" id="lastfm_max_retries" placeholder="3" value="{{ config.get('lastfm', {}).get('max_retries', 3) }}">
-          <small class="form-text text-muted">Times a failed Last.fm request is retried before giving up.</small>
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="lastfm_rate_limit">Rate Limit Delay (s)</label>
-          <input type="number" step="0.1" min="0" max="10" class="form-control form-control-sm" id="lastfm_rate_limit" placeholder="0.5" value="{{ config.get('lastfm', {}).get('rate_limit_delay', 0.5) }}">
-          <small class="form-text text-muted">Delay between Last.fm API calls to respect rate limits. Increase if you hit 429 errors during scans.</small>
-        </div>
+        {% for field in schema_lastfm.lastfm_advanced %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>
