@@ -65,6 +65,15 @@ _LAST_MB_REQUEST_TIME = 0.0
 
 _CIRCUIT_LOCK = threading.Lock()
 _CIRCUIT_OPEN_UNTIL = 0.0
+#: Requests dropped because the breaker was open. Callers that can degrade
+#: gracefully (cover detection) read this before/after a pass so they can say
+#: "incomplete due to provider outage" instead of reporting a confident zero.
+_CIRCUIT_DROP_COUNT = 0
+
+
+def circuit_drop_count() -> int:
+    """Number of MusicBrainz requests dropped by the open circuit breaker."""
+    return _CIRCUIT_DROP_COUNT
 
 #: ONE include set for every recording lookup. ``get_recording`` fetches this
 #: superset for any request it covers and caches it under the MBID alone, so
@@ -307,10 +316,33 @@ class MusicBrainzHttpClient:
         if timeout is None:
             timeout = self._timeout_for_params(params)
 
+        global _CIRCUIT_DROP_COUNT
         with _CIRCUIT_LOCK:
-            if time.monotonic() < _CIRCUIT_OPEN_UNTIL:
-                logger.warning("Circuit breaker open: dropping request to MusicBrainz", endpoint=endpoint)
-                return {}
+            _breaker_open = time.monotonic() < _CIRCUIT_OPEN_UNTIL
+            if _breaker_open:
+                _CIRCUIT_DROP_COUNT += 1
+        if _breaker_open:
+            # A payload confirmed recently is still valid — serve it rather than
+            # dropping a request whose answer we already hold. This keeps a
+            # cover/scan pass going through cached data during an outage.
+            _cache_entry = _ETAG_CACHE.get(_etag_cache_key(endpoint, params or {}))
+            if isinstance(_cache_entry, list) and len(_cache_entry) == 3:
+                _cache_age = time.monotonic() - float(_cache_entry[2] or 0.0)
+                if _cache_age < self._ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS:
+                    logger.debug(
+                        "MusicBrainz served from cache while the breaker is open",
+                        endpoint=endpoint,
+                    )
+                    _cached_payload = _cache_entry[1]
+                    return _cached_payload if isinstance(_cached_payload, dict) else {}
+            # One line per request at DEBUG: the WARNING when the breaker OPENED
+            # already tells the operator what is happening; hundreds of identical
+            # warnings buried the rest of the log.
+            logger.debug(
+                "Circuit breaker open: dropping request to MusicBrainz",
+                endpoint=endpoint,
+            )
+            return {}
 
         url = f"{self.base_url}{endpoint.lstrip('/')}"
         query_params = params or {}

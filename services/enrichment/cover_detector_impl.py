@@ -1518,6 +1518,16 @@ class CoverDetector:
             track_count=len(tracks),
         )
 
+        # A provider outage makes this pass partial. Record the breaker's drop
+        # counter so the summary can say so instead of confidently reporting
+        # "0 covers" when lookups never happened.
+        try:
+            from api_clients.musicbrainz_http import circuit_drop_count
+
+            _mb_drops_before = circuit_drop_count()
+        except Exception:
+            _mb_drops_before = 0
+
         # ⚠️ WORK ON COPIES WITH STRING IDS. Every set below
         # (``seen_track_ids``, ``_confirmed_skipped``, ``_fresh_skipped``) is
         # compared against ``str(id)`` in some places and the RAW id in others.
@@ -2314,10 +2324,19 @@ class CoverDetector:
         # Published for reporting callers: the returned list below carries only
         # the verdicts WRITTEN this pass, so a re-confirmed album would look
         # coverless to anyone counting it.
+        _mb_dropped = 0
+        try:
+            from api_clients.musicbrainz_http import circuit_drop_count
+
+            _mb_dropped = max(0, circuit_drop_count() - _mb_drops_before)
+        except Exception:
+            pass
         self.last_pass_counts = {
             "cover_total": _cover_total,
             "new_count": len(cover_results),
             "repaired_count": len(_repaired_titles),
+            "dropped_requests": _mb_dropped,
+            "incomplete": bool(_mb_dropped),
         }
         log_unified(
             f"[COVER_DETECT] {artist} - {album}: {_cover_total} cover(s) "
@@ -2325,6 +2344,12 @@ class CoverDetector:
             f"checked={_checked}, settled-in-window={len(_fresh_skipped)}, "
             f"already-confirmed={_already_confirmed}"
             + (f", titles-repaired={len(_repaired_titles)}" if _repaired_titles else "")
+            + (
+                f", INCOMPLETE — {_mb_dropped} MusicBrainz request(s) dropped "
+                "during a provider outage; re-run when it recovers"
+                if _mb_dropped
+                else ""
+            )
         )
 
         logger.info(
@@ -2332,6 +2357,8 @@ class CoverDetector:
             album=album,
             found_count=_cover_total,
             new_count=len(cover_results),
+            dropped_requests=_mb_dropped,
+            incomplete=bool(_mb_dropped),
         )
         _repair_results = [
             {

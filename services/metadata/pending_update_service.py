@@ -31,6 +31,7 @@ ones, repeated on every row so a reader never has to decide which row is
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -38,6 +39,9 @@ import structlog
 from sqlalchemy import text
 
 from db.engine import db_session
+
+#: Rate limit for the dashboard poll's warning while the database is down.
+_last_pending_warn_at = 0.0
 
 logger = structlog.get_logger(__name__)
 
@@ -438,7 +442,15 @@ def fetch_albums_pending_review(limit: int = 50) -> list[dict[str, Any]]:
         with db_session() as session:
             rows = session.execute(text(_ALBUMS_PENDING_SQL)).fetchall()
     except Exception as exc:
-        logger.warning("Could not read pending recommendations", error=str(exc))
+        # The dashboard polls this. During a DB outage that meant a WARNING every
+        # few seconds; keep one per minute and demote the rest.
+        global _last_pending_warn_at
+        _now = time.monotonic()
+        if _now - _last_pending_warn_at >= 60.0:
+            _last_pending_warn_at = _now
+            logger.warning("Could not read pending recommendations", error=str(exc))
+        else:
+            logger.debug("Could not read pending recommendations", error=str(exc))
         return []
 
     grouped: dict[tuple[str, str], dict[str, Any]] = {}

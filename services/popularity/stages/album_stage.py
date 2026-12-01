@@ -2848,6 +2848,45 @@ def enrich_album(
             "artist_metadata": metadata,
         }
 
+    # ⚠️ ONE CHECK, NOT SIX FAILED SECTIONS. While the DB breaker is open each
+    # section below (album art, artist metadata, MB/Discogs IDs, similar artists)
+    # failed on its own and logged an ERROR — six lines per album that wrote
+    # nothing. Skip the album's enrichment as a unit; the scan aborts at the
+    # next album boundary.
+    try:
+        from db.engine import is_db_outage_active
+        from helpers.logging_config import log_unified
+
+        if is_db_outage_active():
+            Logger.warning(
+                "[ENRICH] database unavailable — skipping enrichment",
+                artist=artist, album=album,
+            )
+            log_unified(
+                f"[ENRICH] Database unavailable — skipping enrichment for "
+                f"'{artist} - {album}'"
+            )
+            return {
+                "album_row": album_row,
+                "album_context": album_context,
+                "stat_eligible_tracks": stat_eligible_tracks,
+                "detected_album_type": (
+                    str(
+                        album_row.get("musicbrainz_album_type")
+                        or album_row.get("spotify_album_type")
+                        or "album"
+                    ).strip()
+                    or "album"
+                ),
+                "musicbrainz_secondary_type_raw": None,
+                "is_heterogeneous": False,
+                "similar_artists": {"lastfm": [], "listenbrainz": []},
+                "artist_metadata": {"country": None, "bio": None, "image_url": None},
+                "skipped_db_outage": True,
+            }
+    except ImportError:
+        pass
+
     with _album_scan_guard(artist, album) as acquired:
         if not acquired:
             return _result(detected_type, is_heterogeneous)

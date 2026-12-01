@@ -5146,7 +5146,12 @@ def _log_dropped_playlist_tracks(
         if row:
             who = str(row.get("artist") or row.get("album_artist") or "").strip()
             title = str(row.get("title") or "").strip()
-            named.append(f"{who} - {title}" if who else title)
+            label = f"{who} - {title}" if who and title else (title or who)
+            if not label:
+                # Rows can carry neither (an unresolved import). Name the file,
+                # then the id — never an empty string in the warning.
+                label = str(row.get("file_path") or "").strip() or f"<track id {track_id}>"
+            named.append(label)
         else:
             named.append(f"<unknown id {track_id}>")
     logger.warning(

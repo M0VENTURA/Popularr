@@ -22,6 +22,19 @@ from db.engine import db_session
 logger = structlog.get_logger(__name__)
 
 
+def _is_outage_error(exc: BaseException) -> bool:
+    """True when *exc* is the shared database-outage condition, not a real bug."""
+    try:
+        from db.engine import is_db_outage_active
+
+        if is_db_outage_active():
+            return True
+    except Exception:
+        pass
+    text = str(exc).lower()
+    return "database unavailable" in text or "recovering from a restart" in text
+
+
 def record_scan(
     scan_type: str,
     status: str,
@@ -126,6 +139,15 @@ def record_scan(
                         },
                     )
     except Exception as exc:
+        if _is_outage_error(exc):
+            # Expected while the DB breaker is open; the scan aborts at the
+            # next album boundary. A traceback per album told the operator
+            # nothing they could act on.
+            logger.debug(
+                "Scan history not recorded — database unavailable",
+                scan_type=scan_type, status=status, error=str(exc),
+            )
+            return
         logger.exception(
             "Failed to record scan history",
             scan_type=scan_type,
@@ -256,6 +278,12 @@ def was_album_scanned(artist: str, album: str, scan_type: str, days: int = 7) ->
             ).fetchone()
             return tolerant is not None
     except Exception as exc:
+        if _is_outage_error(exc):
+            logger.debug(
+                "was_album_scanned skipped — database unavailable",
+                artist=artist, album=album, scan_type=scan_type,
+            )
+            return False
         logger.exception(
             "was_album_scanned query failed",
             artist=artist,

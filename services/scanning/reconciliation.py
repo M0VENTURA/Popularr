@@ -166,7 +166,21 @@ def path_keys(value: Any) -> set[str]:
             keys.add(os.path.normcase(raw[len(root_norm) + 1:]))
         elif not os.path.isabs(raw):
             keys.add(os.path.normcase(os.path.join(root_norm, raw).replace("\\", "/")))
-    return {key for key in keys if key}
+    # ⚠️ CASEFOLD, NOT JUST normcase. ``os.path.normcase`` is a no-op on Linux,
+    # so a Navidrome path spelled with different capitalisation (a Windows-style
+    # import, a renamed root) failed the exact path comparison and the row was
+    # imported twice instead of adopting its existing id. Case-insensitive
+    # matching is used only for ID adoption, never for overwriting data, and an
+    # ambiguity is refused by ``find_adoptable_track_id``.
+    # Forward slashes in the RESULT: ``os.path.normpath`` re-introduces "\\" on
+    # Windows, while Navidrome always sends "/". Without this the same file has
+    # two spellings on the same machine and never matches.
+    result = {key.replace("\\", "/") for key in keys if key}
+    # Keep the ORIGINAL spelling too: normcase lower-cases on Windows, and an
+    # exact-case Navidrome path must still hit its own key.
+    result.add(raw.replace("\\", "/"))
+    result |= {key.casefold() for key in result}
+    return result
 
 
 def _navidrome_track_genres(track: dict[str, Any]) -> Any:

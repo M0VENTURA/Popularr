@@ -65,6 +65,10 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
     #: see ``get_next_run_time``.
     _last_next_run_time: Any = None
 
+    #: Rate limit for the transient-error warning: one line per minute instead
+    #: of one per jobstore call, per retry, for every scheduled job.
+    _last_outage_warn_at: float = 0.0
+
     def _execute(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         # Do not add jobstore connections to a recovering PostgreSQL. The
         # global breaker is opened by the first connection failure; every
@@ -89,11 +93,29 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
             return fn(*args, **kwargs)
 
         def _before_retry(retry_state: Any) -> None:
-            logger.warning(
-                "Transient DB error in jobstore",
-                attempt=retry_state.attempt_number,
-                error=str(retry_state.outcome.exception()) if retry_state.outcome else None,
-            )
+            exc = retry_state.outcome.exception() if retry_state.outcome else None
+            # Tell the shared breaker, so subsequent jobstore calls WAIT instead
+            # of opening another connection into a dead server. Without this the
+            # scheduler kept retrying every job while the scan had already
+            # paused on the same outage.
+            try:
+                from db.engine import _note_db_outage
+
+                if exc is not None:
+                    _note_db_outage(exc)
+            except Exception:
+                pass
+
+            now = time.monotonic()
+            if now - type(self)._last_outage_warn_at >= 60.0:
+                type(self)._last_outage_warn_at = now
+                logger.warning(
+                    "Transient DB error in jobstore",
+                    attempt=retry_state.attempt_number,
+                    error=str(exc),
+                )
+            else:
+                logger.debug("Transient DB error in jobstore", error=str(exc))
             try:
                 self.engine.dispose()
             except Exception:

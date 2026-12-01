@@ -172,8 +172,12 @@ def _detect_for_tracks(
             summary = getattr(detector, "last_pass_counts", None) or {}
             if summary:
                 published = True
-                for key in ("cover_total", "new_count", "repaired_count"):
+                for key in (
+                    "cover_total", "new_count", "repaired_count", "dropped_requests"
+                ):
                     counts[key] = counts.get(key, 0) + int(summary.get(key) or 0)
+                if summary.get("incomplete"):
+                    counts["incomplete"] = True
         except Exception as exc:
             logger.warning(
                 "Cover detection failed for album",
@@ -285,8 +289,16 @@ def detect_covers_for_album_name(
         album=album,
         track_count=len(tracks),
         cover_count=cover_count,
+        dropped_requests=int(counts.get("dropped_requests") or 0),
+        incomplete=bool(counts.get("incomplete")),
     )
-    return {"track_count": len(tracks), "cover_count": cover_count, "results": results}
+    return {
+        "track_count": len(tracks),
+        "cover_count": cover_count,
+        "results": results,
+        "dropped_requests": int(counts.get("dropped_requests") or 0),
+        "incomplete": bool(counts.get("incomplete")),
+    }
 
 
 def detect_covers_for_track(
