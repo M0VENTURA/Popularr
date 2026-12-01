@@ -37,6 +37,10 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 UI_ROUTES = REPO_ROOT / "routes" / "ui_routes.py"
+#: ⚠️ The save's DATABASE phase (the payload build, the counters, the genre
+#: fill) moved to this service; the flash ladder stayed in the handler. These
+#: tests are about the SAVE, so the window below spans both.
+ALBUM_SAVE_SERVICE = REPO_ROOT / "services" / "albums" / "album_save_service.py"
 
 
 @pytest.fixture(scope="module")
@@ -46,10 +50,10 @@ def ui_source() -> str:
 
 @pytest.fixture(scope="module")
 def album_save(ui_source: str) -> str:
-    """The POST branch of ``album_detail`` (from the genre block to the flash)."""
-    start = ui_source.index("genre_only_writes = 0")
+    """The album save: the POST branch of ``album_detail`` AND the DB phase."""
+    start = ui_source.index("file_sync_failures = 0")
     end = ui_source.index('flash("No changes were made.", "info")')
-    return ui_source[start:end]
+    return ui_source[start:end] + "\n\n" + ALBUM_SAVE_SERVICE.read_text(encoding="utf-8")
 
 
 #: Leading comparison of the all-counters-zero condition, WITHOUT the ``if``.
@@ -166,19 +170,19 @@ class TestAlbumFieldsAreApplied:
     @pytest.mark.parametrize(
         "snippet",
         [
-            'payload["release_title"] = release_title',
-            'payload["release_year"] = int(release_year)',
-            'payload["musicbrainz_album_mbid"] = album_mbid or None',
+            'payload["release_title"] = context.release_title',
+            'payload["release_year"] = int(context.release_year)',
+            'payload["musicbrainz_album_mbid"] = context.album_mbid or None',
             'payload["musicbrainz_releasegroupid"] = _rg_value',
-            'payload["musicbrainz_albumartistid"] = artist_mbid or None',
-            'payload["musicbrainz_artistid"] = artist_mbid',
-            'payload["discogs_album_id"] = discogs_id or None',
-            'payload["musicbrainz_albumtype"] = album_type',
+            'payload["musicbrainz_albumartistid"] = context.artist_mbid or None',
+            'payload["musicbrainz_artistid"] = context.artist_mbid',
+            'payload["discogs_album_id"] = context.discogs_id or None',
+            'payload["musicbrainz_albumtype"] = context.album_type',
             # The FILE tag too — it is what Navidrome reads back, so a type
             # chosen on the album page must reach it or everything outside the
             # DB keeps showing the old release type.
-            'payload["releasetype"] = normalize_primary_release_type(album_type)',
-            'payload["writer"] = track_composer',
+            'payload["releasetype"] = normalize_primary_release_type(',
+            'payload["writer"] = context.track_composer',
         ],
     )
     def test_field_is_written(self, album_save: str, snippet: str):
@@ -189,8 +193,8 @@ class TestAlbumFieldsAreApplied:
 
         Swapping them made every remaster claim to be the original release.
         """
-        idx = album_save.index('payload["year"] = original_year')
-        assert album_save.index('payload["year"] = release_year') > idx, (
+        idx = album_save.index('payload["year"] = context.original_year')
+        assert album_save.index('payload["year"] = context.release_year') > idx, (
             "the publication order changed — original_year must win"
         )
 

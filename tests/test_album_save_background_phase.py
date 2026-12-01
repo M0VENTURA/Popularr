@@ -379,7 +379,9 @@ class TestTheSaveDecidesInlineOrBackground:
     def test_the_database_phase_is_bounded(self) -> None:
         """A large album on a slow/recovering DB must not hold the request."""
         save = self._save()
-        assert "asyncio.to_thread(_album_db_phase)" in save
+        # The phase itself moved to services/albums/album_save_service.py; the
+        # DEADLINE stays here, because it is a property of the request.
+        assert "asyncio.to_thread(run_album_db_phase, _save_context, _save_hooks)" in save
         assert "_DB_PHASE_MIN_SECONDS" in save, (
             "the database half needs a deadline derived from the total save budget"
         )

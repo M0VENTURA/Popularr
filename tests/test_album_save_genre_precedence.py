@@ -299,8 +299,13 @@ class TestTheAlbumSaveKeepsTrackGenres:
 class TestTheSaveSaysWhatItDid:
     def test_the_route_has_a_kept_genres_branch(self):
         """A genres-only save that kept everything must not claim failure."""
+        # The DB phase moved to services/albums/album_save_service.py; the flash
+        # ladder stayed in the route. Read BOTH: the assertion is about the save.
         source = (REPO_ROOT / "routes" / "ui_routes.py").read_text(encoding="utf-8")
-        assert "_track_keeps_its_own_genres(track, _staged_for_track)" in source
+        source += (
+            REPO_ROOT / "services" / "albums" / "album_save_service.py"
+        ).read_text(encoding="utf-8")
+        assert "track_keeps_its_own_genres(track, _staged_for_track)" in source
         assert "kept their own track-level genres" in source
 
     def test_the_fill_passes_write_manual_off(self):

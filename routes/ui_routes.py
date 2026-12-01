@@ -51,7 +51,14 @@ from helpers.normalization_service import strip_featured_artist
 from helpers.track_ordering import disc_sort_value, sort_album_tracks
 from services.catalog.album_classification_service import (
     classify_album_type,
-    normalize_primary_release_type,
+)
+# The album save's DATABASE phase (services/albums/album_save_service.py). The
+# handler resolves its inputs and hands them over as one ``AlbumSaveContext``;
+# the file/cover phase and the form parsing still live here.
+from services.albums.album_save_service import (
+    AlbumSaveContext,
+    AlbumSaveHooks,
+    run_album_db_phase,
 )
 from services.enrichment.genre_tag_aggregator import (
     get_album_genre_sources,
@@ -135,8 +142,14 @@ def _album_type_is_live_state(raw: str | None) -> bool:
     an ``album+acoustic`` release was treated as an ordinary studio album and had
     its "(Acoustic)" titles stripped on every save — the acoustic half of the
     same report.
+
+    ⚠️ DELEGATES to ``services.albums.album_save_service`` — the database phase
+    moved there and it is the caller that needs the predicate, so the definition
+    moved with it rather than being copied.
     """
-    return bool(re.search(r"\b(?:live|acoustic|unplugged)\b", str(raw or "").lower()))
+    from services.albums.album_save_service import album_type_is_live_state
+
+    return album_type_is_live_state(raw)
 
 
 # ===========================================================================
@@ -1744,6 +1757,11 @@ def _track_keeps_its_own_genres(
     ⚠️ DELEGATES to ``services.metadata.album_save_service`` — the recheck fills
     genres the same way, so the "a track with its own evidence keeps it" rule
     must live in ONE place.
+
+    NOTE: the album save itself now runs inside
+    ``services/albums/album_save_service.py``, which calls the same service
+    function. This seam is kept for the module's other callers and for tests
+    that patch it.
     """
     from services.metadata.album_save_service import track_keeps_its_own_genres
 
@@ -1758,6 +1776,10 @@ def _apply_album_track_genres_batch(
     ⚠️ DELEGATES to ``services.metadata.album_save_service`` — the recheck fills
     genres through the same statement, so a 100-track compilation pays one
     UPDATE from either caller.
+
+    NOTE: the album save's database phase moved to
+    ``services/albums/album_save_service.py`` and calls that service function
+    directly; this seam is kept for the module's other callers and for tests.
     """
     from services.metadata.album_save_service import (
         apply_album_track_genres_batch,
@@ -1865,6 +1887,11 @@ def _persist_album_track_payloads(
     binding is the one a test patches; leaving the service to import it itself
     would make ``monkeypatch.setattr(ui, "upsert_tracks_bulk", …)`` silently
     ineffective, and the save-phase tests legitimately stub it to count calls.
+
+    NOTE: the album save's database phase moved to
+    ``services/albums/album_save_service.py``, which passes the same writer
+    through ``AlbumSaveHooks`` (that is why a patch on this module still
+    reaches the save). This seam is kept for the module's other callers.
     """
     from services.metadata.album_save_service import persist_album_track_payloads
 
@@ -2714,612 +2741,75 @@ async def album_detail(album_path: str) -> Any:
             _mb_originalyear = _back.get("originalyear") or _mb_originalyear
             _mb_track_map = _back.get("track_map") or _mb_track_map
 
-        updated_count = 0
-        reverted_live_count = 0
         file_sync_failures = 0
-        # Writes the DB REFUSED. Counted so the page can say the save failed
-        # instead of claiming there was nothing to change.
-        db_failures = 0
-        # Genre writes that matched no rows (see ``update_track_genres``).
-        genre_write_failures = 0
-        # Genres are written through a dedicated repository call rather than
-        # through ``payload``, so the loop below never counted them.  Saving an
-        # album whose ONLY edit was the genre chips therefore wrote the genres
-        # and still reported "No changes were made."  Counted separately here.
-        genre_only_writes = 0
-        # Tracks that KEPT their own track-level genres because they outrank
-        # the album's list (see ``_track_keeps_its_own_genres``).
-        genre_tracks_kept = 0
-        # Tracks that need the album's genre list as a fill. Collected and
-        # written in ONE statement after the loop — a per-track call committed
-        # once per track and made a 100-track save outlive the request.
-        _genre_fill_ids: list[Any] = []
-        # File-tag work is COLLECTED here and run as one concurrent phase after
-        # the loop — see ``_write_album_track_files_concurrently``.
-        _file_jobs: list[tuple[Any, dict, dict, bool]] = []
-        # Per-track DB payloads are likewise collected so the whole album can
-        # commit in one transaction instead of paying for one session per row.
-        _db_payloads: list[dict[str, Any]] = []
 
         _write_loop_started = time.monotonic()
+
+        # ── The DATABASE phase, built as DATA ────────────────────────────────
+        # Everything the phase captured is resolved HERE, in the route, and
+        # handed over as one value (services/albums/album_save_service.py). The
+        # phase itself reads no request, no form and no config — which is what
+        # makes it testable without an app context, and what keeps the
+        # presence-vs-truthiness gates expressible: ``form_fields`` is the set of
+        # names the POST body carried, so "posted empty" (clear it) and "not part
+        # of this save" (leave it) stay distinguishable.
+        _save_context = AlbumSaveContext(
+            tracks=tracks,
+            parsed=parsed,
+            artist_name=artist_name,
+            album_name=album_name,
+            form_fields=frozenset(str(name) for name in form.keys()),
+            lookup_skip_raw=str(form.get("album_lookup_skip") or ""),
+            staged_writable=_STAGED_WRITABLE,
+            new_title=new_title,
+            new_artist=new_artist,
+            release_year=release_year,
+            original_year=original_year,
+            release_title=release_title,
+            album_type=album_type,
+            track_artist=track_artist,
+            track_composer=track_composer,
+            album_mbid=album_mbid,
+            album_rg_mbid=album_rg_mbid,
+            discogs_id=discogs_id,
+            artist_mbid=artist_mbid,
+            genres_str=genres_str,
+            cover_url=cover_url,
+            genres_list=parsed.genres_list,
+            album_mbid_field=_album_mbid_field,
+            album_rg_field=_album_rg_field,
+            artist_mbid_present=_artist_mbid_present,
+            discogs_present=_discogs_present,
+            artist_mbid_displayed=_artist_mbid_displayed,
+            staged_updates=_staged_updates,
+            release_values=release_values,
+            strip_disc_numbers=_strip_disc_numbers,
+            multi_disc=_multi_disc,
+            mb_albumartist_mbid=_mb_albumartist_mbid,
+            mb_albumtype=_mb_albumtype,
+            mb_albumstatus=_mb_albumstatus,
+            mb_releasecountry=_mb_releasecountry,
+            mb_originalyear=_mb_originalyear,
+            mb_track_map=_mb_track_map,
+        )
+        # The writers are passed IN so a test that patches THIS module's
+        # ``upsert_tracks_bulk`` / live-state helpers still reaches the call.
+        _save_hooks = AlbumSaveHooks(
+            upsert_tracks_bulk=upsert_tracks_bulk,
+            track_carries_live_state=track_carries_live_state,
+            revert_track_live_state=revert_track_live_state,
+        )
+
         # ⚠️ THE DATABASE PHASE RUNS IN A WORKER THREAD (timeout fix).
         #
-        # Everything below — per-track payload build, the per-track genre fills
-        # (one session each), the live-state reverts, the bulk upsert and the
-        # lookup-skip write — is SYNCHRONOUS database work. It used to run
-        # inline in this ``async`` handler, so a slow database stalled the
-        # whole hypercorn worker AND had no deadline: the one unbounded phase
-        # of the save, and the remaining cause of the Cloudflare 524. It now
-        # runs via ``asyncio.to_thread``; nothing in it awaits, and ``form`` is
-        # an already-materialised MultiDict, so it is thread-safe to read.
-        def _album_db_phase() -> None:
-            nonlocal updated_count, reverted_live_count, db_failures
-            nonlocal genre_write_failures, genre_only_writes, genre_tracks_kept
-            for track in tracks:
-                track_id = track.get("id")
-                if not track_id:
-                    continue
-
-                payload: dict[str, Any] = {"id": track_id}
-
-                if new_title and new_title != track.get("album"):
-                    payload["album"] = new_title
-
-                if new_artist and new_artist != (track.get("album_artist") or track.get("artist")):
-                    payload["album_artist"] = new_artist
-                    payload["artist"] = new_artist
-
-                # Backfilled MB album metadata — applied to EVERY track so the
-                # audio files carry the complete, consistent tag set.
-                if _mb_albumartist_mbid:
-                    payload["musicbrainz_albumartistid"] = _mb_albumartist_mbid
-                if _mb_albumtype:
-                    payload["musicbrainz_albumtype"] = _mb_albumtype
-                if _mb_albumstatus:
-                    payload["musicbrainz_albumstatus"] = _mb_albumstatus
-                if _mb_releasecountry:
-                    payload["releasecountry"] = _mb_releasecountry
-                if _mb_originalyear:
-                    payload["originalyear"] = _mb_originalyear
-
-                # ── Per-track MusicBrainz enrichment (writer / cover / genre) ─
-                # Tracks that have a related WORK (via the recording's work-rels)
-                # get their writer(s) updated; tracks whose work is by a DIFFERENT
-                # artist are covers and are marked ``is_cover`` with the original
-                # artist attributed.  MB genres are also applied per recording.
-                _cover_original_artist: str | None = None
-                _cover_renamed_title: str | None = None
-                if _mb_track_map:
-                    _rec_mbid = str(track.get("recording_mbid") or "").strip()
-                    _mb_tt = _mb_track_map.get(_rec_mbid)
-                    if _mb_tt:
-                        if _mb_tt.get("writer") and not track_composer:
-                            payload["writer"] = _mb_tt["writer"]
-                        if _mb_tt.get("is_cover"):
-                            payload["is_cover"] = 1
-                            _cover_original_artist = str(_mb_tt.get("original_cover_artist") or "").strip()
-                            if _cover_original_artist:
-                                payload["original_cover_artist"] = _cover_original_artist
-                        if _mb_tt.get("musicbrainz_genres"):
-                            payload["musicbrainz_genres"] = _mb_tt["musicbrainz_genres"]
-                        if _mb_tt.get("work_mbid"):
-                            payload["musicbrainz_workid"] = _mb_tt["work_mbid"]
-
-                # ── Cover rename + genre (same convention as the cover-detection
-                #    area) ─────────────────────────────────────────────────────
-                # A confirmed cover is renamed to "Title (Original Artist Cover)"
-                # and gets the "Cover" genre, matching the standalone cover
-                # detector so the whole library uses one convention.
-                if payload.get("is_cover") and _cover_original_artist:
-                    _cur_title = str(track.get("title") or "").strip()
-                    if _cur_title and "cover)" not in _cur_title.lower():
-                        _cover_renamed_title = f"{_cur_title} ({_cover_original_artist} Cover)"
-                        payload["title"] = _cover_renamed_title
-
-                # The two years are DISTINCT and stored separately:
-                #   year          -> the album's ORIGINAL year (the release group's
-                #                    first release), so a reissue groups with the
-                #                    original pressing.
-                #   release_year  -> THIS edition's year.
-                # Falling back to release_year preserves the old behaviour for a
-                # library that carries only a single date.
-                if original_year:
-                    payload["year"] = original_year
-                elif release_year:
-                    payload["year"] = release_year
-
-                if release_year:
-                    try:
-                        payload["release_year"] = int(release_year)
-                    except ValueError:
-                        pass
-                elif "release_year" in form:
-                    # An EMPTIED edition-year box means "this edition has no
-                    # year", so the stored value must go. ``""`` is coerced to
-                    # NULL for an INTEGER column by
-                    # ``coerce_track_value_for_pg_type``.
-                    payload["release_year"] = ""
-
-                # ── The RELEASE NAME (the specific edition) ────────────────
-                # ⚠️⚠️ PRESENCE-GATED, NOT TRUTHINESS-GATED — and this is the
-                # reported "deleting the release name and saving puts the same
-                # one back".
-                #
-                # ``if release_title:`` treated an EMPTY box as "nothing to say",
-                # so the column was simply not in the payload, ``_execute_save``
-                # never touched it, and the value the user had just deleted was
-                # still there on the next render. The box was write-only in the
-                # one direction a user actually needs — removing an edition name
-                # the collection no longer holds.
-                #
-                # Blank is a MEANINGFUL input here, not a missing one: the field's
-                # own hint says "Leave blank when the collection holds the
-                # original release." So the question is not "is the value
-                # empty?" but "did the form CARRY this field?" — the same
-                # convention ``album_lookup_skip`` below already uses. A caller
-                # that omits the input (a partial save) leaves the column alone.
-                if "album_release_title" in form:
-                    payload["release_title"] = release_title
-
-                if album_type:
-                    payload["spotify_album_type"] = album_type
-                    payload["musicbrainz_albumtype"] = album_type
-                    # ``releasetype`` is what the FILE carries (and what Navidrome
-                    # reads back), so a type chosen here must reach it too — and it
-                    # is the PRIMARY form, the same normalisation the scan writes.
-                    # Without it the file kept the old release type, so the album
-                    # page's choice was contradicted everywhere outside the DB.
-                    payload["releasetype"] = normalize_primary_release_type(album_type)
-                # ⚠️ ``album_type`` is DELIBERATELY still truthiness-gated, unlike
-                # the fields above. Its select cannot render every type the scan
-                # can store (``album+acoustic``, ``album+dj-mix``, a mixtape…), and
-                # when no option matches the browser falls back to the first one —
-                # which is the BLANK "Unknown" option. Presence-gating it would
-                # therefore treat "this album's type is not in my list" as "the
-                # user cleared it" and wipe a type the page never showed. To clear
-                # a type safely the select needs an option for every value first.
-
-                if track_artist and track_artist != track.get("artist"):
-                    payload["artist"] = track_artist
-                if track_composer:
-                    payload["writer"] = track_composer
-
-                # ⚠️ PRESENCE-gated, not truthiness-gated. ``None`` clears the
-                # column; an omitted form field leaves it untouched.
-                if _album_mbid_field:
-                    payload["musicbrainz_album_mbid"] = album_mbid or None
-                    # The library stores BOTH spellings of the release id; the
-                    # album page reads the ``_mbid`` one, so a clear must reach
-                    # both or the page would keep showing the other.
-                    payload["musicbrainz_albumid"] = album_mbid or None
-                if _album_rg_field:
-                    _rg_value = album_rg_mbid or None
-                    # ⚠️ A Release id is NOT a Release-Group id. A malformed
-                    # file can carry the same UUID in both frames (the Vitro
-                    # case); saving that back keeps the identity invalid and
-                    # Navidrome cannot group it.
-                    if (
-                        _rg_value
-                        and album_mbid
-                        and _rg_value.casefold() == album_mbid.casefold()
-                    ):
-                        _rg_value = None
-                    payload["musicbrainz_releasegroupid"] = _rg_value
-                if _artist_mbid_present:
-                    # ⭐ THIS BOX IS THE ALBUM ARTIST ID.
-                    #
-                    # The template binds ``artist_mbid`` to
-                    # ``album_artist_mbid``. The old save copied it onto
-                    # ``musicbrainz_artistid`` for EVERY track, so saving a
-                    # compilation stamped the album artist's id (Various
-                    # Artists) onto each performer — the reported "artist id is
-                    # the album artist id" corruption, and Navidrome then links
-                    # the song to the wrong artist.
-                    payload["musicbrainz_albumartistid"] = artist_mbid or None
-
-                    _track_artist_key = str(track.get("artist") or "").strip().casefold()
-                    _album_artist_key = str(
-                        new_artist
-                        or track.get("album_artist")
-                        or track.get("artist")
-                        or ""
-                    ).strip().casefold()
-                    _current_track_mbid = str(
-                        track.get("musicbrainz_artistid") or ""
-                    ).strip()
-                    _displayed_key = str(_artist_mbid_displayed or "").strip().casefold()
-                    _is_va = _album_artist_key in {
-                        "various artists", "variousartist", "va",
-                    }
-
-                    if artist_mbid:
-                        if _track_artist_key == _album_artist_key:
-                            # Single-artist album: the track credit IS the
-                            # album artist, so both columns legitimately agree.
-                            payload["musicbrainz_artistid"] = artist_mbid
-                        elif _is_va and _current_track_mbid.casefold() == artist_mbid.casefold():
-                            # ⚠️ BEFORE the displayed-value mirror: a compilation
-                            # row whose "track artist id" IS the album artist's
-                            # id is the corruption being repaired, not a value
-                            # to keep in step.
-                            payload["musicbrainz_artistid"] = None
-                        elif _current_track_mbid.casefold() == _displayed_key:
-                            # The row's track id was the value this same box
-                            # displayed; keep them in step.
-                            payload["musicbrainz_artistid"] = artist_mbid
-                    else:
-                        # Clearing the album-artist box must not wipe a
-                        # DIFFERENT performer's identity on a compilation.
-                        if _track_artist_key == _album_artist_key:
-                            payload["musicbrainz_artistid"] = None
-                        elif _current_track_mbid.casefold() == _displayed_key:
-                            payload["musicbrainz_artistid"] = None
-                if _discogs_present:
-                    payload["discogs_album_id"] = discogs_id or None
-
-                if cover_url:
-                    payload["cover_art_url"] = cover_url
-
-                # ── Apply this track's staged MusicBrainz review ─────────────
-                # Written AFTER the album-level values so a per-track value the
-                # user reviewed and kept wins over the album-wide default.
-                # Whitelisted fields only; anything else in the payload is ignored.
-                _staged_for_track = _staged_updates.get(str(track_id))
-                if _staged_for_track:
-                    for _sfield, _svalue in _staged_for_track.items():
-                        if _sfield not in _STAGED_WRITABLE:
-                            continue
-                        # An EXPLICIT empty disc value is a CLEAR, not "nothing to
-                        # do": the Lookup-MBID review stages one when the chosen
-                        # release is single-disc.
-                        if _sfield == "disc_number" and (
-                            _svalue is None or str(_svalue).strip() == ""
-                        ):
-                            payload["disc_number"] = None
-                            continue
-                        if _svalue is None or str(_svalue).strip() == "":
-                            continue
-                        payload[_sfield] = _svalue
-                        # ``mbid`` is the LEGACY column; the id the scanner,
-                        # dedupe and file writer use is ``recording_mbid``.
-                        # Writing only the former left the canonical identity
-                        # stale after a reviewed correction.
-                        if _sfield == "mbid":
-                            payload["recording_mbid"] = _svalue
-                    # A reviewed cover verdict renames the title to the library's
-                    # "Title (Original Artist Cover)" convention — mirroring the
-                    # compare/apply path — unless the title was staged explicitly.
-                    _staged_cover_artist = str(
-                        _staged_for_track.get("original_cover_artist") or ""
-                    ).strip()
-                    if _staged_for_track.get("is_cover") and _staged_cover_artist:
-                        _base_title = str(
-                            payload.get("title") or track.get("title") or ""
-                        ).strip()
-                        if _base_title and "cover)" not in _base_title.lower():
-                            payload["title"] = f"{_base_title} ({_staged_cover_artist} Cover)"
-
-                # The same presence gate as the fields above: a release field the
-                # form did not carry must never be written, or every save would
-                # blank metadata the page has no box for. But a field the form DID
-                # carry and the user EMPTIED must be cleared — ``if value:`` made
-                # each of these boxes write-only, exactly like the Release Name.
-                for field, value in release_values.items():
-                    if value or f"album_{field}" in form:
-                        payload[field] = value
-
-                # Single-disc release: strip the per-track disc_number so neither
-                # the DB nor the audio file tags carry a meaningless position.
-                #
-                # ⚠️ THIS IS ALBUM-WIDE AND AUTHORITATIVE. It deliberately
-                # overrides a staged value: a one-disc release has no disc 2, so
-                # keeping a "staged correction" there would preserve exactly the
-                # bogus value the user asked to remove. Multi-disc releases still
-                # keep each reviewed disc number.
-                #
-                # NULL, not "" — the canonical clear (tracks.clear_disc_number)
-                # uses NULL; the file writer pushes "" to delete the frame.
-                if _strip_disc_numbers:
-                    payload["disc_number"] = None
-                elif _multi_disc:
-                    # Multi-disc: ensure every track has a non-empty disc_number
-                    # (default to "1" when unset, and never "0") so the album
-                    # displays correctly.
-                    _cur_disc = str(payload.get("disc_number") or track.get("disc_number") or "").strip()
-                    if not _cur_disc or _cur_disc == "0":
-                        payload["disc_number"] = "1"
-
-                if genres_str:
-                    # Phase 1 — genres: the DATABASE columns only. The file's
-                    # genre tag is the popularity scan's job (DB → file), so this
-                    # pass never writes it.
-                    #
-                    # Track-level genres WIN: a track with its own evidence
-                    # (MusicBrainz, Last.fm, Navidrome, manual, …) keeps it, and
-                    # the album's list is only a FILL for tracks that have none.
-                    if _track_keeps_its_own_genres(track, _staged_for_track):
-                        genre_tracks_kept += 1
-                    else:
-                        _genre_fill_ids.append(track_id)
-
-                # Phase 2 — persist: collect the DB payload. The actual write is
-                # batched across the whole album after the loop, so we pay for one
-                # transaction instead of one session + commit per track.
-                if len(payload) > 1:
-                    _db_payloads.append(payload)
-
-                # Phase 3 — file tags: the cover genre and the single-disc clear.
-                #
-                # QUEUED, not written inline: the write below reads the file twice
-                # (``preserve_file_timestamps`` compares the bytes) and rewrites it,
-                # so doing it here made the loop one N-fold sequence of disk passes
-                # — the wall clock behind the reported **Cloudflare 524** on save.
-                # The job carries the payload built above; nothing mutates it after
-                # this point, so the worker sees exactly what this track was saved
-                # with.
-                _file_jobs.append(
-                    (track_id, track, payload, _strip_disc_numbers)
-                )
-
-                # ── Live-state revert: ONLY when the album is RECLASSIFIED ──────
-                #
-                # ⚠️ THIS USED TO RUN ON EVERY SAVE OF A NON-LIVE ALBUM, and it
-                # DELETED the live/acoustic/unplugged marker from the title.
-                #
-                # `revert_track_live_state` does two things: it clears the
-                # is_live/is_acoustic/album_context_live flags AND it rewrites the
-                # title through `strip_live_acoustic_suffix`. So on an ordinary
-                # album save, a track whose metadata had just been updated to
-                # "Song (Unplugged)" was silently reduced back to "Song" — the
-                # reported "saving removes live, unplugged or acoustic from a track
-                # even if the metadata had updated to include them".
-                #
-                # The old guard only asked "is the SAVED type non-live?", which is
-                # true for every ordinary album — so it fired essentially always.
-                # That is the wrong question. The revert exists to undo tagging the
-                # pipeline had applied because it believed the album was live; it is
-                # only meaningful when that belief has just CHANGED.
-                #
-                # This save path cannot express that change either: it never writes
-                # is_live / is_acoustic / album_context_live (none is in the payload
-                # built above, and none is in `_STAGED_WRITABLE`). Nothing about the
-                # live state was cleared here, so there is nothing to undo.
-                #
-                # The correct condition is therefore "the album WAS live and is now
-                # being saved as non-live" — a RECLASSIFICATION. The stored type is
-                # read from the track rows the page already loaded, so no extra
-                # query is introduced. A track-level edit that genuinely clears
-                # `is_live` is handled by the track routes, which compare the old
-                # and new values directly.
-                _stored_type = str(
-                    track.get("musicbrainz_albumtype")
-                    or track.get("spotify_album_type")
-                    or track.get("album_type")
-                    # See ``category_for_album_row``: the tag/guessed type is a
-                    # fallback for an unclassified album, never a competing
-                    # opinion about a classified one.
-                    or track.get("releasetype")
-                    or ""
-                ).lower()
-                # ⚠️ `+acoustic` counts as live-state too. The OLD guard only
-                # checked "+live"/"(live)", so an album typed `album+acoustic` was
-                # treated as an ordinary album and had its "(Acoustic)" titles
-                # stripped on every save — the acoustic half of the same report.
-                # `_apply_live_remix_album_tagging` applies the Acoustic label on
-                # exactly that type, so the revert must recognise it as live state.
-                _stored_type_was_live = _album_type_is_live_state(_stored_type)
-                _saved_type_is_live = _album_type_is_live_state((album_type or "").lower())
-
-                if _stored_type_was_live and not _saved_type_is_live:
-                    # Guard first: the revert opens its own session and re-reads the
-                    # row, so calling it for every track on a plainly studio album
-                    # cost one SELECT per track and logged two INFO lines each for
-                    # no work. `track_carries_live_state` inspects the row we
-                    # already hold and only lets genuinely suspicious tracks through.
-                    if track_carries_live_state(track):
-                        try:
-                            if revert_track_live_state(str(track_id)):
-                                reverted_live_count += 1
-                        except Exception as revert_err:
-                            logger.debug("Live-state revert failed", track_id=track_id, error=str(revert_err))
-
-            # ── Phase 2a: the album genre FILL, in one statement ─────────────
-            # This used to call ``_apply_album_track_genres`` per track, each
-            # with its own session + commit. On a 100-track compilation that is
-            # 100 commits inside the save request — the reported timeout.
-            if _genre_fill_ids:
-                _genre_rows, _genre_failed = _apply_album_track_genres_batch(
-                    _genre_fill_ids, genres_str,
-                )
-                genre_only_writes += _genre_rows
-                genre_write_failures += _genre_failed
-
-            # ── Phase 2b: commit all per-track DB writes in one transaction ──
-            # Every payload collected by the loop lands in ONE session + commit
-            # instead of one per track (the reported ~68 s DB loop on a 14-track
-            # album). Counting is all-or-nothing at the batch level; see
-            # ``_persist_album_track_payloads``.
-            _updated, _failed = _persist_album_track_payloads(_db_payloads)
-            updated_count += _updated
-            db_failures += _failed
-
-            # ── Phase 2c: the RELEASE IDENTITY is album-wide, not per page ───
-            #
-            # ⚠️ THE LOOP ABOVE ONLY SEES THE ROWS ON THIS PAGE.
-            #
-            # ``album_detail`` scopes its row list to ONE release group (the one
-            # holding the most tracks), so a folder whose files disagree about
-            # their release group renders as an album with the majority's rows
-            # and the odd file is simply absent. Saving then wrote the corrected
-            # ``musicbrainz_albumid`` to those rows only: the odd file kept the
-            # OLD id, the next Navidrome import read it back off the file, and
-            # the album re-imported under the wrong release — the reported
-            # "I save the metadata and it still keeps importing as SKZ2020".
-            #
-            # A release id describes the ALBUM, so it must land on every row of
-            # that album, on and off the page. This is the same fan-out the
-            # album-page button and ``/api/album/update-ids`` already perform;
-            # it is repeated here because the page save is how the user actually
-            # edits the field.
-            if _album_mbid_field or _album_rg_field:
-                try:
-                    from services.metadata.album_service import (
-                        apply_album_wide_ids,
-                    )
-
-                    # ⚠️ Scope the fan-out to THIS release family. Two albums can
-                    # share an artist and name (a 2018 EP and a track on a later
-                    # compilation); an unscoped write gave both the same release
-                    # id, and the next scan wrote the wrong one back to the
-                    # files — the reported "keeps reverting to the old release".
-                    _prev_rg = next(
-                        (
-                            str(t.get("musicbrainz_releasegroupid") or "").strip()
-                            for t in tracks
-                            if str(t.get("musicbrainz_releasegroupid") or "").strip()
-                        ),
-                        "",
-                    )
-
-                    _album_wide = apply_album_wide_ids(
-                        artist=(new_artist or artist_name),
-                        album=(new_title or album_name),
-                        album_mbid=album_mbid if _album_mbid_field else None,
-                        release_group_mbid=(
-                            album_rg_mbid if _album_rg_field else None
-                        ),
-                        clear_album_mbid=(
-                            _album_mbid_field is not None and not album_mbid
-                        ),
-                        previous_release_group_mbid=_prev_rg or None,
-                    )
-                    if _album_wide.get("rows_updated", 0) > updated_count:
-                        # Rows outside this page's scope were corrected too; count
-                        # them so the save does not report a partial edit.
-                        updated_count = int(_album_wide.get("rows_updated") or 0)
-                    logger.info(
-                        "Album save: release identity fanned out album-wide",
-                        artist=artist_name, album=album_name,
-                        rows_updated=_album_wide.get("rows_updated"),
-                        files_updated=_album_wide.get("files_updated"),
-                    )
-                    # A malformed row (its release id was the GROUP id) or a
-                    # folder assembled from mixed editions is repaired here,
-                    # using the local tracklist to pick the edition.
-                    try:
-                        from services.metadata.album_release_unify_service import (
-                            unify_album_release_identity,
-                        )
-
-                        unify_album_release_identity(
-                            new_artist or artist_name,
-                            new_title or album_name,
-                            release_group_mbid=album_rg_mbid or _prev_rg or None,
-                            preferred_release_mbid=album_mbid or None,
-                        )
-                    except Exception as _unify_exc:
-                        logger.debug(
-                            "Album save: release identity unify failed",
-                            artist=artist_name, album=album_name,
-                            error=str(_unify_exc),
-                        )
-                except Exception as _wide_err:
-                    # Never fatal — the page's own rows are already saved.
-                    logger.warning(
-                        "Album save: album-wide release id fan-out failed",
-                        artist=artist_name, album=album_name,
-                        error=str(_wide_err),
-                    )
-
-            # ── Phase 2d: push the FINAL GENRES to the audio files ───────────
-            #
-            # ⭐ A SAVED GENRE EDIT USED TO STAY IN THE DATABASE.
-            #
-            # ``_apply_album_track_genres`` writes ``tracks.genres`` only — the
-            # file's genre tag belonged to the popularity scan, which syncs it
-            # DB → file via ``sync_album_file_tags``. But the scan only runs on
-            # the next popularity pass, so until then Navidrome (which reads the
-            # FILES) kept showing the old genres while the page showed the new
-            # ones. Reported as "Final Genres show this, but they haven't been
-            # pushed to the tracks in Navidrome", and visible in the raw tags:
-            # track 01 carried the container's own "Nu Metal/Alternative Metal/
-            # Industrial Metal" while the album page listed a different set.
-            #
-            # Re-uses an existing writer rather than adding a second one, so the
-            # file tag and the database keep ONE definition of the value.
-            # Album-level, not per track: ``apply_genres_to_album`` resolves each
-            # row's path, writes the file and the column together, and reports
-            # what it could not reach.
-            # ⚠️ ONLY WHEN A GENRE ACTUALLY CHANGED. ``genres_str`` is set on
-            # every save of an album with a genre box, so keying off it ran the
-            # whole album's tag pass on every unrelated edit (a title fix would
-            # re-read and rewrite every file). ``genre_only_writes`` counts the
-            # tracks this save actually wrote genres to.
-            #
-            # ⚠️⚠️ THE FILE WRITE, NOT ``sync_album_file_tags``.
-            #
-            # That helper is the SCAN's, and its "active genre cleanup" re-derives
-            # every track's genres from its own source columns and UPDATEs the
-            # database before writing files. Called from a page save it silently
-            # replaced the list the user had just chosen: the album fill wrote
-            # "Rock, Pop" onto a bare track and the cleanup immediately reverted
-            # it to the track's own "Metalcore"
-            # (``test_album_save_genre_precedence`` caught exactly that).
-            #
-            # So this pushes the value that is NOW IN THE DATABASE onto the files,
-            # and nothing else. ``apply_genres_to_album`` is the existing writer
-            # that does precisely that — DB and files in one pass, one definition.
-            if genre_only_writes:
-                try:
-                    from services.metadata.album_service import (
-                        apply_genres_to_album,
-                    )
-
-                    _push = apply_genres_to_album(
-                        new_artist or artist_name,
-                        new_title or album_name,
-                        parsed.genres_list,
-                    ) or {}
-                    logger.info(
-                        "Album save: final genres pushed to files",
-                        artist=artist_name, album=album_name,
-                        files=_push.get("updated"),
-                        failed=_push.get("failed"),
-                    )
-                except Exception as _genre_file_err:
-                    # Never fatal — the DB is correct and the next scan retries.
-                    logger.warning(
-                        "Album save: pushing genres to files failed",
-                        artist=artist_name, album=album_name,
-                        error=str(_genre_file_err),
-                    )
-
-            # ── Do-not-search-album-release flag ─────────────────────────────
-            # A custom album (not on MusicBrainz/Discogs) can be marked so the
-            # album-release lookups are skipped. Written ALBUM-WIDE AFTER the
-            # rename below so every track agrees on the final artist/album.
-            #
-            # ⚠️ PRESENCE-GATED: the checkbox now lives in its OWN card with its
-            # own Save button (POST /api/album/lookup-skip), so this big save no
-            # longer carries the field. If the handler kept reading
-            # ``form.get(...)`` unconditionally, every big save would compute False
-            # and CLEAR the flag — and a live-tree save (whose form never had the
-            # field at all) would clear a custom album marked from the rebuilt page.
-            # "Absent" must mean "not part of this save", so only write when the
-            # field was actually posted.
-            try:
-                if "album_lookup_skip" in form:
-                    from services.metadata.album_lookup_skip_service import set_album_lookup_skip
-                    _skip_lookup = str(form.get("album_lookup_skip") or "").strip().lower() in (
-                        "1", "true", "on", "yes"
-                    )
-                    set_album_lookup_skip(
-                        new_artist or artist_name,
-                        new_title or album_name,
-                        _skip_lookup,
-                    )
-            except Exception as _skip_lookup_err:
-                logger.debug("Album lookup-skip flag write failed", error=str(_skip_lookup_err))
+        # Everything the service does — per-track payload build, the batched
+        # genre fill, the live-state reverts, the bulk upsert, the album-wide
+        # identity fan-out and the lookup-skip write — is SYNCHRONOUS database
+        # work. It used to run inline in this ``async`` handler, so a slow
+        # database stalled the whole hypercorn worker AND had no deadline: the
+        # one unbounded phase of the save, and the remaining cause of the
+        # Cloudflare 524. It still runs via ``asyncio.to_thread``; nothing in it
+        # awaits, and every input is plain data by the time it is called.
 
         # ⚠️ BOUNDED. Running it off the event loop stopped it stalling the
         # worker, but it was still UNBOUNDED: a large album against a slow or
@@ -3331,8 +2821,9 @@ async def album_detail(album_path: str) -> Any:
             _SAVE_TOTAL_BUDGET_SECONDS - (time.monotonic() - _save_started),
         )
         try:
-            await asyncio.wait_for(
-                asyncio.to_thread(_album_db_phase), timeout=_db_budget
+            _db_result = await asyncio.wait_for(
+                asyncio.to_thread(run_album_db_phase, _save_context, _save_hooks),
+                timeout=_db_budget,
             )
         except (asyncio.TimeoutError, TimeoutError):
             logger.warning(
@@ -3369,6 +2860,16 @@ async def album_detail(album_path: str) -> Any:
                 )
                 + "#tab-details"
             )
+
+        # Unpacked into the handler's OWN names so the file phase, the flashes
+        # and the phase log below are unchanged by the move.
+        updated_count = _db_result.updated_count
+        reverted_live_count = _db_result.reverted_live_count
+        db_failures = _db_result.db_failures
+        genre_write_failures = _db_result.genre_write_failures
+        genre_only_writes = _db_result.genre_only_writes
+        genre_tracks_kept = _db_result.genre_tracks_kept
+        _file_jobs = _db_result.file_jobs
 
         # The database half is done — recorded here so the phase log can still
         # separate the DB loop from everything that touches the disk.

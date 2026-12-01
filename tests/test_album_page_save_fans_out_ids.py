@@ -36,6 +36,18 @@ from services.metadata import album_service
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 UI_ROUTES = REPO_ROOT / "routes" / "ui_routes.py"
+#: ⚠️ The save's DATABASE phase moved out of the handler into this service
+#: (``AlbumSaveService.apply``). These assertions are about the SAVE, not about
+#: which module hosts it, so they read BOTH sources.
+ALBUM_SAVE_SERVICE = REPO_ROOT / "services" / "albums" / "album_save_service.py"
+
+
+def _save_source() -> str:
+    return (
+        UI_ROUTES.read_text(encoding="utf-8")
+        + "\n\n"
+        + ALBUM_SAVE_SERVICE.read_text(encoding="utf-8")
+    )
 
 
 def apply_album_wide_ids(**kwargs):
@@ -213,7 +225,7 @@ class TestBothReleaseIdSpellings:
 
 class TestThePageSaveFansOutAlbumWide:
     def test_the_save_calls_the_album_wide_writer(self) -> None:
-        src = UI_ROUTES.read_text(encoding="utf-8")
+        src = _save_source()
         assert "apply_album_wide_ids" in src, (
             "the album-page save still only writes the rows it displayed, so a "
             "file carrying a stale release id keeps it"
@@ -221,21 +233,21 @@ class TestThePageSaveFansOutAlbumWide:
 
     def test_it_runs_after_the_page_rows_are_committed(self) -> None:
         """The on-screen rows must be saved before the wider fan-out."""
-        src = UI_ROUTES.read_text(encoding="utf-8")
-        persist_at = src.index("_persist_album_track_payloads(_db_payloads)")
+        src = _save_source()
+        persist_at = src.index("_db_payloads, write_bulk=")
         wide_at = src.index("apply_album_wide_ids(")
         assert persist_at < wide_at
 
     def test_it_is_gated_on_the_field_being_submitted(self) -> None:
         """A save that never carried the box must not rewrite the identity."""
-        src = UI_ROUTES.read_text(encoding="utf-8")
+        src = _save_source()
         start = src.index("── Phase 2c: the RELEASE IDENTITY is album-wide")
         block = src[start:start + 2400]
-        assert "_album_mbid_field" in block
-        assert "_album_rg_field" in block
+        assert "album_mbid_field" in block
+        assert "album_rg_field" in block
 
     def test_a_fan_out_failure_cannot_fail_the_save(self) -> None:
-        src = UI_ROUTES.read_text(encoding="utf-8")
+        src = _save_source()
         start = src.index("── Phase 2c: the RELEASE IDENTITY is album-wide")
         # To the end of the fan-out block, wherever the except lands.
         end = src.index("── Do-not-search-album-release flag", start)

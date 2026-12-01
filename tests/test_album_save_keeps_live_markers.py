@@ -61,10 +61,19 @@ UI_ROUTES = REPO_ROOT / "routes" / "ui_routes.py"
 
 
 def _album_save_source() -> str:
-    """The album-detail handler's own source."""
-    from routes import ui_routes
+    """The album save's own source.
 
-    return inspect.getsource(ui_routes.album_detail)
+    ⚠️ TWO modules since the DATABASE phase moved to
+    ``services/albums/album_save_service.py``: the handler still owns the form,
+    the budget and the file phase, the service owns the per-track revert. These
+    assertions are about the SAVE, so they read both.
+    """
+    from routes import ui_routes
+    from services.albums.album_save_service import AlbumSaveService
+
+    return inspect.getsource(ui_routes.album_detail) + "\n\n" + inspect.getsource(
+        AlbumSaveService.apply
+    )
 
 
 def _code_only(source: str) -> str:
@@ -131,7 +140,11 @@ class TestLiveStateTypeDetection:
 
     def test_the_matcher_uses_word_boundaries(self):
         """Pin the mechanism, because a substring version passes most cases."""
-        src = _code_only(inspect.getsource(_album_type_is_live_state))
+        # The canonical definition moved with the save's database phase;
+        # ``ui_routes._album_type_is_live_state`` delegates to it.
+        from services.albums.album_save_service import album_type_is_live_state
+
+        src = _code_only(inspect.getsource(album_type_is_live_state))
         assert "\\b" in src, (
             "_album_type_is_live_state stopped using word boundaries, so "
             "'Delivery' / 'Alive' would now match as live releases"

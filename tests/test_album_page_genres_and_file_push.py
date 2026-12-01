@@ -86,7 +86,15 @@ class TestTheAlbumGenresBarCanBeCleared:
 
 class TestTheSavePushesGenresToTheFiles:
     def _save_source(self) -> str:
-        return (REPO_ROOT / "routes" / "ui_routes.py").read_text(encoding="utf-8")
+        # The genre push moved into the save's database phase
+        # (services/albums/album_save_service.py). Both halves are "the save".
+        return (
+            (REPO_ROOT / "routes" / "ui_routes.py").read_text(encoding="utf-8")
+            + "\n\n"
+            + (
+                REPO_ROOT / "services" / "albums" / "album_save_service.py"
+            ).read_text(encoding="utf-8")
+        )
 
     def test_the_save_calls_the_file_writer(self) -> None:
         assert "apply_genres_to_album(" in self._save_source(), (
@@ -109,7 +117,7 @@ class TestTheSavePushesGenresToTheFiles:
         # the window by the next section marker rather than a character count.
         end = src.index("Do-not-search-album-release flag", start)
         block = src[start:end]
-        assert "if genre_only_writes:" in block, (
+        assert "if result.genre_only_writes:" in block, (
             "keying off the presence of the album_genres field would rewrite "
             "every file on every unrelated save"
         )

@@ -41,6 +41,12 @@ UI_SOURCE = (REPO_ROOT / "routes" / "ui_routes.py").read_text(encoding="utf-8")
 #: The save handler only — the module has a second writer of ``payload`` and
 #: helpers whose names repeat these patterns, so whole-file searches lied.
 ROUTE_SOURCE = UI_SOURCE[UI_SOURCE.index("async def album_detail("):]
+#: The save's DATABASE phase moved to this service (``AlbumSaveService.apply``).
+#: The per-track payload build, the staged review and the genre fill live there
+#: now; the handler keeps the form, the budgets and the file phase.
+SERVICE_SOURCE = (
+    REPO_ROOT / "services" / "albums" / "album_save_service.py"
+).read_text(encoding="utf-8")
 
 
 # ===========================================================================
@@ -57,8 +63,11 @@ class TestThePhasesRunInAnOrderThatPreservesTheReview:
         disjoint set — the release/extended fields — so it is not the
         invariant.)
         """
-        album_first = ROUTE_SOURCE.index('payload["writer"] = track_composer')
-        staged_next = ROUTE_SOURCE.index("_staged_for_track = _staged_updates.get(")
+        # The per-track payload build moved to
+        # ``services/albums/album_save_service.py``; the ordering it must keep is
+        # inside that one pass, so the markers are read there.
+        album_first = SERVICE_SOURCE.index('payload["writer"] = context.track_composer')
+        staged_next = SERVICE_SOURCE.index("_staged_for_track = context.staged_updates.get(")
 
         assert album_first < staged_next, (
             "the staged per-track review must be applied AFTER the album-wide "
@@ -442,14 +451,18 @@ class TestTheSaveCannotOutliveTheOriginTimeout:
 
     def test_the_route_collects_file_jobs_instead_of_writing_inline(self):
         """Phase 3 is queued in the loop and run once, after it."""
-        queue_at = ROUTE_SOURCE.index("_file_jobs.append(")
-        # The DB write is now ONE batched call after the loop, so the file
-        # JOBS are queued first and the album's single commit follows. What
-        # matters is that the commit still lands before the file phase runs.
-        persist_at = ROUTE_SOURCE.index("_persist_album_track_payloads(_db_payloads)")
+        # The queueing moved into the save's database phase; the DISK phase is
+        # still the handler's. What matters is that the jobs are collected (not
+        # written) and that the database phase still runs before the file phase.
+        assert "_file_jobs.append(" in SERVICE_SOURCE, (
+            "the file writes must be QUEUED, not performed inside the DB loop"
+        )
+        db_phase_at = ROUTE_SOURCE.index(
+            "asyncio.to_thread(run_album_db_phase"
+        )
         run_at = ROUTE_SOURCE.index("_run_album_file_sync_phases")
 
-        assert queue_at < run_at and persist_at < run_at, (
+        assert db_phase_at < run_at, (
             "the file phase must stay AFTER the database writes and be "
             "started once for the album, not once per track"
         )

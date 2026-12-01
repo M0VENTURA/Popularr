@@ -142,9 +142,11 @@ class TestTheSavePassesItsOwnReleaseFamily:
     def test_the_page_save_scopes_the_fan_out(self):
         import inspect
 
-        import routes.ui_routes as ui_routes
+        from services.albums import album_save_service
 
-        source = inspect.getsource(ui_routes)
+        # The fan-out moved with the save's database phase; the SCOPE it passes
+        # is what this pins.
+        source = inspect.getsource(album_save_service)
         start = source.index("apply_album_wide_ids(")
         window = source[start:start + 900]
         assert "previous_release_group_mbid=" in window, (

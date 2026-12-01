@@ -151,8 +151,37 @@ def _parse_staged(form: Any) -> dict[str, dict[str, Any]]:
 
 @dataclass
 class AlbumSaveResult:
+    """What a save phase reports back to the route.
+
+    The DATABASE fields are what ``services.albums.album_save_service`` fills in;
+    the file/cover fields are reserved for the next slice and still decided by
+    ``album_detail`` itself.
+
+    ⚠️ ``db_failures`` is not cosmetic. A refused write must never fall through
+    to the "No changes were made." flash — that told the user their edit was a
+    no-op when the database had actually rejected it.
+    """
+
+    #: Rows written (``updated_count`` in the handler). Album-wide identity
+    #: fan-out can RAISE this beyond the number of rows on the page.
     updated_count: int = 0
+    #: Writes the database REFUSED.
     db_failures: int = 0
+    #: Live/acoustic title markers reverted for a reclassified album.
+    reverted_live_count: int = 0
+    #: Genre writes that matched no rows (see ``update_track_genres``).
+    genre_write_failures: int = 0
+    #: Tracks this save actually wrote album genres to. Genres bypass the track
+    #: payload, so a genres-only save would otherwise report no changes.
+    genre_only_writes: int = 0
+    #: Tracks that KEPT their own track-level genres (they outrank the album's).
+    genre_tracks_kept: int = 0
+    #: ``(track_id, track_row, payload, strip_disc_numbers)`` — collected by the
+    #: DB phase, written by the route's file phase.
+    file_jobs: list[tuple[Any, dict[str, Any], dict[str, Any], bool]] = field(
+        default_factory=list
+    )
+
     file_failures: int = 0
     file_synced: bool = False
     backgrounded: bool = False

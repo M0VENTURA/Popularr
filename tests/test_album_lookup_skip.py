@@ -365,7 +365,13 @@ class TestWiring:
         assert "not _mode_finalise" in window
 
     def test_save_writes_the_flag_album_wide(self):
+        # The flag write moved into the save's database phase
+        # (services/albums/album_save_service.py); album_data stayed in the
+        # route. Both are the save, which is what this test is about.
         src = (REPO_ROOT / "routes" / "ui_routes.py").read_text(encoding="utf-8")
+        src += "\n\n" + (
+            REPO_ROOT / "services" / "albums" / "album_save_service.py"
+        ).read_text(encoding="utf-8")
         assert "set_album_lookup_skip(" in src, "the album save must write the flag"
         assert "album_lookup_skip" in src.split("album_data = {")[1].split("}")[0], (
             "album_data must carry the flag so the template renders the checkbox checked"

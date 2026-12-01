@@ -100,11 +100,19 @@ class TestTheBlockMovedToTheTop:
 class TestTheBigSaveCannotClearTheFlag:
     @staticmethod
     def _handler_src() -> str:
-        return (REPO_ROOT / "routes" / "ui_routes.py").read_text(encoding="utf-8")
+        # The flag write moved into the save's database phase; the handler still
+        # owns the album_data block other tests here read. Both are "the save".
+        return (
+            (REPO_ROOT / "routes" / "ui_routes.py").read_text(encoding="utf-8")
+            + "\n\n"
+            + (
+                REPO_ROOT / "services" / "albums" / "album_save_service.py"
+            ).read_text(encoding="utf-8")
+        )
 
     def test_the_flag_write_is_presence_gated(self) -> None:
         src = self._handler_src()
-        assert 'if "album_lookup_skip" in form:' in src, (
+        assert 'if "album_lookup_skip" in form_fields:' in src, (
             "the big save must only write the flag when the field was "
             "actually posted — otherwise every save without the checkbox "
             "clears it (and a live-tree save would clear a custom album "
@@ -113,7 +121,7 @@ class TestTheBigSaveCannotClearTheFlag:
 
     def test_the_gate_precedes_the_write(self) -> None:
         src = self._handler_src()
-        gate = src.index('if "album_lookup_skip" in form:')
+        gate = src.index('if "album_lookup_skip" in form_fields:')
         write = src.index("set_album_lookup_skip(", gate)
         assert gate < write, "the write must sit INSIDE the presence gate"
 
