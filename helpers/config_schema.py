@@ -1826,6 +1826,139 @@ _WIKIDATA_FIELDS: tuple[ConfigField, ...] = (
     ),
 )
 
+#: File Management → File Conversion.
+_DOWNLOADS_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="conversion.enabled", id="downloads_conversion_enabled",
+        label="Enable Conversion on Import", kind="bool", default=False,
+        group="conversion", section="downloads", layout="row-switch",
+        help="Transcode FLAC files to MP3 when organizing downloaded files into the "
+             "music library and when renaming album files. Metadata and cover art are "
+             "carried over during conversion.",
+    ),
+    ConfigField(
+        key="conversion.mode", id="downloads_conversion_mode",
+        label="Conversion Mode", kind="select", default="flac_to_mp3",
+        group="conversion", section="downloads", layout="row",
+        options=(
+            ("flac_to_mp3", "FLAC to MP3"),
+            ("flac_to_m4a", "FLAC to M4A (AAC)"),
+            ("none", "Disabled (Move as-is)"),
+        ),
+        help="Which conversion to run when enabled.",
+    ),
+    ConfigField(
+        key="conversion.mp3_bitrate_kbps", id="downloads_conversion_mp3_bitrate",
+        label="MP3 Bitrate (kbps)", kind="number", default=320,
+        min=96, max=320, step=1, group="conversion", section="downloads",
+        layout="row",
+        help="Output bitrate for FLAC → MP3 conversion.",
+    ),
+    ConfigField(
+        key="conversion.original_handling",
+        id="downloads_conversion_original_handling",
+        label="Original File Handling", kind="select",
+        default="move_to_original", group="conversion", section="downloads",
+        layout="row",
+        options=(
+            ("move_to_original", "Move to Downloads/Original"),
+            ("delete", "Delete original after convert"),
+        ),
+        help="What happens to the original (unconverted) file after a successful "
+             "conversion during download import.",
+    ),
+    ConfigField(
+        key="conversion.original_subfolder",
+        id="downloads_conversion_original_subfolder",
+        label="Original Archive Subfolder", kind="text", default="Original",
+        group="conversion", section="downloads", layout="row",
+        help="This folder is ignored by queue scanners.",
+    ),
+)
+
+#: File Management → File Metadata (tag writing).
+_TAGGING_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="write_tags_to_file", id="tagging_write_enabled",
+        label="Write Tags to Audio Files", kind="bool", default=True,
+        group="tag_writing", section="tagging", layout="row-switch",
+        help="Master toggle. When off, all scans (popularity, metadata, Essentia, "
+             "covers) save to the database only — no file is modified. "
+             "Default: <strong>on</strong>.",
+    ),
+    ConfigField(
+        key="write_options.ratings_only", id="tagging_ratings_only",
+        label="Ratings Only", kind="bool", default=False,
+        group="tag_writing", section="tagging", layout="row-switch",
+        help="Write POPM (MP3) / RATING (FLAC) star ratings only — never touch text "
+             "metadata, genres or cover art.",
+    ),
+    ConfigField(
+        key="write_options.fill_missing_only", id="tagging_fill_missing_only",
+        label="Fill Missing Only", kind="bool", default=False,
+        group="tag_writing", section="tagging", layout="row-switch",
+        help="Only write tags whose ID3 frame / Vorbis comment is currently empty — "
+             "never overwrite existing values.",
+    ),
+    ConfigField(
+        key="sync_album_tags_on_scan", id="tagging_sync_album_scan",
+        label="Fill Missing Tags After Album Metadata Scan", kind="bool",
+        default=True, group="tag_writing", section="tagging",
+        layout="row-switch",
+        help="At the end of each album's metadata scan, write any missing tags (title, "
+             "artist, album, year, track/disc, genres, ISRC, composer, MusicBrainz IDs) "
+             "into the audio files — never overwriting existing values — and record "
+             "per-track corrections for file values that differ from what MusicBrainz "
+             "resolved. MBIDs are only written when the album's tracklist perfectly "
+             "matches the MusicBrainz release. Default: <strong>on</strong>.",
+    ),
+    ConfigField(
+        key="skip_unchanged_ratings", id="tagging_skip_unchanged",
+        label="Skip Unchanged Ratings", kind="bool", default=True,
+        group="tag_writing", section="tagging", layout="row-switch",
+        help="When a scan assigns the same star rating a track already has, don't "
+             "rewrite the audio file or re-sync that rating to Navidrome. This is the "
+             "biggest disk-write source during scans — each rating save rewrites the "
+             "entire file. Turn off to always rewrite (e.g. to repair tags after an "
+             "external tagger). Default: <strong>on</strong>.",
+    ),
+    ConfigField(
+        key="defer_file_writes", id="tagging_defer_writes",
+        label="Write File Tags in the Background", kind="bool", default=True,
+        group="tag_writing", section="tagging", layout="row-switch",
+        help="Queue each album's file tag writes onto a small worker pool instead of "
+             "blocking the scan on them. A tag write is a read-modify-write of the "
+             "whole audio file (3-4 passes on a network mount), and doing it inline "
+             "dominated the scan's wall clock. The database genres are written either "
+             "way — the playlists read those — so the scan no longer waits for the "
+             "disk. Turn off to write inline again. Default: <strong>on</strong>.",
+    ),
+    ConfigField(
+        key="write_options.embed_lyrics", id="tagging_embed_lyrics",
+        label="Embed Lyrics", kind="bool", default=False,
+        group="tag_writing", section="tagging", layout="row-switch",
+        help="Save lyrics to USLT/SYLT frames inside the file when lyrics are set.",
+    ),
+    ConfigField(
+        key="preserve_file_timestamps", id="tagging_preserve_timestamps",
+        label="Preserve File Timestamps", kind="bool", default=True,
+        group="tag_writing", section="tagging", layout="row-switch",
+        help="Only restores mtime/atime when a write is a no-op. When tags actually "
+             "change, the new timestamp is kept so Navidrome detects the file and "
+             "refreshes its mapped tags on scan.",
+    ),
+)
+
+_FILESYSTEM_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="audio_formats", id="filesystem_audio_formats",
+        label="Supported Audio Formats", kind="csv",
+        default=[".mp3", ".flac", ".m4a", ".ogg", ".wav", ".aac", ".wma"],
+        group="filesystem_formats", section="filesystem", layout="row",
+        help="Comma-separated list of extensions the scanner treats as audio files.",
+    ),
+)
+
 #: Every field declared in this module, by section. The export/validation use
 #: this; the template asks for one GROUP at a time.
 SCHEMA: dict[str, tuple[ConfigField, ...]] = {
@@ -1842,6 +1975,9 @@ SCHEMA: dict[str, tuple[ConfigField, ...]] = {
     "api_integrations": _API_FIELDS,
     "navidrome": _NAVIDROME_FIELDS,
     "wikidata": _WIKIDATA_FIELDS,
+    "downloads": _DOWNLOADS_FIELDS,
+    "tagging": _TAGGING_FIELDS,
+    "filesystem": _FILESYSTEM_FIELDS,
 }
 
 

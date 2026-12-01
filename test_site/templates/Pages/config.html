@@ -1499,42 +1499,7 @@
     </div>
     <div class="card-body">
       <div class="row g-3">
-        <div class="col-12">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="downloads_conversion_enabled" {% if config.get('downloads', {}).get('conversion', {}).get('enabled', False) %}checked{% endif %}>
-            <label class="form-check-label" for="downloads_conversion_enabled"><strong>Enable Conversion on Import</strong></label>
-            <small class="d-block text-muted">Transcode FLAC files to MP3 when organizing downloaded files into the music library and when renaming album files. Metadata and cover art are carried over during conversion.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="downloads_conversion_mode">Conversion Mode</label>
-          {% set conversion_mode = config.get('downloads', {}).get('conversion', {}).get('mode', 'flac_to_mp3') %}
-          <select class="form-select" id="downloads_conversion_mode">
-            <option value="flac_to_mp3" {% if conversion_mode == 'flac_to_mp3' %}selected{% endif %}>FLAC to MP3</option>
-            <option value="flac_to_m4a" {% if conversion_mode == 'flac_to_m4a' %}selected{% endif %}>FLAC to M4A (AAC)</option>
-            <option value="none" {% if conversion_mode == 'none' %}selected{% endif %}>Disabled (Move as-is)</option>
-          </select>
-          <small class="form-text text-muted">Which conversion to run when enabled.</small>
-        </div>
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="downloads_conversion_mp3_bitrate">MP3 Bitrate (kbps)</label>
-          <input type="number" class="form-control" id="downloads_conversion_mp3_bitrate" min="96" max="320" step="1" value="{{ config.get('downloads', {}).get('conversion', {}).get('mp3_bitrate_kbps', 320) }}">
-          <small class="form-text text-muted">Output bitrate for FLAC → MP3 conversion.</small>
-        </div>
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="downloads_conversion_original_handling">Original File Handling</label>
-          {% set original_handling = config.get('downloads', {}).get('conversion', {}).get('original_handling', 'move_to_original') %}
-          <select class="form-select" id="downloads_conversion_original_handling">
-            <option value="move_to_original" {% if original_handling == 'move_to_original' %}selected{% endif %}>Move to Downloads/Original</option>
-            <option value="delete" {% if original_handling == 'delete' %}selected{% endif %}>Delete original after convert</option>
-          </select>
-          <small class="form-text text-muted">What happens to the original (unconverted) file after a successful conversion during download import.</small>
-        </div>
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="downloads_conversion_original_subfolder">Original Archive Subfolder</label>
-          <input type="text" class="form-control" id="downloads_conversion_original_subfolder" placeholder="Original" value="{{ config.get('downloads', {}).get('conversion', {}).get('original_subfolder', 'Original') }}">
-          <div class="form-text">This folder is ignored by queue scanners.</div>
-        </div>
+        {% for field in schema_downloads.conversion %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12">
           <div class="alert alert-info mb-0 py-2 small">
             <i class="bi bi-info-circle"></i> When <strong>Rename Files</strong> converts a FLAC track, the original FLAC is replaced by the converted MP3 in the library (the archive options above apply to download imports).
@@ -1559,65 +1524,8 @@
           permission mismatches crash scans.
         </small>
       </div>
-      {% set tagging_cfg = config.get('tagging', {}) %}
-      {% set tag_opts = tagging_cfg.get('write_options', {}) %}
       <div class="row g-3">
-        <div class="col-12">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="tagging_write_enabled" {% if tagging_cfg.get('write_tags_to_file', True) %}checked{% endif %}>
-            <label class="form-check-label" for="tagging_write_enabled"><strong>Write Tags to Audio Files</strong></label>
-            <small class="d-block text-muted">Master toggle. When off, all scans (popularity, metadata, Essentia, covers) save to the database only — no file is modified. Default: <strong>on</strong>.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="tagging_ratings_only" {% if tag_opts.get('ratings_only', False) %}checked{% endif %}>
-            <label class="form-check-label" for="tagging_ratings_only">Ratings Only</label>
-            <small class="d-block text-muted">Write POPM (MP3) / RATING (FLAC) star ratings only — never touch text metadata, genres or cover art.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="tagging_fill_missing_only" {% if tag_opts.get('fill_missing_only', False) %}checked{% endif %}>
-            <label class="form-check-label" for="tagging_fill_missing_only">Fill Missing Only</label>
-            <small class="d-block text-muted">Only write tags whose ID3 frame / Vorbis comment is currently empty — never overwrite existing values.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="tagging_sync_album_scan" {% if tagging_cfg.get('sync_album_tags_on_scan', True) %}checked{% endif %}>
-            <label class="form-check-label" for="tagging_sync_album_scan">Fill Missing Tags After Album Metadata Scan</label>
-            <small class="d-block text-muted">At the end of each album's metadata scan, write any missing tags (title, artist, album, year, track/disc, genres, ISRC, composer, MusicBrainz IDs) into the audio files — never overwriting existing values — and record per-track corrections for file values that differ from what MusicBrainz resolved. MBIDs are only written when the album's tracklist perfectly matches the MusicBrainz release. Default: <strong>on</strong>.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="tagging_skip_unchanged" {% if tagging_cfg.get('skip_unchanged_ratings', True) %}checked{% endif %}>
-            <label class="form-check-label" for="tagging_skip_unchanged">Skip Unchanged Ratings</label>
-            <small class="d-block text-muted">When a scan assigns the same star rating a track already has, don't rewrite the audio file or re-sync that rating to Navidrome. This is the biggest disk-write source during scans — each rating save rewrites the entire file. Turn off to always rewrite (e.g. to repair tags after an external tagger). Default: <strong>on</strong>.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="tagging_defer_writes" {% if tagging_cfg.get('defer_file_writes', True) %}checked{% endif %}>
-            <label class="form-check-label" for="tagging_defer_writes">Write File Tags in the Background</label>
-            <small class="d-block text-muted">Queue each album's file tag writes onto a small worker pool instead of blocking the scan on them. A tag write is a read-modify-write of the whole audio file (3-4 passes on a network mount), and doing it inline dominated the scan's wall clock. The database genres are written either way — the playlists read those — so the scan no longer waits for the disk. Turn off to write inline again. Default: <strong>on</strong>.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="tagging_embed_lyrics" {% if tag_opts.get('embed_lyrics', False) %}checked{% endif %}>
-            <label class="form-check-label" for="tagging_embed_lyrics">Embed Lyrics</label>
-            <small class="d-block text-muted">Save lyrics to USLT/SYLT frames inside the file when lyrics are set.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" id="tagging_preserve_timestamps" {% if tagging_cfg.get('preserve_file_timestamps', True) %}checked{% endif %}>
-            <label class="form-check-label" for="tagging_preserve_timestamps">Preserve File Timestamps</label>
-            <small class="d-block text-muted">Only restores mtime/atime when a write is a no-op. When tags actually change, the new timestamp is kept so Navidrome detects the file and refreshes its mapped tags on scan.</small>
-          </div>
-        </div>
+        {% for field in schema_tagging.tag_writing %}{{ render_config_field(field) }}{% endfor %}
       </div>
     </div>
   </div>
@@ -1631,8 +1539,7 @@
     <div class="card-body">
       <div class="row g-3">
         <div class="col-12">
-          <label class="form-label form-label-sm" for="filesystem_audio_formats">Supported Audio Formats</label>
-          <input type="text" class="form-control form-control-sm" id="filesystem_audio_formats" placeholder=".mp3, .flac, .m4a, .ogg, .wav, .aac, .wma" value="{{ config.get('filesystem', {}).get('audio_formats', ['.mp3', '.flac', '.m4a', '.ogg', '.wav', '.aac', '.wma'])|join(', ') }}">
+          {{ render_config_field(schema_filesystem.filesystem_formats[0]) }}
         </div><!-- /col-12 -->
       </div><!-- /row g-3 -->
     </div><!-- /card-body -->

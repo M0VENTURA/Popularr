@@ -4922,6 +4922,19 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
                 group: fields_for_group(group, config, section="wikidata")
                 for group in groups("wikidata")
             },
+            # File Management → conversion, tagging, filesystem formats.
+            "schema_downloads": {
+                group: fields_for_group(group, config, section="downloads")
+                for group in groups("downloads")
+            },
+            "schema_tagging": {
+                group: fields_for_group(group, config, section="tagging")
+                for group in groups("tagging")
+            },
+            "schema_filesystem": {
+                group: fields_for_group(group, config, section="filesystem")
+                for group in groups("filesystem")
+            },
         }
     except Exception as exc:
         logger.debug("Config schema context unavailable", error=str(exc))
@@ -4942,6 +4955,9 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
             "schema_api_integrations": {},
             "schema_navidrome": {},
             "schema_wikidata": {},
+            "schema_downloads": {},
+            "schema_tagging": {},
+            "schema_filesystem": {},
         }
 
 

@@ -214,6 +214,18 @@ class TestTheRealPageRendersTheSchema:
                 group: fields_for_group(group, {}, section="wikidata")
                 for group in groups("wikidata")
             },
+            schema_downloads={
+                group: fields_for_group(group, {}, section="downloads")
+                for group in groups("downloads")
+            },
+            schema_tagging={
+                group: fields_for_group(group, {}, section="tagging")
+                for group in groups("tagging")
+            },
+            schema_filesystem={
+                group: fields_for_group(group, {}, section="filesystem")
+                for group in groups("filesystem")
+            },
         )
         all_fields = [field for fields in SCHEMA.values() for field in fields]
         missing = [
