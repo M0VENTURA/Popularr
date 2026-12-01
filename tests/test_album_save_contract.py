@@ -19,6 +19,18 @@ def test_form_aliases_and_presence_are_captured():
     assert parsed.discogs_present is True
 
 
+def test_album_artist_id_wins_over_track_artist_id():
+    tracks = [
+        {"musicbrainz_artistid": "track-artist"},
+        {"musicbrainz_albumartistid": "album-artist"},
+    ]
+    assert AlbumSaveInput.displayed_artist_mbid(tracks) == "track-artist"
+    assert AlbumSaveInput.displayed_artist_mbid([
+        {"musicbrainz_albumartistid": "album-artist"},
+        {"musicbrainz_artistid": "track-artist"},
+    ]) == "album-artist"
+
+
 def test_release_id_equal_to_group_is_flagged():
     parsed = AlbumSaveInput.from_form({
         "album_mbid": "same-uuid",

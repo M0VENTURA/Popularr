@@ -53,6 +53,20 @@ class AlbumSaveInput:
             and self.album_mbid.casefold() == self.album_rg_mbid.casefold()
         )
 
+    @staticmethod
+    def displayed_artist_mbid(tracks: list[dict[str, Any]]) -> str:
+        """The artist id the page's single Artist ID box renders.
+
+        The album-artist column wins over a track-artist id; otherwise a
+        compilation would show (and later fan out) the first track's artist.
+        """
+        for track in tracks:
+            for column in ("musicbrainz_albumartistid", "musicbrainz_artistid"):
+                value = str(track.get(column) or "").strip()
+                if value:
+                    return value
+        return ""
+
     @classmethod
     def from_form(cls, form: Any) -> "AlbumSaveInput":
         def value(*names: str) -> str:

@@ -2540,20 +2540,7 @@ async def album_detail(album_path: str) -> Any:
         # value it showed, so clearing the box removes the column that supplied
         # it without wiping a genuinely DIFFERENT album-artist id on a
         # compilation.
-        _artist_mbid_displayed = ""
-        # The page's single box is the ALBUM ARTIST id (the template binds it
-        # to ``album_artist_mbid``), so read the album-artist column first.
-        # Ordering it the other way made the box display the FIRST TRACK's
-        # artist id and the save then fanned that track id onto every row —
-        # the reported Various Artists / Vitro corruption.
-        for _t in tracks:
-            for _col in ("musicbrainz_albumartistid", "musicbrainz_artistid"):
-                _value = str(_t.get(_col) or "").strip()
-                if _value:
-                    _artist_mbid_displayed = _value
-                    break
-            if _artist_mbid_displayed:
-                break
+        _artist_mbid_displayed = parsed.displayed_artist_mbid(tracks)
 
         # ⚠️ A RELEASE ID EQUAL TO THE RELEASE-GROUP ID IS NOT A RELEASE.
         # The contract owns this predicate. A malformed file can have the group
