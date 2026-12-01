@@ -40,6 +40,12 @@ import pytest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 UI_ROUTES = REPO_ROOT / "routes" / "ui_routes.py"
+#: The album save's ORCHESTRATION — the MusicBrainz backfill, the database
+#: phase's deadline and the file phase call, in that order, plus the phase log.
+#: Extracted from the handler so the route is parse → context → save() →
+#: flashes/redirect; the guards about the backfill deadline and the phase line
+#: read it here.
+COORDINATOR = REPO_ROOT / "services" / "albums" / "album_save_coordinator.py"
 #: The album save's FILE / COVER / DISK phase — the cover fetch, the inline disk
 #: budget, the bounded tag writes and the embed. Extracted from the handler, so
 #: the guards about ITS deadlines and its abandoned result read it here; the
@@ -276,12 +282,17 @@ class TestTheWaitsAreBounded:
         ) in flat, "the cover fetch is not wrapped in its own deadline"
 
     def test_the_backfill_is_still_under_its_deadline(self):
-        """The fix that was already there must not be lost in this one."""
-        source = _raw(UI_ROUTES)
+        """The fix that was already there must not be lost in this one.
+
+        The backfill and its deadline moved together, with the rest of the
+        orchestration, into ``services/albums/album_save_coordinator.py``; the
+        route hands in its own ``_fetch_album_mb_backfill`` seam.
+        """
+        source = _raw(COORDINATOR)
         assert (
             "await asyncio.wait_for(\n"
             "                    asyncio.to_thread(\n"
-            "                        _fetch_album_mb_backfill,"
+            "                        hooks.fetch_mb_backfill,"
         ) in source, "the MusicBrainz backfill lost its deadline"
 
     def test_the_inline_disk_phase_is_under_a_budget(self):
@@ -395,11 +406,15 @@ class TestTheAbandonedPhaseIsReported:
 
     def test_the_phase_line_reaches_the_UI_log(self):
         """The last two reports arrived without these numbers, because the line
-        existed only in the JSON app log."""
-        source = _raw(UI_ROUTES)
+        existed only in the JSON app log.
+
+        The line moved with the orchestration into the coordinator — the number
+        still reaches the Logs page, which is what this guards.
+        """
+        source = _raw(COORDINATOR)
         assert (
             'log_unified(\n'
-            '            f"💾 Album save: {album_name}'
+            '            f"💾 Album save: {context.album_name}'
         ) in source, "the phase line is not written to the UI log"
 
     def test_the_two_disk_passes_are_timed_separately(self):
@@ -408,10 +423,10 @@ class TestTheAbandonedPhaseIsReported:
         source = _raw(FILE_PHASE)
         assert '"tags_ms": round(tags_ms, 1)' in source
         assert '"cover_ms": round(cover_ms, 1)' in source
-        # …and the route's phase log forwards both into the log line.
-        route = _raw(UI_ROUTES)
-        assert "tag_writes_ms=round(_tags_ms, 1)" in route
-        assert "cover_embed_ms=round(_cover_ms, 1)" in route
+        # …and the coordinator's phase log forwards both into the log line.
+        coordinator = _raw(COORDINATOR)
+        assert "tag_writes_ms=round(file_result.tags_ms, 1)" in coordinator
+        assert "cover_embed_ms=round(file_result.cover_ms, 1)" in coordinator
 
 
 # ---------------------------------------------------------------------------

@@ -10,7 +10,8 @@ the cover embed under a budget derived from what was LEFT of the save's total.
 That is orchestration, not routing — it reads no request and writes no flash —
 so it lives here now, next to the DATABASE phase
 (``services/albums/album_save_service.py``). The route's POST branch is reduced
-to: parse → context → DB phase → file phase → flashes/redirect.
+to: parse → context → ``AlbumSaveCoordinator.save()`` (which calls this phase)
+→ flashes/redirect.
 
 THE BOUNDARY
 ------------

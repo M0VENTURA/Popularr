@@ -46,6 +46,14 @@ ROUTE_SOURCE = ui.__file__ and Path(ui.__file__).read_text(encoding="utf-8")
 #: background threshold and the rescan read it there; the ones about flashes,
 #: the redirect and the phase log still read the route.
 FILE_PHASE = REPO_ROOT / "services" / "albums" / "album_save_file_phase.py"
+
+#: The save's ORCHESTRATION (backfill → database phase → file phase, plus the
+#: phase log). It was the last block extracted from ``album_detail``, so the
+#: guards about the ORDER the phases run in and the database deadline read it
+#: here; the flashes and the redirect still read the route.
+COORDINATOR = REPO_ROOT / "services" / "albums" / "album_save_coordinator.py"
+
+COORDINATOR_SOURCE = COORDINATOR.read_text(encoding="utf-8")
 FILE_PHASE_SOURCE = FILE_PHASE.read_text(encoding="utf-8")
 
 CONFIG_PAGES = (
@@ -375,11 +383,15 @@ class TestTheSaveDecidesInlineOrBackground:
     def test_the_route_delegates_the_phase(self) -> None:
         """The handler must not own the disk work — it hands over plain data."""
         save = self._save()
-        assert "await run_album_file_phase(" in save, (
+        coordinator = COORDINATOR_SOURCE
+        assert "await hooks.run_file_phase(" in coordinator, (
             "the save never hands the disk phase to its service"
         )
-        assert "AlbumFilePhaseContext(" in save, (
-            "the phase inputs must be resolved by the route into the context"
+        assert "AlbumFilePhaseContext(" in coordinator, (
+            "the phase inputs must be resolved into the context"
+        )
+        assert "run_album_save(" in save, (
+            "the handler never hands the save to its coordinator"
         )
         for inline in ("update_file_tags(", "build_tag_updates(", "ThreadPoolExecutor("):
             assert inline not in save, f"the route still writes files inline: {inline}"
@@ -413,13 +425,15 @@ class TestTheSaveDecidesInlineOrBackground:
     def test_the_database_phase_is_bounded(self) -> None:
         """A large album on a slow/recovering DB must not hold the request."""
         save = self._save()
-        # The phase itself moved to services/albums/album_save_service.py; the
-        # DEADLINE stays here, because it is a property of the request.
-        assert "asyncio.to_thread(run_album_db_phase, _save_context, _save_hooks)" in save
-        assert "_DB_PHASE_MIN_SECONDS" in save, (
+        flat = " ".join(COORDINATOR_SOURCE.split())
+        # The phase itself lives in services/albums/album_save_service.py and the
+        # deadline with the orchestration in the coordinator; the flash that
+        # tells the user stays in the handler.
+        assert "asyncio.to_thread( hooks.run_db_phase, db_context, hooks.db_hooks, )" in flat
+        assert "DB_PHASE_MIN_SECONDS" in flat, (
             "the database half needs a deadline derived from the total save budget"
         )
-        assert "database phase exceeded its budget" in save
+        assert "database phase exceeded its budget" in flat
         assert "still finishing in the background" in save
 
     def test_should_rescan_comes_from_the_database_half(self) -> None:
@@ -484,8 +498,12 @@ class TestTheSaveDecidesInlineOrBackground:
         )
 
     def test_the_phase_log_still_reports_every_phase(self) -> None:
-        """Without numbers the next timeout report is a guess."""
-        flat = " ".join(ROUTE_SOURCE.split())
+        """Without numbers the next timeout report is a guess.
+
+        The log moved with the orchestration into the coordinator — the numbers
+        still get written, which is what this guards.
+        """
+        flat = " ".join(COORDINATOR_SOURCE.split())
         for field in (
             '"Album save phases"', "mb_backfill_ms=", "write_loop_ms=",
             "file_tags_ms=", "total_ms=",

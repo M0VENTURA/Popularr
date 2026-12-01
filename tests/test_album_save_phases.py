@@ -52,6 +52,12 @@ SERVICE_SOURCE = (
 FILE_PHASE_SOURCE = (
     REPO_ROOT / "services" / "albums" / "album_save_file_phase.py"
 ).read_text(encoding="utf-8")
+#: And the ORCHESTRATION that drives the three phases (backfill → database →
+#: file, both deadlines and the phase log) lives in this service. The handler
+#: now only resolves the context, flashes and redirects.
+COORDINATOR_SOURCE = (
+    REPO_ROOT / "services" / "albums" / "album_save_coordinator.py"
+).read_text(encoding="utf-8")
 
 
 # ===========================================================================
@@ -93,8 +99,8 @@ class TestThePhasesRunInAnOrderThatPreservesTheReview:
         # sequential disk passes outlived the origin timeout), and a LARGE album
         # can also be handed to the background service from inside it. What must
         # not change is the ORDER of the phases relative to the database.
-        db_phase = ROUTE_SOURCE.index("asyncio.to_thread(run_album_db_phase")
-        file_phase = ROUTE_SOURCE.index("await run_album_file_phase(")
+        db_phase = COORDINATOR_SOURCE.index("asyncio.to_thread(\n                    hooks.run_db_phase")
+        file_phase = COORDINATOR_SOURCE.index("await hooks.run_file_phase(")
 
         assert genres < persist, (
             "the loop's write order changed (genres → persist)"
@@ -435,9 +441,9 @@ class TestTheSaveCannotOutliveTheOriginTimeout:
         )
 
     def test_the_fetch_is_wrapped_and_still_off_the_event_loop(self):
-        window = ROUTE_SOURCE[ROUTE_SOURCE.index("_prev_mbids = {"):][:700]
+        window = COORDINATOR_SOURCE[COORDINATOR_SOURCE.index("_prev_mbids = {"):][:900]
 
-        assert "album_mbid != _prev_mbid" in window, (
+        assert "context.album_mbid != _prev_mbid" in window, (
             "the release-change gate was lost — every save would pay for two "
             "MusicBrainz calls again"
         )
@@ -445,7 +451,7 @@ class TestTheSaveCannotOutliveTheOriginTimeout:
             "the fetch must not run on the event loop"
         )
         assert "asyncio.wait_for" in window and (
-            "timeout=_MB_BACKFILL_DEADLINE_SECONDS" in window
+            "timeout=MB_BACKFILL_DEADLINE_SECONDS" in window
         ), (
             "the backfill is unbounded again: off the event loop is not the "
             "same as off the critical path, and a saturated throttle would "
@@ -460,7 +466,7 @@ class TestTheSaveCannotOutliveTheOriginTimeout:
         already in the form. Dropping it is a degraded save, raising is a
         lost one.
         """
-        flat = " ".join(ROUTE_SOURCE.split())
+        flat = " ".join(COORDINATOR_SOURCE.split())
         assert "except (asyncio.TimeoutError, TimeoutError)" in flat
         assert "_back = {}" in flat, (
             "a timed-out backfill must fall back to empty enrichment, or the "
@@ -470,16 +476,16 @@ class TestTheSaveCannotOutliveTheOriginTimeout:
     def test_the_route_collects_file_jobs_instead_of_writing_inline(self):
         """Phase 3 is queued in the loop and run once, after it."""
         # The queueing moved into the save's database phase; the DISK phase is
-        # the file phase service's, reached through one call from the handler.
-        # What matters is that the jobs are collected (not written) and that the
-        # database phase still runs before the file phase.
+        # the file phase service's, reached through the coordinator. What matters
+        # is that the jobs are collected (not written) and that the database
+        # phase still runs before the file phase.
         assert "_file_jobs.append(" in SERVICE_SOURCE, (
             "the file writes must be QUEUED, not performed inside the DB loop"
         )
-        db_phase_at = ROUTE_SOURCE.index(
-            "asyncio.to_thread(run_album_db_phase"
+        db_phase_at = COORDINATOR_SOURCE.index(
+            "asyncio.to_thread(\n                    hooks.run_db_phase"
         )
-        run_at = ROUTE_SOURCE.index("await run_album_file_phase(")
+        run_at = COORDINATOR_SOURCE.index("await hooks.run_file_phase(")
 
         assert db_phase_at < run_at, (
             "the file phase must stay AFTER the database writes and be "
@@ -490,10 +496,10 @@ class TestTheSaveCannotOutliveTheOriginTimeout:
         """Without numbers, the next timeout report is a guess.
 
         Every slow phase here has produced one at some point (event-loop MB
-        calls, then the wall clock behind the 524), so the handler reports its
+        calls, then the wall clock behind the 524), so the save reports its
         own phases.
         """
-        flat = " ".join(UI_SOURCE.split())
+        flat = " ".join(COORDINATOR_SOURCE.split())
         assert '"Album save phases"' in flat
         for field in (
             "mb_backfill_ms=", "write_loop_ms=", "file_tags_ms=", "total_ms=",

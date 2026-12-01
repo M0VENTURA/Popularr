@@ -317,9 +317,17 @@ def test_album_detail_is_offloaded_and_not_an_offender():
     src = (ROUTES_DIR / "ui_routes.py").read_text(encoding="utf-8")
 
     # The blocking work now lives in plain functions, called through a thread.
-    # (``\s*`` because the call arguments wrap onto the next line.)
+    # The backfill's IMPLEMENTATION moved into the save's coordinator; the route
+    # keeps the same-named seam and hands it in, so the coordinator's
+    # ``asyncio.to_thread`` is what keeps it off the event loop.
     assert "def _fetch_album_mb_backfill" in src
-    assert re.search(r"asyncio\.to_thread\(\s*_fetch_album_mb_backfill", src), (
+    coordinator = (
+        ROUTES_DIR.parent
+        / "services"
+        / "albums"
+        / "album_save_coordinator.py"
+    ).read_text(encoding="utf-8")
+    assert re.search(r"asyncio\.to_thread\(\s*hooks\.fetch_mb_backfill", coordinator), (
         "the MusicBrainz backfill is no longer off the event loop"
     )
     # The COVER download moved with the album save's file phase into

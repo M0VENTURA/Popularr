@@ -44,7 +44,7 @@ from helpers.config_helpers import (
     save_config,
     save_partial_config,
 )
-from helpers.logging_config import log_unified, resolve_log_dir, set_log_level
+from helpers.logging_config import resolve_log_dir, set_log_level
 from helpers.normalization_service import strip_featured_artist
 from helpers.track_ordering import disc_sort_value, sort_album_tracks
 from services.catalog.album_classification_service import (
@@ -55,6 +55,17 @@ from services.catalog.album_classification_service import (
 # the file/cover/disk phase is the next service call down (see below), and the
 # form parsing is the contract's.
 from services.albums.album_save_contract import STAGED_WRITABLE as _STAGED_WRITABLE
+# The album save's ORCHESTRATION (services/albums/album_save_coordinator.py):
+# the MusicBrainz backfill, the DATABASE phase's deadline and the FILE phase
+# call, in that order, behind ONE ``save()``. The handler resolves the context
+# and then only flashes and redirects.
+from services.albums.album_save_coordinator import (
+    DB_PHASE_MIN_SECONDS,
+    MB_BACKFILL_DEADLINE_SECONDS,
+    AlbumSaveCoordinatorHooks,
+    fetch_album_mb_backfill,
+    run_album_save,
+)
 from services.albums.album_save_service import (
     AlbumSaveContext,
     AlbumSaveHooks,
@@ -65,7 +76,6 @@ from services.albums.album_save_service import (
 # cover embed, the background decision and the inline budget. The route keeps
 # only the flashes and the redirect.
 from services.albums.album_save_file_phase import (
-    AlbumFilePhaseContext,
     AlbumFilePhaseHooks,
     COVER_FETCH_DEADLINE_SECONDS,
     FILE_GENRE_TAG_FIELDS,
@@ -1629,84 +1639,18 @@ def _fetch_album_mb_backfill(
 ) -> dict[str, Any]:
     """MusicBrainz backfill for one album save — BLOCKING, call via a thread.
 
-    Returns the album-level values to merge (each only filled when the caller
-    passed nothing) plus the per-recording track map
-    (``recording_mbid -> {writer, is_cover, original_cover_artist,
-    musicbrainz_genres, work_mbid}``).
+    ⚠️ DELEGATES to ``services/albums/album_save_coordinator.py``, which owns
+    the two MusicBrainz calls and the per-recording track map. The coordinator
+    resolves the backfill through this module-level seam (see
+    ``AlbumSaveCoordinatorHooks.fetch_mb_backfill``), so a patch on THIS name is
+    the one the save actually calls.
 
-    ⚠️ This runs two calls through the shared MusicBrainz client, whose
-    ``_strict_throttle`` SLEEPS to reserve a slot in a 1 req/s budget shared
-    with any running scan (the production log shows 30-40s calls). Running it
-    inline on ``album_detail``'s event loop is what made saving metadata time
-    out and stalled every other request in the same hypercorn worker.
+    The implementation moved with the save's orchestration: the deadline, the
+    worker thread and the "only when the release changed" gate all live there
+    now. What is left here is the seam, because it is what the timeout guard and
+    the route's tests reach for.
     """
-    out: dict[str, Any] = {
-        "albumartist_mbid": "",
-        "albumtype": album_type,
-        "albumstatus": release_values.get("releasestatus") or "",
-        "releasecountry": release_values.get("releasecountry") or "",
-        "originalyear": release_values.get("originalyear") or "",
-        "track_map": {},
-    }
-    if not album_mbid:
-        return out
-    try:
-        from services.enrichment.musicbrainz_service import (
-            fetch_musicbrainz_release_metadata,
-            get_shared_mb_client,
-        )
-
-        mb_release = fetch_musicbrainz_release_metadata(album_mbid)
-        if not mb_release:
-            return out
-
-        # Re-fetch the raw release for artist-credit MBIDs (the metadata helper
-        # returns display names only).
-        raw = get_shared_mb_client().get_release(
-            album_mbid, inc="artist-credits+release-groups",
-        )
-        if raw:
-            credit = raw.get("artist-credit") or []
-            if credit:
-                first = credit[0]
-                art = first.get("artist") or {}
-                if isinstance(art, dict):
-                    out["albumartist_mbid"] = str(art.get("id") or "")
-            if not out["albumtype"]:
-                out["albumtype"] = (
-                    ((raw.get("release-group") or {}).get("primary-type") or "")
-                    or album_type
-                )
-            if not out["albumstatus"]:
-                out["albumstatus"] = str(raw.get("status") or "")
-            if not out["releasecountry"]:
-                out["releasecountry"] = str(raw.get("country") or "")
-            if not out["originalyear"]:
-                out["originalyear"] = (
-                    ((raw.get("release-group") or {}).get("first-release-date") or "")
-                )[:4]
-
-        # Per-recording enrichment: writer / cover / genre data per track.
-        for mt in (mb_release.get("tracks") or []):
-            recording = str(mt.get("recording_mbid") or "").strip()
-            if not recording:
-                continue
-            entry: dict[str, Any] = {}
-            if mt.get("writer"):
-                entry["writer"] = mt["writer"]
-            if mt.get("is_cover"):
-                entry["is_cover"] = True
-                if mt.get("original_cover_artist"):
-                    entry["original_cover_artist"] = mt["original_cover_artist"]
-            if mt.get("musicbrainz_genres"):
-                entry["musicbrainz_genres"] = mt["musicbrainz_genres"]
-            if mt.get("work_mbid"):
-                entry["work_mbid"] = mt["work_mbid"]
-            if entry:
-                out["track_map"][recording] = entry
-    except Exception as exc:
-        logger.debug("Album MB backfill failed", error=str(exc))
-    return out
+    return fetch_album_mb_backfill(album_mbid, album_type, release_values)
 
 
 #: Columns that count as GENRE EVIDENCE for one track. When any of them
@@ -1998,33 +1942,26 @@ def _resolve_album_cover_bytes(
 
 #: How long an album save may wait for the MusicBrainz enrichment.
 #:
-#: The backfill runs two calls through the SHARED MusicBrainz client, whose
-#: throttle sleeps to claim a slot in a 1 req/s budget a running scan also
-#: spends (production has seen 30-40s calls). Cloudflare ends an unanswered
-#: origin request after 100s (error 524 — the reported "timeout when
-#: saving"), so the enrichment is given a deadline and the save continues
-#: with the values the form already carries: those fields are additive, and a
-#: later save or scan fills anything a deadline dropped.
-_MB_BACKFILL_DEADLINE_SECONDS = 15.0
+#: The deadline itself lives WITH the orchestration in
+#: ``services/albums/album_save_coordinator.py`` and is re-exported here because
+#: the timeout guards read it from this module next to the other phase budgets.
+_MB_BACKFILL_DEADLINE_SECONDS = MB_BACKFILL_DEADLINE_SECONDS
 
 #: The album FILE/COVER/DISK phase's tuning — the write concurrency, the cover
 #: fetch deadline, the inline disk budget and the save's total ceiling — lives
 #: WITH the phase in ``services/albums/album_save_file_phase.py``. Re-exported
-#: here because the route's DATABASE-phase deadline is measured against the same
-#: total ceiling (a property of the request), and because the timeout tests read
-#: these names from this module.
+#: here because the coordinator's DATABASE-phase deadline is measured against the
+#: same total ceiling, and because the timeout tests read these names from this
+#: module.
 _FILE_WRITE_CONCURRENCY = FILE_WRITE_CONCURRENCY
 _COVER_FETCH_DEADLINE_SECONDS = COVER_FETCH_DEADLINE_SECONDS
 _INLINE_DISK_BUDGET_SECONDS = INLINE_DISK_BUDGET_SECONDS
 _INLINE_DISK_MIN_SECONDS = INLINE_DISK_MIN_SECONDS
 _SAVE_TOTAL_BUDGET_SECONDS = SAVE_TOTAL_BUDGET_SECONDS
 
-#: Floor for the database half. It is synchronous work in a worker thread (one
-#: bulk payload build + one bulk upsert), but a large album against a slow or
-#: recovering database can still outlive the origin timeout. Bounding the AWAIT
-#: does not stop the thread — it commits on its own — but it keeps the response
-#: under Cloudflare's 100s line instead of being cut off with nothing returned.
-_DB_PHASE_MIN_SECONDS = 10.0
+#: Floor for the database half — re-exported from the coordinator, which is the
+#: phase that enforces it (see ``DB_PHASE_MIN_SECONDS`` there).
+_DB_PHASE_MIN_SECONDS = DB_PHASE_MIN_SECONDS
 
 # A release-group MBID is the identity of a RELEASE — the same album NAME can
 # belong to several of them (a re-issue, a deluxe edition), and a single
@@ -2407,83 +2344,18 @@ async def album_detail(album_path: str) -> Any:
             elif _max_track_disc > 1:
                 _multi_disc = True
 
-        # ── MusicBrainz album-artist backfill ─────────────────────────────
-        # The release picker populates ``album_mbid`` (release) + the release
-        # group MBID, but NOT the album-artist MBID / release type / status /
-        # country — so saving writes only a subset of the MB tags, and tracks
-        # that never got MB-enriched stay missing the album-level tags
-        # Navidrome needs to merge them into one album.  When a release MBID
-        # is present, fetch the release's artist credit and backfill the
-        # album-artist MBID (plus other MB album fields) onto EVERY track so
-        # the file tags are complete and consistent.
-        _mb_albumartist_mbid = ""
-        _mb_albumtype = album_type
-        _mb_albumstatus = release_values.get("releasestatus") or ""
-        _mb_releasecountry = release_values.get("releasecountry") or ""
-        _mb_originalyear = release_values.get("originalyear") or ""
-        # recording_mbid → {writer, is_cover, original_cover_artist,
-        # musicbrainz_genres, work_mbid} — used to update covers + writers on
-        # every track of the album when saving from the release picker.
-        _mb_track_map: dict[str, dict[str, Any]] = {}
-        # ⚠️ ONLY WHEN THE RELEASE CHANGED — and off the event loop.
-        #
-        # This backfill belongs to the release picker (the values it fills are
-        # the ones a newly-linked release contributes). Re-fetching the SAME
-        # release on every ordinary edit costs two MusicBrainz calls whose
-        # shared throttle SLEEPS to hold a slot in a 1 req/s budget — tens of
-        # seconds while a scan runs. In an ``async`` handler that stalled the
-        # whole worker, which is the reported "timeouts when saving metadata".
-        #
-        # It is ALSO bounded (see ``_MB_BACKFILL_DEADLINE_SECONDS``): off the
-        # event loop is not the same as off the critical path — a saturated
-        # throttle would still hold THIS response past Cloudflare's 100s origin
-        # timeout (the reported error 524). ``wait_for`` abandons the await,
-        # not the work: the worker thread finishes on its own and its result is
-        # dropped, so nothing is left half-written. Losing it costs only the
-        # additive enrichment — the form already carries the album-level
-        # fields, and a later save or scan fills the rest.
-        _save_started = time.monotonic()
-        _mb_backfill_ms = 0.0
-        _prev_mbids = {
-            str(t.get("musicbrainz_album_mbid") or "").strip() for t in tracks
-        }
-        _prev_mbid = next((m for m in sorted(_prev_mbids) if m), "")
-        if album_mbid and album_mbid != _prev_mbid:
-            _mb_started = time.monotonic()
-            try:
-                _back = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        _fetch_album_mb_backfill,
-                        album_mbid, _mb_albumtype, release_values,
-                    ),
-                    timeout=_MB_BACKFILL_DEADLINE_SECONDS,
-                )
-            except (asyncio.TimeoutError, TimeoutError):
-                logger.warning(
-                    "Album save: MusicBrainz backfill hit its deadline — "
-                    "saving with the values the form provided",
-                    release_mbid=album_mbid,
-                    deadline_seconds=_MB_BACKFILL_DEADLINE_SECONDS,
-                )
-                _back = {}
-            _mb_backfill_ms = (time.monotonic() - _mb_started) * 1000.0
-            _mb_albumartist_mbid = _back.get("albumartist_mbid") or _mb_albumartist_mbid
-            _mb_albumtype = _back.get("albumtype") or _mb_albumtype
-            _mb_albumstatus = _back.get("albumstatus") or _mb_albumstatus
-            _mb_releasecountry = _back.get("releasecountry") or _mb_releasecountry
-            _mb_originalyear = _back.get("originalyear") or _mb_originalyear
-            _mb_track_map = _back.get("track_map") or _mb_track_map
-
-        _write_loop_started = time.monotonic()
-
-        # ── The DATABASE phase, built as DATA ────────────────────────────────
-        # Everything the phase captured is resolved HERE, in the route, and
+        # ── The save's context, as DATA ──────────────────────────────────────
+        # Everything the phases captured is resolved HERE, in the route, and
         # handed over as one value (services/albums/album_save_service.py). The
-        # phase itself reads no request, no form and no config — which is what
-        # makes it testable without an app context, and what keeps the
+        # phases read no request, no form and no config — which is what makes
+        # them testable without an app context, and what keeps the
         # presence-vs-truthiness gates expressible: ``form_fields`` is the set of
         # names the POST body carried, so "posted empty" (clear it) and "not part
         # of this save" (leave it) stay distinguishable.
+        #
+        # The MusicBrainz values are NOT resolved here: the coordinator runs that
+        # backfill (bounded, and off the event loop) and hands the merged values
+        # to the database phase on its own copy of this record.
         _save_context = AlbumSaveContext(
             tracks=tracks,
             parsed=parsed,
@@ -2516,61 +2388,53 @@ async def album_detail(album_path: str) -> Any:
             release_values=release_values,
             strip_disc_numbers=_strip_disc_numbers,
             multi_disc=_multi_disc,
-            mb_albumartist_mbid=_mb_albumartist_mbid,
-            mb_albumtype=_mb_albumtype,
-            mb_albumstatus=_mb_albumstatus,
-            mb_releasecountry=_mb_releasecountry,
-            mb_originalyear=_mb_originalyear,
-            mb_track_map=_mb_track_map,
         )
-        # The writers are passed IN so a test that patches THIS module's
-        # ``upsert_tracks_bulk`` / live-state helpers still reaches the call.
-        _save_hooks = AlbumSaveHooks(
+        # The database phase's writers are passed IN so a test that patches THIS
+        # module's ``upsert_tracks_bulk`` / live-state helpers still reaches the
+        # call.
+        _db_hooks = AlbumSaveHooks(
             upsert_tracks_bulk=upsert_tracks_bulk,
             track_carries_live_state=track_carries_live_state,
             revert_track_live_state=revert_track_live_state,
         )
-
-        # ⚠️ THE DATABASE PHASE RUNS IN A WORKER THREAD (timeout fix).
-        #
-        # Everything the service does — per-track payload build, the batched
-        # genre fill, the live-state reverts, the bulk upsert, the album-wide
-        # identity fan-out and the lookup-skip write — is SYNCHRONOUS database
-        # work. It used to run inline in this ``async`` handler, so a slow
-        # database stalled the whole hypercorn worker AND had no deadline: the
-        # one unbounded phase of the save, and the remaining cause of the
-        # Cloudflare 524. It still runs via ``asyncio.to_thread``; nothing in it
-        # awaits, and every input is plain data by the time it is called.
-
-        # ⚠️ BOUNDED. Running it off the event loop stopped it stalling the
-        # worker, but it was still UNBOUNDED: a large album against a slow or
-        # recovering database held the response past the proxy timeout. The
-        # worker keeps going after this expires (it is one bulk commit); the
-        # response just stops waiting and says so.
-        _db_budget = max(
-            _DB_PHASE_MIN_SECONDS,
-            _SAVE_TOTAL_BUDGET_SECONDS - (time.monotonic() - _save_started),
+        # ⚠️ AND THE COORDINATOR'S SEAMS, for the same reason: this module's
+        # backfill and its two phase runners are handed in, so a patch on any of
+        # those names still intercepts the save. The file hooks carry this
+        # module's tag-writer primitives (see ``_album_file_phase_hooks``).
+        _save_coordinator_hooks = AlbumSaveCoordinatorHooks(
+            fetch_mb_backfill=_fetch_album_mb_backfill,
+            run_db_phase=run_album_db_phase,
+            run_file_phase=run_album_file_phase,
+            db_hooks=_db_hooks,
+            file_hooks=_album_file_phase_hooks(),
         )
-        try:
-            _db_result = await asyncio.wait_for(
-                asyncio.to_thread(run_album_db_phase, _save_context, _save_hooks),
-                timeout=_db_budget,
-            )
-        except (asyncio.TimeoutError, TimeoutError):
-            logger.warning(
-                "Album save: database phase exceeded its budget — the commit "
-                "continues in the worker thread",
-                artist=artist_name,
-                album=album_name,
-                tracks=len(tracks),
-                budget_seconds=round(_db_budget, 1),
-            )
-            log_unified(
-                f"⏱ Album save: database phase for {len(tracks)} track(s) is "
-                f"still running after {_db_budget:.0f}s — responding now so the "
-                "request does not hit the proxy timeout; file tags are NOT "
-                "written by this request"
-            )
+
+        # ── The save itself: MB backfill → DATABASE → FILE/COVER/DISK ───────
+        # ONE call (services/albums/album_save_coordinator.py). The order, both
+        # deadlines, the backgrounding decision and the phase-timing log all
+        # live there now; this handler keeps the request-scoped half — the
+        # flashes and the redirect below. Nothing here touches a file or a
+        # MusicBrainz endpoint.
+        #
+        # ⚠️ THE BUDGETS STAY DIFFERENT, AND DELIBERATELY SO. The DATABASE
+        # phase's deadline is a property of the save; the DISK phase's budget is
+        # what is LEFT of the same total (``SAVE_TOTAL_BUDGET_SECONDS``), floored
+        # and capped inside the file phase — see ``inline_disk_budget``.
+        #
+        # Scope the redirect the way the page is scoped. A release GROUP is the
+        # identity and the canonical URL, so it wins. Resolved BEFORE the save
+        # because the abandoned-database branch below redirects with it too — the
+        # one address both outcomes land on.
+        _redirect_scope = f"/{album_rg_filter}" if album_rg_filter else ""
+        _save_outcome = await run_album_save(
+            _save_context, _save_coordinator_hooks,
+        )
+
+        # ⚠️ AN ABANDONED DATABASE PHASE IS NOT A COMPLETED SAVE. The worker
+        # thread keeps going (it is one bulk commit) and the file phase never
+        # ran, so the response must say so — falling through to the flashes
+        # below would claim metadata and file tags this request did not write.
+        if _save_outcome.db_abandoned:
             try:
                 await flash(
                     "The album save is still finishing in the background. File "
@@ -2580,7 +2444,6 @@ async def album_detail(album_path: str) -> Any:
                 )
             except Exception:
                 pass
-            _redirect_scope = f"/{album_rg_filter}" if album_rg_filter else ""
             return redirect(
                 url_for(
                     "ui.album_detail",
@@ -2592,8 +2455,10 @@ async def album_detail(album_path: str) -> Any:
                 + "#tab-details"
             )
 
-        # Unpacked into the handler's OWN names so the file phase, the flashes
-        # and the phase log below are unchanged by the move.
+        # Unpacked into the handler's OWN names so the flashes below are
+        # unchanged by the move.
+        _db_result = _save_outcome.db
+        _file_phase = _save_outcome.file
         updated_count = _db_result.updated_count
         reverted_live_count = _db_result.reverted_live_count
         db_failures = _db_result.db_failures
@@ -2602,46 +2467,10 @@ async def album_detail(album_path: str) -> Any:
         genre_tracks_kept = _db_result.genre_tracks_kept
         _file_jobs = _db_result.file_jobs
 
-        # The database half is done — recorded here so the phase log can still
-        # separate the DB loop from everything that touches the disk.
-        _write_loop_ms = (time.monotonic() - _write_loop_started) * 1000.0
-
         # ── Phase 3/4: the FILE, COVER and DISK phase ──────────────────────
-        # ONE call. The download + the ``album_art`` row, the background
-        # decision, the per-track tag writes (bounded), the cover embed and the
-        # rescan all live in ``services/albums/album_save_file_phase.py`` now —
-        # this handler hands over plain data and gets counters back, then
-        # flashes and redirects. Nothing here touches a file.
-        #
-        # ⚠️ THE BUDGETS STAY DIFFERENT, AND DELIBERATELY SO. The DATABASE
-        # phase's deadline above is a property of the request; the DISK phase's
-        # budget is what is LEFT of the same total (``SAVE_TOTAL_BUDGET_SECONDS``),
-        # floored and capped inside the service — see ``inline_disk_budget``.
-        _file_phase = await run_album_file_phase(
-            AlbumFilePhaseContext(
-                file_jobs=_file_jobs,
-                # The names AS SAVED key the ``album_art`` row...
-                artist_name=artist_name,
-                album_name=album_name,
-                # ...while the TARGET names are what the embed looks up.
-                target_artist=new_artist or artist_name,
-                target_album=new_title or album_name,
-                cover_url=cover_url,
-                album_mbid=album_mbid,
-                album_rg_mbid=album_rg_mbid,
-                # ⚠️ Decided from values only the DATABASE half knows. The
-                # background path has no access to ``updated_count`` /
-                # ``reverted_live_count`` / whether art was fetched, so it
-                # could not work ``should_rescan`` out for itself.
-                updated_count=updated_count,
-                reverted_live_count=reverted_live_count,
-                save_started=_save_started,
-            ),
-            # This module's tag-writer primitives, so a test that patches them
-            # still reaches the write (see ``_album_file_phase_hooks``).
-            hooks=_album_file_phase_hooks(),
-        )
-
+        # Already run by the coordinator, which handed it the database half's
+        # counters — only they can answer "did anything change that Navidrome
+        # would need to re-read?". What stays here is what the flashes read.
         file_sync_failures = _file_phase.file_failures
         _cover_embedded = bool(_file_phase.cover_embedded)
         # Two DIFFERENT facts, and the messages depend on the difference:
@@ -2651,11 +2480,6 @@ async def album_detail(album_path: str) -> Any:
         # were written by this request.
         _file_backgrounded = _file_phase.backgrounded
         _file_abandoned = _file_phase.abandoned
-        # Split out by the runner so a slow save names WHICH pass was slow. Both
-        # stay 0 for a backgrounded save, where the work has not happened yet.
-        _tags_ms = _file_phase.tags_ms
-        _cover_ms = _file_phase.cover_ms
-        _file_write_ms = _file_phase.file_write_ms
 
         # ── Ask Navidrome to re-scan — now the DISK phase's last step ──────
         # ⚠️ THE RESCAN MOVED, IT WAS NOT DELETED. It used to sit here, after the
@@ -2777,53 +2601,12 @@ async def album_detail(album_path: str) -> Any:
             else:
                 await flash("No changes were made.", "info")
 
-        # One line saying WHERE a save spent its time. Every slow phase of
-        # this handler has produced a timeout report at some point — first the
-        # MusicBrainz calls on the event loop, then the wall clock that
-        # outlived Cloudflare's 100s origin timeout (error 524) — and without
-        # numbers the next one is a guess. ``file_tags_ms`` is the concurrent
-        # phase's TOTAL wall time, not the sum of its writes.
-        #
-        # ⚠️ ALSO SENT TO ``log_unified``, so it lands in the Logs page rather
-        # than only in the JSON app log. The last two reports of this timeout
-        # arrived without the numbers this line already collected, because the
-        # person reading the UI logs could not see them.
-        _total_ms = (time.monotonic() - _save_started) * 1000.0
-        logger.info(
-            "Album save phases",
-            artist=artist_name,
-            album=album_name,
-            tracks=len(tracks),
-            updated=updated_count,
-            db_failures=db_failures,
-            file_failures=file_sync_failures,
-            backgrounded=_file_backgrounded,
-            abandoned=_file_abandoned,
-            mb_backfill_ms=round(_mb_backfill_ms, 1),
-            write_loop_ms=round(_write_loop_ms, 1),
-            file_tags_ms=round(_file_write_ms, 1),
-            tag_writes_ms=round(_tags_ms, 1),
-            cover_embed_ms=round(_cover_ms, 1),
-            total_ms=round(_total_ms, 1),
-        )
-        log_unified(
-            f"💾 Album save: {album_name} — {len(tracks)} track(s) in "
-            f"{_total_ms / 1000.0:.1f}s "
-            f"| MB backfill {_mb_backfill_ms / 1000.0:.1f}s "
-            f"| DB {_write_loop_ms / 1000.0:.1f}s "
-            f"| tags {_tags_ms / 1000.0:.1f}s "
-            f"| cover {_cover_ms / 1000.0:.1f}s"
-            + (" | TAGGING CONTINUES IN BACKGROUND" if _file_abandoned else "")
-        )
-
         redirect_artist = new_artist or artist_name
         redirect_album = new_title or album_name
-        # Scope the redirect the way the page is scoped. A release GROUP is the
-        # identity and the canonical URL, so it wins; a year only follows a
-        # page that is genuinely year-scoped (no release-group data).
-        _redirect_scope = ""
-        if album_rg_filter:
-            _redirect_scope = f"/{album_rg_filter}"
+        # The redirect scope was resolved BEFORE the save (see
+        # ``_redirect_scope`` there): a release GROUP is the identity and the
+        # canonical URL, so it wins; a year only follows a page that is genuinely
+        # year-scoped (no release-group data).
         # No year branch: a year identifies nothing now, so a save lands on the
         # canonical address (release group when known, else the bare album).
         # Fragment: the save is submitted from the EDIT ALBUM tab, but the

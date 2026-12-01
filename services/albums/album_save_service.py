@@ -5,10 +5,11 @@ WHY THIS MODULE EXISTS
 The album page's POST handler (``routes/ui_routes.album_detail``) used to build
 its whole save inline: parse the form, resolve the MusicBrainz backfill, run a
 ~500-line synchronous database phase inside a nested closure, then write cover
-art and file tags. Two slices have moved out since: the form parsing (into
-``album_save_contract``) and this DATABASE phase; the file/cover/disk phase lives
-in ``album_save_file_phase``. The handler is now
-parse → context → DB phase → file phase → flashes/redirect.
+art and file tags. Every slice has moved out since: the form parsing (into
+``album_save_contract``), this DATABASE phase, the file/cover/disk phase
+(``album_save_file_phase``) and the ORDER plus deadlines that drive them all
+(``album_save_coordinator``). The handler is now
+parse → context → ``AlbumSaveCoordinator.save()`` → flashes/redirect.
 
 The boundary is deliberately DUMB:
 
@@ -27,7 +28,7 @@ byte-for-byte the behaviour ``album_detail`` had. Every comment explaining a bug
 came with the code.
 
 REMAINING COUPLING (deliberate, for this slice)
------------------------------------------------
+----------------------------------------------
 * The route still owns the staged-review WHITELIST (``_STAGED_WRITABLE``) and
   passes it in as ``AlbumSaveContext.staged_writable``.
 * The route still owns the form's presence semantics: ``form_fields`` is the set
@@ -36,6 +37,9 @@ REMAINING COUPLING (deliberate, for this slice)
 * ``upsert_tracks_bulk`` / the live-state helpers are supplied through
   :class:`AlbumSaveHooks` so a test that patches ``routes.ui_routes`` still
   reaches the call (see the note on the hooks).
+* The MusicBrainz values arrive on the context (resolved by
+  ``album_save_coordinator``) rather than being fetched here: the network call
+  and its deadline belong to the orchestration, not to this phase.
 """
 
 from __future__ import annotations

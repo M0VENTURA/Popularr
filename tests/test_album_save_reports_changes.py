@@ -37,6 +37,13 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 UI_ROUTES = REPO_ROOT / "routes" / "ui_routes.py"
+#: ⚠️ The save's ORCHESTRATION (the MusicBrainz backfill, the database phase's
+#: deadline, the file phase call and the phase log) moved to this service; the
+#: flash ladder stayed in the handler. These tests are about the SAVE, so the
+#: window below spans the handler, the coordinator and the database service.
+ALBUM_SAVE_COORDINATOR = (
+    REPO_ROOT / "services" / "albums" / "album_save_coordinator.py"
+)
 #: ⚠️ The save's DATABASE phase (the payload build, the counters, the genre
 #: fill) moved to this service; the flash ladder stayed in the handler. These
 #: tests are about the SAVE, so the window below spans both.
@@ -52,14 +59,19 @@ def ui_source() -> str:
 def album_save(ui_source: str) -> str:
     """The album save: the POST branch of ``album_detail`` AND its services.
 
-    The window starts where the handler starts timing the DATABASE phase — the
-    old anchor was the ``file_sync_failures = 0`` counter, which the FILE phase
-    took with it when it moved into
-    ``services/albums/album_save_file_phase.py``.
+    The window starts where the handler hands the whole save to the coordinator
+    (the anchor used to be ``_write_loop_started = time.monotonic()``, which the
+    coordinator took with it when the orchestration moved).
     """
-    start = ui_source.index("_write_loop_started = time.monotonic()")
+    start = ui_source.index("_save_outcome = await run_album_save(")
     end = ui_source.index('flash("No changes were made.", "info")')
-    return ui_source[start:end] + "\n\n" + ALBUM_SAVE_SERVICE.read_text(encoding="utf-8")
+    return (
+        ui_source[start:end]
+        + "\n\n"
+        + ALBUM_SAVE_COORDINATOR.read_text(encoding="utf-8")
+        + "\n\n"
+        + ALBUM_SAVE_SERVICE.read_text(encoding="utf-8")
+    )
 
 
 #: Leading comparison of the all-counters-zero condition, WITHOUT the ``if``.
@@ -215,11 +227,13 @@ class TestTheMusicBrainzBackfillIsGated:
     running scan owns that budget).
     """
 
-    def test_it_only_fetches_when_the_release_changed(self, ui_source: str):
-        anchor = ui_source.index("_prev_mbids = {")
-        window = ui_source[anchor: anchor + 700]
+    def test_it_only_fetches_when_the_release_changed(self):
+        """The gate moved with the orchestration into the coordinator."""
+        source = ALBUM_SAVE_COORDINATOR.read_text(encoding="utf-8")
+        anchor = source.index("_prev_mbids = {")
+        window = source[anchor: anchor + 900]
 
-        assert "album_mbid != _prev_mbid" in window, (
+        assert "context.album_mbid != _prev_mbid" in window, (
             "the backfill no longer checks whether the release actually "
             "changed — every save would pay for two MusicBrainz calls again"
         )
