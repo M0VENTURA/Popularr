@@ -19,6 +19,19 @@ def test_form_aliases_and_presence_are_captured():
     assert parsed.discogs_present is True
 
 
+def test_release_id_equal_to_group_is_flagged():
+    parsed = AlbumSaveInput.from_form({
+        "album_mbid": "same-uuid",
+        "album_release_group_mbid": "SAME-UUID",
+    })
+    assert parsed.album_mbid_is_group is True
+    clean = AlbumSaveInput.from_form({
+        "album_mbid": "release-uuid",
+        "album_release_group_mbid": "group-uuid",
+    })
+    assert clean.album_mbid_is_group is False
+
+
 def test_staged_updates_are_parsed_and_malformed_is_ignored():
     parsed = AlbumSaveInput.from_form({
         "staged_track_updates": (

@@ -44,6 +44,15 @@ class AlbumSaveInput:
     discogs_present: bool = False
     staged_updates: dict[str, dict[str, Any]] = field(default_factory=dict)
 
+    @property
+    def album_mbid_is_group(self) -> bool:
+        """True when the release box holds the release-group UUID."""
+        return bool(
+            self.album_mbid
+            and self.album_rg_mbid
+            and self.album_mbid.casefold() == self.album_rg_mbid.casefold()
+        )
+
     @classmethod
     def from_form(cls, form: Any) -> "AlbumSaveInput":
         def value(*names: str) -> str:

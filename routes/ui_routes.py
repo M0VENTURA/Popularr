@@ -2555,25 +2555,11 @@ async def album_detail(album_path: str) -> Any:
             if _artist_mbid_displayed:
                 break
 
-        # Read the value from the SAME field that proved presence, so an
-        # emptied ``album_mbid`` cannot pick up a value from another alias.
-        if _album_mbid_field:
-            album_mbid = str(form.get(_album_mbid_field) or "").strip()
-        if _album_rg_field:
-            album_rg_mbid = str(form.get(_album_rg_field) or "").strip()
-
         # ⚠️ A RELEASE ID EQUAL TO THE RELEASE-GROUP ID IS NOT A RELEASE.
-        # A malformed file can have the group UUID in both frames (reported on
-        # Korn — Untouchables and Various Artists — Vitro). Persisting it keeps
-        # the identity invalid, so treat the box as absent; the unifier below
-        # chooses a real release (preferring the edition that matches the local
-        # tracklist). The GROUP value is kept — it is the valid half.
-        _album_mbid_is_group = bool(
-            album_mbid
-            and album_rg_mbid
-            and album_mbid.casefold() == album_rg_mbid.casefold()
-        )
-        if _album_mbid_is_group:
+        # The contract owns this predicate. A malformed file can have the group
+        # UUID in both frames; persisting it keeps the identity invalid, so
+        # treat the box as absent (the group value is the valid half).
+        if parsed.album_mbid_is_group:
             logger.warning(
                 "Album save: release id equals the release-group id — repairing",
                 artist=artist_name, album=album_name, mbid=album_mbid,
