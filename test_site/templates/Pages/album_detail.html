@@ -353,6 +353,12 @@
           <button class="btn btn-sm btn-outline-info" id="repairFromPathsBtn" onclick="repairAlbumFromPaths(this)" title="Re-derive this album's tags from the folders its files live in — for rows that a merge left tagged with another album">
             <i class="bi bi-wrench-adjustable me-1"></i> Repair from paths
           </button>
+          {% if path_mismatch_count %}
+          <span class="badge bg-warning text-dark align-self-center"
+                title="Rows whose file sits in a different folder from the rest of this album — likely tracks merged in from another album">
+            {{ path_mismatch_count }} folder mismatch{{ '' if path_mismatch_count == 1 else 'es' }}
+          </span>
+          {% endif %}
         </div>
         {# Bulk track edit — the Edit Album page's identity fields, scoped to the
            selection. Blank fields are NOT posted, so the server writes only what
@@ -464,6 +470,21 @@
             </div>
           </div>
         </div>
+        {% if path_folder_count > 1 %}
+        <div class="alert alert-warning py-2 px-3 mb-2 small" role="status">
+          <i class="bi bi-folder-exclamation me-1" aria-hidden="true"></i>
+          Files on this page come from {{ path_folder_count }} different folders.
+          {% if path_mismatch_count %}
+            {{ path_mismatch_count }} row{{ '' if path_mismatch_count == 1 else 's' }}
+            highlighted in amber {% if path_mismatch_count == 1 %}is{% else %}are{% endif %}
+            likely from another album.
+          {% endif %}
+          {% if path_album_reference %}
+            Expected folder: <span class="font-monospace">{{ path_album_reference }}</span>.
+          {% endif %}
+          Use <strong>Repair from paths</strong> to preview the correction.
+        </div>
+        {% endif %}
         <div class="table-responsive">
           {# NOT data-mobile-cards. This table's rows are only partly server-rendered:
              album_detail.js injects missing/update/extra sub-rows whose cells are
@@ -512,7 +533,7 @@
                  injected missing row up with the library rows around it: the
                  MusicBrainz comparison array is in tracklist order, which is not
                  always the order this table renders in. #}
-              <tr data-track-id="{{ track.id }}" data-track-title="{{ track.title|e }}" data-track-artist="{{ (track.artist or artist_name)|e }}" data-track-number="{{ track.track_number or loop.index }}" data-disc-number="{{ track.disc_number or 1 }}">
+              <tr class="{{ 'track-path-mismatch' if track.path_mismatch else '' }}" data-track-id="{{ track.id }}" data-track-title="{{ track.title|e }}" data-track-artist="{{ (track.artist or artist_name)|e }}" data-track-number="{{ track.track_number or loop.index }}" data-disc-number="{{ track.disc_number or 1 }}">
                 <td class="text-center text-muted">
                   <input type="checkbox" class="track-checkbox me-1" data-track-id="{{ track.id }}" aria-label="Select {{ track.title|e }}">
                   {{ track.track_number or loop.index }}
@@ -561,6 +582,12 @@
                   {% if track.file_path %}
                     <div class="extra-small text-muted font-monospace text-break track-file-path" data-track-file-path="{{ track.file_path|e }}" title="{{ track.file_path|e }}">
                       <i class="bi bi-file-earmark-music me-1"></i>{{ track.file_path }}
+                      {% if track.path_mismatch %}
+                      <span class="badge bg-warning text-dark ms-1" style="font-size:.6rem;"
+                            title="This file sits in a different folder from the rest of the album — possible accidental merge">
+                        folder differs{% if track.path_album_folder %}: {{ track.path_album_folder|e }}{% endif %}
+                      </span>
+                      {% endif %}
                     </div>
                   {% else %}
                     <div class="extra-small text-muted fst-italic track-file-path">No file path recorded</div>

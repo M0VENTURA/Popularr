@@ -44,6 +44,12 @@ _NOT_AN_ALBUM_FOLDER = frozenset({
     "", "music", "downloads", "playlists", "unknown artist", "unknown", ".", "..",
 })
 
+#: Disc subfolders that are part of one album, not an album of their own:
+#: ".../Album/CD1/01.mp3" must group with ".../Album/CD2/01.mp3".
+_DISC_FOLDER_RE = re.compile(
+    r"^(?:cd|disc|disk)\s*[-_.]?\s*\d{1,2}$", re.IGNORECASE
+)
+
 #: Folder names that are a library ROOT rather than an artist. Kept separate from
 #: the list above because "Various Artists" IS a legitimate artist FOLDER — it is
 #: only invalid as an album name.
@@ -52,16 +58,32 @@ _NOT_AN_ARTIST_FOLDER = frozenset({
 })
 
 
+def _album_dir_path(file_path: str) -> str:
+    """The file path with any trailing disc subfolders folded away."""
+    path = str(file_path or "")
+    while path:
+        parent = os.path.dirname(path)
+        if not parent or parent == path:
+            break
+        if _DISC_FOLDER_RE.match(os.path.basename(parent).strip()):
+            path = parent
+            continue
+        break
+    return path
+
+
 def _album_from_folder(file_path: str) -> tuple[str, str]:
     """``(album, year)`` inferred from a file's PARENT folder name.
 
     The download naming format is ``{album_artist}/{year} - {album}/…``, so the
-    parent folder is normally ``"2002 - Good To Go (EP)"``. Returns ``("", "")``
-    when the folder does not look like an album, so a caller can never invent one.
+    parent folder is normally ``"2002 - Good To Go (EP)"``. A disc subfolder
+    (``CD1``/``Disc 2``) is part of that album, not an album name. Returns
+    ``("", "")`` when the folder does not look like an album, so a caller can
+    never invent one.
     """
     parent = ""
     try:
-        parent = os.path.basename(os.path.dirname(str(file_path or "")))
+        parent = os.path.basename(os.path.dirname(_album_dir_path(file_path)))
     except Exception:
         return "", ""
     text_parent = str(parent or "").strip()
@@ -71,6 +93,79 @@ def _album_from_folder(file_path: str) -> tuple[str, str]:
     if match:
         return match.group(2).strip(), match.group(1)
     return text_parent, ""
+
+
+def album_folder_for_path(file_path: str) -> str:
+    """Album name implied by the file's folder, ignoring a disc subfolder.
+
+    Public, read-only counterpart of the repair scan, used by the album page to
+    flag rows whose file lives in a different folder from the rest of the album.
+    Returns ``""`` when the path has no usable album folder (so a caller never
+    invents one).
+    """
+    return _album_from_folder(file_path)[0]
+
+
+def classify_album_path_mismatches(
+    tracks: list[dict[str, Any]], album: str
+) -> dict[str, Any]:
+    """Annotate rows whose FILE lives in a different folder from the album.
+
+    Read-only and non-destructive: sets ``path_album_folder`` and ``path_mismatch``
+    on each row so the album page can highlight the likely accidental merges.
+    Nothing is written; the ``Repair from paths`` action remains the only writer.
+
+    The reference folder is chosen in this order:
+      1. a folder whose album name matches the page's album;
+      2. a folder whose name contains (or is contained by) the page album;
+      3. the single most common folder, when there is a clear majority.
+    A tie with no page match leaves every row unflagged but still reports
+    ``folder_count > 1`` so the page can warn that the album is mixed.
+    """
+    counts: dict[str, int] = {}
+    labels: dict[str, str] = {}
+    for track in tracks:
+        folder = album_folder_for_path(str(track.get("file_path") or ""))
+        track["path_album_folder"] = folder
+        track["path_mismatch"] = False
+        if not folder:
+            continue
+        key = folder.casefold()
+        counts[key] = counts.get(key, 0) + 1
+        labels.setdefault(key, folder)
+
+    reference = ""
+    mismatch_count = 0
+    if len(counts) > 1:
+        album_key = str(album or "").strip().casefold()
+        if album_key and album_key in counts:
+            reference = str(album or "").strip()
+        else:
+            page_matches = [
+                key for key, label in labels.items()
+                if album_key and (label.casefold() in album_key or album_key in label.casefold())
+            ]
+            if len(page_matches) == 1:
+                reference = labels[page_matches[0]]
+            else:
+                ranked = sorted(counts.items(), key=lambda item: item[1], reverse=True)
+                if len(ranked) == 1 or ranked[0][1] > ranked[1][1]:
+                    reference = labels[ranked[0][0]]
+
+        reference_key = reference.casefold()
+        if reference_key:
+            for track in tracks:
+                folder = str(track.get("path_album_folder") or "")
+                if folder and folder.casefold() != reference_key:
+                    track["path_mismatch"] = True
+                    mismatch_count += 1
+
+    return {
+        "folder_count": len(counts),
+        "folders": sorted(labels.values()),
+        "reference": reference,
+        "mismatch_count": mismatch_count,
+    }
 
 
 def _artist_from_path(file_path: str) -> str:

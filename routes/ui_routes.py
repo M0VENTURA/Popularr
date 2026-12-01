@@ -4075,6 +4075,21 @@ async def album_detail(album_path: str) -> Any:
     except Exception as exc:
         logger.debug("Failed to check album bookmark", artist=artist_name, album=album_name, error=str(exc))
 
+    # ── File-path sanity for the album page ──────────────────────────────
+    # A merge rewrote album TAGS, never file paths. If the rows on this page
+    # come from more than one folder, the minority rows are usually files that
+    # belong to a different album. This only annotates the rows — Repair from
+    # paths remains the explicit, dry-run-first action that writes anything.
+    path_sanity: dict[str, Any] = {}
+    try:
+        from services.metadata.album_path_repair_service import (
+            classify_album_path_mismatches,
+        )
+
+        path_sanity = classify_album_path_mismatches(tracks, album_name)
+    except Exception as exc:
+        logger.debug("Album path sanity check failed", error=str(exc))
+
     tracks_by_disc: dict[int, list[dict[str, Any]]] = {}
     for track in tracks:
         # disc_sort_value is the SINGLE definition of "what disc is this" —
@@ -4143,6 +4158,9 @@ async def album_detail(album_path: str) -> Any:
         tracks=tracks,
         tracks_by_disc=tracks_by_disc,
         show_disc_headers=show_disc_headers,
+        path_folder_count=path_sanity.get("folder_count", 0),
+        path_album_reference=path_sanity.get("reference", ""),
+        path_mismatch_count=path_sanity.get("mismatch_count", 0),
         album_genres=album_genres,
         genre_sources=genre_sources,
         hero_genres=hero_genres,

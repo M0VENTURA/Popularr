@@ -14,6 +14,8 @@ from sqlalchemy import text
 from services.metadata.album_path_repair_service import (
     _album_from_folder,
     _artist_from_path,
+    album_folder_for_path,
+    classify_album_path_mismatches,
     repair_album_from_paths,
     scan_album_path_mismatches,
 )
@@ -94,6 +96,53 @@ def _rows(db_session):
             text("SELECT id, album, album_artist, year FROM tracks")
         ).fetchall()
     }
+
+
+class TestTheAlbumPageHighlight:
+    def test_the_two_reported_folders_are_told_apart(self):
+        tracks = [
+            {"file_path": "/music/Various Artists/2026 - Spotify - Essential Alternative/01. Creep.mp3"},
+            {"file_path": "/music/Various Artists/2021 - MTV Handpicked, Volume 2/01. Get Free.mp3"},
+            {"file_path": "/music/Various Artists/2026 - Spotify - Essential Alternative/02. Buddy Holly.mp3"},
+            {"file_path": "/music/Various Artists/2021 - MTV Handpicked, Volume 2/02. Hate to Say I Told You So.mp3"},
+        ]
+        result = classify_album_path_mismatches(tracks, "Spotify - Essential Alternative")
+
+        assert result["folder_count"] == 2
+        assert result["reference"] == "Spotify - Essential Alternative"
+        assert result["mismatch_count"] == 2
+        assert [bool(t["path_mismatch"]) for t in tracks] == [False, True, False, True]
+
+    def test_disc_subfolders_are_one_album(self):
+        tracks = [
+            {"file_path": "/music/A/B/Album/CD1/01.mp3"},
+            {"file_path": "/music/A/B/Album/CD2/01.mp3"},
+        ]
+        result = classify_album_path_mismatches(tracks, "Album")
+        assert result["folder_count"] == 1
+        assert result["mismatch_count"] == 0
+        assert album_folder_for_path(tracks[0]["file_path"]) == "Album"
+
+    def test_a_clear_majority_is_the_reference_even_without_a_page_match(self):
+        tracks = [
+            {"file_path": "/music/A/B/2020 - Real Album/01.mp3"},
+            {"file_path": "/music/A/B/2020 - Real Album/02.mp3"},
+            {"file_path": "/music/A/B/2021 - Other Album/01.mp3"},
+        ]
+        result = classify_album_path_mismatches(tracks, "Merged Name")
+        assert result["reference"] == "Real Album"
+        assert [bool(t["path_mismatch"]) for t in tracks] == [False, False, True]
+
+    def test_the_scan_writes_nothing_to_the_database_shape(self):
+        tracks = [
+            {"file_path": "/music/A/B/Album/01.mp3"},
+            {"file_path": "/music/A/B/Other/01.mp3"},
+        ]
+        before = [dict(t) for t in tracks]
+        classify_album_path_mismatches(tracks, "Album")
+        # Only the two display annotations are added.
+        assert [t["file_path"] for t in tracks] == [t["file_path"] for t in before]
+        assert set(tracks[0]) - set(before[0]) == {"path_album_folder", "path_mismatch"}
 
 
 class TestTheScan:

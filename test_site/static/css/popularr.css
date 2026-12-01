@@ -1753,6 +1753,16 @@ form .form-check-input[name="force"] + .form-check-label {
 .tracklist-table .col-track-num { width: 56px; }
 .tracklist-table .col-track-actions { width: 100px; }
 
+/* A row whose FILE lives in a different folder from the rest of the album —
+   the surviving evidence of an accidental merge. Amber is deliberate: this is
+   a "check me", not an error, and Repair from paths is the action that writes. */
+.tracklist-table tr.track-path-mismatch > td {
+    background-color: rgba(255, 193, 7, 0.08);
+}
+.tracklist-table tr.track-path-mismatch > td:first-child {
+    box-shadow: inset 3px 0 0 #ffc107;
+}
+
 .track-inline-duration,
 .track-inline-rating { display: none; }
 
