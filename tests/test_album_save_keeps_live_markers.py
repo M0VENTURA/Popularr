@@ -250,9 +250,11 @@ class TestTheAlbumSaveUsesTheNewGuard:
             )
 
     def test_the_whitelist_still_excludes_the_live_flags(self):
-        src = UI_ROUTES.read_text(encoding="utf-8", errors="replace")
-        m = re.search(r"_STAGED_WRITABLE = frozenset\(\{(.*?)\}\)", src, re.S)
-        assert m, "_STAGED_WRITABLE not found"
+        src = (
+            UI_ROUTES.parents[1] / "services" / "albums" / "album_save_contract.py"
+        ).read_text(encoding="utf-8", errors="replace")
+        m = re.search(r"STAGED_WRITABLE: frozenset\[str\] = frozenset\(\{(.*?)\}\)", src, re.S)
+        assert m, "STAGED_WRITABLE not found"
         body = m.group(1)
         for field in ("is_live", "is_acoustic", "album_context_live"):
             assert field not in body, (

@@ -66,8 +66,8 @@ class TestTheFieldsAreOffered:
 
     def test_the_save_may_write_them(self) -> None:
         """A proposal the save silently drops is worse than no proposal."""
-        src = (REPO_ROOT / "routes" / "ui_routes.py").read_text(encoding="utf-8")
-        start = src.index("_STAGED_WRITABLE = frozenset({")
+        src = (REPO_ROOT / "services" / "albums" / "album_save_contract.py").read_text(encoding="utf-8")
+        start = src.index("STAGED_WRITABLE: frozenset[str] = frozenset({")
         block = src[start:src.index("})", start)]
         assert '"composer"' in block and '"lyricist"' in block, (
             "the staged review can propose these but the whitelist would drop them"

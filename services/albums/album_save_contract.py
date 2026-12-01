@@ -11,6 +11,16 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+#: Columns a staged MusicBrainz review may write. Never derived from request
+#: input, so a crafted payload cannot reach an arbitrary column.
+STAGED_WRITABLE: frozenset[str] = frozenset({
+    "title", "track_number", "disc_number", "mbid",
+    "writer", "musicbrainz_genres", "is_cover", "original_cover_artist",
+    "artist", "composer", "lyricist",
+    "musicbrainz_releasetrackid", "musicbrainz_artistid",
+    "musicbrainz_workid", "isrc", "recording_mbid",
+})
+
 FORM_IDENTIFIER_FIELDS: dict[str, tuple[str, ...]] = {
     "album_mbid": ("album_mbid", "musicbrainz_release_id", "mbid"),
     "album_rg_mbid": (

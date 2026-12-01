@@ -54,6 +54,7 @@ from services.catalog.album_classification_service import (
 # handler resolves its inputs and hands them over as one ``AlbumSaveContext``;
 # the file/cover/disk phase is the next service call down (see below), and the
 # form parsing is the contract's.
+from services.albums.album_save_contract import STAGED_WRITABLE as _STAGED_WRITABLE
 from services.albums.album_save_service import (
     AlbumSaveContext,
     AlbumSaveHooks,
@@ -2342,24 +2343,6 @@ async def album_detail(album_path: str) -> Any:
         # A malformed payload never breaks the whole save: the contract ignores
         # it, and the album-level fields still apply.
         _staged_updates: dict[str, dict[str, Any]] = parsed.staged_updates
-
-        # Columns a staged review may write. Whitelisted (never derived from
-        # request input) so a crafted payload cannot reach an arbitrary column.
-        _STAGED_WRITABLE = frozenset({
-            "title", "track_number", "disc_number", "mbid",
-            "writer", "musicbrainz_genres", "is_cover", "original_cover_artist",
-            "artist",
-            # ⭐ The review proposes these (``_TRACK_FIELD_SPECS``) and both are
-            # real columns the scanner and the file writer already handle, so a
-            # correction had to be applicable — without them here the save
-            # silently dropped the staged value.
-            "composer", "lyricist",
-            # Per-track entity ids follow the CHOSEN release. Without them a
-            # Lookup MBID left the old release's artist/track/work ids behind
-            # (mixed identities inside one album).
-            "musicbrainz_releasetrackid", "musicbrainz_artistid",
-            "musicbrainz_workid", "isrc", "recording_mbid",
-        })
 
         # A SAVED review clears the stashed recommendations for this album —
         # they have just been applied, so offering them again would be stale.
