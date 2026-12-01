@@ -425,6 +425,22 @@ class _FakeSession:
 ALBUM_URL = "/album/Madball/Not%20Your%20Kingdom"
 
 
+#: The fixture's disc shape, which decides whether a "no-op" save is one.
+#:
+#: ⚠️ A SINGLE-DISC album can never produce an empty payload: the save's
+#: album-wide clear writes ``disc_number = NULL`` for EVERY track on EVERY save
+#: (a one-disc release has no meaningful disc position — see
+#: ``AlbumSaveService.apply``). That is deliberate production behaviour, so a
+#: single-disc fixture reported ``updated_count > 0`` even when the submitted
+#: values were identical and defeated the no-op assertions below.
+#:
+#: A track carrying ``disc_number > 1`` (and no ``album_disctotal`` in the form)
+#: is the album page's own MULTI-DISC evidence: the clear is skipped and the
+#: stored disc number is already valid, so no disc key is written. It is also
+#: why the form must not carry ``album_disctotal`` here — a release-detail field
+#: the form submitted is written unconditionally, which is a change again.
+
+
 @pytest.fixture
 def album_save(monkeypatch):
     """Drive the real album-save POST with a rescan recorder.
@@ -434,8 +450,10 @@ def album_save(monkeypatch):
     The recorder replaces the conftest autouse stub for this test (same
     ``monkeypatch`` instance — last setattr wins).
 
-    The track's ``disc_number`` is empty on purpose: a single-disc strip of a
-    stray "1" would count as a change and defeat the no-op test.
+    The track's ``disc_number`` is populated on purpose: see ``_BASE_FORM`` —
+    on a single-disc album the save's album-wide clear writes ``disc_number =
+    NULL`` for every track, which would count as a change and defeat the no-op
+    tests.
     """
     from routes import ui_routes as ui
     from services.scanning import navidrome_rescan_service as rescan_svc
@@ -448,7 +466,7 @@ def album_save(monkeypatch):
         "album": "Not Your Kingdom",
         "album_artist": "Madball",
         "track_number": "1",
-        "disc_number": "",
+        "disc_number": "2",
         "recording_mbid": "rec-1",
         "file_path": "/music/Madball/Not Your Kingdom/t1.flac",
         "year": "2024",

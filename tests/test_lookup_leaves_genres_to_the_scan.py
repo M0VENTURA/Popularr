@@ -47,7 +47,7 @@ def file_writes(monkeypatch):
     monkeypatch.setattr(ui, "resolve_music_file_path", lambda p: "/music/x.mp3" if p else None)
     monkeypatch.setattr(
         ui, "update_file_tags",
-        lambda path, tags: (seen.append((str(path), dict(tags))) or True),
+        lambda path, tags, force=False: (seen.append((str(path), dict(tags))) or True),
     )
     return seen
 
@@ -64,7 +64,6 @@ class TestTheLookupNeverWritesGenresToFiles:
             {"file_path": "/music/x.mp3"},
             {"title": "Car Underwater", "musicbrainz_genres": "Hardcore, Punk"},
             strip_disc_numbers=False,
-            disc_staged=False,
         )
 
         assert ok is True
@@ -88,7 +87,6 @@ class TestTheLookupNeverWritesGenresToFiles:
                 "manual_genres": '["x"]',
             },
             strip_disc_numbers=False,
-            disc_staged=False,
         )
 
         written = file_writes[0][1]
@@ -112,7 +110,6 @@ class TestTheCoverMarkerIsUnaffected:
             {"file_path": "/music/x.mp3"},
             {"title": "T", "is_cover": True},
             strip_disc_numbers=False,
-            disc_staged=False,
         )
 
         assert ok is True
@@ -124,7 +121,6 @@ class TestTheCoverMarkerIsUnaffected:
             {"file_path": "/music/x.mp3"},
             {"title": "T", "is_cover": True, "musicbrainz_genres": "Hardcore"},
             strip_disc_numbers=False,
-            disc_staged=False,
         )
 
         written = file_writes[0][1]

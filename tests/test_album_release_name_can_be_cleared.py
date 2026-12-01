@@ -40,6 +40,10 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 UI_ROUTES = REPO_ROOT / "routes" / "ui_routes.py"
+#: ⚠️ The save's DATABASE phase — the per-track payload build, its presence
+#: gates and the release-detail loop — moved out of ``album_detail`` into this
+#: service. The gates below are still the fix; they just live here now.
+ALBUM_SAVE_SERVICE = REPO_ROOT / "services" / "albums" / "album_save_service.py"
 
 
 @pytest.fixture(scope="module")
@@ -48,17 +52,18 @@ def ui_source() -> str:
 
 
 @pytest.fixture(scope="module")
-def album_field_block(ui_source: str) -> str:
-    """The album-scalar section of ``album_detail``'s POST branch.
+def album_field_block() -> str:
+    """The album-scalar section of the save's DATABASE phase.
 
     Anchored on the per-track ``payload`` construction, NOT on the form reads:
-    the reads happen far above the writes (the staged-review parsing sits
-    between them), so a window starting at ``release_title = (form.get(…)``
-    ends before the first assignment it is meant to inspect.
+    the reads happen in the route (and the staged-review parsing sits between
+    them), so a window starting at ``release_title = (form.get(…)`` ends before
+    the first assignment it is meant to inspect.
     """
-    start = ui_source.index('payload: dict[str, Any] = {"id": track_id}')
-    end = ui_source.index("Single-disc albums: strip the per-track", start)
-    block = ui_source[start:end]
+    source = ALBUM_SAVE_SERVICE.read_text(encoding="utf-8")
+    start = source.index('payload: dict[str, Any] = {"id": track_id}')
+    end = source.index("Single-disc release: strip the per-track", start)
+    block = source[start:end]
     assert "release_title" in block, "the album-scalar window lost the release title"
     assert "release_values.items()" in block, "the window ends before the release-detail loop"
     return block
@@ -79,7 +84,7 @@ def captured_tags(monkeypatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(
         ui_routes,
         "update_file_tags",
-        lambda _path, tags: (captured.append(dict(tags)), True)[1],
+        lambda _path, tags, force=False: (captured.append(dict(tags)), True)[1],
     )
     return captured
 
@@ -89,7 +94,7 @@ def _write(payload: dict[str, Any], *, strip_disc_numbers: bool = False) -> None
 
     ui_routes._write_album_track_file_tags(
         "t1", {"file_path": "x.flac"}, payload,
-        strip_disc_numbers=strip_disc_numbers, disc_staged=False,
+        strip_disc_numbers=strip_disc_numbers,
     )
 
 
@@ -135,11 +140,14 @@ class TestTheReleaseNameReachesTheFile:
 
 
 class TestTheWriteIsPresenceGated:
+    """⚠️ The gates moved with the payload build into
+    ``services/albums/album_save_service.py``; the route now only resolves the
+    ``form_fields`` set they test against. The fix is the same one."""
     def test_the_release_name_is_written_without_a_truthiness_test(
         self, album_field_block: str
     ) -> None:
         """⭐ ``if release_title:`` WAS the bug."""
-        assert 'if "album_release_title" in form:' in album_field_block
+        assert 'if "album_release_title" in form_fields:' in album_field_block
         assert not re.search(r"^\s*if release_title:\s*$", album_field_block, re.M), (
             "the truthiness gate is back — an emptied Release Name box will "
             "stop clearing the column"
@@ -149,13 +157,13 @@ class TestTheWriteIsPresenceGated:
         """A partial caller (the artist page's modal, a script) that omits the
         input must leave the stored value alone — which is exactly why the test
         is on the FORM KEY and not on the value."""
-        assert '"album_release_title" in form' in album_field_block
+        assert '"album_release_title" in form_fields' in album_field_block
 
     @pytest.mark.parametrize(
         "gate",
         [
-            '"release_year" in form',
-            'f"album_{field}" in form',
+            '"release_year" in form_fields',
+            'f"album_{field_name}" in form_fields',
         ],
     )
     def test_the_same_defect_is_fixed_for_its_neighbours(
@@ -176,14 +184,14 @@ class TestTheWriteIsPresenceGated:
         submission does NOT reliably mean "the user cleared it". Treating it as
         a clear would wipe a type the page never showed.
         """
-        assert 'elif "album_type" in form:' not in album_field_block
-        assert "if album_type:" in album_field_block
+        assert 'elif "album_type" in form_fields:' not in album_field_block
+        assert "if context.album_type:" in album_field_block
 
     def test_the_release_detail_fields_are_gated_per_field(self, album_field_block: str) -> None:
         """``release_values`` covers fields the album page has NO box for
         (``asin``, ``script``, ``discsubtitle``…). Writing those unconditionally
         would blank metadata the page cannot show, so the gate is per FIELD."""
-        assert "if value or f\"album_{field}\" in form:" in album_field_block
+        assert "if value or f\"album_{field_name}\" in form_fields:" in album_field_block
 
 
 # ---------------------------------------------------------------------------

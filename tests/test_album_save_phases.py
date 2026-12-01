@@ -271,7 +271,7 @@ class TestFileTagPhase:
 
         ok, path = ui._write_album_track_file_tags(
             "t1", {"file_path": "x"}, {"title": "y"},
-            strip_disc_numbers=False, disc_staged=False,
+            strip_disc_numbers=False,
         )
 
         assert (ok, path) == (False, "")
@@ -281,34 +281,68 @@ class TestFileTagPhase:
         seen: list[dict] = []
         monkeypatch.setattr(ui, "resolve_music_file_path", lambda p: "/music/a.mp3")
         monkeypatch.setattr(ui, "build_tag_updates", lambda payload: {"title": "y"})
-        monkeypatch.setattr(ui, "update_file_tags", lambda path, tags: seen.append(tags) or True)
+        # ``force=True`` is part of the writer contract: an explicit album save
+        # is AUTHORITATIVE for the fields it submits.
+        monkeypatch.setattr(
+            ui, "update_file_tags",
+            lambda path, tags, force=False: seen.append(tags) or True,
+        )
 
         ui._write_album_track_file_tags(
             "t1", {"file_path": "x"}, {"title": "y", "is_cover": True},
-            strip_disc_numbers=False, disc_staged=False,
+            strip_disc_numbers=False,
         )
 
         assert seen and seen[0].get("genre") == "Cover"
 
-    def test_the_disc_clear_only_applies_to_an_unreviewed_single_disc(self, monkeypatch):
+    def test_the_disc_clear_is_album_wide_not_per_track(self, monkeypatch):
+        """One album-wide decision decides the frame; the writer honours it.
+
+        ⚠️ RE-BASELINED to the current contract. The writer used to take a second
+        ``disc_staged`` flag so a per-track review could keep its disc number.
+        That flag is gone: the DATABASE phase decides ``strip_disc_numbers`` for
+        the WHOLE album and applies it AFTER the staged review
+        (``AlbumSaveService.apply`` — a one-disc release has no disc 2, so a
+        "staged correction" there is exactly the bogus value the user asked to
+        remove). The job it queues carries that one flag, so the writer must
+        clear on ``True`` and leave the frame alone on ``False``.
+        """
         seen: list[dict] = []
         monkeypatch.setattr(ui, "resolve_music_file_path", lambda p: "/music/a.mp3")
         monkeypatch.setattr(ui, "build_tag_updates", lambda payload: {"title": "y"})
-        monkeypatch.setattr(ui, "update_file_tags", lambda path, tags: seen.append(tags) or True)
+        monkeypatch.setattr(
+            ui, "update_file_tags",
+            lambda path, tags, force=False: seen.append(tags) or True,
+        )
 
         ui._write_album_track_file_tags(
             "t1", {"file_path": "x"}, {"title": "y"},
-            strip_disc_numbers=True, disc_staged=False,
+            strip_disc_numbers=True,
         )
         ui._write_album_track_file_tags(
             "t1", {"file_path": "x"}, {"title": "y"},
-            strip_disc_numbers=True, disc_staged=True,
+            strip_disc_numbers=False,
         )
 
-        assert "disc_number" in seen[0], "single-disc album → clear the frame"
+        assert seen[0].get("disc_number") == "", (
+            "a single-disc save must clear the frame"
+        )
         assert "disc_number" not in seen[1], (
-            "a staged disc number is a confirmed correction and must not be "
-            "cleared by the album-level heuristic"
+            "a multi-disc save must keep each track's disc number"
+        )
+
+        # The flag the job carries is the album-wide one, decided AFTER the
+        # staged review — that ordering is what makes the clear authoritative.
+        staged_at = SERVICE_SOURCE.index(
+            "_staged_for_track = context.staged_updates.get("
+        )
+        clear_at = SERVICE_SOURCE.index('payload["disc_number"] = None', staged_at)
+        job_at = SERVICE_SOURCE.index(
+            "(track_id, track, payload, context.strip_disc_numbers)"
+        )
+        assert staged_at < clear_at < job_at, (
+            "the album-wide disc clear must run after the staged review and "
+            "before the file job is queued"
         )
 
 
@@ -512,7 +546,11 @@ class TestTheFilePhaseRunsConcurrentlyButBounded:
 
     @staticmethod
     def _jobs(count: int):
-        return [(f"t{i}", {"id": f"t{i}"}, {"id": f"t{i}"}, False, False)
+        # ``AlbumSaveResult.file_jobs`` / ``AlbumFilePhaseContext.file_jobs``:
+        # ``(track_id, track_row, payload, strip_disc_numbers)``. The 5-tuple
+        # form carried a per-track ``disc_staged`` flag that the DATABASE phase
+        # retired — the disc decision is album-wide now.
+        return [(f"t{i}", {"id": f"t{i}"}, {"id": f"t{i}"}, False)
                 for i in range(count)]
 
     def test_writes_overlap_and_stay_within_the_cap(self, monkeypatch):
@@ -522,7 +560,7 @@ class TestTheFilePhaseRunsConcurrentlyButBounded:
         lock = threading.Lock()
         state = {"active": 0, "peak": 0}
 
-        def _slow(track_id, track, payload, *, strip_disc_numbers, disc_staged):
+        def _slow(track_id, track, payload, *, strip_disc_numbers):
             with lock:
                 state["active"] += 1
                 state["peak"] = max(state["peak"], state["active"])
@@ -553,7 +591,7 @@ class TestTheFilePhaseRunsConcurrentlyButBounded:
 
     def test_results_stay_in_job_order(self, monkeypatch):
         """The caller attributes a failure to ITS file by position."""
-        def _echo(track_id, track, payload, *, strip_disc_numbers, disc_staged):
+        def _echo(track_id, track, payload, *, strip_disc_numbers):
             return (True, f"/music/{track_id}.mp3")
 
         monkeypatch.setattr(ui, "_write_album_track_file_tags", _echo)
@@ -566,7 +604,7 @@ class TestTheFilePhaseRunsConcurrentlyButBounded:
 
     def test_one_crashing_track_does_not_lose_the_rest(self, monkeypatch):
         """A single bad file must not cost the album its other tags."""
-        def _sometimes(track_id, track, payload, *, strip_disc_numbers, disc_staged):
+        def _sometimes(track_id, track, payload, *, strip_disc_numbers):
             if track_id == "t2":
                 raise RuntimeError("disk went away")
             return (True, f"/music/{track_id}.mp3")

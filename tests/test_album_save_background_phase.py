@@ -80,7 +80,7 @@ def recorded(monkeypatch):
     order: list[str] = []
     calls: dict[str, object] = {}
 
-    def _fake_write(track_id, track, payload, *, strip_disc_numbers, disc_staged):
+    def _fake_write(track_id, track, payload, *, strip_disc_numbers):
         order.append(f"tag:{track_id}")
         return (True, f"/music/{track_id}.mp3")
 
@@ -108,7 +108,10 @@ def _payload(*, tracks: int = 3, cover: bool = False, rescan: bool = True, runne
     return {
         "runner": runner if runner is not None else ui._run_album_file_sync_phases,
         "file_jobs": [
-            (f"t{i}", {"id": f"t{i}"}, {"id": f"t{i}"}, False, False)
+            # ``(track_id, track_row, payload, strip_disc_numbers)`` — the
+            # shape ``AlbumSaveResult.file_jobs`` reports and
+            # ``AlbumFilePhaseContext.file_jobs`` consumes.
+            (f"t{i}", {"id": f"t{i}"}, {"id": f"t{i}"}, False)
             for i in range(tracks)
         ],
         "album_artist": "Portishead",
@@ -176,7 +179,7 @@ def test_no_rescan_when_the_payload_says_so(recorded) -> None:
 
 
 def test_a_failed_tag_write_is_counted(monkeypatch) -> None:
-    def _fails(track_id, track, payload, *, strip_disc_numbers, disc_staged):
+    def _fails(track_id, track, payload, *, strip_disc_numbers):
         return (False, "")
 
     monkeypatch.setattr(ui, "_write_album_track_file_tags", _fails)

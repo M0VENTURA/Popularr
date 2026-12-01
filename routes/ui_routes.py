@@ -60,7 +60,6 @@ from services.albums.album_save_contract import STAGED_WRITABLE as _STAGED_WRITA
 # call, in that order, behind ONE ``save()``. The handler resolves the context
 # and then only flashes and redirects.
 from services.albums.album_save_coordinator import (
-    DB_PHASE_MIN_SECONDS,
     MB_BACKFILL_DEADLINE_SECONDS,
     AlbumSaveCoordinatorHooks,
     fetch_album_mb_backfill,
@@ -1653,43 +1652,10 @@ def _fetch_album_mb_backfill(
     return fetch_album_mb_backfill(album_mbid, album_type, release_values)
 
 
-#: Columns that count as GENRE EVIDENCE for one track. When any of them
-#: holds a value, the track's own genres outrank the ALBUM's genre list on
-#: save: that list is itself an aggregate of these columns across the album
-#: (see ``collect_top_genres``), so writing it back flattened every track to
-#: the album blend — the reported "album genres overwrite track genres when
-#: an album is saved" — and fabricated ``manual_genres``, which the next
-#: aggregation then read as per-track evidence, making the overwrite stick.
-_TRACK_GENRE_EVIDENCE_FIELDS: tuple[str, ...] = (
-    "genres",
-    "manual_genres",
-    "navidrome_genres",
-    "musicbrainz_genres",
-    "lastfm_tags",
-    "listenbrainz_genres",
-    "discogs_genres",
-    "spotify_genres",
-    "essentia_genres",
-    "audiodb_genres",
-    "wikidata_genres",
-)
-
 #: Genre-family keys a tag payload can carry. Owned by the album save's FILE
 #: phase (``services/albums/album_save_file_phase.py``); re-exported here because
 #: this module's track-page save applies the same strip to its own file write.
 _FILE_GENRE_TAG_FIELDS = FILE_GENRE_TAG_FIELDS
-
-
-def _has_genre_value(raw: Any) -> bool:
-    """True when a stored genre column actually holds genres.
-
-    ⚠️ DELEGATES to ``services.metadata.album_save_service``. The recheck needs
-    the same rule, and two copies would eventually disagree about what counts as
-    "has genres".
-    """
-    from services.metadata.album_save_service import has_genre_value
-
-    return has_genre_value(raw)
 
 
 def _track_keeps_its_own_genres(
@@ -1959,9 +1925,10 @@ _INLINE_DISK_BUDGET_SECONDS = INLINE_DISK_BUDGET_SECONDS
 _INLINE_DISK_MIN_SECONDS = INLINE_DISK_MIN_SECONDS
 _SAVE_TOTAL_BUDGET_SECONDS = SAVE_TOTAL_BUDGET_SECONDS
 
-#: Floor for the database half — re-exported from the coordinator, which is the
-#: phase that enforces it (see ``DB_PHASE_MIN_SECONDS`` there).
-_DB_PHASE_MIN_SECONDS = DB_PHASE_MIN_SECONDS
+#: Floor for the database half lives WITH the phase that enforces it
+#: (``DB_PHASE_MIN_SECONDS`` in ``services/albums/album_save_coordinator.py``).
+#: No re-export here: the coordinator is its only reader, and a route-level copy
+#: outlived the block that used to compute the deadline.
 
 # A release-group MBID is the identity of a RELEASE — the same album NAME can
 # belong to several of them (a re-issue, a deluxe edition), and a single
