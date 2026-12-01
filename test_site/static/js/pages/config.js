@@ -1,8 +1,11 @@
 /* ==========================================================================
    static/js/pages/config.js
    Config page — config collection, save, raw YAML editor, multi-user
-   management, Essentia model download, upcoming-release sources, retry
-   scheduler.
+   management.
+
+   Self-contained cards live in js/pages/config/*.js and load BEFORE this file:
+     safe-shutdown.js, essentia.js, upcoming-sources.js,
+     retry-scheduler.js, metadata-heal.js.
 
    Load order:
        utils/dom.js  →  utils/api.js  →  utils/poller.js
@@ -2347,181 +2350,6 @@
     if (displayValue) displayValue.textContent = displayNameInput.value.trim() || 'New User';
   }
 
-  // ── Retry scheduler ───────────────────────────────────────────────────
-
-  async function getRetrySchedulerStatus() {
-    const statusIcon = document.getElementById('schedulerStatusIcon');
-    const statusText = document.getElementById('schedulerStatusText');
-    const statusDetail = document.getElementById('schedulerStatusDetail');
-    const startBtn = document.getElementById('startSchedulerBtn');
-    const stopBtn = document.getElementById('stopSchedulerBtn');
-
-    // Nothing to paint — this page has no scheduler panel.
-    if (!statusIcon && !statusText && !statusDetail && !startBtn && !stopBtn) return;
-
-    let data;
-    try {
-      data = await global.api.getJson('/api/downloads/scheduler/status');
-    } catch (error) {
-      console.error('Error getting scheduler status:', error);
-      if (statusDetail) statusDetail.textContent = 'Unable to load status';
-      return;
-    }
-
-    const isRunning = !!data.running;
-
-    if (statusIcon) {
-      statusIcon.className = isRunning
-        ? 'bi bi-circle-fill text-success'
-        : 'bi bi-circle-fill text-muted';
-      statusIcon.title = isRunning ? 'Running' : 'Stopped';
-    }
-
-    if (statusText) statusText.textContent = isRunning ? 'Running' : 'Stopped';
-
-    if (statusDetail) {
-      statusDetail.innerHTML = isRunning
-        ? '<span class="badge bg-success"><i class="bi bi-play-circle"></i> Running</span>' +
-          ' - Retry scheduler is actively monitoring and retrying failed downloads' +
-          ' every configured interval.'
-        : '<span class="badge bg-secondary"><i class="bi bi-stop-circle"></i> Stopped</span>' +
-          ' - Retry scheduler is not running. Click "Start" to begin automatic' +
-          ' retry management.';
-    }
-
-    if (startBtn) startBtn.disabled = isRunning;
-    if (stopBtn) stopBtn.disabled = !isRunning;
-  }
-
-  async function startRetryScheduler() {
-    const btn = document.getElementById('startSchedulerBtn');
-
-    await global.buttonState.withBusy(btn, 'Starting…', async () => {
-      try {
-        const data = await global.api.postJson('/api/downloads/scheduler/start', {});
-        if (!data.success) {
-          showToast('Error', data.error || 'Failed to start scheduler', 'error');
-          return;
-        }
-        showToast('Success', 'Retry scheduler started', 'success');
-      } catch (error) {
-        showToast('Error', 'Network error: ' + error.message, 'error');
-      }
-    });
-
-    setTimeout(getRetrySchedulerStatus, 500);
-  }
-
-  async function stopRetryScheduler() {
-    const btn = document.getElementById('stopSchedulerBtn');
-
-    await global.buttonState.withBusy(btn, 'Stopping…', async () => {
-      try {
-        const data = await global.api.postJson('/api/downloads/scheduler/stop', {});
-        if (!data.success) {
-          showToast('Error', data.error || 'Failed to stop scheduler', 'error');
-          return;
-        }
-        showToast('Warning', 'Retry scheduler stopped', 'warning');
-      } catch (error) {
-        showToast('Error', 'Network error: ' + error.message, 'error');
-      }
-    });
-
-    setTimeout(getRetrySchedulerStatus, 500);
-  }
-
-  // ── Queue metadata heal ───────────────────────────────────────────────
-
-  // Re-aligns imported downloads with the release their queue entry names.
-  // Preview is a dry run and writes nothing, so it is always safe to press.
-  function runMetadataHeal(dryRun) {
-    const out = document.getElementById('downloads_heal_result');
-    const btn = document.getElementById(dryRun ? 'downloads_heal_preview' : 'downloads_heal_run');
-    const original = btn ? btn.innerHTML : '';
-
-    if (dryRun && !confirm(
-      'Preview checks each queue entry that names a release against the tracks it '
-      + 'produced. Nothing is written and this can take a while on a large library '
-      + '(one MusicBrainz lookup per release). Continue?'
-    )) {
-      return;
-    }
-    if (!dryRun && !confirm(
-      'Heal now will REWRITE the database rows AND the file tags of any track whose '
-      + 'album identity does not match the release its queue entry names. Continue?'
-    )) {
-      return;
-    }
-
-    if (btn) {
-      btn.disabled = true;
-      btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Working...';
-    }
-    if (out) out.textContent = dryRun ? 'Checking...' : 'Healing...';
-
-    const limitField = document.getElementById('downloads_heal_limit');
-    const limit = limitField ? parseInt(limitField.value || '0', 10) || 0 : 0;
-
-    fetch('/api/downloads/metadata-heal', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dry_run: dryRun, limit: limit })
-    })
-    .then(r => {
-      const contentType = r.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        throw new Error('Server returned non-JSON response (HTML or plain text)');
-      }
-      return r.json();
-    })
-    .then(data => {
-      if (data.error) throw new Error(data.error);
-
-      const found = (data.albums || []).length;
-      const verb = dryRun ? 'would be corrected' : 'corrected';
-      let text = `${data.examined} queue entry(s) checked across ${data.releases} release(s); `
-        + `${found} album(s) ${verb}`;
-      if (!dryRun) {
-        text += ` — ${data.tracks_updated} track row(s), ${data.files_written} file(s) written`;
-        if (data.files_failed) text += `, ${data.files_failed} FAILED`;
-      }
-      if (out) out.textContent = text;
-
-      if (found) {
-        // Name what changed: "3 albums corrected" is not actionable on its own.
-        const detail = (data.albums || []).slice(0, 10).map(a =>
-          `${a.artist || '?'} - ${a.album || '?'} (${(a.fields || []).join(', ')})`
-        );
-        if (found > detail.length) detail.push(`... and ${found - detail.length} more`);
-        console.log('[metadata-heal]', data);
-        showToast(
-          dryRun ? 'Heal Preview' : 'Metadata Heal',
-          `${found} album(s) ${verb}:\n` + detail.join('\n'),
-          dryRun ? 'info' : 'success'
-        );
-      } else {
-        showToast(
-          dryRun ? 'Heal Preview' : 'Metadata Heal',
-          'Nothing to correct — every checked track already matches the release its queue entry names.',
-          'success'
-        );
-      }
-    })
-    .catch(e => {
-      if (out) out.textContent = 'Failed: ' + e.message;
-      showToast('Error', 'Metadata heal failed: ' + e.message, 'error');
-    })
-    .finally(() => {
-      if (btn) {
-        btn.disabled = false;
-        btn.innerHTML = original;
-      }
-    });
-  }
-
-  // ── Safe shutdown ─────────────────────────────────────────────────────
-
   // ── Genre selection engine ────────────────────────────────────────────
 
   // The canonical-vocabulary engine's settings. Kept separate from the legacy
@@ -3075,10 +2903,6 @@
     if (document.getElementById('downloads_file_name_format')) {
       updateFileNameFormatPreview();
     }
-    const healPreview = document.getElementById('downloads_heal_preview');
-    if (healPreview) healPreview.addEventListener('click', () => runMetadataHeal(true));
-    const healRun = document.getElementById('downloads_heal_run');
-    if (healRun) healRun.addEventListener('click', () => runMetadataHeal(false));
     const vocabLoad = document.getElementById('genre_vocab_load');
     if (vocabLoad) {
       vocabLoad.addEventListener('click', loadGenreVocabulary);
@@ -3123,7 +2947,6 @@
     if (document.getElementById('excludedArtistsList')) {
       loadExcludedArtists();
     }
-    getRetrySchedulerStatus();
   });
 
   global.config = {
@@ -3141,15 +2964,11 @@
   global.removeKeywordBadge = removeKeywordBadge;
   global.resetStripKeywords = resetStripKeywords;
   global.updateFileNameFormatPreview = updateFileNameFormatPreview;
-  global.runMetadataHeal = runMetadataHeal;
   global.syncRatingsNow = syncRatingsNow;
   global.toggleSyncRatingsToAllUsers = toggleSyncRatingsToAllUsers;
   global.addNewUser = addNewUser;
   global.removeUser = removeUser;
   global.updateUserTitle = updateUserTitle;
-  global.getRetrySchedulerStatus = getRetrySchedulerStatus;
-  global.startRetryScheduler = startRetryScheduler;
-  global.stopRetryScheduler = stopRetryScheduler;
   global.addExcludedArtist = addExcludedArtist;
   global.removeExcludedArtist = removeExcludedArtist;
   global.loadExcludedArtists = loadExcludedArtists;

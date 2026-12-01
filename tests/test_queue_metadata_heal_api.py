@@ -253,11 +253,17 @@ def test_sanitizer_coerces_a_scalar_block_to_a_dict() -> None:
 
 @pytest.mark.parametrize("page", CONFIG_PAGES, ids=lambda p: p.parts[-3])
 def test_config_page_offers_the_settings(page: Path) -> None:
+    from helpers.config_schema import SCHEMA
+
     html = _read(page)
+    ids = {f.id for fields in SCHEMA.values() for f in fields}
     for field in (
         "downloads_heal_enabled",
         "downloads_heal_on_startup",
         "downloads_heal_limit",
+    ):
+        assert field in html or field in ids, f"{page.name} is missing {field}"
+    for field in (
         "downloads_heal_preview",
         "downloads_heal_run",
         "downloads_heal_result",
@@ -267,7 +273,7 @@ def test_config_page_offers_the_settings(page: Path) -> None:
 
 @pytest.mark.parametrize("page", CONFIG_PAGES, ids=lambda p: p.parts[-3])
 def test_config_page_reads_the_nested_block(page: Path) -> None:
-    assert "get('downloads', {}).get('metadata_heal'" in _read(page)
+    assert "schema_downloads.metadata_heal" in _read(page)
 
 
 @pytest.mark.parametrize("js", CONFIG_JS, ids=lambda p: p.parent.name)
@@ -281,7 +287,8 @@ def test_config_js_collects_the_block(js: Path) -> None:
 
 @pytest.mark.parametrize("js", CONFIG_JS, ids=lambda p: p.parent.name)
 def test_config_js_calls_the_endpoint(js: Path) -> None:
-    source = _read(js)
+    module = js.parent / "config" / "metadata-heal.js"
+    source = _read(js) + "\n" + (_read(module) if module.is_file() else "")
     assert "/api/downloads/metadata-heal" in source
     # Preview must be a dry run, and the destructive call must be separate.
     assert "dry_run: dryRun" in source or "dry_run: true" in source
