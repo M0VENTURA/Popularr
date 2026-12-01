@@ -24,6 +24,33 @@ from services.metadata.tag_file_service import (
 )
 
 
+def get_ids_with_unconfirmed_local_edits(track_ids: Iterable[str]) -> set[str]:
+    """Track ids among *track_ids* whose local metadata edit is not yet verified.
+
+    ``metadata_dirty_for_navidrome`` is set by the album save before its file
+    phase and cleared only by a tag sync that confirms the files. Stale-row
+    cleanup must not delete these: the database edit would be lost with them.
+
+    Uses SQLAlchemy's expanding IN, so production (PostgreSQL) and the SQLite
+    test engine compile the same statement; no dialect branch in callers.
+    """
+    ids = sorted({str(value) for value in track_ids or [] if str(value or "").strip()})
+    if not ids:
+        return set()
+    from sqlalchemy import select
+
+    from db.models import Track
+
+    with db_session() as session:
+        rows = session.execute(
+            select(Track.id).where(
+                Track.id.in_(ids),
+                Track.metadata_dirty_for_navidrome.is_(True),
+            )
+        ).all()
+    return {str(row[0]) for row in rows or [] if row and row[0] is not None}
+
+
 def _file_path_identity(value: Any) -> str:
     """A comparable key for one physical file, or ``""`` when there is none.
 
