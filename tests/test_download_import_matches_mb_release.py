@@ -143,17 +143,31 @@ def _release() -> dict:
             "id": "rg-va-1", "title": "Now That's Music",
             "first-release-date": "1994-06-01",
             "primary-type": "Album", "secondary-types": ["Compilation"],
+            "genres": [{"name": "alternative rock"}, {"name": "rock"}],
         },
         "media": [{
             "position": 1,
             "track-count": 1,
             "tracks": [{
+                "id": "reltrack-a",
                 "position": 1, "title": "Song One", "length": 200000,
                 "recording": {
                     "id": "rec-a",
                     "isrcs": ["US5TA2600199"],
+                    "genres": [{"name": "alternative rock"}, {"name": "rock"}],
                     "artist-credit": [{"name": "Band Alpha",
                                        "artist": {"id": "a1", "name": "Band Alpha"}}],
+                    "relations": [{
+                        "type": "performance",
+                        "work": {
+                            "id": "work-a",
+                            "title": "Song One",
+                            "relations": [{
+                                "type": "composer",
+                                "artist": {"id": "composer-a", "name": "Damian Kulash, Jr."},
+                            }],
+                        },
+                    }],
                 },
             }],
         }],
@@ -760,6 +774,12 @@ class TestImportAppliesPerTrackParityFields:
         assert merged.get("isrc") == "US5TA2600199"
         assert merged.get("tracktotal") == "1"
         assert merged.get("musicbrainz_artistid") == "a1"
+        assert merged.get("musicbrainz_workid") == "work-a"
+        assert merged.get("work_mbid") == "work-a"
+        assert merged.get("musicbrainz_releasetrackid") == "reltrack-a"
+        assert merged.get("composer") == "Damian Kulash, Jr."
+        assert merged.get("writer") == "Damian Kulash, Jr."
+        assert "alternative rock" in (merged.get("musicbrainz_genres") or "")
         # Album-level new columns come from the same fetch.
         assert merged.get("originaldate") == "1994-06-01"
         assert merged.get("disctotal") == "1"
@@ -775,6 +795,9 @@ class TestImportAppliesPerTrackParityFields:
         assert merged.get("isrc") == "US5TA2600199"
         assert merged.get("tracktotal") == "1"
         assert merged.get("musicbrainz_artistid") == "a1"
+        assert merged.get("musicbrainz_workid") == "work-a"
+        assert "alternative rock" in (merged.get("musicbrainz_genres") or "")
+        assert "alternative rock" in (merged.get("genres") or "")
         assert merged.get("originaldate") == "1994-06-01"
         assert merged.get("disctotal") == "1"
 

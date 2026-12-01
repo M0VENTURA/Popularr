@@ -1797,6 +1797,9 @@ def _apply_stored_metadata(
                 meta["musicbrainz_genres"] = str(_stored["musicbrainz_genres"])
             if _stored.get("work_mbid"):
                 meta["musicbrainz_workid"] = str(_stored["work_mbid"])
+                # The tag writer's key; without it the DB got the work id but
+                # the FILE never did, so the next import read it back empty.
+                meta["work_mbid"] = str(_stored["work_mbid"])
             if _stored.get("isrc"):
                 meta["isrc"] = str(_stored["isrc"])
             if _stored.get("tracktotal"):
@@ -1814,8 +1817,10 @@ def _apply_stored_metadata(
     except Exception as _stored_exc:
         logger.debug("Stored MB metadata parse failed", queue_id=item.get("id"), error=str(_stored_exc))
 
-    _album_genre_fill = ""
-    if isinstance(_stored, dict) and not str(
+    _album_genre_fill = str(
+        _album_level.get("musicbrainz_album_genres") or ""
+    ).strip()
+    if not _album_genre_fill and isinstance(_stored, dict) and not str(
         _stored.get("musicbrainz_genres") or ""
     ).strip():
         _album_genre_fill = str(
@@ -1841,6 +1846,11 @@ def _apply_stored_metadata(
             # read from the queue row, so it must be resolved from the release
             # tracklist here.
             "musicbrainz_releasetrackid",
+            # ⭐ WORK + GENRES. The MusicBrainz track entry already carries the
+            # work id and its genres; neither was copied, so a downloaded file
+            # showed empty "Work ID" and "Genres" after import even though the
+            # release lookup had just returned them.
+            "musicbrainz_workid", "musicbrainz_genres",
         )
         if not meta.get(_k)
     ]
@@ -1865,10 +1875,16 @@ def _apply_stored_metadata(
                     "composer": _match.get("composer"),
                     "lyricist": _match.get("lyricist"),
                     "musicbrainz_releasetrackid": _match.get("release_track_mbid"),
+                    "musicbrainz_workid": _match.get("work_mbid"),
+                    "musicbrainz_genres": _match.get("musicbrainz_genres"),
                 }
                 for _k in _track_missing:
                     if _fills.get(_k) not in (None, ""):
                         meta[_k] = str(_fills[_k])
+                # The tag writer's key is ``work_mbid``; the DB column is
+                # ``musicbrainz_workid``. Keep both in step.
+                if meta.get("musicbrainz_workid"):
+                    meta["work_mbid"] = meta["musicbrainz_workid"]
             elif "musicbrainz_releasetrackid" in _track_missing:
                 # ⚠️ A POSITION THAT CANNOT BE RESOLVED MUST BE CLEARED, not
                 # inherited. A library copy arrives carrying the SOURCE album's
@@ -1983,6 +1999,10 @@ def _apply_stored_metadata(
 
         if _album_genre_fill and not _db_payload.get("genres"):
             _db_payload["genres"] = _album_genre_fill
+        if not _db_payload.get("genres") and meta.get("musicbrainz_genres"):
+            # Track-level fallback when the release-level genre fetch did not
+            # run (the album fields were already inherited from siblings).
+            _db_payload["genres"] = str(meta["musicbrainz_genres"])
 
         if release_mbid and not _db_payload.get("musicbrainz_album_mbid"):
             _db_payload["musicbrainz_album_mbid"] = release_mbid
