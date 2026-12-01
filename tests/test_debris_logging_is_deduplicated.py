@@ -43,7 +43,7 @@ def counted(monkeypatch):
             calls.append((str(event), str(kwargs.get("field") or "")))
 
         def debug(self, event, **kwargs):
-            pass
+            calls.append((str(event), str(kwargs.get("field") or "")))
 
         def error(self, event, **kwargs):
             calls.append((str(event), str(kwargs.get("field") or "")))

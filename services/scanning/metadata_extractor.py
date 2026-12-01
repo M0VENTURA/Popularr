@@ -167,21 +167,44 @@ def split_credit_names(value: Any) -> list[str]:
                 if isinstance(item, dict):
                     item = item.get("name", "")
                 if isinstance(item, (list, tuple)):
-                    # A nested list (the doubled-repr case) flattens one level.
-                    for sub in item:
-                        name = re.sub(r"\s+", " ", str(sub).strip())
-                        if name:
-                            out.append(name)
+                    # A nested list (the doubled-repr case) flattens one level,
+                    # dropping any quoted repr fragments inside it.
+                    for sub in _normalize_people(list(item)):
+                        if not _is_credit_debris_name(sub):
+                            out.append(sub)
                     continue
                 name = re.sub(r"\s+", " ", str(item).strip())
-                if name:
+                if name and not _is_credit_debris_name(name):
                     out.append(name)
             if out:
                 return out
-    # ⚠️ A MIXED VALUE: a human string, then an embedded repr after a bullet
-    # ("A, B • ['A', 'B']"). The leading half is clean names; the trailing
-    # repr is the SAME names serialised. Split the halves, repair each piece,
-    # and dedupe — otherwise the repr re-enters the file as debris.
+
+    # ⚠️ A MIXED VALUE: a human string, then an embedded repr — after a bullet
+    # ("A, B • ['A', 'B']") or, as reported, after a comma
+    # ("Katherine K. Davis, Henry Onorati, ['Katherine K. Davis', ...]").
+    # The leading half is clean names; the trailing repr is the SAME names
+    # serialised, often itself escaped/nested beyond parsing. The prefix is the
+    # authoritative human credit, so take it and DROP the debris tail. Without
+    # this, the tail was split on its commas into names like ``"['Katherine
+    # Davis'"``, joined back into the composer field, written to the file, and
+    # re-split one level deeper on the next import.
+    _repr_marker = re.search(r"\[\s*\\?['\"]", text)
+    if _repr_marker and _repr_marker.start() > 0:
+        _prefix = text[:_repr_marker.start()].rstrip(" \t,;|•")
+        if _prefix:
+            _prefix_names = split_credit_names(_prefix)
+            if _prefix_names:
+                return _prefix_names
+
+    # The value STARTS with a list repr that could not be parsed as a whole
+    # (a truncated/nested copy). Salvage the first complete list literal.
+    if _repr_marker and _repr_marker.start() == 0:
+        _first_list = re.match(r"^\s*(\[[^\[\]]*\]|\{[^{}]*\})", text)
+        if _first_list:
+            _first_names = split_credit_names(_first_list.group(1))
+            if _first_names:
+                return _first_names
+
     if "•" in text:
         out: list[str] = []
         seen: set[str] = set()
@@ -197,7 +220,33 @@ def split_credit_names(value: Any) -> list[str]:
         re.sub(r"\s+", " ", part).strip()
         for part in _CREDIT_SPLIT_RE.split(text)
         if str(part or "").strip()
+        and not _is_credit_debris_name(str(part))
     ]
+
+
+def _is_credit_debris_name(name: str) -> bool:
+    """True for a fragment of a serialised list, not a person's name.
+
+    A parsed list can itself contain quoted fragments of another repr
+    (``"['Bon Scott'"`` / ``"'Angus Young'"``). Those are dropped; a real
+    bracketed credit like ``[traditional]`` still passes.
+    """
+    value = str(name or "").strip()
+    if not value:
+        return True
+    if "\\'" in value or '\\"' in value:
+        return True
+    if value[0] in "'\"" and value[-1] in "'\"":
+        return True
+    if "[" in value or "]" in value:
+        bracketed = (
+            value.startswith("[") and value.endswith("]")
+            and value.count("[") == 1 and value.count("]") == 1
+            and "'" not in value and '"' not in value
+        )
+        if not bracketed:
+            return True
+    return False
 
 
 def credit_name_key(name: Any) -> str:

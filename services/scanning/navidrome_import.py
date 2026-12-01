@@ -62,6 +62,7 @@ from services.scanning.reconciliation import (
     invalidate_track_id_caches,
     local_authority_conflicts,
     local_authority_values_match,
+    malformed_local_authority_fields,
     mark_navidrome_import_confirmed,
     mark_navidrome_import_seen,
     navidrome_album_fingerprint,
@@ -1576,6 +1577,12 @@ def scan_artist_to_db(
                 _tid = str(payload.get("id") or "").strip()
                 _existing = known_rows_by_id.get(_tid)
                 if _existing and bool(_existing.get("metadata_dirty_for_navidrome")):
+                    # Corrupted legacy values must not win merely because the
+                    # row is dirty: the SQL upsert protects every authority
+                    # field on a dirty row, so name the debris fields to force.
+                    _malformed = malformed_local_authority_fields(_existing, payload)
+                    if _malformed:
+                        payload["_force_authority_fields"] = _malformed
                     _conflicts = local_authority_conflicts(_existing, payload)
                     if _conflicts:
                         _dirty_conflicts.append((_tid, _conflicts, payload))

@@ -83,6 +83,115 @@ class TestComposerIsRepairedOnRead:
         assert names[:2] == ["Dion Rambo", "Jacques Richmond"]
         assert not any("[" in n or "'" in n for n in names), names
 
+    @pytest.mark.parametrize("value,expected", [
+        # The reported shape: human names, then a COMMA-separated list repr.
+        # Nothing here may survive as ``"['Katherine ..."``.
+        (
+            "Katherine K. Davis, Henry Onorati, Harry Simeone, "
+            "['Katherine K. Davis', 'Henry Onorati', 'Harry Simeone', \"['Katherine \"]",
+            ["Katherine K. Davis", "Henry Onorati", "Harry Simeone"],
+        ),
+        (
+            "Felix Bernard, ['Felix Bernard', \"['Felix Bernard'\", '\"[']",
+            ["Felix Bernard"],
+        ),
+        (
+            "[traditional], ['[traditional]', \"['[traditional]'\"]",
+            ["[traditional]"],
+        ),
+        (
+            "['Bon Scott', 'Angus Young', 'Malcolm Young'], "
+            "[\"['Bon Scott'\", \"'Angus Young'\", \"'Malcolm Young'\"]",
+            ["Bon Scott", "Angus Young", "Malcolm Young"],
+        ),
+    ])
+    def test_comma_embedded_and_nested_reprs_are_dropped(self, value, expected):
+        names = split_credit_names(value)
+        assert names == expected, names
+        # ``[traditional]`` is a legitimate credit; list SYNTAX is not.
+        assert not any("['" in n or "']" in n or "\\" in n for n in names), names
+
+
+class TestTheImportPayloadIsClean:
+    def test_the_reported_comma_debris_never_reaches_the_db(self):
+        from services.scanning.metadata_extractor import extract_track_metadata
+
+        extracted = extract_track_metadata({
+            "id": "song-1",
+            "title": "Carol of the Bells",
+            "artist": "Artist",
+            "composer": (
+                "Katherine K. Davis, Henry Onorati, Harry Simeone, "
+                "['Katherine K. Davis', 'Henry Onorati', 'Harry Simeone']"
+            ),
+        })
+        assert extracted["composer"] == (
+            "Katherine K. Davis, Henry Onorati, Harry Simeone"
+        )
+
+    def test_a_real_quoted_name_is_not_dropped(self):
+        from services.scanning.metadata_extractor import extract_track_metadata
+
+        extracted = extract_track_metadata({
+            "id": "song-2",
+            "title": "Song",
+            "artist": "Artist",
+            "composer": 'Tyler "T-Bone" Spencer, [Unknown]',
+        })
+        assert extracted["composer"] == 'Tyler "T-Bone" Spencer, [Unknown]'
+
+
+class TestDebrisIsForcedPastDirtyRowProtection:
+    def test_the_malformed_field_is_named_for_the_upsert(self):
+        existing = {"composer": CORRUPTED}
+        payload = {"composer": "Dion Rambo, Jacques Richmond"}
+        assert rec.malformed_local_authority_fields(existing, payload) == ["composer"]
+
+    def test_clean_local_values_force_nothing(self):
+        existing = {"composer": "Dion Rambo, Jacques Richmond"}
+        payload = {"composer": "Someone Else"}
+        assert rec.malformed_local_authority_fields(existing, payload) == []
+
+    def test_the_upsert_writes_the_clean_value_for_a_forced_field(self, monkeypatch):
+        """The dirty-row CASE must not protect the debris forever."""
+        import db.repositories.popularity_repository as repo
+
+        seen: dict[str, str] = {}
+
+        class _FakeResult:
+            def fetchall(self):
+                return []
+
+        class _FakeSession:
+            def execute(self, statement, params=None):
+                seen["sql"] = str(statement)
+                return _FakeResult()
+
+        columns = {
+            "id", "title", "composer",
+            "local_tags_written_at", "metadata_dirty_for_navidrome",
+            "navidrome_imported_at",
+        }
+        monkeypatch.setattr(repo, "get_tracks_table_columns", lambda session=None: columns)
+        monkeypatch.setattr(
+            repo, "get_tracks_table_column_types",
+            lambda session=None: {column: "text" for column in columns},
+        )
+
+        repo._execute_save(_FakeSession(), {
+            "_navidrome_sync": True,
+            "id": "t1",
+            "title": "Song",
+            "composer": "Dion Rambo, Jacques Richmond",
+            "_force_authority_fields": ["composer"],
+        })
+
+        sql = seen["sql"]
+        assert "composer=EXCLUDED.composer" in sql
+        assert "title=EXCLUDED.title" not in sql, (
+            "a genuine local title correction on the same row must stay protected"
+        )
+
 
 class TestComposerIsRepairedOnWrite:
     def test_a_python_list_is_written_as_names_not_a_repr(self):

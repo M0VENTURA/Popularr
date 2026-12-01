@@ -895,7 +895,11 @@ def _note_debris_logged(field: str, value: Any) -> None:
             _debris_logged.add(key)
     except Exception:
         pass
-    logger.info(
+    # DEBUG, not INFO: this is the guard doing its job on legacy corruption.
+    # The row is repaired from the provider's clean value in the same import,
+    # so surfacing it at INFO made a normal repair look like a scan error on
+    # every affected track. The value is still available when debugging.
+    logger.debug(
         "Ignoring a malformed local value instead of protecting it",
         field=field,
         local=str(value)[:120],
@@ -928,6 +932,31 @@ def _looks_like_serialised_debris(value: Any) -> bool:
         if any(ch in tail for ch in "[]'\""):
             return True
     return False
+
+
+def malformed_local_authority_fields(
+    existing: dict[str, Any], payload: dict[str, Any],
+) -> list[str]:
+    """Authority fields whose LOCAL value is serialised debris, not an edit.
+
+    The import's SQL upsert protects authority fields whenever the row is dirty,
+    independently of this check — so a corrupted composer in the database would
+    otherwise be protected from the provider's clean value forever. The caller
+    passes these fields in the payload's ``_force_authority_fields`` marker so
+    the upsert may repair exactly those fields while still protecting genuine
+    edits on the same row.
+    """
+    out: list[str] = []
+    for field in LOCAL_AUTHORITY_FIELDS:
+        if field not in payload:
+            continue
+        if _text(payload.get(field)) == "":
+            continue
+        if not _text(existing.get(field)):
+            continue
+        if _looks_like_serialised_debris(existing.get(field)):
+            out.append(field)
+    return out
 
 
 def local_authority_values_match(

@@ -431,11 +431,19 @@ def _execute_save(session, track_data: dict) -> bool:
             types = get_tracks_table_column_types(session)
 
     is_navidrome_sync = bool(track_data.get("_navidrome_sync"))
+    #: Fields the import identified as CORRUPTION (serialised-list debris),
+    #: not a local correction. They bypass the dirty-row protection below so
+    #: the provider's clean value can repair them.
+    force_authority_fields = {
+        str(field)
+        for field in (track_data.get("_force_authority_fields") or [])
+    }
 
     data = {
         k: coerce_track_value_for_pg_type(k, v, types.get(k, ""))
         for k, v in track_data.items()
         if k in columns and k != "_navidrome_sync"
+        and k != "_force_authority_fields"
     }
 
     if "id" not in data:
@@ -481,6 +489,7 @@ def _execute_save(session, track_data: dict) -> bool:
             is_navidrome_sync
             and _has_authority_state
             and k in _local_authority_fields
+            and k not in force_authority_fields
         ):
             # A local correction written by Popularr AFTER the last verified
             # Navidrome import owns the field until a verified import observes
