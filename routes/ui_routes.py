@@ -1042,23 +1042,6 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
         )
         tracks = [dict(r._mapping) for r in result.fetchall()]
 
-        appears_result = session.execute(
-            text("""
-                SELECT *
-                FROM tracks
-                WHERE LOWER(COALESCE(artist, '')) = LOWER(:name)
-                  AND LOWER(COALESCE(NULLIF(album_artist, ''), artist)) != LOWER(:name)
-                ORDER BY
-                    LOWER(COALESCE(album_artist, '')),
-                    LOWER(COALESCE(album, '')),
-                    COALESCE(disc_number, '1'),
-                    track_number,
-                    title
-            """),
-            {"name": name},
-        )
-        appears_tracks = [dict(r._mapping) for r in appears_result.fetchall()]
-
     albums_by_key: dict[str, dict[str, Any]] = {}
 
     def _leading_year(track: dict[str, Any]) -> int | None:
@@ -1188,8 +1171,9 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
         album_entry["avg_stars"] = (
             round(sum(stars) / len(stars), 2) if stars else None
         )
-
-        album_entry["tracks"] = sort_album_tracks(album_tracks)
+        # Tracklists are fetched lazily per release by the page. Keeping every
+        # album's tracks in the payload duplicated the artist's whole library
+        # and was never rendered.
 
     albums = sorted(
         albums_by_key.values(),
@@ -1370,64 +1354,6 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
 
     album_categories = ordered_specs(albums_by_category.keys())
 
-    appears_by_key: dict[str, dict[str, Any]] = {}
-
-    for track in appears_tracks:
-        album_name = str(track.get("album") or "").strip()
-        album_artist = str(track.get("album_artist") or track.get("artist") or "").strip()
-
-        if not album_name:
-            continue
-
-        appears_year = _leading_year(track)
-        key = f"{album_artist.lower()}::{album_name.lower()}::{appears_year or ''}"
-
-        if key not in appears_by_key:
-            appears_by_key[key] = {
-                "album": album_name,
-                "album_artist": album_artist,
-                "album_year": appears_year,
-                "track_count": 0,
-                "avg_stars": None,
-                "is_missing": False,
-            }
-
-        entry = appears_by_key[key]
-        entry["track_count"] += 1
-
-        year = _leading_year(track)
-        if year and not entry.get("album_year"):
-            entry["album_year"] = year
-
-    for key, entry in appears_by_key.items():
-        album_artist_key, album_key, year_key = key.split("::", 2)
-        entry_year = entry.get("album_year")
-
-        matching_tracks = [
-            track for track in appears_tracks
-            if str(track.get("album") or "").strip().lower() == album_key
-            and str(track.get("album_artist") or track.get("artist") or "").strip().lower() == album_artist_key
-            and (entry_year is None or _leading_year(track) == entry_year)
-        ]
-
-        stars = [
-            safe_float(track.get("stars"))
-            for track in matching_tracks
-            if safe_float(track.get("stars")) is not None
-        ]
-
-        entry["avg_stars"] = round(sum(stars) / len(stars), 2) if stars else None
-
-    appears_on_albums = sorted(
-        appears_by_key.values(),
-        key=lambda item: (
-            item.get("album_year") is None,
-            -(item.get("album_year") or 0),
-            str(item.get("album_artist") or "").lower(),
-            str(item.get("album") or "").lower(),
-        ),
-    )
-
     artist_bio = first_value(
         tracks,
         "artist_bio", "bio", "lastfm_bio", "musicbrainz_bio",
@@ -1563,7 +1489,6 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
 
     return {
         "artist_name": name,
-        "albums": albums,
         "stats": stats,
         "top_tracks": top_tracks,
         "genre_sources": genre_sources,
@@ -1572,7 +1497,6 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
         # Ordered (key, label, icon) specs for the sections that actually have
         # content — the template loops this instead of hard-coding sections.
         "album_categories": album_categories,
-        "appears_on_albums": appears_on_albums,
         "artist_bio": artist_bio,
         "artist_country": artist_country,
         "artist_members": artist_members,

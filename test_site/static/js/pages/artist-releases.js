@@ -174,10 +174,10 @@
     var summary = item.querySelector('.release-summary');
     var tracklistEl = item.querySelector('.release-tracklist');
     var contentEl = item.querySelector('.release-tracklist-content');
-    if (!summary || !tracklistEl || !contentEl) return;
+    if (!summary || !tracklistEl || !contentEl) return Promise.resolve();
 
     // Load once; a re-open reuses what is already there.
-    if (tracklistEl.getAttribute('data-loaded') === '1') return;
+    if (tracklistEl.getAttribute('data-loaded') === '1') return Promise.resolve();
     tracklistEl.setAttribute('data-loaded', '1');
 
     var artist = summary.getAttribute('data-artist') || '';
@@ -221,7 +221,7 @@
       ? '/api/artist/release/tracklist?release_id=' + encodeURIComponent(releaseId) + '&artist=' + encodeURIComponent(artist)
       : '/api/album/tracklist?artist=' + encodeURIComponent(artist) + '&album=' + encodeURIComponent(album) + '&mbid=' + encodeURIComponent(mbid);
 
-    getJson(url)
+    return getJson(url)
       .then(function (data) {
         var tracks = (data && (data.tracklist || data.tracks)) || [];
         if (!tracks.length) {
@@ -877,6 +877,7 @@
   }
 
   function expandAll(expand) {
+    var toLoad = [];
     Array.prototype.forEach.call(doc.querySelectorAll('.release-item'), function (item) {
       var tracklistEl = item.querySelector('.release-tracklist');
       var icon = item.querySelector('.release-toggle-btn i');
@@ -885,8 +886,20 @@
       tracklistEl.style.display = expand ? '' : 'none';
       if (icon) icon.className = expand ? 'bi bi-chevron-up' : 'bi bi-chevron-down';
       if (btn) btn.setAttribute('aria-expanded', expand ? 'true' : 'false');
-      if (expand) loadTracklist(item);
+      if (expand) toLoad.push(item);
     });
+
+    // Expand All used to fire one tracklist request per album at once. Cap it
+    // to three in flight so a large discography does not stampede the worker.
+    if (expand) {
+      var next = 0;
+      var worker = function () {
+        if (next >= toLoad.length) return;
+        var item = toLoad[next++];
+        Promise.resolve(loadTracklist(item)).catch(function () {}).then(worker);
+      };
+      for (var i = 0; i < Math.min(3, toLoad.length); i += 1) worker();
+    }
 
     if (expand) {
       // Reveal every section, including ones auto-collapsed for having no
