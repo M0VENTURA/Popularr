@@ -4909,6 +4909,19 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
                 group: fields_for_group(group, config, section="lastfm")
                 for group in groups("lastfm")
             },
+            # Integrations → provider cards, Navidrome options, Wikidata terms.
+            "schema_api_integrations": {
+                group: fields_for_group(group, config, section="api_integrations")
+                for group in groups("api_integrations")
+            },
+            "schema_navidrome": {
+                group: fields_for_group(group, config, section="navidrome")
+                for group in groups("navidrome")
+            },
+            "schema_wikidata": {
+                group: fields_for_group(group, config, section="wikidata")
+                for group in groups("wikidata")
+            },
         }
     except Exception as exc:
         logger.debug("Config schema context unavailable", error=str(exc))
@@ -4926,6 +4939,9 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
             "schema_matching": {},
             "schema_queue": {},
             "schema_lastfm": {},
+            "schema_api_integrations": {},
+            "schema_navidrome": {},
+            "schema_wikidata": {},
         }
 
 

@@ -449,13 +449,9 @@
           <div class="border rounded p-3 h-100">
             <div class="d-flex justify-content-between align-items-center mb-2">
               <h6 class="mb-0 text-info"><i class="bi bi-database-fill"></i> Last.fm</h6>
-              <div class="form-check form-switch mb-0">
-                <input class="form-check-input" type="checkbox" id="api_lastfm_enabled" {% if config.get('api_integrations', {}).get('lastfm', {}).get('enabled') %}checked{% endif %}>
-                <label class="form-check-label" for="api_lastfm_enabled">Enabled</label>
-              </div>
+              {{ render_config_field(schema_api_integrations.lastfm_card[0]) }}
             </div>
-            <label class="form-label form-label-sm" for="api_lastfm_api_key">API Key</label>
-            <input type="text" class="form-control form-control-sm" id="api_lastfm_api_key" value="{{ config.get('api_integrations', {}).get('lastfm', {}).get('api_key', '') }}">
+            {{ render_config_field(schema_api_integrations.lastfm_card[1]) }}
             {#
               ⚠️ THE PAID-SUBSCRIPTION WARNING IS NOT DECORATION. Last.fm is
               moving its API to metered/paid access; a user who enables this
@@ -470,8 +466,7 @@
               from MusicBrainz and Discogs. Every other provider works normally.
             </div>
             <small class="form-text text-muted d-block mt-2">Shared application key. Personalized recommendations still use each user's Last.fm username above.</small>
-            <label class="form-label form-label-sm mt-2" for="lastfm_daily_call_limit">Daily call limit</label>
-            <input type="number" min="0" step="1000" class="form-control form-control-sm" id="lastfm_daily_call_limit" value="{{ config.get('lastfm', {}).get('daily_call_limit', 50000) }}">
+            {{ render_config_field(schema_lastfm.lastfm_daily[0]) }}
             <small class="form-text text-muted">Hard ceiling on Last.fm calls per day, shared by every worker. Once reached, no further calls are made until midnight and stored counts are kept. <strong>0 = unlimited</strong> (not recommended on a metered plan).</small>
           </div>
         </div>
@@ -480,13 +475,9 @@
           <div class="border rounded p-3 h-100">
             <div class="d-flex justify-content-between align-items-center mb-2">
               <h6 class="mb-0 text-secondary"><i class="bi bi-headphones"></i> ListenBrainz</h6>
-              <div class="form-check form-switch mb-0">
-                <input class="form-check-input" type="checkbox" id="api_listenbrainz_enabled" {% if config.get('api_integrations', {}).get('listenbrainz', {}).get('enabled') %}checked{% endif %}>
-                <label class="form-check-label" for="api_listenbrainz_enabled">Enabled</label>
-              </div>
+              {{ render_config_field(schema_api_integrations.listenbrainz_card[0]) }}
             </div>
-            <label class="form-label form-label-sm" for="api_listenbrainz_token">API Token <span class="text-muted fw-normal">(optional)</span></label>
-            <input type="password" class="form-control form-control-sm" id="api_listenbrainz_token" value="{{ config.get('api_integrations', {}).get('listenbrainz', {}).get('token', '') }}">
+            {{ render_config_field(schema_api_integrations.listenbrainz_card[1]) }}
             <small class="form-text text-muted">App-level token used by playlist generation. Per-user tokens in each Music User card are used for recommendations; this one is only needed for the playlist generator's ListenBrainz source.</small>
           </div>
         </div>
@@ -495,13 +486,9 @@
           <div class="border rounded p-3 h-100">
             <div class="d-flex justify-content-between align-items-center mb-2">
               <h6 class="mb-0"><i class="bi bi-vinyl"></i> Discogs</h6>
-              <div class="form-check form-switch mb-0">
-                <input class="form-check-input" type="checkbox" id="api_discogs_enabled" {% if config.get('api_integrations', {}).get('discogs', {}).get('enabled') %}checked{% endif %}>
-                <label class="form-check-label" for="api_discogs_enabled">Enabled</label>
-              </div>
+              {{ render_config_field(schema_api_integrations.discogs_card[0]) }}
             </div>
-            <label class="form-label form-label-sm" for="api_discogs_token">Personal Access Token</label>
-            <input type="password" class="form-control form-control-sm" id="api_discogs_token" value="{{ config.get('api_integrations', {}).get('discogs', {}).get('token', '') }}">
+            {{ render_config_field(schema_api_integrations.discogs_card[1]) }}
             <small class="form-text text-muted">A personal access token from <a href="https://www.discogs.com/settings/developers" target="_blank" rel="noopener">discogs.com/settings/developers</a>. Powers release lookups that confirm singles (Discogs often lists single/EP releases) and official-video detection, feeding the Single Detection confidence sources.</small>
           </div>
         </div>
@@ -510,15 +497,10 @@
           <div class="border rounded p-3 h-100">
             <div class="d-flex justify-content-between align-items-center mb-2">
               <h6 class="mb-0 text-info"><i class="bi bi-stars"></i> Google Gemini</h6>
-              <div class="form-check form-switch mb-0">
-                <input class="form-check-input" type="checkbox" id="api_gemini_enabled" {% if config.get('api_integrations', {}).get('gemini', {}).get('enabled') %}checked{% endif %}>
-                <label class="form-check-label" for="api_gemini_enabled">Enabled</label>
-              </div>
+              {{ render_config_field(schema_api_integrations.gemini_card[0]) }}
             </div>
-            <label class="form-label form-label-sm" for="api_gemini_api_key">API Key</label>
-            <input type="password" class="form-control form-control-sm" id="api_gemini_api_key" value="{{ config.get('api_integrations', {}).get('gemini', {}).get('api_key', '') }}">
-            <label class="form-label form-label-sm mt-2" for="api_gemini_model">Image Model</label>
-            <input type="text" class="form-control form-control-sm" id="api_gemini_model" placeholder="gemini-2.5-flash-image" value="{{ config.get('api_integrations', {}).get('gemini', {}).get('model', 'gemini-2.5-flash-image') }}">
+            {{ render_config_field(schema_api_integrations.gemini_card[1]) }}
+            <div class="mt-2">{{ render_config_field(schema_api_integrations.gemini_card[2]) }}</div>
             <small class="form-text text-muted">A Google AI Studio API key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Used ONLY to generate cover artwork for the Top Genre playlists — see <strong>Playlists &rarr; AI Genre Covers</strong>. This API is billable; it stays off until enabled here.</small>
           </div>
         </div>
@@ -527,10 +509,7 @@
           <div class="border rounded p-3 h-100">
             <div class="d-flex justify-content-between align-items-center mb-2">
               <h6 class="mb-0"><i class="bi bi-disc"></i> MusicBrainz</h6>
-              <div class="form-check form-switch mb-0">
-                <input class="form-check-input" type="checkbox" id="api_musicbrainz_enabled" {% if config.get('api_integrations', {}).get('musicbrainz', {}).get('enabled', True) %}checked{% endif %}>
-                <label class="form-check-label" for="api_musicbrainz_enabled">Enabled</label>
-              </div>
+              {{ render_config_field(schema_api_integrations.musicbrainz_card[0]) }}
             </div>
             <small class="form-text text-muted">MusicBrainz does not require an API key here. Turning this off disables MusicBrainz-powered singles detection, album-type and release lookups, upcoming-releases release-group refreshes, and MBID re-matching on the album/track pages.</small>
           </div>
@@ -540,13 +519,9 @@
           <div class="border rounded p-3 h-100">
             <div class="d-flex justify-content-between align-items-center mb-2">
               <h6 class="mb-0"><i class="bi bi-music-note"></i> AudioDB</h6>
-              <div class="form-check form-switch mb-0">
-                <input class="form-check-input" type="checkbox" id="api_audiodb_enabled" {% if config.get('api_integrations', {}).get('audiodb', {}).get('enabled') %}checked{% endif %}>
-                <label class="form-check-label" for="api_audiodb_enabled">Enabled</label>
-              </div>
+              {{ render_config_field(schema_api_integrations.audiodb_card[0]) }}
             </div>
-            <label class="form-label form-label-sm" for="api_audiodb_api_key">API Key</label>
-            <input type="text" class="form-control form-control-sm" id="api_audiodb_api_key" value="{{ config.get('api_integrations', {}).get('audiodb', {}).get('api_key', '') }}">
+            {{ render_config_field(schema_api_integrations.audiodb_card[1]) }}
             <small class="form-text text-muted">Key from <a href="https://www.theaudiodb.com/api_apply.php" target="_blank" rel="noopener">theaudiodb.com</a>. Used to fetch album/track metadata and genre tags that feed the Genre Aggregation weights.</small>
           </div>
         </div>
@@ -555,14 +530,7 @@
           <div class="border rounded p-3 h-100">
             {% set nav_cfg = config.get('navidrome') if config.get('navidrome') is mapping else {} %}
             <h6 class="mb-2 text-success"><i class="bi bi-music-note-beamed"></i> Navidrome</h6>
-            <div class="form-check form-switch mb-2">
-              <input class="form-check-input" type="checkbox" id="api_navidrome_auto_public_playlists" {% if nav_cfg.get('auto_public_playlists', False) %}checked{% endif %}>
-              <label class="form-check-label" for="api_navidrome_auto_public_playlists"><strong>Auto-make playlists public</strong></label>
-            </div>
-            <div class="form-check form-switch mb-2">
-              <input class="form-check-input" type="checkbox" id="api_navidrome_playlist_cover_art" {% if nav_cfg.get('playlist_cover_art', False) %}checked{% endif %}>
-              <label class="form-check-label" for="api_navidrome_playlist_cover_art"><strong>Playlist cover art</strong></label>
-            </div>
+            {% for field in schema_navidrome.navidrome_card %}<div class="mb-2">{{ render_config_field(field) }}</div>{% endfor %}
             <small class="form-text text-muted">When enabled, every playlist detected during the Navidrome library import (including the auto-generated Essential playlists) is switched to <strong>public</strong> visibility. Set automatically on each library sync. <strong>Playlist cover art</strong> uploads the artist's own image as the cover of their playlists through Navidrome's native artwork upload — the first source Navidrome checks. Requires artwork uploads to be enabled in Navidrome (on by default).</small>
           </div>
         </div>
@@ -579,8 +547,7 @@
     <div class="card-body">
       <div class="row g-3">
         <div class="col-12">
-          <label class="form-label form-label-sm" for="wikidata_musician_terms">Musician Terms</label>
-          <input type="text" class="form-control form-control-sm" id="wikidata_musician_terms" placeholder="singer, musician, band, rapper, composer, ..." value="{{ config.get('wikidata', {}).get('musician_terms', [])|join(', ') }}">
+          {{ render_config_field(schema_wikidata.bio_terms[0]) }}
           <small class="form-text text-muted">Comma-separated occupation/description terms used to identify musical artists in Wikidata lookups.</small>
         </div>
       </div>

@@ -28,8 +28,11 @@ class TestTheConfigPageWarnsAboutCost:
             return handle.read()
 
     def test_the_paid_requirement_is_stated(self, config_html: str) -> None:
-        # Find the Last.fm integration card and check its own text.
-        start = config_html.index('id="api_lastfm_enabled"')
+        # Find the Last.fm integration card and check its own text. The toggle is
+        # schema-rendered now, so anchor on the card heading instead of its id.
+        start = config_html.index(
+            '<h6 class="mb-0 text-info"><i class="bi bi-database-fill"></i> Last.fm</h6>'
+        )
         block = config_html[start:start + 2600]
         assert "paid" in block.lower(), (
             "the Config page must say Last.fm needs a paid plan, next to the "
@@ -37,16 +40,23 @@ class TestTheConfigPageWarnsAboutCost:
         )
 
     def test_it_says_the_app_works_without_it(self, config_html: str) -> None:
-        start = config_html.index('id="api_lastfm_enabled"')
+        start = config_html.index(
+            '<h6 class="mb-0 text-info"><i class="bi bi-database-fill"></i> Last.fm</h6>'
+        )
         block = config_html[start:start + 2600]
         assert "ListenBrainz" in block, (
             "a user must know what they get WITHOUT Last.fm before deciding"
         )
 
     def test_the_daily_limit_is_configurable(self, config_html: str) -> None:
-        start = config_html.index('id="api_lastfm_enabled"')
+        start = config_html.index(
+            '<h6 class="mb-0 text-info"><i class="bi bi-database-fill"></i> Last.fm</h6>'
+        )
         block = config_html[start:start + 2600]
-        assert 'id="lastfm_daily_call_limit"' in block
+        assert (
+            'id="lastfm_daily_call_limit"' in block
+            or "schema_lastfm.lastfm_daily" in block
+        )
 
 
 class TestTheWizardWarnsBeforeTheKeyIsTyped:

@@ -33,14 +33,22 @@
     </div>
   {% elif field.layout == 'bare' %}
     <label class="form-label form-label-sm" for="{{ field.id }}">{{ field.label|safe }}</label>
-    <input type="number"
-           step="{{ field.step if field.step is not none else 1 }}"
-           {% if field.min is not none %}min="{{ field.min }}"{% endif %}
-           {% if field.max is not none %}max="{{ field.max }}"{% endif %}
-           class="form-control form-control-sm"
-           id="{{ field.id }}"
-           placeholder="{{ field.default }}"
-           value="{{ field.value }}">
+    {% if field.kind == 'number' %}
+      <input type="number"
+             step="{{ field.step if field.step is not none else 1 }}"
+             {% if field.min is not none %}min="{{ field.min }}"{% endif %}
+             {% if field.max is not none %}max="{{ field.max }}"{% endif %}
+             class="form-control form-control-sm"
+             id="{{ field.id }}"
+             placeholder="{{ field.default }}"
+             value="{{ field.value }}">
+    {% elif field.kind == 'password' %}
+      <input type="password" class="form-control form-control-sm" id="{{ field.id }}"
+             placeholder="••••••••" value="{{ field.value }}">
+    {% else %}
+      <input type="text" class="form-control form-control-sm" id="{{ field.id }}"
+             placeholder="{{ field.default }}" value="{{ field.value }}">
+    {% endif %}
   {% elif field.layout == 'bare-switch' %}
     <div class="form-check form-switch mb-0">
       <input class="form-check-input" type="checkbox" id="{{ field.id }}" {% if field.value %}checked{% endif %}>

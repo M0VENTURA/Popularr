@@ -202,6 +202,18 @@ class TestTheRealPageRendersTheSchema:
                 group: fields_for_group(group, {}, section="lastfm")
                 for group in groups("lastfm")
             },
+            schema_api_integrations={
+                group: fields_for_group(group, {}, section="api_integrations")
+                for group in groups("api_integrations")
+            },
+            schema_navidrome={
+                group: fields_for_group(group, {}, section="navidrome")
+                for group in groups("navidrome")
+            },
+            schema_wikidata={
+                group: fields_for_group(group, {}, section="wikidata")
+                for group in groups("wikidata")
+            },
         )
         all_fields = [field for fields in SCHEMA.values() for field in fields]
         missing = [

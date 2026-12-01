@@ -1664,6 +1664,15 @@ _QUEUE_MATCHING_FIELDS: tuple[ConfigField, ...] = (
 #: Matching tab → Last.fm Advanced.
 _LASTFM_FIELDS: tuple[ConfigField, ...] = (
     ConfigField(
+        key="daily_call_limit", id="lastfm_daily_call_limit",
+        label="Daily call limit", kind="number", default=50000,
+        min=0, step=1000, group="lastfm_daily", section="lastfm",
+        layout="bare",
+        help="Hard ceiling on Last.fm calls per day, shared by every worker. Once "
+             "reached, no further calls are made until midnight and stored counts are "
+             "kept. <strong>0 = unlimited</strong> (not recommended on a metered plan).",
+    ),
+    ConfigField(
         key="min_artist_plays", id="lastfm_min_artist_plays",
         label="Min Artist Plays", kind="number", default=20,
         min=1, max=1000, step=1, group="lastfm_advanced", section="lastfm",
@@ -1724,6 +1733,99 @@ _LASTFM_FIELDS: tuple[ConfigField, ...] = (
     ),
 )
 
+#: Integrations tab → provider cards. ``bare``/``bare-switch`` let these keep
+#: the bordered-card layout while the values still come from the schema.
+_API_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="lastfm.enabled", id="api_lastfm_enabled", label="Enabled",
+        kind="bool", default=False, group="lastfm_card",
+        section="api_integrations", layout="bare-switch", help="",
+    ),
+    ConfigField(
+        key="lastfm.api_key", id="api_lastfm_api_key", label="API Key",
+        kind="text", default="", group="lastfm_card",
+        section="api_integrations", layout="bare", help="",
+    ),
+    ConfigField(
+        key="listenbrainz.enabled", id="api_listenbrainz_enabled",
+        label="Enabled", kind="bool", default=False,
+        group="listenbrainz_card", section="api_integrations",
+        layout="bare-switch", help="",
+    ),
+    ConfigField(
+        key="listenbrainz.token", id="api_listenbrainz_token",
+        label="API Token (optional)", kind="password", default="",
+        group="listenbrainz_card", section="api_integrations",
+        layout="bare", help="",
+    ),
+    ConfigField(
+        key="discogs.enabled", id="api_discogs_enabled", label="Enabled",
+        kind="bool", default=False, group="discogs_card",
+        section="api_integrations", layout="bare-switch", help="",
+    ),
+    ConfigField(
+        key="discogs.token", id="api_discogs_token",
+        label="Personal Access Token", kind="password", default="",
+        group="discogs_card", section="api_integrations", layout="bare", help="",
+    ),
+    ConfigField(
+        key="gemini.enabled", id="api_gemini_enabled", label="Enabled",
+        kind="bool", default=False, group="gemini_card",
+        section="api_integrations", layout="bare-switch", help="",
+    ),
+    ConfigField(
+        key="gemini.api_key", id="api_gemini_api_key", label="API Key",
+        kind="password", default="", group="gemini_card",
+        section="api_integrations", layout="bare", help="",
+    ),
+    ConfigField(
+        key="gemini.model", id="api_gemini_model", label="Image Model",
+        kind="text", default="gemini-2.5-flash-image", group="gemini_card",
+        section="api_integrations", layout="bare", help="",
+    ),
+    ConfigField(
+        key="musicbrainz.enabled", id="api_musicbrainz_enabled",
+        label="Enabled", kind="bool", default=True,
+        group="musicbrainz_card", section="api_integrations",
+        layout="bare-switch", help="",
+    ),
+    ConfigField(
+        key="audiodb.enabled", id="api_audiodb_enabled", label="Enabled",
+        kind="bool", default=False, group="audiodb_card",
+        section="api_integrations", layout="bare-switch", help="",
+    ),
+    ConfigField(
+        key="audiodb.api_key", id="api_audiodb_api_key", label="API Key",
+        kind="text", default="", group="audiodb_card",
+        section="api_integrations", layout="bare", help="",
+    ),
+)
+
+_NAVIDROME_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="auto_public_playlists", id="api_navidrome_auto_public_playlists",
+        label="Auto-make playlists public", kind="bool", default=False,
+        group="navidrome_card", section="navidrome", layout="bare-switch",
+        help="",
+    ),
+    ConfigField(
+        key="playlist_cover_art", id="api_navidrome_playlist_cover_art",
+        label="Playlist cover art", kind="bool", default=False,
+        group="navidrome_card", section="navidrome", layout="bare-switch",
+        help="",
+    ),
+)
+
+_WIKIDATA_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="musician_terms", id="wikidata_musician_terms",
+        label="Musician Terms", kind="csv", default=[],
+        group="bio_terms", section="wikidata", layout="bare",
+        help="Comma-separated occupation/description terms used to identify musical "
+             "artists in Wikidata lookups.",
+    ),
+)
+
 #: Every field declared in this module, by section. The export/validation use
 #: this; the template asks for one GROUP at a time.
 SCHEMA: dict[str, tuple[ConfigField, ...]] = {
@@ -1737,6 +1839,9 @@ SCHEMA: dict[str, tuple[ConfigField, ...]] = {
     "matching": _MATCHING_FIELDS,
     "queue": _QUEUE_MATCHING_FIELDS,
     "lastfm": _LASTFM_FIELDS,
+    "api_integrations": _API_FIELDS,
+    "navidrome": _NAVIDROME_FIELDS,
+    "wikidata": _WIKIDATA_FIELDS,
 }
 
 
@@ -1768,13 +1873,16 @@ def field_value(field: ConfigField, config: dict[str, Any] | None) -> Any:
 
 
 def _as_field_dict(field: ConfigField, config: dict[str, Any] | None) -> dict[str, Any]:
+    value = field_value(field, config)
+    if field.kind == "csv" and isinstance(value, (list, tuple)):
+        value = ", ".join(str(part) for part in value)
     return {
         "key": field.key,
         "id": field.id,
         "label": field.label,
         "kind": field.kind,
         "default": field.default,
-        "value": field_value(field, config),
+        "value": value,
         "help": field.help,
         "group": field.group,
         "min": field.min,
@@ -1856,6 +1964,10 @@ def validate_schema_config(config: dict[str, Any] | None) -> str | None:
                         f"{field.label}: {value!r} is not one of "
                         f"{', '.join(allowed)}"
                     )
+                continue
+            if field.kind == "csv":
+                if not isinstance(value, (str, list, tuple)):
+                    return f"{field.label} must be text or a list"
                 continue
             if field.kind == "text" and value is None:
                 return f"{field.label} must not be null"
