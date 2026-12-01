@@ -771,6 +771,33 @@ async def artists() -> Any:
         ),
     )
 
+    # One read for every avatar instead of one image request per row. Only URLs
+    # already stored by the scan/manual picker are used; the page never starts
+    # a network lookup just to paint the list.
+    image_urls: dict[str, str] = {}
+    try:
+        with db_session() as session:
+            for _name, _url in session.execute(text(
+                "SELECT name, image_url FROM artists "
+                "WHERE image_url IS NOT NULL AND image_url != ''"
+            )).fetchall() or []:
+                if _name and _url:
+                    image_urls[str(_name).strip().lower()] = str(_url).strip()
+            for _name, _url in session.execute(text(
+                "SELECT artist_name, image_url FROM artist_images "
+                "WHERE image_url IS NOT NULL AND image_url != ''"
+            )).fetchall() or []:
+                if _name and _url:
+                    image_urls[str(_name).strip().lower()] = str(_url).strip()
+    except Exception as exc:
+        logger.debug("Artist list image batch failed", error=str(exc))
+    for _artist in artists_data:
+        _artist["image_url"] = (
+            image_urls.get(str(_artist.get("link_artist") or "").strip().lower())
+            or image_urls.get(str(_artist.get("display_name") or "").strip().lower())
+            or ""
+        )
+
     with db_session() as session:
         result = session.execute(text("""
             SELECT

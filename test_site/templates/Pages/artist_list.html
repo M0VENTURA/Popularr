@@ -163,12 +163,14 @@
                     <div class="d-flex align-items-center gap-3 min-w-0">
                         <!-- Avatar Placeholder -->
                         <div class="artist-row-avatar rounded-circle border border-secondary overflow-hidden d-flex align-items-center justify-content-center flex-shrink-0" style="width: 48px; height: 48px;">
-                            <img src="{{ url_for('artist.api_artist_image', name=artist.display_name) }}"
+                            {% if artist.image_url %}
+                            <img src="{{ artist.image_url }}"
                                  alt="{{ artist.display_name }}"
                                  loading="lazy" decoding="async"
                                  style="width: 100%; height: 100%; object-fit: cover;"
                                  onerror="this.style.display='none'; this.nextElementSibling.style.display='block';">
-                            <i class="bi bi-person-fill fs-4 text-muted" style="display: none;"></i>
+                            {% endif %}
+                            <i class="bi bi-person-fill fs-4 text-muted" style="{% if artist.image_url %}display: none;{% endif %}"></i>
                         </div>
                         <div class="overflow-hidden min-w-0">
                             <a href="{{ url_for('ui.artist_detail', name=artist.link_artist) }}" class="fw-bold text-light text-decoration-none fs-6 d-block text-truncate mb-1">

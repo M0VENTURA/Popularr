@@ -276,9 +276,31 @@
 
   // ── Title mismatches vs MusicBrainz ─────────────────────────────────────
 
+  /** Run async work over a list with a bounded number in flight. */
+  async function settleLimited(items, worker, limit) {
+    const results = new Array(items.length);
+    let next = 0;
+    const run = async () => {
+      while (true) {
+        const index = next++;
+        if (index >= items.length) return;
+        try {
+          results[index] = { status: 'fulfilled', value: await worker(items[index], index) };
+        } catch (error) {
+          results[index] = { status: 'rejected', reason: error };
+        }
+      }
+    };
+    const workers = [];
+    for (let i = 0; i < Math.min(limit, items.length); i += 1) workers.push(run());
+    await Promise.all(workers);
+    return results;
+  }
+
   async function checkAllAlbumsTitleMismatches() {
-    const results = await Promise.allSettled(
-      mbAlbums.map((alb) => checkAlbumTitleMismatches(alb))
+    // One request per album, capped: a 50-album artist used to fire 50 at once.
+    const results = await settleLimited(
+      mbAlbums, (alb) => checkAlbumTitleMismatches(alb), 3
     );
     let total = 0;
     results.forEach((r) => { if (r.status === 'fulfilled') total += (r.value || 0); });
@@ -429,8 +451,8 @@
 
   async function checkAllAlbumsMbTracks(button) {
     const run = async () => {
-      const results = await Promise.allSettled(
-        mbAlbums.map((alb, idx) => checkAlbumMbTracks(alb, idx + 1))
+      const results = await settleLimited(
+        mbAlbums, (alb, idx) => checkAlbumMbTracks(alb, idx + 1), 3
       );
       let total = 0;
       let bonusTotal = 0;
