@@ -877,6 +877,91 @@
           }
         }
       ),
+      rating_v2: Object.assign(
+        {},
+        (global.pageConfig && global.pageConfig.rating_v2) || {},
+        {
+          enabled: getChecked('rating_v2_enabled', true),
+          provider: { name: getValue('rating_v2_provider', 'listenbrainz') || 'listenbrainz' },
+          signal: {
+            listens_weight: parseNumber('rating_v2_listens_weight', 0.70),
+            users_weight: parseNumber('rating_v2_users_weight', 0.30),
+            transform: 'log1p'
+          },
+          coverage: {
+            artist_min: parseNumber('rating_v2_artist_coverage', 0.70),
+            album_min: parseNumber('rating_v2_album_coverage', 0.70),
+            album_tracks_min: parseInt(getValue('rating_v2_album_tracks_min', '3'), 10) || 3,
+            preserve_existing_below_coverage: getChecked('rating_v2_preserve_below_coverage', true)
+          },
+          age_normalisation: {
+            enabled: getChecked('rating_v2_age_enabled', true),
+            method: getValue('rating_v2_age_method', 'rolling_cohort_median') || 'rolling_cohort_median',
+            minimum_tracks: parseInt(getValue('rating_v2_age_minimum_tracks', '100'), 10) || 100,
+            windows_days: (getValue('rating_v2_age_windows', '60,180,365,730') || '60,180,365,730')
+              .split(',').map((v) => parseInt(v.trim(), 10)).filter((v) => Number.isFinite(v) && v > 0)
+          },
+          scoring: {
+            catalogue_weight: parseNumber('rating_v2_catalogue_weight', 0.65),
+            album_weight: parseNumber('rating_v2_album_weight', 0.35)
+          },
+          five_star: {
+            catalogue_standout_min: parseNumber('rating_v2_five_catalogue', 0.90),
+            high_single_catalogue_min: parseNumber('rating_v2_five_single', 0.70),
+            album_standout_album_min: parseNumber('rating_v2_five_album', 0.80),
+            album_standout_catalogue_min: parseNumber('rating_v2_five_album_catalogue', 0.70),
+            weak_album_catalogue_min: parseNumber('rating_v2_five_weak_album_catalogue', 0.90),
+            slots_normal: parseInt(getValue('rating_v2_five_slots', '3'), 10) || 0,
+            slots_peak: parseInt(getValue('rating_v2_five_slots_peak', '4'), 10) || 0,
+            fill_slots: getChecked('rating_v2_five_fill_slots', false)
+          },
+          four_star: {
+            catalogue_min: parseNumber('rating_v2_four_catalogue', 0.60),
+            album_min: parseNumber('rating_v2_four_album', 0.60),
+            single_catalogue_min: parseNumber('rating_v2_four_single', 0.60),
+            single_alternate_catalogue_min: parseNumber('rating_v2_four_single_alt_catalogue', 0.50),
+            single_alternate_album_min: parseNumber('rating_v2_four_single_alt_album', 0.80)
+          },
+          base_curve: {
+            star_5_candidate: parseNumber('rating_v2_curve_five', 0.80),
+            star_4_candidate: parseNumber('rating_v2_curve_four', 0.65),
+            star_3: parseNumber('rating_v2_curve_three', 0.35),
+            star_2: parseNumber('rating_v2_curve_two', 0.12)
+          },
+          upper_tier_limits: {
+            track_bands: getValue('rating_v2_track_bands', '3-5:2,6-8:3,9-12:5,13-16:6,17-20:8'),
+            large_album_min_tracks: parseInt(getValue('rating_v2_large_min', '21'), 10) || 21,
+            large_album_ratio: parseNumber('rating_v2_large_ratio', 0.40),
+            large_album_maximum: parseInt(getValue('rating_v2_large_max', '10'), 10) || 0,
+            single_exceptions: parseInt(getValue('rating_v2_single_exceptions', '2'), 10) || 0,
+            single_exceptions_enabled: getChecked('rating_v2_single_exceptions_enabled', true)
+          },
+          live: {
+            version_sensitive_matching: getChecked('rating_v2_live_matching', true),
+            max_stars: parseInt(getValue('rating_v2_live_max_stars', '4'), 10) || 4,
+            star_penalty: parseInt(getValue('rating_v2_live_penalty', '1'), 10) || 0
+          },
+          compilations: Object.assign(
+            {},
+            ((global.pageConfig && global.pageConfig.rating_v2
+              && global.pageConfig.rating_v2.compilations) || {}),
+            {
+              actual_track_artist_catalogue: getChecked('rating_v2_comp_actual_artist', true),
+              inherit_canonical_rating: getChecked('rating_v2_comp_inherit', true),
+              generic_may_promote: getChecked('rating_v2_comp_generic_promote', false),
+              ranked_enabled: getChecked('rating_v2_comp_ranked', true),
+              ranked_max_promotion: parseInt(getValue('rating_v2_comp_ranked_promotion', '1'), 10) || 0,
+              ranked_five_star_catalogue_min: parseNumber('rating_v2_comp_ranked_five', 0.60)
+            }
+          ),
+          essential: {
+            min_stars: parseInt(getValue('rating_v2_essential_min_stars', '4'), 10) || 4,
+            max_tracks: parseInt(getValue('rating_v2_essential_max_tracks', '50'), 10) || 50,
+            sort: (getValue('rating_v2_essential_sort', 'catalogue_percentile_desc,stars_desc,album_percentile_desc,adjusted_score_desc,listenbrainz_users_desc') || '')
+              .split(',').map((v) => v.trim()).filter(Boolean)
+          }
+        }
+      ),
       metadata_update: Object.assign(
         {},
         (global.pageConfig && global.pageConfig.metadata_update) || {},
@@ -1115,6 +1200,7 @@
     watcher: 'Automation Services',
     features: 'Features & Schedulers',
     single_detection: 'Single Detection & Star Ratings',
+    rating_v2: 'Rating Engine V2',
     popularity: 'Popularity Weights',
     tagging: 'File Metadata (Tag Writing)',
     genres: 'Genre Aggregation',

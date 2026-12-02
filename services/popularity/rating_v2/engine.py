@@ -1,0 +1,880 @@
+"""Pure Star Rating Engine V2.
+
+No database, file, network or config-cache access lives here: callers pass
+plain rows and a normalised config, which makes every rule directly testable.
+"""
+
+from __future__ import annotations
+
+from bisect import bisect_right
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date, datetime
+import math
+import re
+import statistics
+from typing import Any, Iterable, Mapping
+
+from services.popularity.rating_v2.config import get_rating_v2_config
+
+_NON_VERSION_QUALIFIER_RE = re.compile(
+    r"\s*[\(\[]\s*(?:"
+    r"remaster(?:ed)?(?:\s+\d{4})?|"
+    r"stereo|mono|"
+    r"radio\s+(?:edit|mix|version)|"
+    r"single\s+version|album\s+version|"
+    r"deluxe(?:\s+edition)?|"
+    r"bonus\s+track|"
+    r"expanded(?:\s+edition)?|"
+    r"special\s+edition|"
+    r"explicit|clean|"
+    r"anniversary(?:\s+edition)?|"
+    r"reissue"
+    r")\s*[\)\]]",
+    re.IGNORECASE,
+)
+_TRAILING_QUALIFIER_RE = re.compile(
+    r"\s*-\s*(?:remaster(?:ed)?(?:\s+\d{4})?|stereo|mono|radio\s+edit|"
+    r"single\s+version|album\s+version|deluxe(?:\s+edition)?|"
+    r"bonus\s+track|expanded(?:\s+edition)?)\s*$",
+    re.IGNORECASE,
+)
+_PROTECTED_VERSION_RE = re.compile(
+    r"\b(?:live|acoustic|unplugged|remix|remixed|demo)\b", re.IGNORECASE
+)
+_GENERIC_COMPILATION_RE = re.compile(
+    r"\b(?:greatest\s+hits|best\s+of|essential|hits|"
+    r"100\s+greatest|now\s+that'?s\s+what\s+i\s+call|"
+    r"compilation|collection|anthology|mixtape)\b",
+    re.IGNORECASE,
+)
+_VARIOUS_ARTISTS = frozenset({"various artists", "various", "v/a", "va"})
+
+
+@dataclass
+class RatingV2Result:
+    track_id: str
+    stars: int
+    reason: str = ""
+    catalogue_percentile: float | None = None
+    album_percentile: float | None = None
+    adjusted_score: float | None = None
+    album_strength: float | None = None
+    album_tier: str | None = None
+    lb_signal: float | None = None
+    age_adjusted_signal: float | None = None
+    age_cohort_median: float | None = None
+    age_cohort_label: str | None = None
+    single_confidence: str = "low"
+    five_star_route: str | None = None
+    five_star_slot_rank: int | None = None
+    upper_tier_count: int | None = None
+    upper_tier_max: int | None = None
+    coverage_ok: bool = True
+    diagnostic: str | None = None
+    base_star: int = 0
+    single_exception: bool = False
+    preserved: bool = False
+    tokens: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "v2_stars": self.stars,
+            "v2_reason": self.reason,
+            "v2_catalogue_percentile": self.catalogue_percentile,
+            "v2_album_percentile": self.album_percentile,
+            "v2_adjusted_score": self.adjusted_score,
+            "v2_album_strength": self.album_strength,
+            "v2_album_tier": self.album_tier,
+            "v2_lb_signal": self.lb_signal,
+            "v2_age_adjusted_signal": self.age_adjusted_signal,
+            "v2_age_cohort_median": self.age_cohort_median,
+            "v2_age_cohort_label": self.age_cohort_label,
+            "v2_single_confidence": self.single_confidence,
+            "v2_five_star_route": self.five_star_route,
+            "v2_five_star_slot_rank": self.five_star_slot_rank,
+            "v2_upper_tier_count": self.upper_tier_count,
+            "v2_upper_tier_max": self.upper_tier_max,
+            "v2_coverage_ok": self.coverage_ok,
+            "v2_diagnostic": self.diagnostic,
+        }
+
+
+def _get(row: Mapping[str, Any], key: str, default: Any = None) -> Any:
+    try:
+        value = row.get(key, default)
+    except Exception:
+        return default
+    return default if value is None else value
+
+
+def _as_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_float(value: Any, default: float | None = None) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _flag(row: Mapping[str, Any], key: str) -> bool:
+    value = _get(row, key, 0)
+    if isinstance(value, str):
+        return value.strip().casefold() not in ("", "0", "false", "no", "off")
+    return bool(value)
+
+
+def track_id(row: Mapping[str, Any]) -> str:
+    return str(_get(row, "track_id") or _get(row, "id") or "").strip()
+
+
+def track_artist(row: Mapping[str, Any]) -> str:
+    """The REAL performing artist; never the Various Artists container."""
+    artist = str(_get(row, "artist") or "").strip()
+    album_artist = str(_get(row, "album_artist") or "").strip()
+    if artist and artist.casefold() not in _VARIOUS_ARTISTS:
+        return artist
+    if album_artist and album_artist.casefold() not in _VARIOUS_ARTISTS:
+        return album_artist
+    return artist or album_artist
+
+
+def release_date(row: Mapping[str, Any]) -> date | None:
+    raw = str(_get(row, "releasedate") or "").strip()
+    if raw:
+        for fmt in ("%Y-%m-%d", "%Y-%m", "%Y"):
+            try:
+                parsed = datetime.strptime(raw[: len(fmt.replace("%Y", "yyyy"))], fmt)
+                return parsed.date()
+            except ValueError:
+                continue
+        try:
+            return datetime.fromisoformat(raw.replace("Z", "")).date()
+        except ValueError:
+            pass
+    year = _as_int(_get(row, "release_year") or _get(row, "year"), 0)
+    if 1000 <= year <= 3000:
+        # A year alone has no month. Mid-year avoids treating every old album as
+        # January and every new one as December.
+        return date(year, 7, 1)
+    return None
+
+
+def age_days(row: Mapping[str, Any], today: date | None = None) -> int | None:
+    released = release_date(row)
+    if released is None:
+        return None
+    today = today or date.today()
+    return max(0, (today - released).days)
+
+
+def lb_signal(row_or_listens: Any, users: Any = None) -> float | None:
+    """ListenBrainz signal, or None when the provider has no data.
+
+    Zero is NOT popularity. A row with no listens and no users is unknown and
+    must be preserved/excluded, never rated 1★.
+    """
+    if isinstance(row_or_listens, Mapping):
+        listens = _as_int(_get(row_or_listens, "listenbrainz_listens"), 0)
+        users = _as_int(_get(row_or_listens, "listenbrainz_users"), 0)
+    else:
+        listens = _as_int(row_or_listens, 0)
+        users = _as_int(users, 0)
+    if listens <= 0 and users <= 0:
+        return None
+    return 0.70 * math.log1p(max(0, listens)) + 0.30 * math.log1p(max(0, users))
+
+
+def percentile_rank(value: float, sorted_population: list[float]) -> float:
+    """Fraction of the population at or below *value*.
+
+    0.90 therefore means "top 10%", 0.60 "top 40%". Empty population -> 0.
+    """
+    if not sorted_population:
+        return 0.0
+    return bisect_right(sorted_population, value) / len(sorted_population)
+
+
+def _percentiles_for(values: list[tuple[str, float]]) -> dict[str, float]:
+    if not values:
+        return {}
+    ordered = sorted(value for _, value in values)
+    return {rid: percentile_rank(value, ordered) for rid, value in values}
+
+
+def canonical_title(title: str) -> str:
+    """Strip non-identity edition labels but keep performance identity."""
+    text = str(title or "").strip()
+    text = _NON_VERSION_QUALIFIER_RE.sub("", text)
+    text = _TRAILING_QUALIFIER_RE.sub("", text)
+    text = re.sub(r"\s+", " ", text).strip().casefold()
+    return text
+
+
+def version_kind(row: Mapping[str, Any]) -> str | None:
+    title = str(_get(row, "title") or "")
+    album = str(_get(row, "album") or "")
+    haystack = f"{title} {album}"
+    if _flag(row, "is_live") or re.search(r"\blive\b", haystack, re.IGNORECASE):
+        return "live"
+    if _flag(row, "is_remix") or re.search(r"\bremix(?:ed)?\b", haystack, re.IGNORECASE):
+        return "remix"
+    if _flag(row, "is_acoustic") or re.search(r"\bacoustic\b|\bunplugged\b", haystack, re.IGNORECASE):
+        return "acoustic"
+    if re.search(r"\bdemo\b", haystack, re.IGNORECASE):
+        return "demo"
+    if _flag(row, "alternate_take"):
+        return "alternate"
+    return None
+
+
+def is_protected_version(row: Mapping[str, Any]) -> bool:
+    return version_kind(row) is not None
+
+
+def canonical_key(row: Mapping[str, Any]) -> tuple[str, str]:
+    artist = re.sub(r"\s+", " ", track_artist(row).strip().casefold())
+    return artist, canonical_title(str(_get(row, "title") or ""))
+
+
+def album_key(row: Mapping[str, Any]) -> tuple[str, str]:
+    release = str(
+        _get(row, "musicbrainz_albumid")
+        or _get(row, "musicbrainz_album_mbid")
+        or _get(row, "musicbrainz_releasegroupid")
+        or ""
+    ).strip()
+    if release:
+        return ("mbid", release.casefold())
+    album_artist = str(_get(row, "album_artist") or track_artist(row) or "").strip().casefold()
+    album = str(_get(row, "album") or "").strip().casefold()
+    return ("name", f"{album_artist}\u0000{album}")
+
+
+def _canonical_preference(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    return (
+        1 if is_protected_version(row) else 0,
+        1 if _flag(row, "is_compilation") else 0,
+        0 if str(_get(row, "recording_mbid") or "").strip() else 1,
+        -(lb_signal(row) or 0.0),
+        -_as_int(_get(row, "stars"), 0),
+        -(1 if _get(row, "file_path") else 0),
+    )
+
+
+def choose_canonical(rows: Iterable[Mapping[str, Any]]) -> Mapping[str, Any]:
+    return min(rows, key=_canonical_preference)
+
+
+def _album_is_compilation(rows: list[Mapping[str, Any]]) -> bool:
+    if any(_flag(row, "is_compilation") for row in rows):
+        return True
+    if any(str(_get(row, "album_artist") or "").strip().casefold() in _VARIOUS_ARTISTS for row in rows):
+        return True
+    album = str(_get(rows[0], "album") or "") if rows else ""
+    return bool(_GENERIC_COMPILATION_RE.search(album))
+
+
+def _album_is_ranked(rows: list[Mapping[str, Any]], patterns: list[str]) -> bool:
+    album = " ".join(
+        {
+            str(_get(row, "album") or "")
+            for row in rows
+        }
+    )
+    return any(re.search(pattern, album, re.IGNORECASE) for pattern in patterns)
+
+
+def _album_core(rows: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """One canonical, non-version row per title for the album curve."""
+    grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for row in rows:
+        if is_protected_version(row):
+            continue
+        if _flag(row, "alternate_take"):
+            continue
+        grouped[canonical_title(str(_get(row, "title") or ""))].append(row)
+    return [choose_canonical(candidates) for candidates in grouped.values()]
+
+
+def _age_bucket(age: int, windows: list[int]) -> int:
+    for index, upper in enumerate(windows):
+        if age <= upper:
+            return index
+    return len(windows)
+
+
+def _bucket_label(index: int, windows: list[int]) -> str:
+    lower = 0 if index == 0 else windows[index - 1] + 1
+    if index >= len(windows):
+        return f"{windows[-1] + 1}d+"
+    return f"{lower}-{windows[index]}d"
+
+
+def _median_for_bucket(
+    bucket: int,
+    buckets: dict[int, list[float]],
+    cache: dict[tuple[int, int], tuple[float, str]],
+    minimum: int,
+    windows: list[int],
+) -> tuple[float, str]:
+    if not buckets:
+        return 0.0, "global"
+    # Bucket indexes run 0..len(windows), including the final "older" bucket.
+    # Some buckets can be empty, so len(buckets) is NOT the maximum index.
+    max_index = len(windows)
+    for expansion in range(0, max_index + 1):
+        key = (bucket, expansion)
+        if key in cache:
+            return cache[key]
+        lo = max(0, bucket - expansion)
+        hi = min(max_index, bucket + expansion)
+        values: list[float] = []
+        for index in range(lo, hi + 1):
+            values.extend(buckets.get(index, []))
+        if len(values) >= minimum or (lo == 0 and hi == max_index):
+            median = float(statistics.median(values)) if values else 0.0
+            labels = (
+                _bucket_label(lo, windows)
+                if lo == hi
+                else f"{_bucket_label(lo, windows)}..{_bucket_label(hi, windows)}"
+            )
+            cache[key] = (median, labels)
+            return cache[key]
+    all_values = [value for values in buckets.values() for value in values]
+    median = float(statistics.median(all_values)) if all_values else 0.0
+    cache[(bucket, max_index + 1)] = (median, "global")
+    return cache[(bucket, max_index + 1)]
+
+
+def album_strength(core_rows: list[Mapping[str, Any]], signals: Mapping[str, float]) -> float | None:
+    values = [signals[track_id(row)] for row in core_rows if track_id(row) in signals]
+    if len(values) < 3:
+        return None
+    values.sort(reverse=True)
+    strongest = max(1, math.ceil(len(values) * 0.5))
+    return sum(values[:strongest]) / strongest
+
+
+def album_tier(strength: float | None, best_strength: float | None, cfg: dict[str, Any]) -> str:
+    if strength is None or best_strength is None or best_strength <= 0:
+        return "weak"
+    relative = strength / best_strength
+    if relative >= 0.75:
+        return "peak"
+    if relative >= 0.40:
+        return "solid"
+    if relative >= 0.20:
+        return "minor"
+    return "weak"
+
+
+def base_curve_star(adjusted_score: float, cfg: dict[str, Any]) -> int:
+    curve = cfg["base_curve"]
+    if adjusted_score >= curve["star_5_candidate"]:
+        return 5
+    if adjusted_score >= curve["star_4_candidate"]:
+        return 4
+    if adjusted_score >= curve["star_3"]:
+        return 3
+    if adjusted_score >= curve["star_2"]:
+        return 2
+    return 1
+
+
+def upper_tier_max(core_count: int, cfg: dict[str, Any]) -> int:
+    limits = cfg["upper_tier_limits"]
+    for band in limits["track_bands"]:
+        if band["min_tracks"] <= core_count <= band["max_tracks"]:
+            return max(0, band["max_4plus"])
+    if core_count >= limits["large_album_min_tracks"]:
+        return min(
+            limits["large_album_maximum"],
+            max(0, int(round(core_count * limits["large_album_ratio"]))),
+        )
+    return max(0, core_count)
+
+
+def _preserved(row: Mapping[str, Any], reason: str, diagnostic: str, signal: float | None) -> RatingV2Result:
+    return RatingV2Result(
+        track_id=track_id(row),
+        stars=_as_int(_get(row, "stars"), 0),
+        reason=reason,
+        lb_signal=signal,
+        single_confidence=str(_get(row, "single_confidence") or "low"),
+        coverage_ok=False,
+        diagnostic=diagnostic,
+        preserved=True,
+        tokens=[reason],
+    )
+
+
+def _result_tokens(result: RatingV2Result) -> str:
+    return " + ".join(dict.fromkeys(token for token in result.tokens if token))
+
+
+def rate_library(
+    rows: Iterable[Mapping[str, Any]],
+    config: dict[str, Any] | None = None,
+    *,
+    today: date | None = None,
+) -> dict[str, RatingV2Result]:
+    """Rate every supplied track. Returns ``track_id -> RatingV2Result``."""
+    cfg = config or get_rating_v2_config()
+    prepared = [dict(row) for row in rows]
+    prepared = [row for row in prepared if track_id(row)]
+    if not prepared:
+        return {}
+
+    for row in prepared:
+        row.setdefault("_v2_signal", lb_signal(row))
+        row.setdefault("_v2_age", age_days(row, today))
+
+    # ── LB version collisions ────────────────────────────────────────────
+    # A live recording without its own MBID, or one carrying EXACTLY the studio
+    # listens/users pair, is not independent evidence.
+    studio_pairs: dict[tuple[str, str], set[tuple[int, int, str]]] = defaultdict(set)
+    for row in prepared:
+        if is_protected_version(row):
+            continue
+        key = canonical_key(row)
+        studio_pairs[key].add((
+            _as_int(_get(row, "listenbrainz_listens"), 0),
+            _as_int(_get(row, "listenbrainz_users"), 0),
+            str(_get(row, "recording_mbid") or ""),
+        ))
+    for row in prepared:
+        if version_kind(row) != "live":
+            continue
+        recording = str(_get(row, "recording_mbid") or "").strip()
+        listens = _as_int(_get(row, "listenbrainz_listens"), 0)
+        users = _as_int(_get(row, "listenbrainz_users"), 0)
+        pair = studio_pairs.get(canonical_key(row), set())
+        collision = False
+        if not recording and (listens or users):
+            collision = True
+        elif (listens or users) and any(
+            sl == listens and su == users and srecording != recording
+            for sl, su, srecording in pair
+        ):
+            collision = True
+        if collision:
+            row["_v2_signal"] = None
+            row["_v2_collision"] = True
+
+    # ── Canonical artist catalogue ───────────────────────────────────────
+    artist_groups: dict[str, dict[tuple[str, str], list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    for row in prepared:
+        artist_groups[track_artist(row).casefold()][canonical_key(row)].append(row)
+    canonical_rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for artist, keys in artist_groups.items():
+        for key, candidates in keys.items():
+            canonical_rows[(artist, key[1])] = choose_canonical(candidates)
+
+    # ── Age cohort medians (whole library) ───────────────────────────────
+    age_cfg = cfg["age_normalisation"]
+    windows = age_cfg["windows_days"]
+    buckets: dict[int, list[float]] = defaultdict(list)
+    known_ages: list[tuple[int, float]] = []
+    all_signals: list[float] = []
+    for row in canonical_rows.values():
+        signal = row.get("_v2_signal")
+        if signal is None:
+            continue
+        all_signals.append(float(signal))
+        age = row.get("_v2_age")
+        if age is not None:
+            known_ages.append((int(age), float(signal)))
+            buckets[_age_bucket(int(age), windows)].append(float(signal))
+    global_median = float(statistics.median(all_signals)) if all_signals else 0.0
+    median_cache: dict[tuple[int, int], tuple[float, str]] = {}
+    for bucket in list(buckets):
+        _median_for_bucket(
+            bucket, buckets, median_cache, age_cfg["minimum_tracks"], windows
+        )
+
+    for row in prepared:
+        signal = row.get("_v2_signal")
+        if signal is None:
+            row["_v2_age_signal"] = None
+            row["_v2_cohort_median"] = None
+            row["_v2_cohort_label"] = None
+            continue
+        age = row.get("_v2_age")
+        if not age_cfg["enabled"]:
+            row["_v2_age_signal"] = float(signal)
+            row["_v2_cohort_median"] = 0.0
+            row["_v2_cohort_label"] = "disabled"
+        elif age is None:
+            row["_v2_age_signal"] = float(signal) - global_median
+            row["_v2_cohort_median"] = global_median
+            row["_v2_cohort_label"] = "unknown"
+        else:
+            median, label = _median_for_bucket(
+                _age_bucket(int(age), windows),
+                buckets,
+                median_cache,
+                age_cfg["minimum_tracks"],
+                windows,
+            )
+            row["_v2_age_signal"] = float(signal) - median
+            row["_v2_cohort_median"] = median
+            row["_v2_cohort_label"] = label
+
+    # ── Artist percentiles ───────────────────────────────────────────────
+    catalogue_pct: dict[str, float] = {}
+    for artist, keys in artist_groups.items():
+        canonical = [canonical_rows[(artist, key[1])] for key in keys]
+        values = [
+            (track_id(row), float(row["_v2_age_signal"]))
+            for row in canonical
+            if row.get("_v2_age_signal") is not None
+        ]
+        pcts = _percentiles_for(values)
+        for row in canonical:
+            rid = track_id(row)
+            if rid in pcts:
+                catalogue_pct[rid] = pcts[rid]
+    # Every copy of a canonical recording shares the catalogue position.
+    for row in prepared:
+        canonical = canonical_rows.get((track_artist(row).casefold(), canonical_key(row)[1]))
+        cid = track_id(canonical) if canonical else ""
+        if cid in catalogue_pct:
+            row["_v2_catalogue_pct"] = catalogue_pct[cid]
+
+    # ── Album groups: core curve, strength, tier ────────────────────────
+    album_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in prepared:
+        album_groups[album_key(row)].append(row)
+    album_meta: dict[tuple[str, str], dict[str, Any]] = {}
+    raw_strengths: dict[str, list[float]] = defaultdict(list)
+    for key, group in album_groups.items():
+        core = _album_core(group)
+        signals = {
+            track_id(row): float(row["_v2_signal"])
+            for row in core
+            if row.get("_v2_signal") is not None
+        }
+        values = [(rid, value) for rid, value in signals.items()]
+        pcts = _percentiles_for(values)
+        for row in group:
+            rid = track_id(row)
+            signal = row.get("_v2_signal")
+            if signal is not None:
+                row["_v2_album_pct"] = percentile_rank(
+                    float(signal), sorted(signals.values())
+                )
+        is_comp = _album_is_compilation(group)
+        ranked = _album_is_ranked(group, cfg["compilations"]["ranked_title_patterns"])
+        strength = None
+        if not is_comp:
+            strength = album_strength(core, signals)
+            if strength is not None:
+                raw_strengths[track_artist(group[0]).casefold()].append(strength)
+        album_meta[key] = {
+            "core_count": len(core),
+            "is_compilation": is_comp,
+            "ranked": ranked,
+            "strength": strength,
+            "tier": None,
+        }
+
+    artist_best: dict[str, float] = {
+        artist: max(values) for artist, values in raw_strengths.items() if values
+    }
+    for key, meta in album_meta.items():
+        group = album_groups[key]
+        artist = track_artist(group[0]).casefold()
+        meta["tier"] = album_tier(meta["strength"], artist_best.get(artist), cfg)
+
+    # ── Coverage + base results ─────────────────────────────────────────
+    artist_totals: dict[str, int] = defaultdict(int)
+    artist_valid: dict[str, int] = defaultdict(int)
+    album_totals: dict[tuple[str, str], int] = defaultdict(int)
+    album_valid: dict[tuple[str, str], int] = defaultdict(int)
+    for row in prepared:
+        artist = track_artist(row).casefold()
+        key = album_key(row)
+        artist_totals[artist] += 1
+        album_totals[key] += 1
+        if row.get("_v2_signal") is not None:
+            artist_valid[artist] += 1
+            album_valid[key] += 1
+
+    coverage_cfg = cfg["coverage"]
+    results: dict[str, RatingV2Result] = {}
+    for row in prepared:
+        rid = track_id(row)
+        signal = row.get("_v2_signal")
+        artist = track_artist(row).casefold()
+        key = album_key(row)
+        artist_cov = artist_valid[artist] / max(1, artist_totals[artist])
+        album_cov = album_valid[key] / max(1, album_totals[key])
+        coverage_ok = (
+            artist_cov >= coverage_cfg["artist_min"]
+            and album_cov >= coverage_cfg["album_min"]
+            and album_totals[key] >= coverage_cfg["album_tracks_min"]
+        )
+        if signal is None:
+            diagnostic = "LB_VERSION_COLLISION" if row.get("_v2_collision") else "NO_LB_DATA"
+            result = _preserved(row, diagnostic, diagnostic, None)
+            result.coverage_ok = coverage_ok
+            results[rid] = result
+            continue
+        if not coverage_ok and coverage_cfg["preserve_existing_below_coverage"]:
+            results[rid] = _preserved(row, "LOW_LB_COVERAGE", "LOW_LB_COVERAGE", float(signal))
+            continue
+        if _flag(row, "popularity_frozen") and _as_int(_get(row, "stars"), 0) > 0:
+            results[rid] = _preserved(row, "OVERRIDE_MANUAL", "", float(signal))
+            results[rid].coverage_ok = True
+            continue
+
+        cat = row.get("_v2_catalogue_pct")
+        album = row.get("_v2_album_pct")
+        if cat is None or album is None:
+            results[rid] = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", float(signal))
+            results[rid].coverage_ok = coverage_ok
+            continue
+        scoring = cfg["scoring"]
+        adjusted = scoring["catalogue_weight"] * float(cat) + scoring["album_weight"] * float(album)
+        base = base_curve_star(adjusted, cfg)
+        result = RatingV2Result(
+            track_id=rid,
+            stars=base,
+            catalogue_percentile=float(cat),
+            album_percentile=float(album),
+            adjusted_score=adjusted,
+            album_strength=album_meta[key]["strength"],
+            album_tier=album_meta[key]["tier"],
+            lb_signal=float(signal),
+            age_adjusted_signal=_as_float(row.get("_v2_age_signal")),
+            age_cohort_median=_as_float(row.get("_v2_cohort_median")),
+            age_cohort_label=str(row.get("_v2_cohort_label") or "") or None,
+            single_confidence=str(_get(row, "single_confidence") or "low").strip().casefold(),
+            coverage_ok=True,
+            base_star=base,
+        )
+        result.tokens.append("BASE_CURVE")
+        results[rid] = result
+
+    # ── 5★ candidates and album slots ───────────────────────────────────
+    for key, group in album_groups.items():
+        meta = album_meta[key]
+        tier = meta["tier"] or "weak"
+        slots = (
+            cfg["five_star"]["slots_peak"]
+            if tier == "peak"
+            else cfg["five_star"]["slots_normal"]
+        )
+        candidates: list[tuple[tuple[float, ...], dict[str, Any], RatingV2Result, list[str]]] = []
+        for row in group:
+            rid = track_id(row)
+            result = results.get(rid)
+            if result is None or result.preserved or not result.coverage_ok:
+                continue
+            cat = result.catalogue_percentile
+            album = result.album_percentile
+            if cat is None or album is None:
+                continue
+            routes: list[str] = []
+            if cat >= cfg["five_star"]["catalogue_standout_min"]:
+                routes.append("CATALOGUE_STANDOUT")
+            if (
+                result.single_confidence == "high"
+                and cat >= cfg["five_star"]["high_single_catalogue_min"]
+            ):
+                routes.append("HIGH_SINGLE")
+            if not meta["is_compilation"] and album >= cfg["five_star"]["album_standout_album_min"]:
+                catalogue_min = (
+                    cfg["five_star"]["weak_album_catalogue_min"]
+                    if tier == "weak"
+                    else cfg["five_star"]["album_standout_catalogue_min"]
+                )
+                if cat >= catalogue_min:
+                    routes.append("ALBUM_STANDOUT")
+            if not routes:
+                continue
+            rank_key = (
+                1.0 if "HIGH_SINGLE" in routes else 0.0,
+                float(cat),
+                float(album),
+                float(result.adjusted_score or 0.0),
+            )
+            candidates.append((rank_key, row, result, routes))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        for rank, (_rank_key, _row, result, routes) in enumerate(candidates[:slots], start=1):
+            result.stars = 5
+            result.five_star_route = "+".join(routes)
+            result.five_star_slot_rank = rank
+            result.tokens = routes + ["FIVE_STAR_SLOT"]
+
+    # ── 4★ / base fallback ──────────────────────────────────────────────
+    for row in prepared:
+        rid = track_id(row)
+        result = results.get(rid)
+        if result is None or result.preserved or not result.coverage_ok:
+            continue
+        if result.five_star_slot_rank is not None:
+            continue
+        cat = result.catalogue_percentile
+        album = result.album_percentile
+        if cat is None or album is None:
+            continue
+        four = cfg["four_star"]
+        normal = cat >= four["catalogue_min"] and album >= four["album_min"]
+        single = False
+        if result.single_confidence in ("high", "medium", "user"):
+            single = (
+                cat >= four["single_catalogue_min"]
+                or (
+                    cat >= four["single_alternate_catalogue_min"]
+                    and album >= four["single_alternate_album_min"]
+                )
+            )
+        if normal or single:
+            result.stars = 4
+            result.single_exception = bool(single and not normal)
+            result.tokens = ["FOUR_STAR_CATALOGUE_AND_ALBUM" if normal else "FOUR_STAR_SINGLE_EXCEPTION"]
+        else:
+            result.stars = result.base_star if result.base_star < 4 else 3
+            if result.base_star == 4:
+                result.tokens = ["BASE_CURVE", "FOUR_STAR_REQUIREMENT_FAILED"]
+            elif result.base_star == 5:
+                result.tokens = ["BASE_CURVE", "FIVE_STAR_ROUTE_FAILED"]
+            else:
+                result.tokens = ["BASE_CURVE"]
+
+    # ── Album-size upper-tier caps ──────────────────────────────────────
+    for key, group in album_groups.items():
+        meta = album_meta[key]
+        cap = upper_tier_max(meta["core_count"], cfg)
+        # A preserved row has NO V2 verdict (missing/low-coverage data); it must
+        # never be demoted by a V2 cap it was excluded from calculating.
+        rated = [
+            results[track_id(row)]
+            for row in group
+            if track_id(row) in results
+            and not results[track_id(row)].preserved
+            and results[track_id(row)].coverage_ok
+        ]
+        five = [result for result in rated if result.stars == 5]
+        fours = [result for result in rated if result.stars == 4]
+        max_exceptions = (
+            cfg["upper_tier_limits"]["single_exceptions"]
+            if cfg["upper_tier_limits"]["single_exceptions_enabled"]
+            else 0
+        )
+        ordinary_budget = max(cap, len(five))
+        # Ordinary 4★ tracks compete for the normal cap first. Single
+        # exceptions are EXTRA slots on top (up to the configured maximum), so
+        # they must not consume the ordinary budget.
+        fours.sort(
+            key=lambda result: (
+                0.0 if result.single_exception else 1.0,
+                float(result.catalogue_percentile or 0.0),
+                float(result.album_percentile or 0.0),
+                float(result.adjusted_score or 0.0),
+            ),
+            reverse=True,
+        )
+        keep_ordinary = max(0, ordinary_budget - len(five))
+        kept = fours[:keep_ordinary]
+        remaining = fours[keep_ordinary:]
+        kept_single = 0
+        for result in remaining:
+            if result.single_exception and kept_single < max_exceptions:
+                kept.append(result)
+                kept_single += 1
+        for result in fours:
+            if result in kept:
+                continue
+            result.stars = 3
+            result.tokens = ["UPPER_TIER_CAP"]
+        count = sum(1 for result in rated if result.stars >= 4)
+        for result in rated:
+            result.upper_tier_count = count
+            result.upper_tier_max = cap + min(
+                sum(1 for r in fours if r.single_exception), max_exceptions
+            )
+
+    # ── Live penalty ────────────────────────────────────────────────────
+    for row in prepared:
+        result = results.get(track_id(row))
+        if result is None or result.preserved or not is_protected_version(row):
+            continue
+        if version_kind(row) != "live":
+            continue
+        live_cfg = cfg["live"]
+        adjusted = max(1, result.stars - live_cfg["star_penalty"])
+        adjusted = min(live_cfg["max_stars"], adjusted)
+        if adjusted != result.stars:
+            result.stars = adjusted
+            result.tokens = ["LIVE_PENALTY"]
+
+    # ── Compilations ────────────────────────────────────────────────────
+    canonical_results: dict[tuple[str, str], RatingV2Result] = {}
+    for row in prepared:
+        key = album_key(row)
+        if album_meta[key]["is_compilation"]:
+            continue
+        result = results.get(track_id(row))
+        if result is None or result.preserved:
+            continue
+        ckey = canonical_key(row)
+        current = canonical_results.get(ckey)
+        if current is None or (result.stars, result.adjusted_score or 0) > (
+            current.stars,
+            current.adjusted_score or 0,
+        ):
+            canonical_results[ckey] = result
+
+    for row in prepared:
+        key = album_key(row)
+        meta = album_meta[key]
+        if not meta["is_compilation"]:
+            continue
+        result = results.get(track_id(row))
+        if result is None or result.preserved or not result.coverage_ok:
+            continue
+        ckey = canonical_key(row)
+        canonical = canonical_results.get(ckey)
+        if meta["ranked"] and cfg["compilations"]["ranked_enabled"]:
+            base_stars = canonical.stars if canonical is not None else result.stars
+            cat = (
+                canonical.catalogue_percentile
+                if canonical is not None and canonical.catalogue_percentile is not None
+                else result.catalogue_percentile
+            )
+            if cat is not None and cat >= cfg["compilations"]["ranked_five_star_catalogue_min"]:
+                promoted = min(5, base_stars + cfg["compilations"]["ranked_max_promotion"])
+                if promoted > base_stars:
+                    result.stars = promoted
+                    result.tokens.append("RANKED_COMPILATION_PROMOTION")
+        elif canonical is not None and cfg["compilations"]["inherit_canonical_rating"]:
+            result.stars = canonical.stars
+            result.catalogue_percentile = canonical.catalogue_percentile
+            result.album_percentile = canonical.album_percentile
+            result.adjusted_score = canonical.adjusted_score
+            result.album_strength = canonical.album_strength
+            result.album_tier = canonical.album_tier
+            result.age_adjusted_signal = canonical.age_adjusted_signal
+            result.age_cohort_median = canonical.age_cohort_median
+            result.age_cohort_label = canonical.age_cohort_label
+            result.single_confidence = canonical.single_confidence
+            result.tokens = ["COMPILATION_INHERIT"]
+        else:
+            # No canonical copy: rate the actual artist, but no album-standout
+            # route may have promoted it (route C is disabled for compilations).
+            result.tokens.append("COMPILATION_TRACK_ARTIST")
+
+    for result in results.values():
+        result.reason = _result_tokens(result)
+        if result.preserved and not result.reason:
+            result.reason = result.diagnostic or "PRESERVED"
+
+    return results

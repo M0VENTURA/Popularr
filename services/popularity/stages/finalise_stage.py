@@ -3787,6 +3787,10 @@ def _sync_essential_playlist(
                            final_score AS raw_final_score,
                            COALESCE(lastfm_listeners, 0) AS lastfm_listeners,
                            COALESCE(listenbrainz_listens, 0) AS listenbrainz_listens,
+                           COALESCE(listenbrainz_users, 0) AS listenbrainz_users,
+                           v2_catalogue_percentile,
+                           v2_album_percentile,
+                           v2_adjusted_score,
                            -- ⭐ The high-confidence-single exemption below needs
                            -- this; it was never selected, so a live/remix take
                            -- could not be distinguished from a studio one.
@@ -4001,15 +4005,45 @@ def _sync_essential_playlist(
     #
     # No per-artist cap or interleave: this playlist is ONE artist's best-of, so
     # a cap would truncate it at ``max_per_artist``.
-    winners = sorted(
-        winners,
-        key=lambda r: (
-            -int(r.get("stars") or 0),
-            -float(_essential_reach(r) or 0.0),
-            str(r.get("title") or "").casefold(),
-            str(r.get("id") or ""),
-        ),
-    )
+    #
+    # Rating V2 changes WHAT the order means: stars decide eligibility, then the
+    # age-adjusted catalogue percentile leads. A 4★ track at catalogue 0.95 was
+    # held out of 5★ by an album slot cap; it still belongs above a 5★ album
+    # standout at catalogue 0.72. The old order is kept whenever V2 diagnostics
+    # are absent, so a V1 rollback and a not-yet-rated library are unchanged.
+    _v2_ranking = False
+    try:
+        from helpers.config_helpers import get_rating_v2_config
+
+        _v2_ranking = bool(get_rating_v2_config().get("enabled")) and any(
+            row.get("v2_catalogue_percentile") is not None for row in winners
+        )
+    except Exception:
+        _v2_ranking = False
+
+    if _v2_ranking:
+        winners = sorted(
+            winners,
+            key=lambda r: (
+                -float(r.get("v2_catalogue_percentile") or 0.0),
+                -int(r.get("stars") or 0),
+                -float(r.get("v2_album_percentile") or 0.0),
+                -float(r.get("v2_adjusted_score") or 0.0),
+                -int(r.get("listenbrainz_users") or 0),
+                str(r.get("title") or "").casefold(),
+                str(r.get("id") or ""),
+            ),
+        )
+    else:
+        winners = sorted(
+            winners,
+            key=lambda r: (
+                -int(r.get("stars") or 0),
+                -float(_essential_reach(r) or 0.0),
+                str(r.get("title") or "").casefold(),
+                str(r.get("id") or ""),
+            ),
+        )
     winners = [row for row in winners if int(row.get("stars") or 0) >= 4]
     winners = winners[:max_tracks]
 
@@ -7605,6 +7639,18 @@ def post_album_star_ratings(
         _dry_run = bool(options.get("_dry_run"))
         if _dry_run:
             _write_tags_enabled = False
+        # Rating Engine V2 owns the final star/file/Navidrome write at the scan
+        # boundary. V1 may still stage intermediate DB stars, but it must not
+        # retag files or push ratings that V2 will immediately replace.
+        _v2_engine_owns_ratings = False
+        try:
+            from helpers.config_helpers import get_rating_v2_config
+
+            _v2_engine_owns_ratings = bool(get_rating_v2_config().get("enabled"))
+        except Exception:
+            _v2_engine_owns_ratings = False
+        if _v2_engine_owns_ratings:
+            _write_tags_enabled = False
 
         _artist_listen_distribution = [
             float(result.get("lastfm_listeners") or 0)
@@ -8180,7 +8226,11 @@ def post_album_star_ratings(
         except Exception as log_exc:
             logger.debug("Album progress log failed", artist=artist, album=album, error=str(log_exc))
 
-        if options.get("sync_navidrome", True) and not provisional:
+        if (
+            options.get("sync_navidrome", True)
+            and not provisional
+            and not _v2_engine_owns_ratings
+        ):
             _nav_sync_started = time.monotonic()
             _attempted = 0
             _synced = 0
@@ -10213,6 +10263,36 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
     """Finalise the scan: assign star ratings, sync to Navidrome, create playlists, log summary."""
     track_count = len(results) if results else 0
     log_unified(f"[FINALISE_STAGE] Finalising scan — {track_count} tracks processed")
+
+    # ── Rating Engine V2 ────────────────────────────────────────────────
+    # Run ONE whole-library V2 pass at the scan boundary. It needs the whole
+    # catalogue for age cohorts and artist percentiles, so a per-album call here
+    # would be both wrong and expensive. V1 already staged intermediate DB stars
+    # during the scan; V2 now owns the final stars, file tags and Navidrome sync.
+    try:
+        from helpers.config_helpers import get_rating_v2_config, get_star_resync_config
+
+        _v2_cfg = get_rating_v2_config()
+        if _v2_cfg.get("enabled") and results and not options.get("metadata_only"):
+            from services.popularity.rating_v2.service import run_rating_v2
+
+            _sr_cfg = get_star_resync_config()
+            _v2_result = run_rating_v2(
+                apply=True,
+                write_file_tags=bool(_sr_cfg.get("write_file_tags")),
+                sync_navidrome=bool(_sr_cfg.get("sync_navidrome")),
+                config=_v2_cfg,
+            )
+            log_unified(
+                "[FINALISE_STAGE] Rating V2: "
+                f"{_v2_result.get('changed', 0)} rating(s) changed across "
+                f"{_v2_result.get('tracks', 0)} track(s); "
+                f"files={(_v2_result.get('file_tags') or {}).get('files', 0)}, "
+                f"navidrome={(_v2_result.get('file_tags') or {}).get('navidrome', 0)}"
+            )
+    except Exception as _v2_exc:
+        logger.warning("Rating V2 scan pass failed", error=str(_v2_exc))
+        log_unified(f"[FINALISE_STAGE] Rating V2 failed: {_v2_exc}")
 
     try:
         from helpers.config_helpers import get_config

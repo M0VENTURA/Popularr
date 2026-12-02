@@ -3388,6 +3388,10 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
                 group: fields_for_group(group, config, section="single_detection")
                 for group in groups("single_detection")
             },
+            "schema_rating_v2": {
+                group: fields_for_group(group, config, section="rating_v2")
+                for group in groups("rating_v2")
+            },
             # Star Ratings → source confidence weights live under features.*.
             "schema_features": {
                 group: fields_for_group(group, config, section="features")
@@ -3484,6 +3488,7 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
             "schema_playlists_genre": [],
             "schema_playlists": {},
             "schema_single_detection": {},
+            "schema_rating_v2": {},
             "schema_features": {},
             "schema_logging": {},
             "schema_album_save": {},

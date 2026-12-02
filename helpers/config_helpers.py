@@ -1103,6 +1103,15 @@ _DEFAULT_STAR_RESYNC: dict[str, Any] = {
 }
 
 
+def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
+    """Return the normalised top-level ``rating_v2`` settings."""
+    from services.popularity.rating_v2.config import (
+        get_rating_v2_config as _get_rating_v2_config,
+    )
+
+    return _get_rating_v2_config(config if config is not None else get_config())
+
+
 def get_star_resync_config(config: dict | None = None) -> dict[str, Any]:
     """Return the star-resync settings (``single_detection.star_resync``)."""
     cfg = config if isinstance(config, dict) else get_config()

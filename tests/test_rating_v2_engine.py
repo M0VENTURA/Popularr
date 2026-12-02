@@ -1,0 +1,203 @@
+"""Pure-rule tests for Star Rating Engine V2."""
+
+from __future__ import annotations
+
+from services.popularity.rating_v2.config import get_rating_v2_config
+from services.popularity.rating_v2.engine import (
+    album_strength,
+    album_tier,
+    base_curve_star,
+    canonical_title,
+    choose_canonical,
+    lb_signal,
+    percentile_rank,
+    rate_library,
+    upper_tier_max,
+)
+
+
+def _row(
+    rid: str,
+    *,
+    artist: str = "Artist",
+    album: str = "Album",
+    title: str | None = None,
+    listens: int = 1000,
+    users: int = 100,
+    stars: int = 3,
+    **kw,
+):
+    return {
+        "id": rid,
+        "track_id": rid,
+        "artist": artist,
+        "album_artist": kw.pop("album_artist", artist),
+        "album": album,
+        "title": title or f"Song {rid}",
+        "year": kw.pop("year", 2020),
+        "releasedate": kw.pop("releasedate", ""),
+        "listenbrainz_listens": listens,
+        "listenbrainz_users": users,
+        "stars": stars,
+        **kw,
+    }
+
+
+def _cfg(**overrides):
+    rating = {
+        "coverage": {"artist_min": 0.0, "album_min": 0.0, "album_tracks_min": 1},
+        "age_normalisation": {"enabled": False},
+    }
+    rating.update(overrides)
+    return get_rating_v2_config({"rating_v2": rating})
+
+
+class TestSignal:
+    def test_missing_lb_is_unknown_not_zero(self):
+        assert lb_signal({"listenbrainz_listens": 0, "listenbrainz_users": 0}) is None
+        assert lb_signal({"listenbrainz_listens": 10, "listenbrainz_users": 0}) is not None
+
+    def test_weights_and_log_transform(self):
+        expected = 0.70 * __import__("math").log1p(1000) + 0.30 * __import__("math").log1p(100)
+        assert abs(lb_signal({"listenbrainz_listens": 1000, "listenbrainz_users": 100}) - expected) < 1e-9
+
+    def test_percentile_means_top_fraction(self):
+        population = [1.0, 2.0, 3.0, 4.0]
+        assert percentile_rank(4.0, population) == 1.0
+        assert percentile_rank(2.0, population) == 0.5
+        assert percentile_rank(0.0, population) == 0.0
+
+
+class TestCanonical:
+    def test_remaster_is_stripped_but_live_is_not(self):
+        assert canonical_title("Song (Remastered 2011)") == "song"
+        assert canonical_title("Song (Live)") != "song"
+        assert canonical_title("Song (Live)") == canonical_title("Song (Live)")
+
+    def test_studio_copy_beats_compilation_copy(self):
+        studio = _row("1", stars=4)
+        comp = _row("2", is_compilation=1, stars=5)
+        assert choose_canonical([comp, studio])["id"] == "1"
+
+
+class TestCurve:
+    def test_base_curve_boundaries(self):
+        cfg = _cfg()
+        assert base_curve_star(0.80, cfg) == 5
+        assert base_curve_star(0.65, cfg) == 4
+        assert base_curve_star(0.35, cfg) == 3
+        assert base_curve_star(0.12, cfg) == 2
+        assert base_curve_star(0.119, cfg) == 1
+
+    def test_upper_tier_bands(self):
+        cfg = _cfg()
+        assert upper_tier_max(4, cfg) == 2
+        assert upper_tier_max(7, cfg) == 3
+        assert upper_tier_max(10, cfg) == 5
+        assert upper_tier_max(21, cfg) == 8
+        assert upper_tier_max(30, cfg) == 10
+
+    def test_album_strength_uses_strongest_half(self):
+        rows = [_row(str(i)) for i in range(4)]
+        signals = {"0": 10.0, "1": 8.0, "2": 2.0, "3": 0.0}
+        assert album_strength(rows, signals) == 9.0
+
+    def test_album_tier_thresholds(self):
+        cfg = _cfg()
+        assert album_tier(8.0, 10.0, cfg) == "peak"
+        assert album_tier(4.0, 10.0, cfg) == "solid"
+        assert album_tier(2.0, 10.0, cfg) == "minor"
+        assert album_tier(1.0, 10.0, cfg) == "weak"
+
+
+class TestRateLibrary:
+    def test_catalogue_standout_earns_five(self):
+        rows = [
+            _row("1", listens=100_000, users=10_000),
+            _row("2", listens=1_000, users=100),
+            _row("3", listens=100, users=10),
+        ]
+        results = rate_library(rows, _cfg())
+        assert results["1"].stars == 5
+        assert "CATALOGUE_STANDOUT" in results["1"].reason
+
+    def test_missing_lb_preserves_existing_stars(self):
+        rows = [
+            _row("1", listens=0, users=0, stars=4),
+            _row("2", listens=1000, users=100),
+            _row("3", listens=500, users=50),
+        ]
+        results = rate_library(rows, _cfg())
+        assert results["1"].stars == 4
+        assert results["1"].diagnostic == "NO_LB_DATA"
+
+    def test_low_coverage_preserves_existing_stars(self):
+        rows = [
+            _row("1", listens=1000, users=100, stars=5),
+            _row("2", listens=0, users=0, stars=2),
+            _row("3", listens=0, users=0, stars=2),
+        ]
+        cfg = _cfg(coverage={"artist_min": 0.70, "album_min": 0.70, "album_tracks_min": 3})
+        results = rate_library(rows, cfg)
+        assert results["1"].stars == 5
+        assert results["1"].diagnostic == "LOW_LB_COVERAGE"
+
+    def test_four_star_requires_catalogue_and_album(self):
+        # Six tracks: strong catalogue track whose album position is weak.
+        rows = [
+            _row("1", listens=100_000, users=10_000),
+            _row("2", listens=50_000, users=5_000),
+            _row("3", listens=10_000, users=1_000),
+            _row("4", listens=5_000, users=500),
+            _row("5", listens=1_000, users=100),
+            _row("6", listens=100, users=10),
+        ]
+        results = rate_library(rows, _cfg())
+        assert results["1"].five_star_slot_rank is not None
+        # The bottom track cannot be 4★ without both dimensions.
+        assert results["6"].stars <= 3
+
+    def test_live_penalty(self):
+        rows = [
+            _row("1", listens=100_000, users=10_000, is_live=1, recording_mbid="live-1"),
+            _row("2", listens=5_000, users=500),
+            _row("3", listens=100, users=10),
+        ]
+        results = rate_library(rows, _cfg())
+        assert results["1"].stars <= 4
+        assert "LIVE_PENALTY" in results["1"].reason
+
+    def test_live_collision_without_mbid_is_not_used(self):
+        rows = [
+            _row("studio", title="Song", listens=50_000, users=5_000),
+            _row("live", title="Song (Live)", is_live=1, listens=50_000, users=5_000, stars=5),
+            _row("other", title="Other", listens=1000, users=100),
+        ]
+        results = rate_library(rows, _cfg())
+        assert results["live"].stars == 5
+        assert results["live"].diagnostic == "LB_VERSION_COLLISION"
+
+    def test_generic_compilation_inherits_canonical(self):
+        rows = [
+            _row("studio", title="Song", album="Studio", listens=100_000, users=10_000, stars=5),
+            _row("comp", title="Song", album="Greatest Hits", album_artist="Various Artists",
+                 artist="Artist", is_compilation=1, listens=100, users=10, stars=1),
+        ]
+        results = rate_library(rows, _cfg())
+        assert results["comp"].stars == results["studio"].stars
+        assert "COMPILATION_INHERIT" in results["comp"].reason
+
+    def test_upper_tier_cap_demotes_extra_fours(self):
+        # 5-track album: cap is 2, but three tracks clear the 4★ percentiles.
+        rows = [
+            _row("1", listens=100_000, users=10_000),
+            _row("2", listens=80_000, users=8_000),
+            _row("3", listens=60_000, users=6_000),
+            _row("4", listens=40_000, users=4_000),
+            _row("5", listens=20_000, users=2_000),
+        ]
+        cfg = _cfg(upper_tier_limits={"single_exceptions": 0})
+        results = rate_library(rows, cfg)
+        upper = sum(1 for result in results.values() if result.stars >= 4)
+        assert upper <= 2
+        assert any("UPPER_TIER_CAP" in result.reason for result in results.values())

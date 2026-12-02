@@ -64,6 +64,8 @@
     missing_releases_scan: 'Missing Releases Scan',
     mp3_import: 'MP3 Import',
     star_resync: 'Star Rating Resync',
+    rating_v2_preview: 'Rating V2 Preview',
+    rating_v2_apply: 'Rating V2 Apply',
     genre_resync: 'Genre Resync',
     genre_playlist_resync: 'Genre → Playlist Resync',
     genre_playlist_resync_preview: 'Genre → Playlist Resync Preview',
@@ -148,6 +150,8 @@
     // Library maintenance jobs, not scans. They publish progress to the same
     // rows and must never make a scan ask to cancel them.
     'star_resync',
+    'rating_v2_preview',
+    'rating_v2_apply',
     'genre_resync',
     'genre_playlist_resync',
     'genre_playlist_resync_preview',

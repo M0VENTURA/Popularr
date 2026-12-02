@@ -170,6 +170,10 @@ class TestTheRealPageRendersTheSchema:
                 group: fields_for_group(group, {}, section="single_detection")
                 for group in groups("single_detection")
             },
+            schema_rating_v2={
+                group: fields_for_group(group, {}, section="rating_v2")
+                for group in groups("rating_v2")
+            },
             schema_features={
                 group: fields_for_group(group, {}, section="features")
                 for group in groups("features")

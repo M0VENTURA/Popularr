@@ -1,0 +1,319 @@
+"""Configuration for Star Rating Engine V2.
+
+The public section is top-level ``rating_v2``. ``enabled`` is the rollback
+switch: false makes the star resync and scans use the existing V1 engine.
+"""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from typing import Any
+
+DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
+    "enabled": True,
+    "provider": {"name": "listenbrainz"},
+    "signal": {
+        "listens_weight": 0.70,
+        "users_weight": 0.30,
+        "transform": "log1p",
+    },
+    "coverage": {
+        "artist_min": 0.70,
+        "album_min": 0.70,
+        "album_tracks_min": 3,
+        "preserve_existing_below_coverage": True,
+    },
+    "age_normalisation": {
+        "enabled": True,
+        "method": "rolling_cohort_median",
+        "minimum_tracks": 100,
+        "windows_days": [60, 180, 365, 730],
+    },
+    "scoring": {
+        "catalogue_weight": 0.65,
+        "album_weight": 0.35,
+    },
+    "five_star": {
+        "catalogue_standout_min": 0.90,
+        "high_single_catalogue_min": 0.70,
+        "album_standout_album_min": 0.80,
+        "album_standout_catalogue_min": 0.70,
+        "weak_album_catalogue_min": 0.90,
+        "slots_normal": 3,
+        "slots_peak": 4,
+        "fill_slots": False,
+    },
+    "four_star": {
+        "catalogue_min": 0.60,
+        "album_min": 0.60,
+        "single_catalogue_min": 0.60,
+        "single_alternate_catalogue_min": 0.50,
+        "single_alternate_album_min": 0.80,
+    },
+    "base_curve": {
+        "star_5_candidate": 0.80,
+        "star_4_candidate": 0.65,
+        "star_3": 0.35,
+        "star_2": 0.12,
+    },
+    "upper_tier_limits": {
+        "track_bands": [
+            {"min_tracks": 3, "max_tracks": 5, "max_4plus": 2},
+            {"min_tracks": 6, "max_tracks": 8, "max_4plus": 3},
+            {"min_tracks": 9, "max_tracks": 12, "max_4plus": 5},
+            {"min_tracks": 13, "max_tracks": 16, "max_4plus": 6},
+            {"min_tracks": 17, "max_tracks": 20, "max_4plus": 8},
+        ],
+        "large_album_min_tracks": 21,
+        "large_album_ratio": 0.40,
+        "large_album_maximum": 10,
+        "single_exceptions": 2,
+        "single_exceptions_enabled": True,
+    },
+    "live": {
+        "version_sensitive_matching": True,
+        "max_stars": 4,
+        "star_penalty": 1,
+    },
+    "compilations": {
+        "actual_track_artist_catalogue": True,
+        "inherit_canonical_rating": True,
+        "generic_may_promote": False,
+        "ranked_enabled": True,
+        "ranked_max_promotion": 1,
+        "ranked_five_star_catalogue_min": 0.60,
+        "ranked_title_patterns": [
+            r"\btriple\s*j\b.*\bhottest\s*100\b",
+            r"\bhottest\s*100\b",
+        ],
+    },
+    "essential": {
+        "min_stars": 4,
+        "max_tracks": 50,
+        "sort": [
+            "catalogue_percentile_desc",
+            "stars_desc",
+            "album_percentile_desc",
+            "adjusted_score_desc",
+            "listenbrainz_users_desc",
+        ],
+    },
+}
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    out = deepcopy(base)
+    for key, value in (override or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], value)
+        else:
+            out[key] = deepcopy(value)
+    return out
+
+
+def _float(value: Any, default: float, *, lo: float | None = None, hi: float | None = None) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        parsed = float(default)
+    if lo is not None:
+        parsed = max(lo, parsed)
+    if hi is not None:
+        parsed = min(hi, parsed)
+    return parsed
+
+
+def _int(value: Any, default: int, *, lo: int | None = None) -> int:
+    try:
+        parsed = int(float(value))
+    except (TypeError, ValueError):
+        parsed = int(default)
+    if lo is not None:
+        parsed = max(lo, parsed)
+    return parsed
+
+
+def _flag(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value.strip().casefold() not in ("", "0", "false", "no", "off", "disabled")
+    return bool(value)
+
+
+def _parse_bands(value: Any) -> list[dict[str, int]]:
+    """Accept the compact config form, JSON-ish lists, or dicts.
+
+    Compact: ``"3-5:2,6-8:3,9-12:5"``
+    Dicts:   ``[{"min_tracks":3,"max_tracks":5,"max_4plus":2}]``
+    """
+    if isinstance(value, list):
+        out: list[dict[str, int]] = []
+        for entry in value:
+            if isinstance(entry, dict):
+                out.append({
+                    "min_tracks": _int(entry.get("min_tracks"), 0, lo=0),
+                    "max_tracks": _int(entry.get("max_tracks"), 0, lo=0),
+                    "max_4plus": _int(entry.get("max_4plus"), 0, lo=0),
+                })
+            elif isinstance(entry, (list, tuple)) and len(entry) >= 3:
+                out.append({
+                    "min_tracks": _int(entry[0], 0, lo=0),
+                    "max_tracks": _int(entry[1], 0, lo=0),
+                    "max_4plus": _int(entry[2], 0, lo=0),
+                })
+        if out:
+            return out
+        value = ""
+
+    if isinstance(value, str):
+        out = []
+        for chunk in value.replace(";", ",").split(","):
+            chunk = chunk.strip()
+            if not chunk or ":" not in chunk:
+                continue
+            span, _, limit = chunk.partition(":")
+            lo, sep, hi = span.replace("–", "-").partition("-")
+            if not sep:
+                continue
+            out.append({
+                "min_tracks": _int(lo, 0, lo=0),
+                "max_tracks": _int(hi, 0, lo=0),
+                "max_4plus": _int(limit, 0, lo=0),
+            })
+        if out:
+            return out
+
+    return deepcopy(DEFAULT_RATING_V2_CONFIG["upper_tier_limits"]["track_bands"])
+
+
+def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
+    """Return the normalised ``rating_v2`` settings."""
+    if config is None:
+        from helpers.config_helpers import get_config
+
+        config = get_config() or {}
+    block = (config or {}).get("rating_v2") if isinstance(config, dict) else None
+    cfg = _deep_merge(DEFAULT_RATING_V2_CONFIG, block if isinstance(block, dict) else {})
+
+    cfg["enabled"] = _flag(cfg.get("enabled"), True)
+    provider = cfg.get("provider") if isinstance(cfg.get("provider"), dict) else {}
+    provider["name"] = str(provider.get("name") or "listenbrainz").strip().casefold()
+    cfg["provider"] = provider
+
+    signal = cfg.get("signal") if isinstance(cfg.get("signal"), dict) else {}
+    signal["listens_weight"] = _float(signal.get("listens_weight"), 0.70, lo=0.0, hi=1.0)
+    signal["users_weight"] = _float(signal.get("users_weight"), 0.30, lo=0.0, hi=1.0)
+    signal["transform"] = str(signal.get("transform") or "log1p").strip().casefold()
+    cfg["signal"] = signal
+
+    coverage = cfg.get("coverage") if isinstance(cfg.get("coverage"), dict) else {}
+    coverage["artist_min"] = _float(coverage.get("artist_min"), 0.70, lo=0.0, hi=1.0)
+    coverage["album_min"] = _float(coverage.get("album_min"), 0.70, lo=0.0, hi=1.0)
+    coverage["album_tracks_min"] = _int(coverage.get("album_tracks_min"), 3, lo=1)
+    coverage["preserve_existing_below_coverage"] = _flag(
+        coverage.get("preserve_existing_below_coverage"), True
+    )
+    cfg["coverage"] = coverage
+
+    age = cfg.get("age_normalisation") if isinstance(cfg.get("age_normalisation"), dict) else {}
+    age["enabled"] = _flag(age.get("enabled"), True)
+    age["method"] = str(age.get("method") or "rolling_cohort_median").strip().casefold()
+    age["minimum_tracks"] = _int(age.get("minimum_tracks"), 100, lo=1)
+    raw_windows = age.get("windows_days") or DEFAULT_RATING_V2_CONFIG["age_normalisation"]["windows_days"]
+    windows: list[int] = []
+    if isinstance(raw_windows, str):
+        raw_windows = raw_windows.replace(";", ",").split(",")
+    for raw in raw_windows if isinstance(raw_windows, (list, tuple)) else []:
+        try:
+            value = int(float(raw))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            windows.append(value)
+    age["windows_days"] = sorted(set(windows)) or [60, 180, 365, 730]
+    cfg["age_normalisation"] = age
+
+    scoring = cfg.get("scoring") if isinstance(cfg.get("scoring"), dict) else {}
+    scoring["catalogue_weight"] = _float(scoring.get("catalogue_weight"), 0.65, lo=0.0, hi=1.0)
+    scoring["album_weight"] = _float(scoring.get("album_weight"), 0.35, lo=0.0, hi=1.0)
+    cfg["scoring"] = scoring
+
+    five = cfg.get("five_star") if isinstance(cfg.get("five_star"), dict) else {}
+    for key, default in (
+        ("catalogue_standout_min", 0.90),
+        ("high_single_catalogue_min", 0.70),
+        ("album_standout_album_min", 0.80),
+        ("album_standout_catalogue_min", 0.70),
+        ("weak_album_catalogue_min", 0.90),
+    ):
+        five[key] = _float(five.get(key), default, lo=0.0, hi=1.0)
+    five["slots_normal"] = _int(five.get("slots_normal"), 3, lo=0)
+    five["slots_peak"] = _int(five.get("slots_peak"), 4, lo=0)
+    five["fill_slots"] = _flag(five.get("fill_slots"), False)
+    cfg["five_star"] = five
+
+    four = cfg.get("four_star") if isinstance(cfg.get("four_star"), dict) else {}
+    for key, default in (
+        ("catalogue_min", 0.60),
+        ("album_min", 0.60),
+        ("single_catalogue_min", 0.60),
+        ("single_alternate_catalogue_min", 0.50),
+        ("single_alternate_album_min", 0.80),
+    ):
+        four[key] = _float(four.get(key), default, lo=0.0, hi=1.0)
+    cfg["four_star"] = four
+
+    curve = cfg.get("base_curve") if isinstance(cfg.get("base_curve"), dict) else {}
+    for key, default in (
+        ("star_5_candidate", 0.80),
+        ("star_4_candidate", 0.65),
+        ("star_3", 0.35),
+        ("star_2", 0.12),
+    ):
+        curve[key] = _float(curve.get(key), default, lo=0.0, hi=1.0)
+    cfg["base_curve"] = curve
+
+    caps = cfg.get("upper_tier_limits") if isinstance(cfg.get("upper_tier_limits"), dict) else {}
+    caps["track_bands"] = _parse_bands(caps.get("track_bands"))
+    caps["large_album_min_tracks"] = _int(caps.get("large_album_min_tracks"), 21, lo=1)
+    caps["large_album_ratio"] = _float(caps.get("large_album_ratio"), 0.40, lo=0.0, hi=1.0)
+    caps["large_album_maximum"] = _int(caps.get("large_album_maximum"), 10, lo=0)
+    caps["single_exceptions"] = _int(caps.get("single_exceptions"), 2, lo=0)
+    caps["single_exceptions_enabled"] = _flag(caps.get("single_exceptions_enabled"), True)
+    cfg["upper_tier_limits"] = caps
+
+    live = cfg.get("live") if isinstance(cfg.get("live"), dict) else {}
+    live["version_sensitive_matching"] = _flag(live.get("version_sensitive_matching"), True)
+    live["max_stars"] = _int(live.get("max_stars"), 4, lo=1)
+    live["star_penalty"] = _int(live.get("star_penalty"), 1, lo=0)
+    cfg["live"] = live
+
+    comp = cfg.get("compilations") if isinstance(cfg.get("compilations"), dict) else {}
+    for key, default in (
+        ("actual_track_artist_catalogue", True),
+        ("inherit_canonical_rating", True),
+        ("generic_may_promote", False),
+        ("ranked_enabled", True),
+    ):
+        comp[key] = _flag(comp.get(key), default)
+    comp["ranked_max_promotion"] = _int(comp.get("ranked_max_promotion"), 1, lo=0)
+    comp["ranked_five_star_catalogue_min"] = _float(
+        comp.get("ranked_five_star_catalogue_min"), 0.60, lo=0.0, hi=1.0
+    )
+    patterns = comp.get("ranked_title_patterns") or DEFAULT_RATING_V2_CONFIG["compilations"]["ranked_title_patterns"]
+    if isinstance(patterns, str):
+        patterns = [patterns]
+    comp["ranked_title_patterns"] = [str(p) for p in patterns if str(p).strip()]
+    cfg["compilations"] = comp
+
+    essential = cfg.get("essential") if isinstance(cfg.get("essential"), dict) else {}
+    essential["min_stars"] = _int(essential.get("min_stars"), 4, lo=1)
+    essential["max_tracks"] = _int(essential.get("max_tracks"), 50, lo=1)
+    sort = essential.get("sort") or DEFAULT_RATING_V2_CONFIG["essential"]["sort"]
+    if isinstance(sort, str):
+        sort = [part.strip() for part in sort.split(",") if part.strip()]
+    essential["sort"] = [str(part) for part in sort if str(part).strip()]
+    cfg["essential"] = essential
+
+    return cfg

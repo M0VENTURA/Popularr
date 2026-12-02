@@ -609,7 +609,27 @@ def resync_star_ratings(
     Returns:
         Summary dict with album/track counts and a list of changed tracks.
     """
-    from helpers.config_helpers import get_star_resync_config
+    from helpers.config_helpers import get_rating_v2_config, get_star_resync_config
+
+    if get_rating_v2_config().get("enabled"):
+        from services.popularity.rating_v2.service import run_rating_v2
+
+        _sr_cfg = get_star_resync_config()
+        if write_file_tags is None:
+            write_file_tags = bool(_sr_cfg.get("write_file_tags"))
+        if sync_navidrome is None:
+            sync_navidrome = bool(_sr_cfg.get("sync_navidrome"))
+        result = run_rating_v2(
+            artist=artist,
+            album=album,
+            apply=not dry_run,
+            write_file_tags=bool(write_file_tags),
+            sync_navidrome=bool(sync_navidrome),
+        )
+        result.setdefault("dry_run", bool(dry_run))
+        result.setdefault("write_file_tags", bool(write_file_tags))
+        result.setdefault("sync_navidrome", bool(sync_navidrome))
+        return result
 
     cfg = get_star_resync_config()
     if not cfg.get("enabled") and not dry_run:
@@ -839,7 +859,18 @@ def start_star_resync(
     Returns ``{"ok": True, "started": bool}`` — ``started=False`` (not an error)
     when a run is already in flight.
     """
-    from helpers.config_helpers import get_star_resync_config
+    from helpers.config_helpers import get_rating_v2_config, get_star_resync_config
+
+    if get_rating_v2_config().get("enabled"):
+        from services.popularity.rating_v2.jobs import start_rating_v2
+
+        return start_rating_v2(
+            preview=dry_run,
+            artist=artist,
+            album=album,
+            alias_scan_type=SCAN_TYPE,
+            alias_progress_file=PROGRESS_FILE,
+        )
 
     if not _claim_apply():
         return {"ok": True, "started": False, "already_running": True}

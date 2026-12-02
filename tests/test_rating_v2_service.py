@@ -1,0 +1,82 @@
+"""V2 loader/persistence/apply and comparison report."""
+
+from __future__ import annotations
+
+from sqlalchemy import text
+
+from services.popularity.rating_v2.config import get_rating_v2_config
+from services.popularity.rating_v2.report_service import (
+    build_rating_v2_comparison_csv,
+)
+from services.popularity.rating_v2.service import run_rating_v2
+
+
+def _cfg():
+    return get_rating_v2_config({
+        "rating_v2": {
+            "coverage": {"artist_min": 0.0, "album_min": 0.0, "album_tracks_min": 1},
+            "age_normalisation": {"enabled": False},
+        }
+    })
+
+
+def _seed(db_session):
+    db_session.execute(text("DELETE FROM tracks"))
+    rows = [
+        ("v2a", "Artist", "Album", "One", 100_000, 10_000, 1),
+        ("v2b", "Artist", "Album", "Two", 10_000, 1_000, 1),
+        ("v2c", "Artist", "Album", "Three", 100, 10, 1),
+    ]
+    for rid, artist, album, title, listens, users, stars in rows:
+        db_session.execute(text("""
+            INSERT INTO tracks (
+                id, artist, album, album_artist, title, year,
+                listenbrainz_listens, listenbrainz_users, stars, stars_reconciled,
+                single_confidence, file_path
+            ) VALUES (
+                :id, :artist, :album, :artist, :title, 2020,
+                :listens, :users, :stars, TRUE, 'low', :path
+            )
+        """), {
+            "id": rid, "artist": artist, "album": album, "title": title,
+            "listens": listens, "users": users, "stars": stars,
+            "path": f"/music/{rid}.flac",
+        })
+    db_session.commit()
+
+
+def test_preview_persists_diagnostics_but_not_stars(db_session):
+    _seed(db_session)
+    result = run_rating_v2(apply=False, config=_cfg())
+    assert result["engine"] == "v2"
+    assert result["changed"] > 0
+
+    row = db_session.execute(text(
+        "SELECT stars, v2_stars, v2_catalogue_percentile, v2_diagnostic "
+        "FROM tracks WHERE id='v2a'"
+    )).fetchone()
+    assert row[0] == 1, "preview must not change production stars"
+    assert row[1] == 5
+    assert row[2] == 1.0
+    assert row[3] is None
+
+
+def test_apply_writes_stars_and_keeps_diagnostics(db_session):
+    _seed(db_session)
+    result = run_rating_v2(apply=True, write_file_tags=False, sync_navidrome=False, config=_cfg())
+    assert result["file_tags"]["stars"] > 0
+
+    row = db_session.execute(text(
+        "SELECT stars, v2_stars FROM tracks WHERE id='v2a'"
+    )).fetchone()
+    assert row[0] == row[1] == 5
+
+
+def test_report_contains_current_and_v2(db_session):
+    _seed(db_session)
+    run_rating_v2(apply=False, config=_cfg())
+    csv_text = build_rating_v2_comparison_csv()
+    assert "Current Stars" in csv_text
+    assert "V2 Stars" in csv_text
+    assert "v2a" not in csv_text  # id is not a report column
+    assert "One" in csv_text

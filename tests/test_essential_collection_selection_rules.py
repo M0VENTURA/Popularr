@@ -161,13 +161,21 @@ class TestTheSpecIsRecordedInTheSource:
             "features must not enter the percentile basis"
         )
 
-    def test_step5_leads_with_the_star_tier_then_reach(self, body):
-        idx = body.index("winners = sorted(")
+    def test_step5_leads_with_catalogue_percentile_when_v2_is_active(self, body):
+        idx = body.index("if _v2_ranking:")
         window = body[idx: idx + 300]
-        # The tier must be the FIRST key: a huge 4★ track must not outrank the
-        # artist's biggest 5★ hit.
+        assert window.index("v2_catalogue_percentile") < window.index("stars"), (
+            "V2: eligibility is stars, ordering leads with the age-adjusted "
+            "catalogue percentile"
+        )
+
+    def test_step5_v1_still_leads_with_the_star_tier_then_reach(self, body):
+        first = body.index("winners = sorted(")
+        second = body.index("winners = sorted(", first + 1)
+        window = body[second: second + 300]
+        # V1 rollback: the tier is FIRST, then reach inside the tier.
         assert window.index("stars") < window.index("_essential_reach"), (
-            "5★ must lead 4★; reach orders WITHIN a tier"
+            "5★ must lead 4★; reach orders WITHIN a tier when V2 is off"
         )
 
     def test_step6_prefers_a_non_compilation_copy(self, body):

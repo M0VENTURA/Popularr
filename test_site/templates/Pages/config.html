@@ -1710,6 +1710,35 @@
       </div>
 
       <hr class="my-3">
+      <h6 class="mb-1">Rating Engine V2</h6>
+      <p class="text-muted small mb-3">
+        A second rating engine built on ListenBrainz age-adjusted catalogue position.
+        It is <strong>on by default</strong>; turn off <strong>Use Rating Engine V2</strong> above
+        to roll back to the V1 z-score/album-curve engine. Preview writes diagnostics only —
+        it never changes stars, file tags or Navidrome ratings.
+      </p>
+      <div class="row g-3 mb-3">
+        {% for field in schema_rating_v2.engine %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_rating_v2.signal %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_rating_v2.coverage %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_rating_v2.age %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_rating_v2.scoring %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_rating_v2.five_star %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_rating_v2.four_star %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_rating_v2.curve %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_rating_v2.caps %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_rating_v2.live %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_rating_v2.compilations %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_rating_v2.essential %}{{ render_config_field(field) }}{% endfor %}
+        <div class="col-12">
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="rating_v2_preview_btn">Preview Rating V2</button>
+          <button type="button" class="btn btn-warning btn-sm ms-2" id="rating_v2_apply_btn">Apply Rating V2</button>
+          <a class="btn btn-outline-secondary btn-sm ms-2" href="/api/ratings/v2/report.csv">Download V1 vs V2 CSV</a>
+          <div id="rating_v2_output" class="small mt-2"></div>
+        </div>
+      </div>
+
+      <hr class="my-3">
       {# ⚠️ THE GENRE RE-EVALUATION ACTION WAS MOVED, NOT DUPLICATED.
          It used to live here (Star Ratings) AND on Playlists as "Genre →
          Playlist Resync". They ran the same recomputation, and the Playlists
@@ -2695,6 +2724,7 @@
 <script src="{{ versioned_static('js/pages/config/genre-vocabulary.js') }}"></script>
 <script src="{{ versioned_static('js/pages/config/popularity-export.js') }}"></script>
 <script src="{{ versioned_static('js/pages/config/star-resync.js') }}"></script>
+<script src="{{ versioned_static('js/pages/config/rating-v2.js') }}"></script>
 <script src="{{ versioned_static('js/pages/config/genre-playlist-resync.js') }}"></script>
 <script src="{{ versioned_static('js/pages/config/file-preview.js') }}"></script>
 <script src="{{ versioned_static('js/pages/config/ratings-sync.js') }}"></script>

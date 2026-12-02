@@ -1,0 +1,225 @@
+"""Background preview/apply jobs for Rating Engine V2."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import threading
+from typing import Any
+
+import structlog
+
+from services.popularity.rating_v2.config import get_rating_v2_config
+from services.popularity.rating_v2.service import run_rating_v2
+
+logger = structlog.get_logger(__name__)
+
+SCAN_TYPE_PREVIEW = "rating_v2_preview"
+SCAN_TYPE_APPLY = "rating_v2_apply"
+PROGRESS_PREVIEW = f"{SCAN_TYPE_PREVIEW}_progress.json"
+PROGRESS_APPLY = f"{SCAN_TYPE_APPLY}_progress.json"
+
+_APPLY_LOCK = threading.Lock()
+_RUNNING_KEY = "rating_v2"
+_RUNNING: set[str] = set()
+
+
+def _claim(scan_type: str) -> bool:
+    # Preview and apply share the one engine lock: an apply must never run while
+    # the preview is still reading the same catalogue.
+    with _APPLY_LOCK:
+        if _RUNNING_KEY in _RUNNING:
+            return False
+        _RUNNING.add(_RUNNING_KEY)
+        return True
+
+
+def _release(scan_type: str) -> None:
+    with _APPLY_LOCK:
+        _RUNNING.discard(_RUNNING_KEY)
+
+
+def _write_progress(
+    scan_type: str,
+    progress_file: str,
+    *,
+    running: bool,
+    percent: float,
+    detail: str,
+    status: str | None = None,
+    result: dict[str, Any] | None = None,
+    error: str = "",
+    alias_scan_type: str | None = None,
+    alias_progress_file: str | None = None,
+) -> None:
+    try:
+        from services.scanning.scan_state import write_progress_with_current_artist
+
+        extra: dict[str, Any] = {
+            "mode": scan_type,
+            "status": status or ("running" if running else "complete"),
+            "percent_complete": max(0.0, min(100.0, float(percent))),
+            "current_stage": "Rating V2",
+            "current_item": detail,
+        }
+        if result is not None:
+            extra["resync_result"] = result
+        if error:
+            extra["error"] = error
+        write_progress_with_current_artist(
+            progress_file, scan_type, running, extra=extra
+        )
+        # The Config page's existing Star Rating Resync card polls the
+        # ``star_resync`` row. When V2 was selected from that card, mirror the
+        # frame so its poller (and the dashboard) still see the job.
+        if alias_scan_type and alias_progress_file:
+            write_progress_with_current_artist(
+                alias_progress_file, alias_scan_type, running, extra=extra
+            )
+    except Exception as exc:
+        logger.debug("Rating V2 progress write failed", error=str(exc))
+
+
+def _progress_is_stale(state: dict[str, Any], stale_after: float = 15 * 60) -> bool:
+    if not state.get("is_running"):
+        return False
+    raw = str(state.get("last_updated") or "").strip()
+    if not raw:
+        return False
+    try:
+        updated = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return False
+    now = datetime.now(updated.tzinfo) if updated.tzinfo else datetime.now()
+    return (now - updated).total_seconds() > stale_after
+
+
+def is_rating_v2_running(preview: bool | None = None) -> bool:
+    from services.scanning.scan_state import read_progress_file
+
+    keys = (
+        [(SCAN_TYPE_PREVIEW, PROGRESS_PREVIEW)]
+        if preview is True
+        else [(SCAN_TYPE_APPLY, PROGRESS_APPLY)]
+        if preview is False
+        else [(SCAN_TYPE_PREVIEW, PROGRESS_PREVIEW), (SCAN_TYPE_APPLY, PROGRESS_APPLY)]
+    )
+    if _RUNNING_KEY in _RUNNING:
+        return True
+    for scan_type, path in keys:
+        try:
+            state = read_progress_file(path) or {}
+        except Exception:
+            state = {}
+        if state.get("is_running") and not _progress_is_stale(state):
+            return True
+    return False
+
+
+def get_rating_v2_status(preview: bool) -> dict[str, Any]:
+    from services.scanning.scan_state import read_progress_file
+
+    scan_type = SCAN_TYPE_PREVIEW if preview else SCAN_TYPE_APPLY
+    path = PROGRESS_PREVIEW if preview else PROGRESS_APPLY
+    try:
+        state = read_progress_file(path) or {}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if not state:
+        return {"ok": True, "is_running": False, "status": "idle"}
+    return {"ok": True, **state}
+
+
+def start_rating_v2(
+    *,
+    preview: bool = True,
+    artist: str | None = None,
+    album: str | None = None,
+    alias_scan_type: str | None = None,
+    alias_progress_file: str | None = None,
+) -> dict[str, Any]:
+    cfg = get_rating_v2_config()
+    if not cfg.get("enabled") and preview is False:
+        return {"ok": False, "error": "Rating Engine V2 is disabled (V1 rollback is active)."}
+
+    scan_type = SCAN_TYPE_PREVIEW if preview else SCAN_TYPE_APPLY
+    progress_file = PROGRESS_PREVIEW if preview else PROGRESS_APPLY
+    if not _claim(scan_type):
+        return {"ok": True, "started": False, "already_running": True}
+
+    _write_progress(
+        scan_type,
+        progress_file,
+        running=True,
+        percent=1.0,
+        detail="Loading scored tracks…",
+        status="running",
+        alias_scan_type=alias_scan_type,
+        alias_progress_file=alias_progress_file,
+    )
+
+    def _run() -> None:
+        try:
+            if preview:
+                result = run_rating_v2(artist=artist, album=album, apply=False, config=cfg)
+            else:
+                from services.popularity.star_resync_service import get_star_resync_config
+
+                sr = get_star_resync_config()
+                from services.scanning.navidrome_rescan_service import defer_rescan
+
+                with defer_rescan("rating v2 apply"):
+                    result = run_rating_v2(
+                        artist=artist,
+                        album=album,
+                        apply=True,
+                        write_file_tags=bool(sr.get("write_file_tags")),
+                        sync_navidrome=bool(sr.get("sync_navidrome")),
+                        config=cfg,
+                    )
+            _write_progress(
+                scan_type,
+                progress_file,
+                running=False,
+                percent=100.0,
+                detail=(
+                    f"{result.get('changed', 0)} rating(s) "
+                    + ("would change" if preview else "changed")
+                    + f" across {result.get('tracks', 0)} track(s)"
+                ),
+                status="complete",
+                result={**result, "dry_run": bool(preview)},
+                alias_scan_type=alias_scan_type,
+                alias_progress_file=alias_progress_file,
+            )
+        except Exception as exc:
+            logger.error("Rating V2 job failed", error=str(exc), exc_info=True)
+            _write_progress(
+                scan_type,
+                progress_file,
+                running=False,
+                percent=0.0,
+                detail="Rating V2 failed",
+                status="failed",
+                error=str(exc),
+                alias_scan_type=alias_scan_type,
+                alias_progress_file=alias_progress_file,
+            )
+        finally:
+            _release(scan_type)
+
+    threading.Thread(
+        target=_run,
+        name="rating-v2-preview" if preview else "rating-v2-apply",
+        daemon=True,
+    ).start()
+    return {
+        "ok": True,
+        "started": True,
+        "preview": preview,
+        "engine": "v2",
+        "message": (
+            "Rating V2 preview started — progress appears on the dashboard."
+            if preview
+            else "Rating V2 apply started — progress appears on the dashboard."
+        ),
+    }

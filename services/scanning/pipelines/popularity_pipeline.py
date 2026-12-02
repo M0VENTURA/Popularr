@@ -114,6 +114,8 @@ def is_popularity_scan_active() -> bool:
             # real scan as "popularity already running".
             if str(state.get("mode") or "").strip().casefold() in {
                 "star_resync",
+                "rating_v2_preview",
+                "rating_v2_apply",
                 "genre_resync",
                 "genre_playlist_resync",
                 "genre_playlist_resync_preview",

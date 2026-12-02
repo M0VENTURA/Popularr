@@ -457,6 +457,28 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         # source counts has final_score 0 / 1★. The scan already computes this
         # verdict per track; it was previously memory-only.
         "exclude_from_stats": "BOOLEAN DEFAULT FALSE",
+        # ── Rating Engine V2 diagnostics ─────────────────────────────────
+        # Independent of the V1 ``stars``/``final_score`` columns so a
+        # comparison report can exist without changing production ratings.
+        "v2_stars": "INTEGER",
+        "v2_reason": "TEXT",
+        "v2_catalogue_percentile": "DOUBLE PRECISION",
+        "v2_album_percentile": "DOUBLE PRECISION",
+        "v2_adjusted_score": "DOUBLE PRECISION",
+        "v2_album_strength": "DOUBLE PRECISION",
+        "v2_album_tier": "TEXT",
+        "v2_lb_signal": "DOUBLE PRECISION",
+        "v2_age_adjusted_signal": "DOUBLE PRECISION",
+        "v2_age_cohort_median": "DOUBLE PRECISION",
+        "v2_age_cohort_label": "TEXT",
+        "v2_single_confidence": "TEXT",
+        "v2_five_star_route": "TEXT",
+        "v2_five_star_slot_rank": "INTEGER",
+        "v2_upper_tier_count": "INTEGER",
+        "v2_upper_tier_max": "INTEGER",
+        "v2_coverage_ok": "BOOLEAN",
+        "v2_diagnostic": "TEXT",
+        "v2_computed_at": "TIMESTAMP",
         "mbid": "TEXT", "suggested_mbid": "TEXT", "recording_mbid": "TEXT",
         "musicbrainz_id": "TEXT", "musicbrainz_trackid": "TEXT", "musicbrainz_albumid": "TEXT",
         "musicbrainz_album_mbid": "TEXT", "musicbrainz_artistid": "TEXT", "musicbrainz_albumartistid": "TEXT",
@@ -627,6 +649,7 @@ INDEXES_TO_ENSURE: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_tracks_album_artist ON tracks (album_artist)",
     "CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks (album)",
     "CREATE INDEX IF NOT EXISTS idx_tracks_final_score ON tracks (final_score DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_tracks_v2_stars ON tracks (v2_stars DESC)",
     # The recording-identity popularity reuse joins on these two
     # (``popularity_cache_service.get_recording_identity_popularity``), so a
     # duplicate ISRC on a second album is answered from the first one's stored

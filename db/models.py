@@ -199,6 +199,30 @@ class Track(Base):
         server_default=text("FALSE")
     )
 
+    # ── Rating Engine V2 diagnostics ─────────────────────────────────────
+    # V2 is a second, independent engine. These columns never replace the V1
+    # star columns; they make every V2 decision explainable and allow a
+    # V1-vs-V2 comparison without touching production ratings.
+    v2_stars: Mapped[int | None] = mapped_column(Integer)
+    v2_reason: Mapped[str | None] = mapped_column(Text)
+    v2_catalogue_percentile: Mapped[float | None] = mapped_column(Double)
+    v2_album_percentile: Mapped[float | None] = mapped_column(Double)
+    v2_adjusted_score: Mapped[float | None] = mapped_column(Double)
+    v2_album_strength: Mapped[float | None] = mapped_column(Double)
+    v2_album_tier: Mapped[str | None] = mapped_column(String(16))
+    v2_lb_signal: Mapped[float | None] = mapped_column(Double)
+    v2_age_adjusted_signal: Mapped[float | None] = mapped_column(Double)
+    v2_age_cohort_median: Mapped[float | None] = mapped_column(Double)
+    v2_age_cohort_label: Mapped[str | None] = mapped_column(String(32))
+    v2_single_confidence: Mapped[str | None] = mapped_column(String(16))
+    v2_five_star_route: Mapped[str | None] = mapped_column(String(64))
+    v2_five_star_slot_rank: Mapped[int | None] = mapped_column(Integer)
+    v2_upper_tier_count: Mapped[int | None] = mapped_column(Integer)
+    v2_upper_tier_max: Mapped[int | None] = mapped_column(Integer)
+    v2_coverage_ok: Mapped[bool | None] = mapped_column(Boolean)
+    v2_diagnostic: Mapped[str | None] = mapped_column(String(32))
+    v2_computed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
     # External Provider IDs
     mbid: Mapped[str | None] = mapped_column(String)
     suggested_mbid: Mapped[str | None] = mapped_column(String)

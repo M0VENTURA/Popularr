@@ -2807,11 +2807,339 @@ _SCAN_BEHAVIOUR_FIELDS: tuple[ConfigField, ...] = (
 _QUEUE_FIELDS = _QUEUE_MATCHING_FIELDS + _QUEUE_EXTRA_FIELDS
 _FEATURE_FIELDS = _FEATURE_FIELDS + _SCAN_BEHAVIOUR_FIELDS
 
+#: Star Rating Engine V2. The page card is intentionally split into groups so
+#: the rules read in the same order as the engine: signal -> age -> album ->
+#: 5★ -> 4★ -> caps -> versions -> compilations -> Essential.
+_RATING_V2_FIELDS: tuple[ConfigField, ...] = (
+    ConfigField(
+        key="enabled", id="rating_v2_enabled",
+        label="Use Rating Engine V2", kind="bool", default=True,
+        group="engine", section="rating_v2", layout="row-switch",
+        help="Default: <strong>On</strong>. Turn off to roll back to the V1 "
+             "z-score/album-curve engine. Ratings only change on a scan or "
+             "Star Rating Resync.",
+    ),
+    ConfigField(
+        key="provider.name", id="rating_v2_provider",
+        label="Popularity Provider", kind="select", default="listenbrainz",
+        group="engine", section="rating_v2",
+        options=(("listenbrainz", "ListenBrainz"),),
+        help="V2 uses ListenBrainz listens and users. Last.fm is not required.",
+    ),
+    ConfigField(
+        key="signal.listens_weight", id="rating_v2_listens_weight",
+        label="Listens Weight", kind="number", default=0.70,
+        min=0, max=1, step=0.01, group="signal", section="rating_v2", layout="row",
+        help="Default: <strong>0.70</strong>.",
+    ),
+    ConfigField(
+        key="signal.users_weight", id="rating_v2_users_weight",
+        label="Users Weight", kind="number", default=0.30,
+        min=0, max=1, step=0.01, group="signal", section="rating_v2", layout="row",
+        help="Prevents a handful of repeat listeners from defining popularity. "
+             "Default: <strong>0.30</strong>.",
+    ),
+    ConfigField(
+        key="coverage.artist_min", id="rating_v2_artist_coverage",
+        label="Minimum Artist Coverage", kind="number", default=0.70,
+        min=0, max=1, step=0.05, group="coverage", section="rating_v2", layout="row",
+        help="Below this share of LB-backed tracks the artist is left unchanged. "
+             "Default: <strong>0.70</strong>.",
+    ),
+    ConfigField(
+        key="coverage.album_min", id="rating_v2_album_coverage",
+        label="Minimum Album Coverage", kind="number", default=0.70,
+        min=0, max=1, step=0.05, group="coverage", section="rating_v2", layout="row",
+        help="Default: <strong>0.70</strong>.",
+    ),
+    ConfigField(
+        key="coverage.album_tracks_min", id="rating_v2_album_tracks_min",
+        label="Minimum Album Tracks", kind="number", default=3,
+        min=1, step=1, group="coverage", section="rating_v2", layout="row",
+        help="Albums smaller than this are not re-rated. Default: <strong>3</strong>.",
+    ),
+    ConfigField(
+        key="coverage.preserve_existing_below_coverage",
+        id="rating_v2_preserve_below_coverage",
+        label="Preserve Below Coverage", kind="bool", default=True,
+        group="coverage", section="rating_v2", layout="row-switch",
+        help="Missing LB data is unknown, never zero. Default: <strong>On</strong>.",
+    ),
+    ConfigField(
+        key="age_normalisation.enabled", id="rating_v2_age_enabled",
+        label="Age Normalisation", kind="bool", default=True,
+        group="age", section="rating_v2", layout="row-switch",
+        help="Compare a track with same-age tracks before ranking it. "
+             "Default: <strong>On</strong>.",
+    ),
+    ConfigField(
+        key="age_normalisation.method", id="rating_v2_age_method",
+        label="Method", kind="select", default="rolling_cohort_median",
+        group="age", section="rating_v2",
+        options=(("rolling_cohort_median", "Rolling cohort median"),),
+        help="Default: <strong>Rolling cohort median</strong>.",
+    ),
+    ConfigField(
+        key="age_normalisation.minimum_tracks", id="rating_v2_age_minimum_tracks",
+        label="Minimum Cohort Tracks", kind="number", default=100,
+        min=1, step=10, group="age", section="rating_v2", layout="row",
+        help="The age window widens until this many tracks are available. "
+             "Default: <strong>100</strong>.",
+    ),
+    ConfigField(
+        key="age_normalisation.windows_days", id="rating_v2_age_windows",
+        label="Age Windows (days)", kind="text", default="60,180,365,730",
+        group="age", section="rating_v2",
+        help="Comma-separated upper bounds. Default: <strong>60,180,365,730</strong>.",
+    ),
+    ConfigField(
+        key="scoring.catalogue_weight", id="rating_v2_catalogue_weight",
+        label="Catalogue Weight", kind="number", default=0.65,
+        min=0, max=1, step=0.01, group="scoring", section="rating_v2", layout="row",
+        help="Default: <strong>0.65</strong>.",
+    ),
+    ConfigField(
+        key="scoring.album_weight", id="rating_v2_album_weight",
+        label="Album Weight", kind="number", default=0.35,
+        min=0, max=1, step=0.01, group="scoring", section="rating_v2", layout="row",
+        help="Default: <strong>0.35</strong>.",
+    ),
+    ConfigField(
+        key="five_star.catalogue_standout_min", id="rating_v2_five_catalogue",
+        label="Catalogue Standout (5★)", kind="number", default=0.90,
+        min=0, max=1, step=0.01, group="five_star", section="rating_v2", layout="row",
+        help="Top 10% of the age-adjusted artist catalogue. Default: <strong>0.90</strong>.",
+    ),
+    ConfigField(
+        key="five_star.high_single_catalogue_min", id="rating_v2_five_single",
+        label="High-Confidence Single Catalogue", kind="number", default=0.70,
+        min=0, max=1, step=0.01, group="five_star", section="rating_v2", layout="row",
+        help="Default: <strong>0.70</strong>.",
+    ),
+    ConfigField(
+        key="five_star.album_standout_album_min", id="rating_v2_five_album",
+        label="Album Standout Percentile", kind="number", default=0.80,
+        min=0, max=1, step=0.01, group="five_star", section="rating_v2", layout="row",
+        help="Default: <strong>0.80</strong>.",
+    ),
+    ConfigField(
+        key="five_star.album_standout_catalogue_min",
+        id="rating_v2_five_album_catalogue",
+        label="Album Standout Catalogue", kind="number", default=0.70,
+        min=0, max=1, step=0.01, group="five_star", section="rating_v2", layout="row",
+        help="Required catalogue support for peak/solid/minor albums. "
+             "Default: <strong>0.70</strong>.",
+    ),
+    ConfigField(
+        key="five_star.weak_album_catalogue_min",
+        id="rating_v2_five_weak_album_catalogue",
+        label="Weak Album Standout Catalogue", kind="number", default=0.90,
+        min=0, max=1, step=0.01, group="five_star", section="rating_v2", layout="row",
+        help="Weak albums need top-10% catalogue support. Default: <strong>0.90</strong>.",
+    ),
+    ConfigField(
+        key="five_star.slots_normal", id="rating_v2_five_slots",
+        label="Normal Album 5★ Slots", kind="number", default=3,
+        min=0, step=1, group="five_star", section="rating_v2", layout="row",
+        help="Ceiling, not a target. Default: <strong>3</strong>.",
+    ),
+    ConfigField(
+        key="five_star.slots_peak", id="rating_v2_five_slots_peak",
+        label="Peak Album 5★ Slots", kind="number", default=4,
+        min=0, step=1, group="five_star", section="rating_v2", layout="row",
+        help="Default: <strong>4</strong>.",
+    ),
+    ConfigField(
+        key="five_star.fill_slots", id="rating_v2_five_fill_slots",
+        label="Fill Empty 5★ Slots", kind="bool", default=False,
+        group="five_star", section="rating_v2", layout="row-switch",
+        help="Never promote lower tracks just to fill the slots. Default: <strong>Off</strong>.",
+    ),
+    ConfigField(
+        key="four_star.catalogue_min", id="rating_v2_four_catalogue",
+        label="4★ Catalogue Minimum", kind="number", default=0.60,
+        min=0, max=1, step=0.01, group="four_star", section="rating_v2", layout="row",
+        help="Upper 40% of the artist catalogue. Default: <strong>0.60</strong>.",
+    ),
+    ConfigField(
+        key="four_star.album_min", id="rating_v2_four_album",
+        label="4★ Album Minimum", kind="number", default=0.60,
+        min=0, max=1, step=0.01, group="four_star", section="rating_v2", layout="row",
+        help="Upper 40% of the album. Default: <strong>0.60</strong>.",
+    ),
+    ConfigField(
+        key="four_star.single_catalogue_min", id="rating_v2_four_single",
+        label="Single 4★ Catalogue", kind="number", default=0.60,
+        min=0, max=1, step=0.01, group="four_star", section="rating_v2", layout="row",
+        help="Default: <strong>0.60</strong>.",
+    ),
+    ConfigField(
+        key="four_star.single_alternate_catalogue_min",
+        id="rating_v2_four_single_alt_catalogue",
+        label="Single Alternate Catalogue", kind="number", default=0.50,
+        min=0, max=1, step=0.01, group="four_star", section="rating_v2", layout="row",
+        help="Used with the alternate album minimum. Default: <strong>0.50</strong>.",
+    ),
+    ConfigField(
+        key="four_star.single_alternate_album_min",
+        id="rating_v2_four_single_alt_album",
+        label="Single Alternate Album", kind="number", default=0.80,
+        min=0, max=1, step=0.01, group="four_star", section="rating_v2", layout="row",
+        help="Default: <strong>0.80</strong>.",
+    ),
+    ConfigField(
+        key="base_curve.star_5_candidate", id="rating_v2_curve_five",
+        label="5★ Candidate Score", kind="number", default=0.80,
+        min=0, max=1, step=0.01, group="curve", section="rating_v2", layout="row",
+        help="Default: <strong>0.80</strong>.",
+    ),
+    ConfigField(
+        key="base_curve.star_4_candidate", id="rating_v2_curve_four",
+        label="4★ Candidate Score", kind="number", default=0.65,
+        min=0, max=1, step=0.01, group="curve", section="rating_v2", layout="row",
+        help="Default: <strong>0.65</strong>.",
+    ),
+    ConfigField(
+        key="base_curve.star_3", id="rating_v2_curve_three",
+        label="3★ Score", kind="number", default=0.35,
+        min=0, max=1, step=0.01, group="curve", section="rating_v2", layout="row",
+        help="Default: <strong>0.35</strong>.",
+    ),
+    ConfigField(
+        key="base_curve.star_2", id="rating_v2_curve_two",
+        label="2★ Score", kind="number", default=0.12,
+        min=0, max=1, step=0.01, group="curve", section="rating_v2", layout="row",
+        help="Default: <strong>0.12</strong>.",
+    ),
+    ConfigField(
+        key="upper_tier_limits.track_bands", id="rating_v2_track_bands",
+        label="Upper-Tier Bands", kind="textarea",
+        default="3-5:2,6-8:3,9-12:5,13-16:6,17-20:8",
+        group="caps", section="rating_v2",
+        help="Core-track range:max ordinary 4★+5★ tracks. "
+             "Default: <strong>3-5:2,6-8:3,9-12:5,13-16:6,17-20:8</strong>.",
+    ),
+    ConfigField(
+        key="upper_tier_limits.large_album_min_tracks",
+        id="rating_v2_large_min",
+        label="Large Album Minimum", kind="number", default=21,
+        min=1, step=1, group="caps", section="rating_v2", layout="row",
+        help="Default: <strong>21</strong>.",
+    ),
+    ConfigField(
+        key="upper_tier_limits.large_album_ratio", id="rating_v2_large_ratio",
+        label="Large Album Ratio", kind="number", default=0.40,
+        min=0, max=1, step=0.01, group="caps", section="rating_v2", layout="row",
+        help="Default: <strong>0.40</strong>.",
+    ),
+    ConfigField(
+        key="upper_tier_limits.large_album_maximum", id="rating_v2_large_max",
+        label="Large Album Absolute Max", kind="number", default=10,
+        min=0, step=1, group="caps", section="rating_v2", layout="row",
+        help="Default: <strong>10</strong>.",
+    ),
+    ConfigField(
+        key="upper_tier_limits.single_exceptions",
+        id="rating_v2_single_exceptions",
+        label="Single Exceptions", kind="number", default=2,
+        min=0, step=1, group="caps", section="rating_v2", layout="row",
+        help="Legitimate singles that may exceed the ordinary cap. Default: <strong>2</strong>.",
+    ),
+    ConfigField(
+        key="upper_tier_limits.single_exceptions_enabled",
+        id="rating_v2_single_exceptions_enabled",
+        label="Allow Single Exceptions", kind="bool", default=True,
+        group="caps", section="rating_v2", layout="row-switch",
+        help="Default: <strong>On</strong>.",
+    ),
+    ConfigField(
+        key="live.version_sensitive_matching", id="rating_v2_live_matching",
+        label="Version-Sensitive Matching", kind="bool", default=True,
+        group="live", section="rating_v2", layout="row-switch",
+        help="Live/remix/acoustic/demo are never matched to studio popularity. "
+             "Default: <strong>On</strong>.",
+    ),
+    ConfigField(
+        key="live.max_stars", id="rating_v2_live_max_stars",
+        label="Live Maximum Stars", kind="number", default=4,
+        min=1, max=5, step=1, group="live", section="rating_v2", layout="row",
+        help="Default: <strong>4</strong>.",
+    ),
+    ConfigField(
+        key="live.star_penalty", id="rating_v2_live_penalty",
+        label="Live Star Penalty", kind="number", default=1,
+        min=0, max=4, step=1, group="live", section="rating_v2", layout="row",
+        help="Default: <strong>1</strong>.",
+    ),
+    ConfigField(
+        key="compilations.actual_track_artist_catalogue",
+        id="rating_v2_comp_actual_artist",
+        label="Use Track Artist Catalogue", kind="bool", default=True,
+        group="compilations", section="rating_v2", layout="row-switch",
+        help="Never build a catalogue for Various Artists. Default: <strong>On</strong>.",
+    ),
+    ConfigField(
+        key="compilations.inherit_canonical_rating",
+        id="rating_v2_comp_inherit",
+        label="Inherit Canonical Rating", kind="bool", default=True,
+        group="compilations", section="rating_v2", layout="row-switch",
+        help="Generic compilations copy the original studio rating. Default: <strong>On</strong>.",
+    ),
+    ConfigField(
+        key="compilations.generic_may_promote",
+        id="rating_v2_comp_generic_promote",
+        label="Generic Compilations May Promote", kind="bool", default=False,
+        group="compilations", section="rating_v2", layout="row-switch",
+        help="Default: <strong>Off</strong>.",
+    ),
+    ConfigField(
+        key="compilations.ranked_enabled", id="rating_v2_comp_ranked",
+        label="Ranked Compilation Evidence", kind="bool", default=True,
+        group="compilations", section="rating_v2", layout="row-switch",
+        help="Ranked lists such as Triple J Hottest 100. Default: <strong>On</strong>.",
+    ),
+    ConfigField(
+        key="compilations.ranked_max_promotion",
+        id="rating_v2_comp_ranked_promotion",
+        label="Ranked Maximum Promotion", kind="number", default=1,
+        min=0, max=4, step=1, group="compilations", section="rating_v2", layout="row",
+        help="Default: <strong>1</strong> star.",
+    ),
+    ConfigField(
+        key="compilations.ranked_five_star_catalogue_min",
+        id="rating_v2_comp_ranked_five",
+        label="Ranked 5★ Catalogue Minimum", kind="number", default=0.60,
+        min=0, max=1, step=0.01, group="compilations", section="rating_v2", layout="row",
+        help="Default: <strong>0.60</strong>.",
+    ),
+    ConfigField(
+        key="essential.min_stars", id="rating_v2_essential_min_stars",
+        label="Essential Minimum Stars", kind="number", default=4,
+        min=1, max=5, step=1, group="essential", section="rating_v2", layout="row",
+        help="Default: <strong>4</strong>.",
+    ),
+    ConfigField(
+        key="essential.max_tracks", id="rating_v2_essential_max_tracks",
+        label="Essential Maximum Tracks", kind="number", default=50,
+        min=1, step=1, group="essential", section="rating_v2", layout="row",
+        help="Maximum, never a target. Default: <strong>50</strong>.",
+    ),
+    ConfigField(
+        key="essential.sort", id="rating_v2_essential_sort",
+        label="Essential Order", kind="text",
+        default="catalogue_percentile_desc,stars_desc,album_percentile_desc,adjusted_score_desc,listenbrainz_users_desc",
+        group="essential", section="rating_v2",
+        help="Comma-separated fields. Default: catalogue percentile, stars, "
+             "album percentile, adjusted score, LB users.",
+    ),
+)
+
 #: Every field declared in this module, by section. The export/validation use
 #: this; the template asks for one GROUP at a time.
 SCHEMA: dict[str, tuple[ConfigField, ...]] = {
     "playlists": _PLAYLIST_FIELDS,
     "single_detection": _SINGLE_DETECTION_FIELDS,
+    "rating_v2": _RATING_V2_FIELDS,
     "features": _FEATURE_FIELDS,
     "logging": _LOGGING_FIELDS,
     "album_save": _ALBUM_SAVE_FIELDS,

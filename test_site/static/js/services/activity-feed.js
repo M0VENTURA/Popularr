@@ -61,6 +61,8 @@
     library_scan: 'Library Scan',
     missing_releases_scan: 'Missing Releases Scan',
     star_resync: 'Star Rating Resync',
+    rating_v2_preview: 'Rating V2 Preview',
+    rating_v2_apply: 'Rating V2 Apply',
     genre_resync: 'Genre Resync',
     genre_playlist_resync: 'Genre → Playlist Resync',
     genre_playlist_resync_preview: 'Genre → Playlist Resync Preview',

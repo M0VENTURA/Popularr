@@ -1,0 +1,411 @@
+"""Database orchestration for Rating Engine V2.
+
+The pure rules live in :mod:`engine`. This module owns loading, diagnostic
+persistence, and the apply path (stars/files/Navidrome).
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+import json
+from typing import Any, Iterable
+
+import structlog
+from sqlalchemy import bindparam, text, update
+
+from db.engine import db_session
+from db.models import Track
+from services.popularity.rating_v2.config import get_rating_v2_config
+from services.popularity.rating_v2.engine import RatingV2Result, rate_library, track_id
+
+logger = structlog.get_logger(__name__)
+
+_TRACK_COLUMNS = (
+    "id",
+    "title",
+    "artist",
+    "album",
+    "album_artist",
+    "year",
+    "release_year",
+    "releasedate",
+    "listenbrainz_listens",
+    "listenbrainz_users",
+    "stars",
+    "star_rating",
+    "stars_reconciled",
+    "is_single",
+    "single_confidence",
+    "single_confidence_score",
+    "single_sources",
+    "single_status",
+    "is_live",
+    "is_acoustic",
+    "is_remix",
+    "alternate_take",
+    "album_context_live",
+    "is_compilation",
+    "popularity_frozen",
+    "recording_mbid",
+    "musicbrainz_albumid",
+    "musicbrainz_album_mbid",
+    "musicbrainz_releasegroupid",
+    "musicbrainz_albumtype",
+    "spotify_album_type",
+    "releasetype",
+    "duration",
+    "file_path",
+    "track_number",
+    "disc_number",
+    "lastfm_listeners",
+    "popularity",
+    "final_score",
+    "raw_score",
+)
+
+_DIAGNOSTIC_KEYS = (
+    "v2_stars",
+    "v2_reason",
+    "v2_catalogue_percentile",
+    "v2_album_percentile",
+    "v2_adjusted_score",
+    "v2_album_strength",
+    "v2_album_tier",
+    "v2_lb_signal",
+    "v2_age_adjusted_signal",
+    "v2_age_cohort_median",
+    "v2_age_cohort_label",
+    "v2_single_confidence",
+    "v2_five_star_route",
+    "v2_five_star_slot_rank",
+    "v2_upper_tier_count",
+    "v2_upper_tier_max",
+    "v2_coverage_ok",
+    "v2_diagnostic",
+    "v2_computed_at",
+)
+
+
+def _json_sources(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, list):
+        return value
+    if not value:
+        return []
+    try:
+        parsed = json.loads(value) if isinstance(value, str) else value
+    except (TypeError, ValueError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _row_to_track(row: Any) -> dict[str, Any]:
+    mapping = row._mapping if hasattr(row, "_mapping") else row
+
+    def get(name: str, default: Any = None) -> Any:
+        try:
+            value = mapping.get(name, default)
+        except Exception:
+            return default
+        return default if value is None else value
+
+    rid = str(get("id") or "").strip()
+    return {
+        "track_id": rid,
+        "id": rid,
+        "title": str(get("title") or ""),
+        "artist": str(get("artist") or ""),
+        "album_artist": str(get("album_artist") or ""),
+        "album": str(get("album") or ""),
+        "year": get("year"),
+        "release_year": get("release_year"),
+        "releasedate": str(get("releasedate") or ""),
+        "listenbrainz_listens": int(get("listenbrainz_listens", 0) or 0),
+        "listenbrainz_users": int(get("listenbrainz_users", 0) or 0),
+        "stars": int(get("stars", 0) or get("star_rating", 0) or 0),
+        "stars_reconciled": bool(get("stars_reconciled", False)),
+        "is_single": bool(get("is_single", False)),
+        "single_confidence": str(get("single_confidence") or "low").strip().casefold(),
+        "single_confidence_score": get("single_confidence_score"),
+        "single_sources": _json_sources(get("single_sources")),
+        "single_status": str(get("single_status") or ""),
+        "is_live": int(get("is_live", 0) or 0),
+        "is_acoustic": int(get("is_acoustic", 0) or 0),
+        "is_remix": int(get("is_remix", 0) or 0),
+        "alternate_take": int(get("alternate_take", 0) or 0),
+        "album_context_live": int(get("album_context_live", 0) or 0),
+        "is_compilation": int(get("is_compilation", 0) or 0),
+        "popularity_frozen": bool(get("popularity_frozen", False)),
+        "recording_mbid": str(get("recording_mbid") or ""),
+        "musicbrainz_albumid": str(get("musicbrainz_albumid") or ""),
+        "musicbrainz_album_mbid": str(get("musicbrainz_album_mbid") or ""),
+        "musicbrainz_releasegroupid": str(get("musicbrainz_releasegroupid") or ""),
+        "musicbrainz_albumtype": str(get("musicbrainz_albumtype") or ""),
+        "spotify_album_type": str(get("spotify_album_type") or ""),
+        "releasetype": str(get("releasetype") or ""),
+        "duration": get("duration"),
+        "file_path": str(get("file_path") or ""),
+        "track_number": get("track_number"),
+        "disc_number": get("disc_number"),
+        "lastfm_listeners": int(get("lastfm_listeners", 0) or 0),
+        "popularity": get("popularity"),
+        "final_score": get("final_score"),
+        "raw_score": get("raw_score"),
+        "_resync": True,
+    }
+
+
+def load_rating_v2_rows(
+    *,
+    artist: str | None = None,
+    album: str | None = None,
+) -> list[dict[str, Any]]:
+    where = ["COALESCE(title, '') <> ''"]
+    params: dict[str, Any] = {}
+    if artist:
+        where.append("COALESCE(NULLIF(album_artist, ''), artist) = :artist")
+        params["artist"] = artist
+    if album:
+        where.append("album = :album")
+        params["album"] = album
+    sql = (
+        "SELECT " + ", ".join(_TRACK_COLUMNS) + " FROM tracks WHERE "
+        + " AND ".join(where)
+        + " ORDER BY COALESCE(NULLIF(album_artist, ''), artist), album, disc_number, track_number"
+    )
+    with db_session() as session:
+        rows = session.execute(text(sql), params).fetchall() or []
+    return [_row_to_track(row) for row in rows]
+
+
+def _diagnostic_values(result: RatingV2Result, computed_at: datetime) -> dict[str, Any]:
+    values = result.as_dict()
+    values["v2_computed_at"] = computed_at
+    return values
+
+
+def persist_v2_diagnostics(
+    results: dict[str, RatingV2Result],
+    *,
+    computed_at: datetime | None = None,
+) -> int:
+    """Write only the V2 diagnostic columns. Never touches ``stars``."""
+    if not results:
+        return 0
+    computed_at = computed_at or datetime.now()
+    params = []
+    for rid, result in results.items():
+        values = _diagnostic_values(result, computed_at)
+        params.append({"b_id": rid, **values})
+    # Core UPDATE, not ORM bulk update: the latter treats ``b_id`` as a mapped
+    # primary key and rejects the statement before SQL reaches the database.
+    stmt = (
+        update(Track.__table__)
+        .where(Track.__table__.c.id == bindparam("b_id"))
+        .values({key: bindparam(key) for key in _DIAGNOSTIC_KEYS})
+    )
+    with db_session() as session:
+        session.execute(stmt, params)
+        session.commit()
+    return len(params)
+
+
+def _changed_rows(
+    rows: list[dict[str, Any]],
+    results: dict[str, RatingV2Result],
+) -> list[dict[str, Any]]:
+    changed: list[dict[str, Any]] = []
+    for row in rows:
+        rid = track_id(row)
+        result = results.get(rid)
+        if result is None:
+            continue
+        before = int(row.get("stars") or 0)
+        if before == result.stars:
+            continue
+        changed.append({
+            "track_id": rid,
+            "artist": str(row.get("album_artist") or row.get("artist") or ""),
+            "album": str(row.get("album") or ""),
+            "title": str(row.get("title") or ""),
+            "before": before,
+            "after": result.stars,
+            "reason": result.reason,
+            "catalogue_percentile": result.catalogue_percentile,
+            "album_percentile": result.album_percentile,
+            "album_tier": result.album_tier,
+            "adjusted_score": result.adjusted_score,
+            "single_confidence": result.single_confidence,
+            "diagnostic": result.diagnostic,
+        })
+    return changed
+
+
+def _histogram(rows: Iterable[dict[str, Any]], results: dict[str, RatingV2Result], field: str) -> dict[int, int]:
+    counts = {n: 0 for n in range(1, 6)}
+    for row in rows:
+        if field == "before":
+            stars = int(row.get("stars") or 0)
+        else:
+            result = results.get(track_id(row))
+            stars = int(result.stars) if result else 0
+        if 1 <= stars <= 5:
+            counts[stars] += 1
+    return counts
+
+
+def apply_v2_stars(
+    rows: list[dict[str, Any]],
+    results: dict[str, RatingV2Result],
+    *,
+    write_file_tags: bool = False,
+    sync_navidrome: bool = False,
+) -> dict[str, Any]:
+    """Write V2 stars, then optionally file tags and Navidrome ratings."""
+    changed_ids = [
+        track_id(row)
+        for row in rows
+        if track_id(row) in results
+        and int(row.get("stars") or 0) != results[track_id(row)].stars
+    ]
+    if not changed_ids:
+        return {"stars": 0, "files": 0, "file_failures": 0, "navidrome": 0}
+
+    params = [
+        {"b_id": rid, "stars": int(results[rid].stars)}
+        for rid in changed_ids
+    ]
+    stmt = (
+        update(Track.__table__)
+        .where(Track.__table__.c.id == bindparam("b_id"))
+        .values(stars=bindparam("stars"), stars_reconciled=True)
+    )
+    with db_session() as session:
+        session.execute(stmt, params)
+        session.commit()
+
+    file_ok: list[str] = []
+    file_failures = 0
+    if write_file_tags:
+        from services.metadata.tag_file_service import (
+            _resolve_music_file_path,
+            write_rating_to_file,
+        )
+
+        by_id = {track_id(row): row for row in rows}
+        to_write = [(rid, by_id.get(rid, {})) for rid in changed_ids]
+
+        def _write(item: tuple[str, dict[str, Any]]) -> tuple[str, bool]:
+            rid, row = item
+            path = _resolve_music_file_path(str(row.get("file_path") or ""))
+            if not path:
+                return rid, False
+            try:
+                return rid, bool(write_rating_to_file(path, results[rid].stars))
+            except Exception as exc:
+                logger.debug("V2 rating file write failed", track_id=rid, error=str(exc))
+                return rid, False
+
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="rating-v2-tags") as pool:
+            for rid, ok in pool.map(_write, to_write):
+                if ok:
+                    file_ok.append(rid)
+                else:
+                    file_failures += 1
+        if file_ok:
+            try:
+                from services.scanning.reconciliation import confirm_local_writes
+
+                confirm_local_writes(file_ok)
+            except Exception as exc:
+                logger.debug("V2 pending-clear failed", error=str(exc))
+
+    nav_synced = 0
+    if sync_navidrome:
+        try:
+            from services.navidrome.rating_sync_service import (
+                get_rating_sync_clients,
+                rating_status_for_track,
+            )
+
+            clients = list(get_rating_sync_clients() or [])
+            for rid in changed_ids:
+                try:
+                    if rating_status_for_track(clients, rid, results[rid].stars) == "ok":
+                        nav_synced += 1
+                except Exception as exc:
+                    logger.debug("V2 Navidrome rating failed", track_id=rid, error=str(exc))
+        except Exception as exc:
+            logger.warning("V2 Navidrome rating clients unavailable", error=str(exc))
+
+    return {
+        "stars": len(changed_ids),
+        "files": len(file_ok),
+        "file_failures": file_failures,
+        "navidrome": nav_synced,
+    }
+
+
+def run_rating_v2(
+    *,
+    artist: str | None = None,
+    album: str | None = None,
+    apply: bool = False,
+    write_file_tags: bool = False,
+    sync_navidrome: bool = False,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Load, rate, persist diagnostics, and optionally apply stars.
+
+    ``apply=False`` is the safe preview: diagnostics are recorded, but stars,
+    audio files and Navidrome are untouched.
+    """
+    cfg = config or get_rating_v2_config()
+    # ⭐ The whole library is loaded even for an artist/album-scoped resync.
+    # Age-cohort medians and artist percentiles are meaningless inside a subset;
+    # only the WRITE scope is narrowed below.
+    all_rows = load_rating_v2_rows()
+    results = rate_library(all_rows, cfg)
+    rows = [
+        row
+        for row in all_rows
+        if (not artist or str(row.get("album_artist") or row.get("artist") or "") == artist)
+        and (not album or str(row.get("album") or "") == album)
+    ]
+    computed_at = datetime.now()
+    persisted = persist_v2_diagnostics(results, computed_at=computed_at)
+    changed = _changed_rows(rows, results)
+    stats = {"stars": 0, "files": 0, "file_failures": 0, "navidrome": 0}
+    if apply:
+        stats = apply_v2_stars(
+            rows,
+            results,
+            write_file_tags=write_file_tags,
+            sync_navidrome=sync_navidrome,
+        )
+
+    diagnostics = Counter(
+        str(result.diagnostic or "OK") for result in results.values()
+    )
+    albums = len({
+        (str(row.get("album_artist") or row.get("artist") or ""), str(row.get("album") or ""))
+        for row in rows
+    })
+    return {
+        "ok": True,
+        "engine": "v2",
+        "apply": bool(apply),
+        "albums": albums,
+        "tracks": len(rows),
+        "diagnostics_persisted": persisted,
+        "changed": len(changed),
+        "changed_tracks": changed[:500],
+        "star_histogram": {
+            "before": _histogram(rows, results, "before"),
+            "after": _histogram(rows, results, "after"),
+            "total": sum(_histogram(rows, results, "after").values()),
+        },
+        "diagnostic_counts": dict(diagnostics),
+        "file_tags": stats,
+    }

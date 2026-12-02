@@ -2480,6 +2480,64 @@ async def api_apply_star_ratings_resync() -> Any:
     }), 202
 
 
+@misc_api_bp.route("/ratings/v2/preview", methods=["POST"])
+async def api_rating_v2_preview() -> Any:
+    """Run Rating Engine V2 in diagnostic-only mode."""
+    from services.popularity.rating_v2.jobs import start_rating_v2
+
+    payload = (await request.get_json(silent=True)) or {}
+    result = start_rating_v2(
+        preview=True,
+        artist=str(payload.get("artist") or "").strip() or None,
+        album=str(payload.get("album") or "").strip() or None,
+    )
+    return jsonify(result), (202 if result.get("started") else 409 if result.get("already_running") else 400)
+
+
+@misc_api_bp.route("/ratings/v2/preview/status", methods=["GET"])
+def api_rating_v2_preview_status() -> Any:
+    from services.popularity.rating_v2.jobs import get_rating_v2_status
+
+    return jsonify(get_rating_v2_status(True))
+
+
+@misc_api_bp.route("/ratings/v2/apply", methods=["POST"])
+async def api_rating_v2_apply() -> Any:
+    """Apply V2 stars, file tags and Navidrome ratings under the resync gates."""
+    from services.popularity.rating_v2.jobs import start_rating_v2
+
+    payload = (await request.get_json(silent=True)) or {}
+    result = start_rating_v2(
+        preview=False,
+        artist=str(payload.get("artist") or "").strip() or None,
+        album=str(payload.get("album") or "").strip() or None,
+    )
+    return jsonify(result), (202 if result.get("started") else 409 if result.get("already_running") else 400)
+
+
+@misc_api_bp.route("/ratings/v2/apply/status", methods=["GET"])
+def api_rating_v2_apply_status() -> Any:
+    from services.popularity.rating_v2.jobs import get_rating_v2_status
+
+    return jsonify(get_rating_v2_status(False))
+
+
+@misc_api_bp.route("/ratings/v2/report.csv", methods=["GET"])
+def api_rating_v2_report_csv() -> Any:
+    from services.popularity.rating_v2.report_service import (
+        build_rating_v2_comparison_csv,
+    )
+
+    csv_text = build_rating_v2_comparison_csv()
+    return Response(
+        csv_text,
+        mimetype="text/csv",
+        headers={
+            "Content-Disposition": "attachment; filename=rating-v2-comparison.csv"
+        },
+    )
+
+
 @misc_api_bp.route("/ratings/resync/status", methods=["GET"])
 def api_star_ratings_resync_status() -> Any:
     """The current star-resync progress row, for the Config card's poller."""

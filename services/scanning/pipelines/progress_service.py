@@ -54,6 +54,10 @@ SCAN_TYPES = [
     # not a scan, but it publishes to the same ``scan_states`` row, so the
     # dashboard poller only surfaces it when the type is listed here.
     "star_resync",
+    # Rating Engine V2 preview/apply are also background maintenance jobs, not
+    # library scans, but share the progress surface.
+    "rating_v2_preview",
+    "rating_v2_apply",
 ]
 
 

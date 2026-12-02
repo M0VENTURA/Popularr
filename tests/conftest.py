@@ -42,6 +42,26 @@ os.environ.setdefault("POPULARR_DB_OUTAGE_MAX_WAIT_SECONDS", "1")
 
 
 @pytest.fixture(autouse=True)
+def _legacy_rating_engine_for_existing_tests(monkeypatch):
+    """Default the test suite to V1 unless a test opts into V2.
+
+    Production ships ``rating_v2.enabled: true``. Thousands of existing tests
+    pin V1 behaviour, so they must not suddenly route through a new engine just
+    because the default changed. V2-specific tests monkeypatch this back on.
+    """
+    import helpers.config_helpers as config_helpers
+
+    real = config_helpers.get_rating_v2_config
+
+    def _v1_by_default(config=None):
+        cfg = real(config)
+        cfg["enabled"] = False
+        return cfg
+
+    monkeypatch.setattr(config_helpers, "get_rating_v2_config", _v1_by_default)
+
+
+@pytest.fixture(autouse=True)
 def _reset_db_outage_breaker():
     """Never let one test's simulated outage leak into the next test."""
     from db.engine import reset_db_outage

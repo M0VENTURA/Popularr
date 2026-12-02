@@ -1,0 +1,77 @@
+"""Rating V2 config surface and engine selection."""
+
+from __future__ import annotations
+
+from services.popularity.rating_v2.config import get_rating_v2_config
+
+
+def test_defaults_are_v2_on_and_parse_the_bands():
+    cfg = get_rating_v2_config({"rating_v2": {}})
+    assert cfg["enabled"] is True
+    assert cfg["signal"]["listens_weight"] == 0.70
+    assert cfg["upper_tier_limits"]["track_bands"][0] == {
+        "min_tracks": 3, "max_tracks": 5, "max_4plus": 2
+    }
+
+
+def test_rollback_switch_and_compact_band_override():
+    cfg = get_rating_v2_config({
+        "rating_v2": {
+            "enabled": False,
+            "upper_tier_limits": {"track_bands": "3-5:1,6-8:2"},
+        }
+    })
+    assert cfg["enabled"] is False
+    assert cfg["upper_tier_limits"]["track_bands"] == [
+        {"min_tracks": 3, "max_tracks": 5, "max_4plus": 1},
+        {"min_tracks": 6, "max_tracks": 8, "max_4plus": 2},
+    ]
+
+
+def test_schema_registers_every_group():
+    from helpers.config_schema import groups
+
+    assert set(groups("rating_v2")) == {
+        "engine", "signal", "coverage", "age", "scoring", "five_star",
+        "four_star", "curve", "caps", "live", "compilations", "essential",
+    }
+
+
+def test_progress_allow_list_includes_v2_jobs():
+    from services.scanning.pipelines.progress_service import SCAN_TYPES
+
+    assert "rating_v2_preview" in SCAN_TYPES
+    assert "rating_v2_apply" in SCAN_TYPES
+
+
+def test_star_resync_dispatches_to_v2_when_enabled(monkeypatch):
+    import helpers.config_helpers as ch
+    import services.popularity.rating_v2.service as v2_service
+    from services.popularity import star_resync_service as svc
+
+    monkeypatch.setattr(ch, "get_rating_v2_config", lambda config=None: {"enabled": True})
+    monkeypatch.setattr(ch, "get_star_resync_config", lambda config=None: {
+        "enabled": 1, "write_file_tags": 0, "sync_navidrome": 0, "albums_per_batch": 25,
+    })
+    seen = {}
+
+    def _fake(**kwargs):
+        seen.update(kwargs)
+        return {"ok": True, "engine": "v2"}
+
+    monkeypatch.setattr(v2_service, "run_rating_v2", _fake)
+    result = svc.resync_star_ratings(dry_run=False)
+    assert result["engine"] == "v2"
+    assert seen["apply"] is True
+
+
+def test_start_resync_delegates_to_v2_job(monkeypatch):
+    import helpers.config_helpers as ch
+    import services.popularity.rating_v2.jobs as jobs
+    from services.popularity import star_resync_service as svc
+
+    monkeypatch.setattr(ch, "get_rating_v2_config", lambda config=None: {"enabled": True})
+    monkeypatch.setattr(jobs, "start_rating_v2", lambda **kwargs: {"ok": True, "started": True, **kwargs})
+    result = svc.start_star_resync(dry_run=True)
+    assert result["started"] is True
+    assert result["preview"] is True
