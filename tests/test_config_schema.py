@@ -360,6 +360,21 @@ class TestTheMacroRenders:
 
 
 class TestTemplateUsesTheSchema:
+    def test_the_playlists_pane_is_a_sibling_of_the_other_tabs(self):
+        from bs4 import BeautifulSoup
+
+        text = (
+            REPO_ROOT / "test_site/templates/Pages/config.html"
+        ).read_text(encoding="utf-8")
+        soup = BeautifulSoup(text, "html.parser")
+        pane = soup.find(id="tab-playlists")
+        assert pane is not None
+        assert pane.parent is not None
+        assert pane.parent.get("id") == "configTabsContent", (
+            "the Playlists pane is nested inside the hidden Stars pane, so its "
+            "tab can never reveal it"
+        )
+
     def test_the_page_imports_the_macro_and_loops_the_groups(self):
         text = (
             REPO_ROOT / "test_site/templates/Pages/config.html"
