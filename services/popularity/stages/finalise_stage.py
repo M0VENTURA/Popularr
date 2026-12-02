@@ -1824,7 +1824,7 @@ def _assign_stars(
                     and _ladder_rules.get("catalogue_is_cap_only")
                 ):
                     _absolute_cap = _compilation_absolute_ladder_stars(
-                        score, raw_lf,
+                        score, raw_absolute,
                         is_verified_single=bool(is_verified_single and organic and not popularity_only),
                         rules=_ladder_rules,
                     )
@@ -1835,7 +1835,10 @@ def _assign_stars(
                             artist=_compilation_track_artist(track),
                             rank_stars=comp_stars,
                             absolute_cap=_absolute_cap,
+                            absolute_reach=int(raw_absolute),
+                            reach_source=absolute_source,
                             lastfm_listeners=int(raw_lf),
+                            listenbrainz_listens=int(raw_lb),
                         )
                         track["_compilation_rank_capped"] = _absolute_cap
                         comp_stars = _absolute_cap
@@ -1859,11 +1862,11 @@ def _assign_stars(
                 )
             elif is_verified_single and not popularity_only:
                 comp_stars = _compilation_absolute_ladder_stars(
-                    score, raw_lf, is_verified_single=True, rules=_ladder_rules,
+                    score, raw_absolute, is_verified_single=True, rules=_ladder_rules,
                 )
             else:
                 comp_stars = _compilation_absolute_ladder_stars(
-                    score, raw_lf, is_verified_single=False, rules=_ladder_rules,
+                    score, raw_absolute, is_verified_single=False, rules=_ladder_rules,
                 )
 
             if _online_stars <= 0:

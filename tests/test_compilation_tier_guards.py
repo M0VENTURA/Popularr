@@ -171,6 +171,17 @@ class TestTheTopTierGate:
         assert stars == 5
         assert track.get("_compilation_top_tier_gated") is None
 
+    def test_listenbrainz_is_absolute_evidence_when_lastfm_is_zero(self, monkeypatch):
+        """Last.fm off: 300k LB listens must clear the 250k absolute bar."""
+        track = _track("Big Hit", "Some Band", score=83.6, lf=0, lb=300_000)
+
+        stars = _assign(monkeypatch, track, rank=1, total=164)
+
+        assert stars == 5, (
+            "LB listens are the only absolute evidence when Last.fm has no count"
+        )
+        assert track.get("_compilation_top_tier_gated") is None
+
     def test_a_hit_just_under_the_listener_bar_is_gated(self, monkeypatch):
         """The reported tightening, stated as behaviour: Amy Lee's "Sally's
         Song" (83.6 score, 137,600 listeners) is a genuine hit but not a
