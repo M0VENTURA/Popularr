@@ -10335,6 +10335,7 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
     # would be both wrong and expensive. V1 already staged intermediate DB stars
     # during the scan; V2 now owns the final stars, file tags and Navidrome sync.
     _v2_active = False
+    _v2_result: dict[str, Any] = {}
     try:
         from helpers.config_helpers import get_rating_v2_config, get_star_resync_config
 
@@ -10734,16 +10735,27 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
     if per_album_posted:
         total_star_ratings = sum(1 for r in results if (r.get("stars") or 0) > 0)
 
-    log_unified(f"[FINALISE_STAGE] Star ratings assigned: {total_star_ratings}")
-    log_unified(f"[FINALISE_STAGE] Navidrome syncs: {navidrome_synced}")
+    if _v2_active:
+        _v2_files = _v2_result.get("file_tags") or {}
+        log_unified(
+            "[FINALISE_STAGE] Rating V2 summary — "
+            f"changed={_v2_result.get('changed', 0)}, "
+            f"tracks={_v2_result.get('tracks', 0)}, "
+            f"preserved/unchanged={max(0, int(_v2_result.get('tracks', 0)) - int(_v2_result.get('changed', 0)))}, "
+            f"files={_v2_files.get('files', 0)}, "
+            f"navidrome={_v2_files.get('navidrome', 0)}"
+        )
+    else:
+        log_unified(f"[FINALISE_STAGE] Star ratings assigned: {total_star_ratings}")
+        log_unified(f"[FINALISE_STAGE] Navidrome syncs: {navidrome_synced}")
 
-    star_counts = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
-    for r in results:
-        s = r.get("stars", 0) or 0
-        if 1 <= s <= 5:
-            star_counts[s] += 1
+        star_counts = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
+        for r in results:
+            s = r.get("stars", 0) or 0
+            if 1 <= s <= 5:
+                star_counts[s] += 1
 
-    log_unified(
-        f"[FINALISE_STAGE] Star distribution — 5★: {star_counts[5]}, 4★: {star_counts[4]}, 3★: {star_counts[3]}, 2★: {star_counts[2]}, 1★: {star_counts[1]}",
-    )
+        log_unified(
+            f"[FINALISE_STAGE] Star distribution — 5★: {star_counts[5]}, 4★: {star_counts[4]}, 3★: {star_counts[3]}, 2★: {star_counts[2]}, 1★: {star_counts[1]}",
+        )
     return None
