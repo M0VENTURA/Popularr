@@ -461,6 +461,11 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         # Independent of the V1 ``stars``/``final_score`` columns so a
         # comparison report can exist without changing production ratings.
         "v2_stars": "INTEGER",
+        "v2_base_stars": "INTEGER",
+        "v2_demotion_reason": "TEXT",
+        "v2_catalogue_identity": "TEXT",
+        "v2_catalogue_size": "INTEGER",
+        "v2_single_override": "TEXT",
         "v2_reason": "TEXT",
         "v2_catalogue_percentile": "DOUBLE PRECISION",
         "v2_album_percentile": "DOUBLE PRECISION",

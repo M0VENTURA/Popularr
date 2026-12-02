@@ -73,6 +73,10 @@ class RatingV2Result:
     coverage_ok: bool = True
     diagnostic: str | None = None
     base_star: int = 0
+    demotion_reason: str | None = None
+    catalogue_identity: str | None = None
+    catalogue_size: int | None = None
+    single_override: str | None = None
     single_exception: bool = False
     preserved: bool = False
     va_mode: bool = False
@@ -83,6 +87,11 @@ class RatingV2Result:
     def as_dict(self) -> dict[str, Any]:
         return {
             "v2_stars": self.stars,
+            "v2_base_stars": self.base_star or None,
+            "v2_demotion_reason": self.demotion_reason,
+            "v2_catalogue_identity": self.catalogue_identity,
+            "v2_catalogue_size": self.catalogue_size,
+            "v2_single_override": self.single_override,
             "v2_reason": self.reason,
             "v2_catalogue_percentile": self.catalogue_percentile,
             "v2_album_percentile": self.album_percentile,
@@ -794,6 +803,9 @@ def rate_library(
                 single_confidence=single,
                 coverage_ok=True,
                 base_star=base,
+                catalogue_identity=primary_artist(row),
+                catalogue_size=1,
+                single_override=single,
                 va_mode=True,
                 absolute_popularity=absolute,
             )
@@ -866,6 +878,9 @@ def rate_library(
                 single_confidence=single,
                 coverage_ok=True,
                 base_star=base,
+                catalogue_identity=artist,
+                catalogue_size=catalogue_size,
+                single_override=single,
                 single_artist_compilation=True,
             )
             result.tokens = tokens
@@ -921,6 +936,9 @@ def rate_library(
             single_confidence=str(_get(row, "single_confidence") or "low").strip().casefold(),
             coverage_ok=True,
             base_star=base,
+            catalogue_identity=artist,
+            catalogue_size=catalogue_size,
+            single_override=str(_get(row, "single_confidence") or "low").strip().casefold(),
         )
         result.tokens.append("BASE_CURVE")
         if catalogue_too_small:
@@ -1121,6 +1139,7 @@ def rate_library(
             if result in kept:
                 continue
             result.stars = 3
+            result.demotion_reason = "UPPER_TIER_CAP"
             result.tokens = ["UPPER_TIER_CAP"]
         count = sum(1 for result in rated if result.stars >= 4)
         for result in rated:
@@ -1192,6 +1211,7 @@ def rate_library(
         adjusted = min(cap, adjusted)
         if adjusted != result.stars:
             result.stars = adjusted
+            result.demotion_reason = "LIVE_PENALTY"
             result.tokens.append("LIVE_PENALTY")
 
     # ── Compilations ────────────────────────────────────────────────────
@@ -1288,7 +1308,10 @@ def rate_library(
                 and float(album) >= float(live_cfg["override_four_album_min"])
             ):
                 cap = max(cap, 4)
-        result.stars = max(1, min(int(result.stars or 0), cap))
+        before_live = int(result.stars or 0)
+        result.stars = max(1, min(before_live, cap))
+        if result.stars < before_live:
+            result.demotion_reason = "LIVE_CAP"
         if (
             result.single_confidence in ("high", "user")
             and specific_evidence

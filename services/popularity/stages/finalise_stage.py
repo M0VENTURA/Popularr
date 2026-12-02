@@ -8606,7 +8606,9 @@ def _dedupe_curated_pool(
     """
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for t in tracks:
-        artist_val = str(t.get("artist") or t.get("album_artist") or "")
+        artist_val = _essential_strip_guest_credit(
+            str(t.get("artist") or t.get("album_artist") or "")
+        )
         title_val = str(t.get("title") or "")
         key = (_normalise_artist_key(artist_val), _normalise_essential_title(title_val))
         grouped[key].append(t)

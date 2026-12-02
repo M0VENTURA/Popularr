@@ -204,6 +204,11 @@ class Track(Base):
     # star columns; they make every V2 decision explainable and allow a
     # V1-vs-V2 comparison without touching production ratings.
     v2_stars: Mapped[int | None] = mapped_column(Integer)
+    v2_base_stars: Mapped[int | None] = mapped_column(Integer)
+    v2_demotion_reason: Mapped[str | None] = mapped_column(String(128))
+    v2_catalogue_identity: Mapped[str | None] = mapped_column(String(255))
+    v2_catalogue_size: Mapped[int | None] = mapped_column(Integer)
+    v2_single_override: Mapped[str | None] = mapped_column(String(32))
     v2_reason: Mapped[str | None] = mapped_column(Text)
     v2_catalogue_percentile: Mapped[float | None] = mapped_column(Double)
     v2_album_percentile: Mapped[float | None] = mapped_column(Double)

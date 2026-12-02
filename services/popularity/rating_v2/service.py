@@ -68,6 +68,11 @@ _TRACK_COLUMNS = (
 
 _DIAGNOSTIC_KEYS = (
     "v2_stars",
+    "v2_base_stars",
+    "v2_demotion_reason",
+    "v2_catalogue_identity",
+    "v2_catalogue_size",
+    "v2_single_override",
     "v2_reason",
     "v2_catalogue_percentile",
     "v2_album_percentile",
