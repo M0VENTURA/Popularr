@@ -14,7 +14,10 @@ from services.popularity.rating_v2.service import run_rating_v2
 def _cfg():
     return get_rating_v2_config({
         "rating_v2": {
-            "coverage": {"artist_min": 0.0, "album_min": 0.0, "album_tracks_min": 1},
+            "coverage": {
+                "artist_min": 0.0, "album_min": 0.0, "album_tracks_min": 1,
+                "minimum_catalogue_tracks": 1,
+            },
             "age_normalisation": {"enabled": False},
         }
     })

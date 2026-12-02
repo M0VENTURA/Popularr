@@ -45,7 +45,10 @@ def _row(
 
 def _cfg(**overrides):
     rating = {
-        "coverage": {"artist_min": 0.0, "album_min": 0.0, "album_tracks_min": 1},
+        "coverage": {
+            "artist_min": 0.0, "album_min": 0.0, "album_tracks_min": 1,
+            "minimum_catalogue_tracks": 1,
+        },
         "age_normalisation": {"enabled": False},
     }
     rating.update(overrides)
@@ -157,6 +160,19 @@ class TestRateLibrary:
         # The bottom track cannot be 4★ without both dimensions.
         assert results["6"].stars <= 3
 
+    def test_high_single_floor_survives_album_caps(self):
+        rows = [
+            _row("low", listens=100, users=10, single_confidence="high", title="Single"),
+            _row("1", listens=100_000, users=10_000, title="One"),
+            _row("2", listens=80_000, users=8_000, title="Two"),
+            _row("3", listens=60_000, users=6_000, title="Three"),
+            _row("4", listens=40_000, users=4_000, title="Four"),
+            _row("5", listens=20_000, users=2_000, title="Five"),
+        ]
+        result = rate_library(rows, _cfg())["low"]
+        assert result.stars >= 4
+        assert "HIGH_SINGLE_FLOOR" in result.reason
+
     def test_live_penalty_applies_to_a_rendition_with_a_studio_counterpart(self):
         rows = [
             _row("studio", title="Song", listens=100_000, users=10_000),
@@ -247,9 +263,37 @@ class TestRateLibrary:
         from services.popularity.rating_v2.engine import catalogue_artist
 
         row = _row("1", artist="Track Artist", album_artist="Album Artist")
-        assert catalogue_artist(row, _cfg()) == "Track Artist"
+        assert catalogue_artist(row, _cfg()) == "Album Artist"
+        comp = _row(
+            "2", artist="Track Artist", album_artist="Album Artist",
+            is_compilation=1,
+        )
+        assert catalogue_artist(comp, _cfg()) == "Track Artist"
         cfg = _cfg(compilations={"actual_track_artist_catalogue": False})
-        assert catalogue_artist(row, cfg) == "Album Artist"
+        assert catalogue_artist(comp, cfg) == "Album Artist"
+
+    def test_featured_guest_does_not_create_a_separate_catalogue(self):
+        from services.popularity.rating_v2.engine import catalogue_artist
+
+        first = _row(
+            "1", artist="Ibaraki feat. Nergal", album_artist="Ibaraki",
+            album="Rashomon",
+        )
+        second = _row(
+            "2", artist="Ibaraki feat. Ihsahn", album_artist="Ibaraki",
+            album="Rashomon",
+        )
+        assert catalogue_artist(first, _cfg()) == "Ibaraki"
+        assert catalogue_artist(second, _cfg()) == "Ibaraki"
+
+    def test_featured_guest_on_a_va_compilation_uses_the_primary_artist(self):
+        from services.popularity.rating_v2.engine import catalogue_artist
+
+        row = _row(
+            "1", artist="Eminem feat. Ed Sheeran", album_artist="Various Artists",
+            album="Compilation",
+        )
+        assert catalogue_artist(row, _cfg()) == "Eminem"
 
     def test_a_va_album_never_uses_various_artists_as_the_catalogue(self):
         from services.popularity.rating_v2.engine import catalogue_artist

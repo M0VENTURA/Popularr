@@ -79,6 +79,17 @@ POPULARITY_REPORT_COLUMNS: tuple[str, ...] = (
     "score_diagnostic",
     "popularity",
     "stars",
+    # V2's own verdict, independent of ``stars``. Without these the export
+    # cannot explain a 5★ / low-score or a low★ / high-score row.
+    "v2_stars",
+    "v2_reason",
+    "v2_diagnostic",
+    "v2_catalogue_percentile",
+    "v2_album_percentile",
+    "v2_album_tier",
+    "v2_adjusted_score",
+    "v2_single_confidence",
+    "v2_five_star_route",
     "duration",
     "lastfm_listeners",
     "lastfm_playcount",

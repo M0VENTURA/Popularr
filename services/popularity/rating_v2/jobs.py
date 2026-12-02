@@ -195,6 +195,21 @@ def start_rating_v2(
                         config=cfg,
                         progress=_progress,
                     )
+                # Ratings are committed by run_rating_v2. Rebuild the generated
+                # playlists from the new DB state before reporting complete:
+                # additive refreshes left tracks that had dropped below 4★ in
+                # Top Tracks / Essential Collections.
+                try:
+                    from services.popularity.star_resync_service import (
+                        _refresh_generated_playlists,
+                    )
+
+                    result["playlists"] = _refresh_generated_playlists(artist=artist)
+                except Exception as _pl_exc:
+                    logger.warning(
+                        "Rating V2 applied but playlist rebuild failed",
+                        error=str(_pl_exc),
+                    )
             _write_progress(
                 scan_type,
                 progress_file,

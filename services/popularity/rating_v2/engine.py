@@ -147,6 +147,24 @@ def track_artist(row: Mapping[str, Any]) -> str:
     return artist or album_artist
 
 
+def primary_artist(row: Mapping[str, Any]) -> str:
+    """The catalogue owner, with featured guests stripped.
+
+    ``Eminem feat. Ed Sheeran`` belongs to Eminem's catalogue. Treating the
+    whole credit as an artist created a one-track catalogue at the 100th
+    percentile and manufactured 5★ rows.
+    """
+    artist = track_artist(row)
+    try:
+        # feat./ft./featuring ONLY. "Michael Franti & Spearhead" is one act;
+        # collapsing it to "Michael Franti" would invent a different catalogue.
+        from helpers.normalization_service import strip_guest_credit
+
+        return strip_guest_credit(artist) or artist
+    except Exception:
+        return artist
+
+
 def release_date(row: Mapping[str, Any]) -> date | None:
     raw = str(_get(row, "releasedate") or "").strip()
     if raw:
@@ -296,14 +314,22 @@ def catalogue_artist(row: Mapping[str, Any], cfg: dict[str, Any]) -> str:
     """
     album_artist = str(_get(row, "album_artist") or "").strip()
     if album_artist.casefold() in _VARIOUS_ARTISTS:
-        return track_artist(row)
-    if cfg["compilations"].get("actual_track_artist_catalogue", True):
-        return track_artist(row)
-    return album_artist or track_artist(row)
+        return primary_artist(row)
+    is_compilation = _flag(row, "is_compilation")
+    if is_compilation and cfg["compilations"].get("actual_track_artist_catalogue", True):
+        return primary_artist(row)
+    if album_artist:
+        try:
+            from helpers.normalization_service import strip_guest_credit
+
+            return strip_guest_credit(album_artist) or album_artist
+        except Exception:
+            return album_artist
+    return primary_artist(row)
 
 
 def canonical_key(row: Mapping[str, Any]) -> tuple[str, str]:
-    artist = re.sub(r"\s+", " ", track_artist(row).strip().casefold())
+    artist = re.sub(r"\s+", " ", primary_artist(row).strip().casefold())
     return artist, canonical_title(str(_get(row, "title") or ""))
 
 
@@ -775,8 +801,12 @@ def rate_library(
             results[rid] = result
             continue
 
-        artist = track_artist(row).casefold()
+        artist = catalogue_artist(row, cfg).casefold()
         key = album_key(row)
+        catalogue_size = artist_totals[artist]
+        catalogue_too_small = (
+            catalogue_size < int(cfg["coverage"]["minimum_catalogue_tracks"])
+        )
 
         meta = album_meta[key]
         if meta["single_artist_compilation"]:
@@ -806,9 +836,11 @@ def rate_library(
             # Catalogue leads. Album percentile is deliberately NOT a gate:
             # Garage Inc's tracklist spans years/sessions, so its internal rank
             # must support, not veto, a catalogue-strong track.
-            if float(cat) >= sac["five_star_catalogue_min"] or (
-                single in ("high", "user")
-                and float(cat) >= 0.60
+            if not catalogue_too_small and (
+                float(cat) >= sac["five_star_catalogue_min"] or (
+                    single in ("high", "user")
+                    and float(cat) >= 0.60
+                )
             ):
                 stars = 5
                 tokens = ["SINGLE_ARTIST_COMPILATION_5"]
@@ -870,6 +902,10 @@ def rate_library(
         scoring = cfg["scoring"]
         adjusted = scoring["catalogue_weight"] * float(cat) + scoring["album_weight"] * float(album)
         base = base_curve_star(adjusted, cfg)
+        if catalogue_too_small:
+            # A one-track featured-credit catalogue must never manufacture a
+            # 100th-percentile 5★. It may still earn 4★ from other evidence.
+            base = min(base, 4)
         result = RatingV2Result(
             track_id=rid,
             stars=base,
@@ -887,6 +923,8 @@ def rate_library(
             base_star=base,
         )
         result.tokens.append("BASE_CURVE")
+        if catalogue_too_small:
+            result.tokens.append("INSUFFICIENT_CATALOGUE")
         results[rid] = result
 
     # ── 5★ candidates and album slots ───────────────────────────────────
@@ -905,6 +943,11 @@ def rate_library(
             if result is None or result.preserved or not result.coverage_ok:
                 continue
             if result.va_mode or result.single_artist_compilation:
+                continue
+            _row_artist = catalogue_artist(row, cfg).casefold()
+            if artist_totals[_row_artist] < int(
+                cfg["coverage"]["minimum_catalogue_tracks"]
+            ):
                 continue
             cat = result.catalogue_percentile
             album = result.album_percentile
@@ -960,6 +1003,11 @@ def rate_library(
                     if result is None or result.preserved or not result.coverage_ok:
                         continue
                     if result.va_mode or result.single_artist_compilation:
+                        continue
+                    _row_artist = catalogue_artist(row, cfg).casefold()
+                    if artist_totals[_row_artist] < int(
+                        cfg["coverage"]["minimum_catalogue_tracks"]
+                    ):
                         continue
                     if result.track_id in assigned_ids:
                         continue
@@ -1081,6 +1129,20 @@ def rate_library(
                 sum(1 for r in fours if r.single_exception), max_exceptions
             )
 
+    # ── HIGH single floor ───────────────────────────────────────────────
+    # A HIGH-confidence single may fail the 5★ catalogue route, but caps may
+    # only demote it to 4★; they must not collapse it to 1–3★. Unresolved or
+    # preserved rows are excluded because they have no trustworthy identity.
+    for row in prepared:
+        result = results.get(track_id(row))
+        if result is None or result.preserved or not result.coverage_ok:
+            continue
+        if result.single_confidence not in ("high", "user"):
+            continue
+        if result.stars < 4:
+            result.stars = 4
+            result.tokens.append("HIGH_SINGLE_FLOOR")
+
     # ── Live penalty ────────────────────────────────────────────────────
     for row in prepared:
         result = results.get(track_id(row))
@@ -1189,6 +1251,54 @@ def rate_library(
             # No canonical copy: rate the actual artist, but no album-standout
             # route may have promoted it (route C is disabled for compilations).
             result.tokens.append("COMPILATION_TRACK_ARTIST")
+
+    # ── Live cap LAST ───────────────────────────────────────────────────
+    # Compilation/canonical inheritance runs above this point, so a live 5★
+    # could previously be re-introduced after the penalty. Re-apply the final
+    # live ceiling after every other promotion/inheritance rule.
+    for row in prepared:
+        result = results.get(track_id(row))
+        if result is None or result.preserved or version_kind(row) != "live":
+            continue
+        live_cfg = cfg["live"]
+        has_studio_counterpart = (
+            primary_artist(row).casefold(),
+            live_base_title(str(_get(row, "title") or "")),
+        ) in studio_titles
+        if (
+            not has_studio_counterpart
+            and live_cfg.get("canonical_live_allows_unlimited", True)
+        ):
+            continue
+        cap = int(live_cfg["max_stars"])
+        cat = result.catalogue_percentile
+        album = result.album_percentile
+        recording = str(_get(row, "recording_mbid") or "").strip()
+        specific_evidence = bool(
+            recording
+            and not row.get("_v2_collision")
+            and row.get("_v2_signal") is not None
+        )
+        if specific_evidence and cat is not None:
+            if float(cat) >= float(live_cfg["override_five_catalogue_min"]):
+                cap = 5
+            elif (
+                float(cat) >= float(live_cfg["override_four_catalogue_min"])
+                and album is not None
+                and float(album) >= float(live_cfg["override_four_album_min"])
+            ):
+                cap = max(cap, 4)
+        result.stars = max(1, min(int(result.stars or 0), cap))
+        if (
+            result.single_confidence in ("high", "user")
+            and specific_evidence
+            and result.stars < 4
+        ):
+            # The HIGH-single floor survives the live cap; live can only deny
+            # the 5★ route, not collapse a verified single below 4★.
+            result.stars = 4
+            result.tokens.append("HIGH_SINGLE_FLOOR")
+        result.tokens.append("LIVE_CAP_FINAL")
 
     for result in results.values():
         result.reason = _result_tokens(result)

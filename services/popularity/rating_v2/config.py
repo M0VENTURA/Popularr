@@ -21,6 +21,7 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
         "artist_min": 0.70,
         "album_min": 0.70,
         "album_tracks_min": 3,
+        "minimum_catalogue_tracks": 8,
         "preserve_existing_below_coverage": True,
     },
     "age_normalisation": {
@@ -249,6 +250,9 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     coverage["artist_min"] = _float(coverage.get("artist_min"), 0.70, lo=0.0, hi=1.0)
     coverage["album_min"] = _float(coverage.get("album_min"), 0.70, lo=0.0, hi=1.0)
     coverage["album_tracks_min"] = _int(coverage.get("album_tracks_min"), 3, lo=1)
+    coverage["minimum_catalogue_tracks"] = _int(
+        coverage.get("minimum_catalogue_tracks"), 8, lo=1
+    )
     coverage["preserve_existing_below_coverage"] = _flag(
         coverage.get("preserve_existing_below_coverage"), True
     )
