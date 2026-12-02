@@ -177,15 +177,18 @@ class TestRateLibrary:
         assert results["live"].stars == 5
         assert results["live"].diagnostic == "LB_VERSION_COLLISION"
 
-    def test_generic_compilation_inherits_canonical(self):
+    def test_va_compilation_uses_its_own_absolute_score_not_the_canonical_rating(self):
         rows = [
             _row("studio", title="Song", album="Studio", listens=100_000, users=10_000, stars=5),
             _row("comp", title="Song", album="Greatest Hits", album_artist="Various Artists",
                  artist="Artist", is_compilation=1, listens=100, users=10, stars=1),
         ]
         results = rate_library(rows, _cfg())
-        assert results["comp"].stars == results["studio"].stars
-        assert "COMPILATION_INHERIT" in results["comp"].reason
+        comp = results["comp"]
+        assert comp.va_mode
+        assert comp.stars != results["studio"].stars
+        assert "VA_ABSOLUTE" in comp.reason
+        assert comp.album_percentile is None
 
     def test_fill_slots_can_opt_into_using_unused_five_star_slots(self):
         rows = [
@@ -255,3 +258,62 @@ class TestRateLibrary:
         upper = sum(1 for result in results.values() if result.stars >= 4)
         assert upper <= 2
         assert any("UPPER_TIER_CAP" in result.reason for result in results.values())
+
+
+class TestVariousArtistsAbsoluteMode:
+    def _va(self, rid="va", **kw):
+        return _row(
+            rid,
+            artist=kw.pop("artist", "Hilltop Hoods"),
+            album="Triple J's Hottest 100",
+            album_artist="Various Artists",
+            title=kw.pop("title", f"Song {rid}"),
+            **kw,
+        )
+
+    def test_va_tracks_are_not_capped_by_album_slots(self):
+        rows = [
+            self._va(
+                f"va{i}",
+                artist=f"Artist {i}",
+                title=f"Hit {i}",
+                listens=500_000 - i,
+                users=50_000 - i,
+                single_confidence="high",
+            )
+            for i in range(10)
+        ]
+        results = rate_library(rows, _cfg())
+        assert all(r.stars == 5 for r in results.values())
+        assert all(r.va_mode for r in results.values())
+        assert all(r.album_percentile is None for r in results.values())
+        assert all(r.album_tier is None for r in results.values())
+
+    def test_medium_single_is_exactly_four_even_with_top_score(self):
+        results = rate_library(
+            [self._va(listens=900_000, users=90_000, single_confidence="medium")],
+            _cfg(),
+        )
+        result = results["va"]
+        assert result.absolute_popularity == 100.0
+        assert result.stars == 4
+        assert "VA_MEDIUM_SINGLE" in result.reason
+
+    def test_high_single_can_reach_five_with_a_low_absolute_score(self):
+        rows = [
+            _row("big", artist="Big", listens=900_000, users=90_000),
+            self._va(listens=50, users=5, single_confidence="high"),
+        ]
+        result = rate_library(rows, _cfg())["va"]
+        assert result.absolute_popularity < 90
+        assert result.stars == 5
+        assert "VA_HIGH_SINGLE" in result.reason
+
+    def test_missing_lb_is_preserved_not_ones(self):
+        result = rate_library(
+            [self._va(listens=0, users=0, stars=3)],
+            _cfg(),
+        )["va"]
+        assert result.stars == 3
+        assert result.preserved
+        assert result.diagnostic == "NO_LB_DATA"

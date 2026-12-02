@@ -75,6 +75,8 @@ class RatingV2Result:
     base_star: int = 0
     single_exception: bool = False
     preserved: bool = False
+    va_mode: bool = False
+    absolute_popularity: float | None = None
     tokens: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -235,6 +237,32 @@ def version_kind(row: Mapping[str, Any]) -> str | None:
 
 def is_protected_version(row: Mapping[str, Any]) -> bool:
     return version_kind(row) is not None
+
+
+def is_various_artists_album(row: Mapping[str, Any], cfg: dict[str, Any]) -> bool:
+    """True when this row belongs to the VA absolute-rating path."""
+    va_cfg = cfg.get("various_artists") or {}
+    if not va_cfg.get("enabled", True):
+        return False
+    required = str(va_cfg.get("require_album_artist") or "Various Artists").strip().casefold()
+    album_artist = str(_get(row, "album_artist") or "").strip().casefold()
+    return bool(album_artist) and (
+        album_artist == required or album_artist in _VARIOUS_ARTISTS
+    )
+
+
+def va_base_star(absolute_popularity: float, cfg: dict[str, Any]) -> int:
+    """The absolute 0–100 VA mapping: 90/70/40/15."""
+    thresholds = cfg["various_artists"]["star_thresholds"]
+    if absolute_popularity >= float(thresholds["star_5"]):
+        return 5
+    if absolute_popularity >= float(thresholds["star_4"]):
+        return 4
+    if absolute_popularity >= float(thresholds["star_3"]):
+        return 3
+    if absolute_popularity >= float(thresholds["star_2"]):
+        return 2
+    return 1
 
 
 def catalogue_artist(row: Mapping[str, Any], cfg: dict[str, Any]) -> str:
@@ -547,6 +575,14 @@ def rate_library(
             row["_v2_cohort_median"] = median
             row["_v2_cohort_label"] = label
 
+    # Population for the VA absolute score. Percentile is computed across the
+    # whole library's age-adjusted signal, including canonical copies.
+    _va_population = sorted(
+        float(row["_v2_age_signal"])
+        for row in prepared
+        if row.get("_v2_age_signal") is not None
+    )
+
     # ── Artist percentiles ───────────────────────────────────────────────
     catalogue_pct: dict[str, float] = {}
     for artist, keys in artist_groups.items():
@@ -636,6 +672,77 @@ def rate_library(
     for row in prepared:
         rid = track_id(row)
         signal = row.get("_v2_signal")
+
+        if is_various_artists_album(row, cfg):
+            va_cfg = cfg["various_artists"]
+            # A compilation copy may have no provider data while its canonical
+            # studio copy does. Reuse that identity rather than treating the
+            # compilation row as a zero.
+            canonical = canonical_rows.get(
+                (
+                    track_artist(row).casefold(),
+                    canonical_title(str(_get(row, "title") or "")),
+                )
+            )
+            if (
+                signal is None
+                and va_cfg["missing_data"]["use_canonical_copy"]
+                and canonical is not None
+                and canonical.get("_v2_signal") is not None
+            ):
+                signal = canonical.get("_v2_signal")
+                row["_v2_signal"] = signal
+                row["_v2_age_signal"] = canonical.get(
+                    "_v2_age_signal", signal
+                )
+                row["_v2_cohort_median"] = canonical.get("_v2_cohort_median")
+                row["_v2_cohort_label"] = canonical.get("_v2_cohort_label")
+                if canonical.get("single_confidence"):
+                    row["single_confidence"] = canonical["single_confidence"]
+
+            if signal is None:
+                result = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", None)
+                result.va_mode = True
+                results[rid] = result
+                continue
+
+            age_signal = row.get("_v2_age_signal")
+            if age_signal is None:
+                age_signal = float(signal)
+            absolute = (
+                percentile_rank(float(age_signal), _va_population) * 100.0
+                if _va_population
+                else 0.0
+            )
+            base = va_base_star(absolute, cfg)
+            single = str(_get(row, "single_confidence") or "low").strip().casefold()
+            stars = base
+            tokens = [f"VA_ABSOLUTE={absolute:.1f}"]
+            if single in ("high", "user"):
+                stars = int(va_cfg["singles"]["high_stars"])
+                tokens.append("VA_HIGH_SINGLE")
+            elif single == "medium":
+                stars = int(va_cfg["singles"]["medium_stars"])
+                tokens.append("VA_MEDIUM_SINGLE")
+
+            result = RatingV2Result(
+                track_id=rid,
+                stars=stars,
+                adjusted_score=absolute / 100.0,
+                lb_signal=float(signal),
+                age_adjusted_signal=_as_float(row.get("_v2_age_signal")),
+                age_cohort_median=_as_float(row.get("_v2_cohort_median")),
+                age_cohort_label=str(row.get("_v2_cohort_label") or "") or None,
+                single_confidence=single,
+                coverage_ok=True,
+                base_star=base,
+                va_mode=True,
+                absolute_popularity=absolute,
+            )
+            result.tokens = tokens
+            results[rid] = result
+            continue
+
         artist = track_artist(row).casefold()
         key = album_key(row)
         artist_cov = artist_valid[artist] / max(1, artist_totals[artist])
@@ -702,6 +809,8 @@ def rate_library(
             result = results.get(rid)
             if result is None or result.preserved or not result.coverage_ok:
                 continue
+            if result.va_mode:
+                continue
             cat = result.catalogue_percentile
             album = result.album_percentile
             if cat is None or album is None:
@@ -755,6 +864,8 @@ def rate_library(
                     result = results.get(track_id(row))
                     if result is None or result.preserved or not result.coverage_ok:
                         continue
+                    if result.va_mode:
+                        continue
                     if result.track_id in assigned_ids:
                         continue
                     if result.base_star < 4:
@@ -786,7 +897,7 @@ def rate_library(
         result = results.get(rid)
         if result is None or result.preserved or not result.coverage_ok:
             continue
-        if result.five_star_slot_rank is not None:
+        if result.va_mode or result.five_star_slot_rank is not None:
             continue
         cat = result.catalogue_percentile
         album = result.album_percentile
@@ -828,6 +939,7 @@ def rate_library(
             if track_id(row) in results
             and not results[track_id(row)].preserved
             and results[track_id(row)].coverage_ok
+            and not results[track_id(row)].va_mode
         ]
         five = [result for result in rated if result.stars == 5]
         fours = [result for result in rated if result.stars == 4]
@@ -907,6 +1019,8 @@ def rate_library(
             continue
         result = results.get(track_id(row))
         if result is None or result.preserved or not result.coverage_ok:
+            continue
+        if result.va_mode:
             continue
         ckey = canonical_key(row)
         canonical = canonical_results.get(ckey)

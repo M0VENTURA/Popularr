@@ -395,7 +395,7 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
         normalized = single_match_key(title)
         if normalized in {single_match_key(t) for t in mb_cached_singles}:
             return {"source": "musicbrainz", "matched": True, "confidence": 0.9,
-                    "metadata": {}, "cached": True}
+                    "metadata": {"match_quality": "exact"}, "cached": True}
     try:
         if mb_client is None:
             from services.enrichment.musicbrainz_service import get_shared_mb_client
@@ -410,6 +410,7 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
 
         matched = False
         promo_only = False
+        match_quality: str | None = None
 
         # ⭐ The remaster qualifier comes off BEFORE the single lookup: the
         # single releases are filed under the plain title ("Higher"), and the
@@ -473,6 +474,9 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
                             _pt = str(_rg.get("primary-type") or "").lower()
                             if _pt in ("single", "ep"):
                                 matched = True
+                                match_quality = (
+                                    "exact" if _norm_rec == _norm_track else "fuzzy"
+                                )
                                 break
                     if matched:
                         logger.debug("Recording release-group confirms single", recording_mbid=recording_mbid, artist=artist, track=title)
@@ -513,6 +517,7 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
                         else _SM(None, norm_rg, target).ratio() >= 0.85
                     ):
                         matched = True
+                        match_quality = "exact" if norm_rg == target else "fuzzy"
                         promo_only = _is_promo_only_group(group)
                         break
             except Exception as exc:
@@ -522,6 +527,10 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
             from services.enrichment.musicbrainz_service import get_shared_mb_service
             svc = get_shared_mb_service()
             matched = bool(svc.is_single(clean_title, artist, album_track_count=album_track_count))
+            if matched:
+                # The service falls back to text search; it cannot prove an
+                # exact release-group match here.
+                match_quality = "fuzzy"
             
         release_date = None
         if matched and _within_budget():
@@ -536,6 +545,8 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
             metadata["recording_mbid"] = recording_mbid
         if release_date:
             metadata["release_date"] = release_date
+        if matched and match_quality:
+            metadata["match_quality"] = match_quality
         if matched and promo_only:
             metadata["is_promo"] = True
             
@@ -1074,6 +1085,16 @@ def detect_single_for_track(
 
     # ``_discogs_full_confidence`` was computed before the early-exit above.
     _levels = _source_confidence_levels()
+    if musicbrainz_confirmed:
+        # An exact artist+title MusicBrainz single release-group is HIGH, not
+        # the generic "MusicBrainz is a medium source" default. Fuzzy matches
+        # stay medium. This is the Nosebleed Section case: MB names the release
+        # group as Single, but the old default capped it at LOW/MEDIUM.
+        _mb_quality = str((mr.get("metadata") or {}).get("match_quality") or "")
+        if _mb_quality in ("exact", "cached"):
+            _levels["musicbrainz"] = "high"
+        elif _mb_quality == "fuzzy":
+            _levels["musicbrainz"] = "medium"
     high_sources = 0
     medium_sources = 0
     metadata_medium_sources = 0

@@ -168,6 +168,45 @@ class TestDiscogsVideoConfigurable:
         assert _always_check_discogs_video() is False
 
 
+class TestMusicBrainzExactSingleIsHigh:
+    def test_an_exact_single_release_group_is_high_confidence(self, monkeypatch):
+        class _ExactClient:
+            def search_release_groups(self, query, limit=10):
+                return [{
+                    "id": "rg-nosebleed",
+                    "title": "The Nosebleed Section",
+                    "primary-type": "Single",
+                }]
+
+            def is_single(self, *args, **kwargs):
+                return False
+
+        class _Service:
+            def is_single(self, *args, **kwargs):
+                return False
+
+        monkeypatch.setattr(
+            "services.enrichment.musicbrainz_service.get_shared_mb_service",
+            lambda *a, **k: _Service(),
+        )
+
+        result = _detect(
+            title="The Nosebleed Section",
+            artist="Hilltop Hoods",
+            isrc=None,
+            mb_client=_ExactClient(),
+            artist_mbid="artist-hood",
+            use_advanced_detection=True,
+        )
+
+        assert result["is_single"]
+        assert result["confidence"] == "high"
+        assert any(
+            s.get("source") == "musicbrainz" and s.get("matched")
+            for s in result.get("sources") or []
+        )
+
+
 class TestMissingRecordingMbidResolution:
     def test_singles_detection_resolves_and_returns_recording_mbid(self, monkeypatch):
         from services.enrichment import single_detection_service as sds

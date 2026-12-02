@@ -75,6 +75,27 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
         "max_stars": 4,
         "star_penalty": 1,
     },
+    "various_artists": {
+        "enabled": True,
+        "require_album_artist": "Various Artists",
+        "star_thresholds": {
+            "star_5": 90.0,
+            "star_4": 70.0,
+            "star_3": 40.0,
+            "star_2": 15.0,
+        },
+        "singles": {
+            "high_stars": 5,
+            "medium_stars": 4,
+            "low_use_score": True,
+            "none_use_score": True,
+        },
+        "missing_data": {
+            "treat_as_zero": False,
+            "use_canonical_copy": True,
+            "preserve_existing": True,
+        },
+    },
     "compilations": {
         "actual_track_artist_catalogue": True,
         "inherit_canonical_rating": True,
@@ -288,6 +309,30 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     live["max_stars"] = _int(live.get("max_stars"), 4, lo=1)
     live["star_penalty"] = _int(live.get("star_penalty"), 1, lo=0)
     cfg["live"] = live
+
+    va = cfg.get("various_artists") if isinstance(cfg.get("various_artists"), dict) else {}
+    va["enabled"] = _flag(va.get("enabled"), True)
+    va["require_album_artist"] = str(
+        va.get("require_album_artist") or "Various Artists"
+    ).strip()
+    thresholds = va.get("star_thresholds") if isinstance(va.get("star_thresholds"), dict) else {}
+    for key, default in (
+        ("star_5", 90.0), ("star_4", 70.0), ("star_3", 40.0), ("star_2", 15.0),
+    ):
+        thresholds[key] = _float(thresholds.get(key), default, lo=0.0, hi=100.0)
+    va["star_thresholds"] = thresholds
+    singles = va.get("singles") if isinstance(va.get("singles"), dict) else {}
+    singles["high_stars"] = min(5, _int(singles.get("high_stars"), 5, lo=1))
+    singles["medium_stars"] = min(5, _int(singles.get("medium_stars"), 4, lo=1))
+    singles["low_use_score"] = _flag(singles.get("low_use_score"), True)
+    singles["none_use_score"] = _flag(singles.get("none_use_score"), True)
+    va["singles"] = singles
+    missing = va.get("missing_data") if isinstance(va.get("missing_data"), dict) else {}
+    missing["treat_as_zero"] = _flag(missing.get("treat_as_zero"), False)
+    missing["use_canonical_copy"] = _flag(missing.get("use_canonical_copy"), True)
+    missing["preserve_existing"] = _flag(missing.get("preserve_existing"), True)
+    va["missing_data"] = missing
+    cfg["various_artists"] = va
 
     comp = cfg.get("compilations") if isinstance(cfg.get("compilations"), dict) else {}
     for key, default in (
