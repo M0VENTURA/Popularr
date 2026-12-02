@@ -151,6 +151,46 @@ _required_lock = threading.Lock()
 _required: bool = False
 _required_reason: str | None = None
 
+#: Per-thread batch depth. A long job (the star-rating resync) writes metadata
+#: for thousands of tracks and must not let any nested boundary start a scan
+#: after each album/artist. While > 0, both ``request_rescan`` and
+#: ``flush_rescan_if_required`` only record the requirement; the outermost
+#: batch exit drains it exactly once.
+_defer_state = threading.local()
+
+
+def _defer_depth() -> int:
+    return int(getattr(_defer_state, "depth", 0) or 0)
+
+
+class defer_rescan:
+    """Hold every Navidrome rescan request until the outermost batch exits.
+
+    Use around a job that writes metadata album by album::
+
+        with defer_rescan("star rating resync"):
+            for album in albums:
+                write_tags(album)      # marks / requests scans
+        # ← one scan requested here, after the last album was written
+
+    Thread-local, so other request threads keep their normal save behaviour.
+    Nested batches collapse into the outermost one.
+    """
+
+    def __init__(self, reason: str = "batched metadata write") -> None:
+        self.reason = reason
+
+    def __enter__(self) -> "defer_rescan":
+        _defer_state.depth = _defer_depth() + 1
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        depth = max(0, _defer_depth() - 1)
+        _defer_state.depth = depth
+        if depth == 0:
+            flush_rescan_if_required(self.reason)
+        return False
+
 
 def mark_rescan_required(reason: str = "metadata write") -> None:
     """Remember that Navidrome must rescan, WITHOUT starting a scan now.
@@ -173,6 +213,9 @@ def flush_rescan_if_required(reason: str | None = None) -> bool:
     Navidrome is unconfigured / the request could not be queued.
     """
     global _required, _required_reason
+    if _defer_depth() > 0:
+        # A batch is in progress: keep the requirement for its final flush.
+        return True
     with _required_lock:
         if not _required:
             return True
@@ -234,6 +277,11 @@ def request_rescan(reason: str = "metadata save") -> bool:
     scans are impossible regardless of how often the user saves.  The save is
     deferred, never dropped — see that constant for why delaying is safe.
     """
+    if _defer_depth() > 0:
+        # Deferred, not dropped: the batch's final flush sends this one scan.
+        mark_rescan_required(reason)
+        return True
+
     from services.scanning.navidrome_scan_service import get_navidrome_config
 
     try:

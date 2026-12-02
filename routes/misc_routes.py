@@ -2377,14 +2377,26 @@ async def api_resync_star_ratings() -> Any:
         except (TypeError, ValueError):
             limit_albums = None
 
+    def _run_resync() -> Any:
+        if dry_run:
+            return resync_star_ratings(
+                artist=artist,
+                album=album,
+                limit_albums=limit_albums,
+                dry_run=True,
+            )
+        from services.scanning.navidrome_rescan_service import defer_rescan
+
+        with defer_rescan("star rating resync"):
+            return resync_star_ratings(
+                artist=artist,
+                album=album,
+                limit_albums=limit_albums,
+                dry_run=False,
+            )
+
     try:
-        result = await asyncio.to_thread(
-            resync_star_ratings,
-            artist=artist,
-            album=album,
-            limit_albums=limit_albums,
-            dry_run=dry_run,
-        )
+        result = await asyncio.to_thread(_run_resync)
     except Exception as exc:
         logger.error("Star resync request failed", error=str(exc))
         return jsonify({"ok": False, "error": str(exc)}), 500

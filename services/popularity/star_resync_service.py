@@ -883,13 +883,20 @@ def start_star_resync(
                     detail=label, status="running",
                 )
 
-            result = resync_star_ratings(
-                artist=artist,
-                album=album,
-                progress=_on_progress,
-                dry_run=dry_run,
-                limit_albums=limit_albums,
-            )
+            from services.scanning.navidrome_rescan_service import defer_rescan
+
+            # ONE Navidrome scan after the ENTIRE resync, not one per album or
+            # artist. Every file-tag write marks a rescan required; holding the
+            # batch open means those marks accumulate and the final flush sends
+            # a single scan once every album has been saved.
+            with defer_rescan("star rating resync"):
+                result = resync_star_ratings(
+                    artist=artist,
+                    album=album,
+                    progress=_on_progress,
+                    dry_run=dry_run,
+                    limit_albums=limit_albums,
+                )
 
             if not result.get("ok"):
                 _write_progress(
