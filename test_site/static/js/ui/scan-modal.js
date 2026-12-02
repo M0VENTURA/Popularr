@@ -62,7 +62,7 @@
   const TYPES = [
     {
       id: 'full', label: 'Full Scan', recommended: true, family: 'popularity', mode: 'all',
-      desc: 'Every stage for every artist: Navidrome import, metadata, popularity, singles, cover detection and file tags.',
+      desc: 'Every stage for every artist: Navidrome import, metadata, popularity, singles, cover detection and file tags. For stale provider data only, choose Popularity + Force instead.',
     },
     {
       id: 'navidrome', label: 'Navidrome', family: 'navidrome',
@@ -84,7 +84,7 @@
     },
     {
       id: 'popularity', label: 'Popularity', family: 'popularity', mode: 'popularity',
-      desc: 'Recompute scores from Last.fm / ListenBrainz. A track that already has a score is kept unless you tick Force.',
+      desc: 'Recompute scores from Last.fm / ListenBrainz and re-rate. Tick Force to re-fetch provider data when ListenBrainz is stale. Skips metadata, singles and cover detection.',
     },
     {
       id: 'metadata', label: 'Metadata', family: 'popularity', mode: 'metadata',
