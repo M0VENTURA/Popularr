@@ -61,6 +61,23 @@ def test_preview_persists_diagnostics_but_not_stars(db_session):
     assert row[3] is None
 
 
+def test_preview_reports_progress_stages(db_session):
+    _seed(db_session)
+    stages: list[tuple[float, str]] = []
+
+    run_rating_v2(
+        apply=False,
+        config=_cfg(),
+        progress=lambda percent, detail: stages.append((percent, detail)),
+    )
+
+    assert stages, "a background V2 preview must report stage progress"
+    assert [pct for pct, _ in stages] == sorted(pct for pct, _ in stages)
+    assert any("Loading scored tracks" in detail for _, detail in stages)
+    assert any("rating catalogue" in detail for _, detail in stages)
+    assert any("Writing V2 diagnostics" in detail for _, detail in stages)
+
+
 def test_apply_writes_stars_and_keeps_diagnostics(db_session):
     _seed(db_session)
     result = run_rating_v2(apply=True, write_file_tags=False, sync_navidrome=False, config=_cfg())

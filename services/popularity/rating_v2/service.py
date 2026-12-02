@@ -10,7 +10,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import structlog
 from sqlalchemy import bindparam, text, update
@@ -355,18 +355,52 @@ def run_rating_v2(
     write_file_tags: bool = False,
     sync_navidrome: bool = False,
     config: dict[str, Any] | None = None,
+    progress: Callable[[float, str], None] | None = None,
 ) -> dict[str, Any]:
     """Load, rate, persist diagnostics, and optionally apply stars.
 
     ``apply=False`` is the safe preview: diagnostics are recorded, but stars,
     audio files and Navidrome are untouched.
+
+    ``progress`` receives ``(percent, detail)`` at each stage. Both the preview
+    and apply run long enough that a silent background job looks hung.
     """
     cfg = config or get_rating_v2_config()
+    scope = "library"
+    if artist and album:
+        scope = f"{artist} — {album}"
+    elif artist:
+        scope = artist
+    mode = "apply" if apply else "preview"
+
+    def _stage(percent: float, detail: str) -> None:
+        try:
+            from helpers.logging_config import log_unified
+
+            log_unified(f"[RATING_V2] {detail}")
+        except Exception:
+            logger.info("Rating V2 progress", detail=detail)
+        if progress is not None:
+            try:
+                progress(percent, detail)
+            except Exception:
+                logger.debug("Rating V2 progress callback failed", detail=detail)
+
+    _stage(2.0, f"Rating V2 {mode} starting — scope={scope}")
     # ⭐ The whole library is loaded even for an artist/album-scoped resync.
     # Age-cohort medians and artist percentiles are meaningless inside a subset;
     # only the WRITE scope is narrowed below.
+    _stage(5.0, "Loading scored tracks from the library…")
     all_rows = load_rating_v2_rows()
+    _stage(
+        15.0,
+        f"Loaded {len(all_rows):,} track(s); rating catalogue…",
+    )
     results = rate_library(all_rows, cfg)
+    _stage(
+        55.0,
+        f"Rated {len(results):,} track(s); narrowing to {scope}…",
+    )
     rows = [
         row
         for row in all_rows
@@ -383,8 +417,17 @@ def run_rating_v2(
         for rid, result in results.items()
         if not target_ids or rid in target_ids
     }
+    _stage(
+        60.0,
+        f"Writing V2 diagnostics for {len(scoped_results):,} track(s)…",
+    )
     persisted = persist_v2_diagnostics(scoped_results, computed_at=computed_at)
     changed = _changed_rows(rows, results)
+    _stage(
+        80.0,
+        f"{len(changed):,} rating(s) would change; "
+        + ("applying stars/files/Navidrome…" if apply else "preview complete in memory"),
+    )
     stats = {"stars": 0, "files": 0, "file_failures": 0, "navidrome": 0}
     if apply:
         stats = apply_v2_stars(
@@ -392,6 +435,12 @@ def run_rating_v2(
             results,
             write_file_tags=write_file_tags,
             sync_navidrome=sync_navidrome,
+        )
+        _stage(
+            95.0,
+            f"Applied {stats.get('stars', 0):,} star change(s), "
+            f"{stats.get('files', 0):,} file(s), "
+            f"{stats.get('navidrome', 0):,} Navidrome rating(s)…",
         )
 
     diagnostics = Counter(

@@ -157,10 +157,28 @@ def start_rating_v2(
         alias_progress_file=alias_progress_file,
     )
 
+    def _progress(percent: float, detail: str) -> None:
+        _write_progress(
+            scan_type,
+            progress_file,
+            running=True,
+            percent=percent,
+            detail=detail,
+            status="running",
+            alias_scan_type=alias_scan_type,
+            alias_progress_file=alias_progress_file,
+        )
+
     def _run() -> None:
         try:
             if preview:
-                result = run_rating_v2(artist=artist, album=album, apply=False, config=cfg)
+                result = run_rating_v2(
+                    artist=artist,
+                    album=album,
+                    apply=False,
+                    config=cfg,
+                    progress=_progress,
+                )
             else:
                 from services.popularity.star_resync_service import get_star_resync_config
 
@@ -175,6 +193,7 @@ def start_rating_v2(
                         write_file_tags=bool(sr.get("write_file_tags")),
                         sync_navidrome=bool(sr.get("sync_navidrome")),
                         config=cfg,
+                        progress=_progress,
                     )
             _write_progress(
                 scan_type,
