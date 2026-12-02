@@ -3238,8 +3238,10 @@ _DEFAULT_FEATURE_FLAGS: dict[str, Any] = {
 
 _DEFAULT_SCAN_LOGGING: dict[str, Any] = {
     "progress": {
-        "show_track_starts": True,
-        "show_track_completions": True,
+        # Per-track lines are DEBUG noise for a library scan. They remain
+        # available by opting in here or by setting the log level to debug.
+        "show_track_starts": False,
+        "show_track_completions": False,
         "heartbeat_seconds": 15,
     },
     "results": {
@@ -3261,9 +3263,10 @@ _DEFAULT_SCAN_LOGGING: dict[str, Any] = {
 def get_scan_logging_config(config: dict | None = None) -> dict[str, Any]:
     """Resolved ``logging.progress/results/playlists/diagnostics`` block.
 
-    Defaults keep the normal scan readable without tuning: track starts and
-    completions on, final ratings/genres on, playlist created/updated/failed on,
-    unchanged playlists only in DEBUG, provider payload tracing off.
+    Defaults keep the normal scan readable without tuning: per-track starts and
+    completions off (DEBUG/opt-in), final ratings/genres on, playlist
+    created/updated/failed on, unchanged playlists only in DEBUG, provider
+    payload tracing off.
     """
     cfg = config if isinstance(config, dict) else (get_config() or {})
     block = cfg.get("logging") if isinstance(cfg, dict) else None
@@ -3282,7 +3285,7 @@ def get_scan_logging_config(config: dict | None = None) -> dict[str, Any]:
     diagnostics = _merged("diagnostics")
 
     try:
-        heartbeat = int(progress.get("heartbeat_seconds", 15) or 15)
+        heartbeat = int(progress.get("heartbeat_seconds", 15))
     except (TypeError, ValueError):
         heartbeat = 15
     heartbeat = max(1, min(3600, heartbeat))
@@ -3296,10 +3299,10 @@ def get_scan_logging_config(config: dict | None = None) -> dict[str, Any]:
     return {
         "progress": {
             "show_track_starts": _as_truthy(
-                progress.get("show_track_starts", True)
+                progress.get("show_track_starts", False)
             ),
             "show_track_completions": _as_truthy(
-                progress.get("show_track_completions", True)
+                progress.get("show_track_completions", False)
             ),
             "heartbeat_seconds": heartbeat,
         },

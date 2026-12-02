@@ -4303,13 +4303,11 @@ def process_track(
     if metadata_only:
         logger.debug(_consolidated)
     else:
-        # The per-track SCORE line stays in the regular log — it is what the
-        # operator reads to see how one song was rated (score, LF/LB listens,
-        # ISRC, single verdict). Only the progress WRAPPER lines
-        # ("▶ Processing", "▶/✓ Singles detection") are debug-gated.
+        # One line per track is too much for a library scan. It is decision
+        # evidence, so it belongs at DEBUG with the other per-track detail.
         try:
-            from helpers.logging_config import log_unified
-            log_unified(_consolidated)
+            from helpers.logging_config import log_scan_detail
+            log_scan_detail(_consolidated)
         except Exception:
             pass
 

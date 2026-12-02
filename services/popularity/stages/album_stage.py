@@ -578,7 +578,7 @@ def _mb_type_is_corroborated(
     except Exception:
         stored_rich = None
     if stored_rich and stored_rich.casefold() == lower:
-        Logger.info(
+        Logger.debug(
             "[ENRICH] MusicBrainz secondary type confirms the stored type",
             musicbrainz_type=mb_type,
             stored_album_type=stored_rich,
@@ -609,7 +609,7 @@ def _mb_type_is_corroborated(
             total_tracks and (remix_tracks / total_tracks) >= _REMIX_TRACK_CORROBORATION_RATIO
         )
         if has_title_marker or has_track_evidence:
-            Logger.info(
+            Logger.debug(
                 "[ENRICH] MusicBrainz secondary type corroborated by " + (
                     "the album title" if has_title_marker else "track titles"
                 ),
@@ -650,7 +650,7 @@ def _mb_type_is_corroborated(
             detect_greatest_hits_album(album, context.get("artist", ""))
             or "compilation" in (album or "").casefold()
         ):
-            Logger.info(
+            Logger.debug(
                 "[ENRICH] MusicBrainz compilation type applied without a title "
                 "marker — the type is authoritative, the name is not a test",
                 musicbrainz_type=mb_type,
@@ -663,7 +663,7 @@ def _mb_type_is_corroborated(
 
     live_tracks, total_tracks = _live_track_ratio(tracks)
     if total_tracks and (live_tracks / total_tracks) >= _LIVE_TRACK_CORROBORATION_RATIO:
-        Logger.info(
+        Logger.debug(
             "[ENRICH] MusicBrainz secondary type corroborated by track titles",
             musicbrainz_type=mb_type,
             live_track_count=live_tracks,
@@ -715,7 +715,7 @@ def _http_get_bytes(url: str, *, section: str, context: dict[str, Any]) -> bytes
         log_context=context,
     )
     if response.status_code != 200:
-        Logger.info(
+        Logger.debug(
             "[ENRICH] artwork HTTP response had no usable image",
             section=section,
             status_code=response.status_code,
@@ -765,15 +765,15 @@ def _fetch_album_art_with_fallback(
             from services.enrichment.album_art_service import navidrome_art_may_replace
 
             if not navidrome_art_may_replace(_cached_source):
-                Logger.info("[ENRICH] album art cache hit", source=_cached_source or "cached", **context)
+                Logger.debug("[ENRICH] album art cache hit", source=_cached_source or "cached", **context)
                 return "cached"
-            Logger.info(
+            Logger.debug(
                 "[ENRICH] album art cache hit (provider art — checking Navidrome first)",
                 source=_cached_source or "unknown",
                 **context,
             )
         else:
-            Logger.info("[ENRICH] album art cache miss", **context)
+            Logger.debug("[ENRICH] album art cache miss", **context)
     except Exception as exc:
         Logger.warning("[ENRICH] album-art cache check failed", error=_safe_error(exc), **context)
 
@@ -797,12 +797,12 @@ def _fetch_album_art_with_fallback(
                 log_context=context,
             )
             return "navidrome"
-        Logger.info("[ENRICH] Navidrome returned no album art", **context)
+        Logger.debug("[ENRICH] Navidrome returned no album art", **context)
     except Exception as exc:
         Logger.warning("[ENRICH] Navidrome album-art provider failed", error=_safe_error(exc), **context)
 
     if _cached_blob:
-        Logger.info("[ENRICH] album art kept", source=_cached_source or "cached", **context)
+        Logger.debug("[ENRICH] album art kept", source=_cached_source or "cached", **context)
         return "cached"
 
     try:
@@ -811,7 +811,7 @@ def _fetch_album_art_with_fallback(
     except Exception:
         _skip_album_lookup = False
     if _skip_album_lookup:
-        Logger.info(
+        Logger.debug(
             "[ENRICH] album-art online providers skipped",
             reason="do-not-search-album-release",
             **context,
@@ -837,7 +837,7 @@ def _fetch_album_art_with_fallback(
                 log_context=context,
             )
             return "musicbrainz"
-        Logger.info("[ENRICH] MusicBrainz/CAA returned no album art", **context)
+        Logger.debug("[ENRICH] MusicBrainz/CAA returned no album art", **context)
     except Exception as exc:
         Logger.warning("[ENRICH] MusicBrainz/CAA album-art provider failed", error=_safe_error(exc), **context)
 
@@ -864,7 +864,7 @@ def _fetch_album_art_with_fallback(
                     log_context=context,
                 )
                 return "audiodb"
-        Logger.info("[ENRICH] AudioDB returned no album art", **context)
+        Logger.debug("[ENRICH] AudioDB returned no album art", **context)
     except Exception as exc:
         Logger.warning("[ENRICH] AudioDB album-art provider failed", error=_safe_error(exc), **context)
 
@@ -874,7 +874,7 @@ def _fetch_album_art_with_fallback(
         and discogs_token.casefold() not in {"your_discogs_token", "your_token", "placeholder"}
     )
     if not token_is_valid:
-        Logger.info("[ENRICH] Discogs album-art provider skipped", reason="token unavailable", **context)
+        Logger.debug("[ENRICH] Discogs album-art provider skipped", reason="token unavailable", **context)
     else:
         try:
             from api_clients.discogs_http import DiscogsHttpClient
@@ -900,11 +900,11 @@ def _fetch_album_art_with_fallback(
                         log_context=context,
                     )
                     return "discogs"
-            Logger.info("[ENRICH] Discogs returned no album art", **context)
+            Logger.debug("[ENRICH] Discogs returned no album art", **context)
         except Exception as exc:
             Logger.warning("[ENRICH] Discogs album-art provider failed", error=_safe_error(exc), **context)
 
-    Logger.info("[ENRICH] album-art pipeline completed without artwork", **context)
+    Logger.debug("[ENRICH] album-art pipeline completed without artwork", **context)
     return None
 
 
@@ -934,7 +934,7 @@ def _fetch_artist_metadata(artist: str) -> dict[str, Any]:
             )
 
     if result["bio"]:
-        Logger.info("[ENRICH] artist biography lookup skipped", reason="already cached", **context)
+        Logger.debug("[ENRICH] artist biography lookup skipped", reason="already cached", **context)
     else:
         try:
             bio = _call_with_heartbeat(
@@ -948,7 +948,7 @@ def _fetch_artist_metadata(artist: str) -> dict[str, Any]:
             Logger.warning("[ENRICH] biography lookup failed", error=_safe_error(exc), **context)
 
     if result["country"]:
-        Logger.info("[ENRICH] artist country lookup skipped", reason="already cached", **context)
+        Logger.debug("[ENRICH] artist country lookup skipped", reason="already cached", **context)
     else:
         try:
             mb_client = get_shared_mb_client()
@@ -963,7 +963,7 @@ def _fetch_artist_metadata(artist: str) -> dict[str, Any]:
             Logger.warning("[ENRICH] country lookup failed", error=_safe_error(exc), **context)
 
     if result["image_url"]:
-        Logger.info("[ENRICH] artist image lookup skipped", reason="already cached", **context)
+        Logger.debug("[ENRICH] artist image lookup skipped", reason="already cached", **context)
     else:
         try:
             from api_clients.audiodb import get_artist_fanart
@@ -1014,7 +1014,7 @@ def _fetch_artist_metadata(artist: str) -> dict[str, Any]:
             _members_fresh = False
 
     if _members_fresh:
-        Logger.info("[ENRICH] artist members lookup skipped", reason="fresh cache", **context)
+        Logger.debug("[ENRICH] artist members lookup skipped", reason="fresh cache", **context)
     else:
         try:
             members = _call_with_heartbeat(
@@ -1028,12 +1028,12 @@ def _fetch_artist_metadata(artist: str) -> dict[str, Any]:
                 result["members"] = json.dumps(members, ensure_ascii=False)
                 result["members_last_updated"] = datetime.now(timezone.utc).isoformat()
             else:
-                Logger.info("[ENRICH] artist members lookup returned nothing", **context)
+                Logger.debug("[ENRICH] artist members lookup returned nothing", **context)
         except Exception as exc:
             Logger.warning("[ENRICH] artist members lookup failed", error=_safe_error(exc), **context)
 
     if not any(result.values()):
-        Logger.info("[ENRICH] artist metadata persistence skipped", reason="no values resolved", **context)
+        Logger.debug("[ENRICH] artist metadata persistence skipped", reason="no values resolved", **context)
     else:
         try:
             with _log_section("artist_metadata.database_write", **context):
@@ -1054,7 +1054,7 @@ def _fetch_artist_metadata(artist: str) -> dict[str, Any]:
         except Exception as exc:
             Logger.warning("[ENRICH] artist metadata persistence failed", error=_safe_error(exc), **context)
 
-    Logger.info(
+    Logger.debug(
         "[ENRICH] artist metadata result",
         country=result["country"],
         has_bio=bool(result["bio"]),
@@ -1160,7 +1160,7 @@ def refresh_similar_artists(artist: str, options: dict[str, Any]) -> dict[str, l
     context = {"artist": artist}
 
     if options.get("singles_only") or options.get("singles_with_missing_popularity"):
-        Logger.info("[ENRICH] similar artists skipped", reason="singles pass", **context)
+        Logger.debug("[ENRICH] similar artists skipped", reason="singles pass", **context)
         return result
 
     try:
@@ -1722,7 +1722,7 @@ def _lookup_musicbrainz_album_type(
                     continue
                 best = _candidate
                 score = _candidate_score
-                Logger.info(
+                Logger.debug(
                     "[ENRICH] Preferring the Album release group over an "
                     "EP/Single match for an album-sized local release",
                     local_track_count=local_track_count,

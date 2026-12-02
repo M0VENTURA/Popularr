@@ -223,8 +223,8 @@
             ((global.pageConfig && global.pageConfig.logging
               && global.pageConfig.logging.progress) || {}),
             {
-              show_track_starts: getChecked('log_show_track_starts', true),
-              show_track_completions: getChecked('log_show_track_completions', true),
+              show_track_starts: getChecked('log_show_track_starts', false),
+              show_track_completions: getChecked('log_show_track_completions', false),
               heartbeat_seconds: (() => {
                 const raw = parseInt(getValue('log_heartbeat_seconds', '15'), 10);
                 return Number.isFinite(raw) ? Math.max(1, Math.min(3600, raw)) : 15;

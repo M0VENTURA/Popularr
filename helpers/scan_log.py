@@ -98,7 +98,11 @@ def log_event(
         else:
             log_unified_level(line, level=level)
     except Exception as exc:  # logging must never break a scan
-        logger.debug("Scan event emit failed", event=event, error=str(exc))
+        logger.debug(
+            "Scan event emit failed",
+            scan_event=event,
+            error=str(exc),
+        )
 
 
 def log_evidence(event: str, message: str, **context: Any) -> None:
@@ -585,6 +589,7 @@ def album_final_results(
     *,
     config: dict[str, Any] | None = None,
     show_genres: bool | None = None,
+    show_ratings: bool = True,
 ) -> None:
     """Emit the one authoritative per-album result block.
 
@@ -614,7 +619,7 @@ def album_final_results(
                 log_unified(f"[SCAN] {line}" if line else "[SCAN]")
 
         lines: list[str] = []
-        if cfg["show_final_ratings"]:
+        if cfg["show_final_ratings"] and show_ratings:
             lines = ["", f"Final results: {album}", ""]
             for row in ordered:
                 title = str(row.get("title") or "?")
@@ -697,8 +702,8 @@ def _logging_config() -> dict[str, Any]:
     except Exception:
         return {
             "progress": {
-                "show_track_starts": True,
-                "show_track_completions": True,
+                "show_track_starts": False,
+                "show_track_completions": False,
                 "heartbeat_seconds": 15,
             },
             "results": {

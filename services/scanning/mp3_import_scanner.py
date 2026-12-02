@@ -178,7 +178,7 @@ class MP3ImportScanner:
             self._update_track_from_file(track_id, file_path, db_artist, db_title, db_album)
 
             if idx % 50 == 0:
-                logger.info("Progress", processed=idx, total=self.total_files)
+                logger.debug("Progress", processed=idx, total=self.total_files)
                 _write_progress(
                     True,
                     processed=self.processed,
@@ -236,7 +236,7 @@ class MP3ImportScanner:
             self._scan_single_file(file_path)
 
             if idx % 10 == 0:
-                logger.info("Progress", processed=idx, total=self.total_files)
+                logger.debug("Progress", processed=idx, total=self.total_files)
                 _write_progress(
                     True,
                     current_file=os.path.basename(file_path),

@@ -3639,8 +3639,8 @@ def _create_new_music_playlist() -> int:
         if not _playlist_sync_succeeded(sync_res):
             return 0
         if not sync_res.get("skipped"):
-            log_unified(
-                f"📄 Playlist: Synced '{_NEW_MUSIC_PLAYLIST_NAME}' to Navidrome "
+            log_scan_detail(
+                f"[PLAYLIST] Synced '{_NEW_MUSIC_PLAYLIST_NAME}' to Navidrome "
                 f"({len(_song_ids)} tracks)"
             )
         return len(_song_ids)
@@ -6905,7 +6905,7 @@ def _create_genre_top_track_playlists(
             if sync_res.get("skipped"):
                 skipped_unchanged += 1
             else:
-                log_unified(f"📄 Playlist: Synced '{playlist_name}' to Navidrome ({len(_song_ids)} tracks)")
+                log_scan_detail(f"[PLAYLIST] Synced '{playlist_name}' to Navidrome ({len(_song_ids)} tracks)")
                 written += 1
 
             try:
@@ -8778,7 +8778,7 @@ def _sync_single_curated_playlist(
     if not _playlist_sync_succeeded(sync_res):
         return False
     if not sync_res.get("skipped"):
-        log_unified(f"📄 Playlist: Synced '{playlist_name}' to Navidrome ({len(song_ids)} tracks)")
+        log_scan_detail(f"[PLAYLIST] Synced '{playlist_name}' to Navidrome ({len(song_ids)} tracks)")
     return True
 
 

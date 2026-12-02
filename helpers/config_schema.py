@@ -1369,13 +1369,16 @@ _LOGGING_FIELDS: tuple[ConfigField, ...] = (
     ),
     ConfigField(
         key="progress.show_track_starts", id="log_show_track_starts",
-        label="Show track starts", kind="bool", default=True,
-        group="logging_scan", section="logging", layout="row-switch", help="",
+        label="Show per-track starts", kind="bool", default=False,
+        group="logging_scan", section="logging", layout="row-switch",
+        help="One INFO line per track. Off keeps the scan log to album/section "
+             "outcomes; detail is always available at DEBUG. Default: <strong>Off</strong>.",
     ),
     ConfigField(
         key="progress.show_track_completions", id="log_show_track_completions",
-        label="Show track completions", kind="bool", default=True,
-        group="logging_scan", section="logging", layout="row-switch", help="",
+        label="Show per-track completions", kind="bool", default=False,
+        group="logging_scan", section="logging", layout="row-switch",
+        help="One INFO line per completed track. Default: <strong>Off</strong>.",
     ),
     ConfigField(
         key="results.show_final_ratings", id="log_show_final_ratings",

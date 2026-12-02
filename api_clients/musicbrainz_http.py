@@ -862,7 +862,7 @@ class MusicBrainzHttpClient:
 
         payload, recordings = _fetch(inc)
         if not recordings and inc and inc != "artist-credits":
-            logger.info(
+            logger.debug(
                 "MusicBrainz work browse returned nothing — retrying with artist-credits only",
                 work_mbid=work_mbid,
                 inc=inc,

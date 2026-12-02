@@ -158,13 +158,11 @@ class TestInstrumentationIsGatedNotDeleted:
             "them per finalise pass buried the scan report"
         )
 
-    def test_per_track_chatter_is_gated_but_the_score_line_survives(self):
-        """The SCORE line is what the operator reads; the wrappers are chatter.
+    def test_per_track_chatter_is_debug_only(self):
+        """A library scan should not print a line for every track.
 
-        ``[TRACK] 🎵 "<title>" | Score: … | ISRC: … | Single: …`` must stay at
-        INFO (it carries the per-song verdict). The ``▶ Processing`` /
-        ``▶ Singles detection`` / ``✓ Singles detection done`` wrappers are
-        detail.
+        The scored line still exists for diagnosis, but it is decision
+        evidence: it belongs at DEBUG with the per-track wrappers.
         """
         src = (REPO_ROOT / "services/popularity/stages/track_stage.py").read_text(
             encoding="utf-8"
@@ -179,11 +177,11 @@ class TestInstrumentationIsGatedNotDeleted:
                 f"{marker!r} must be debug-gated"
             )
 
-        # The scored line -> still INFO
+        # The scored line -> DEBUG too
         score_idx = src.index('f"[TRACK] 🎵 \\"')
-        assert "log_unified(_consolidated)" in src[score_idx:], (
-            "the per-track SCORE line must stay visible — it carries the "
-            "score/LF/LB/ISRC/single verdict the operator reads"
+        assert "log_scan_detail(_consolidated)" in src[score_idx:], (
+            "the per-track SCORE line must be DEBUG-gated; it carries the "
+            "score/LF/LB/ISRC/single verdict but one line per track is noise"
         )
 
 

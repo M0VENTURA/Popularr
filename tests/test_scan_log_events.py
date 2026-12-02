@@ -240,8 +240,8 @@ class TestConfigDefaults:
     def test_defaults(self):
         cfg = ch.get_scan_logging_config({"logging": {}})
         assert cfg["progress"] == {
-            "show_track_starts": True,
-            "show_track_completions": True,
+            "show_track_starts": False,
+            "show_track_completions": False,
             "heartbeat_seconds": 15,
         }
         assert cfg["results"]["genre_display"] == "defaults_with_exceptions"

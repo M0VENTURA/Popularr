@@ -1474,7 +1474,7 @@ class NavidromeClient:
                 code_int = None
             if code_int == 70:
                 # Routine stale id: ONE low-noise line, not a per-user warning.
-                logger.info(
+                logger.debug(
                     "Navidrome does not know this song id — stale id, rating skipped",
                     track_id=track_id,
                     rating=rating,

@@ -36,7 +36,7 @@ from helpers.config_helpers import (
     get_prefetch_budget_seconds,
     get_track_timeout_seconds,
 )
-from helpers.logging_config import log_unified
+from helpers.logging_config import log_scan_detail, log_unified
 from helpers.normalization_service import (
     is_track_artist_placeholder,
     safe_album_rename,
@@ -1431,7 +1431,7 @@ def _close_artist_essential_section(artist_name: str | None, options: dict[str, 
         _essential_started = time.monotonic()
         _sync_essential_playlist(artist_name, featured_rows=featured_rows)
         done.add(key)
-        log_unified(
+        log_scan_detail(
             f"[FINALISE_TIMING] artist='{artist_name}' "
             f"essential_playlist={time.monotonic() - _essential_started:.2f}s"
         )
@@ -1657,7 +1657,7 @@ def _apply_popularity_marking_bump(album_results: list[dict[str, Any]]) -> list[
         sources = [s for s in sources if isinstance(s, dict) and str(s.get("source") or "") != "popularity_marked"]
         sources.append({"source": "popularity_marked", "matched": True, "confidence": 0.5})
         tr["single_sources"] = sources
-        log_unified(f"[scan_runner] Popularity marking upgraded '{tr.get('title')}' to high-confidence single (artist top band)")
+        log_scan_detail(f"[scan_runner] Popularity marking upgraded '{tr.get('title')}' to high-confidence single (artist top band)")
 
     return album_results
 
@@ -2565,19 +2565,19 @@ def run_scan(
                         # old code still logged (and stored) a lock that the
                         # compilation rules then overrode.
                         if is_compilation or is_va_compilation:
-                            log_unified(
+                            log_scan_detail(
                                 f"[scan_runner] '{_tr.get('title')}' → catalog top "
                                 "(5★ lock NOT applied: compilation rated per track artist)"
                             )
                         elif bool(options.get("popularity_only")):
-                            log_unified(
+                            log_scan_detail(
                                 f"[scan_runner] '{_tr.get('title')}' → catalog top "
                                 "(5★ lock NOT applied: popularity-only scan caps regular albums at 4★)"
                             )
                         continue
                     _tr["_global_5star_locked"] = True
                     if not bool(_tr.get("exclude_from_stats")) and not bool(_tr.get("is_live")):
-                        log_unified(f"[scan_runner] '{_tr.get('title')}' → GLOBAL 5★ LOCKED (raw {float(_tr.get('_raw_combined') or 0):.1f}, catalog top)")
+                        log_scan_detail(f"[scan_runner] '{_tr.get('title')}' → GLOBAL 5★ LOCKED (raw {float(_tr.get('_raw_combined') or 0):.1f}, catalog top)")
 
         try:
             _sd = get_config().get("single_detection") or {}
@@ -2667,7 +2667,7 @@ def run_scan(
                 _locked_ids = _compute_global_5star_locked_ids(artist, _all_artist_results, options)
                 if _locked_ids:
                     _artist_5star_locked_ids[artist] = _locked_ids
-                    log_unified(f"[scan_runner] Global 5★ pre-pass: locked {len(_locked_ids)} catalog top track(s) for '{artist}'")
+                    log_scan_detail(f"[scan_runner] Global 5★ pre-pass: locked {len(_locked_ids)} catalog top track(s) for '{artist}'")
         except Exception as exc:
             logger.debug("Global 5★ pre-pass failed", artist=artist, error=str(exc))
 
@@ -2676,7 +2676,7 @@ def run_scan(
         # can feed a genre playlist, and therefore the playlists that owe a
         # cover check.
         if pending:
-            log_unified(
+            log_scan_detail(
                 f"[GLOBAL_RECONCILIATION] Cross-album caps and locks for "
                 f"'{artist}' ({len(pending)} pending album(s))"
             )
@@ -2832,6 +2832,9 @@ def run_scan(
                     str(report.get("album") or ""),
                     album_results,
                     show_genres=not _genre_lookup_failed,
+                    # A library scan gets the section report, not one full table
+                    # per album; an album-scoped scan still gets the table.
+                    show_ratings=bool(options.get("album_filter")),
                 )
             except Exception as _results_exc:
                 logger.debug(
@@ -2874,7 +2877,7 @@ def run_scan(
                             reason=str(_name_update.get("reason") or ""),
                         ) or {}
                         if _res.get("changed"):
-                            log_unified(f"[ALBUM_NAME] '{artist_name} - {_old}' → '{_resolved}' (reason={_name_update.get('reason')}, db={_res.get('db_updated')}, files={_res.get('files_updated')})")
+                            log_scan_detail(f"[ALBUM_NAME] '{artist_name} - {_old}' → '{_resolved}' (reason={_name_update.get('reason')}, db={_res.get('db_updated')}, files={_res.get('files_updated')})")
                         else:
                             logger.debug(
                                 "[ALBUM_NAME] Rename produced no change",
@@ -3035,7 +3038,7 @@ def run_scan(
                         else:
                             options.pop("artist_listen_override", None)
 
-                        log_unified(f"[scan_runner] Pass-1 artist pre-scan: {_pre_primary} — {len(_pre_scores)} catalogue score(s), {len(_pre_listens)} listen(s) pre-loaded")
+                        log_scan_detail(f"[scan_runner] Pass-1 artist pre-scan: {_pre_primary} - {len(_pre_scores)} catalogue score(s), {len(_pre_listens)} listen(s) pre-loaded")
                     except Exception as exc:
                         logger.debug("Pass-1 artist pre-scan failed", artist=artist, error=str(exc))
                         options.pop("artist_stats_override", None)
@@ -3082,7 +3085,10 @@ def run_scan(
                 _last_letter = _letter
                 log_unified(f"Popularity Scan - Letter '{_letter}'")
 
-            log_unified(f"[{album_index}/{total_albums}] Processing: \"{str(album or '').strip()}\" ({len(tracks or [])} Tracks)")
+            log_scan_detail(
+                f"[{album_index}/{total_albums}] Processing: "
+                f"\"{str(album or '').strip()}\" ({len(tracks or [])} Tracks)"
+            )
 
             _is_compilation_artist = _is_comp_artist(artist)
             if artist and artist not in artist_mb_singles_cache and not _is_compilation_artist:
@@ -3153,7 +3159,7 @@ def run_scan(
                         artist, album, scan_type, _forced_days
                     ):
                         skip_album = True
-                        log_unified(
+                        log_scan_detail(
                             f"Popularity Scan - Skipping forced "
                             f"{'finalise' if _mode_finalise else 'singles'} pass for "
                             f"\"{str(album or '').strip()}\" "
@@ -3186,7 +3192,7 @@ def run_scan(
                 if skip_days > 0:
                     if was_album_scanned(artist, album, scan_type, skip_days):
                         skip_album = True
-                        log_unified(f"Popularity Scan - Skipping album \"{str(album or '').strip()}\" (scanned within last {skip_days} days)")
+                        log_scan_detail(f"Popularity Scan - Skipping album \"{str(album or '').strip()}\" (scanned within last {skip_days} days)")
                     elif get_feature("skip_unchanged_albums", True) and tracks and not _mode_meta:
                         # "Assessed" is asked through the ONE helper, so this gate
                         # and the gap fill below cannot disagree about it.
@@ -3205,7 +3211,7 @@ def run_scan(
                             )
                         if all_done:
                             skip_album = True
-                            log_unified(f"Popularity Scan - Skipping album \"{str(album or '').strip()}\" (no changes detected)")
+                            log_scan_detail(f"Popularity Scan - Skipping album \"{str(album or '').strip()}\" (no changes detected)")
 
                 # Completeness override: never skip an album that is still missing
                 # genres/tags, scores, album type, or recording MBIDs.
@@ -3237,7 +3243,7 @@ def run_scan(
                         _missing_popularity = []
                     if _missing_popularity:
                         skip_album = False
-                        log_unified(
+                        log_scan_detail(
                             f"Popularity Scan - Album \"{str(album or '').strip()}\" "
                             f"has {len(_missing_popularity)} track(s) missing a "
                             "Last.fm/ListenBrainz count — finalise will look it up"
@@ -3271,7 +3277,7 @@ def run_scan(
                     )
                     if _unassessed:
                         skip_album = False
-                        log_unified(
+                        log_scan_detail(
                             f"Popularity Scan - Album \"{str(album or '').strip()}\" has "
                             f"{len(_unassessed)} of {len(tracks or [])} track(s) with no "
                             "singles verdict — running it instead of skipping "
@@ -3292,7 +3298,7 @@ def run_scan(
             # albums (else the completeness override would re-run them forever).
             if skip_album and not options.get("metadata_only") and _album_scored_but_never_rated(tracks):
                 skip_album = False
-                log_unified(
+                log_scan_detail(
                     f"Popularity Scan - Album \"{str(album or '').strip()}\" scored but never rated "
                     "(no stars) — running it to assign them"
                 )
@@ -3303,7 +3309,7 @@ def run_scan(
             # above: reuse the stored scores, do NOT force a metadata re-run.
             if skip_album and not options.get("metadata_only") and _album_needs_star_reconcile(tracks):
                 skip_album = False
-                log_unified(
+                log_scan_detail(
                     f"Popularity Scan - Album \"{str(album or '').strip()}\" has provisional stars "
                     "(artist not reconciled) — running it to finalise ratings"
                 )
@@ -3468,12 +3474,12 @@ def run_scan(
                         "detected_album_type": _stored_album_type,
                         "album_context": {},
                     }
-                    log_unified(
+                    log_scan_detail(
                         f"[POPULARITY] Track-scoped: using stored album identity "
                         f"for '{artist} - {album}' (no album enrichment)"
                     )
                 else:
-                    log_unified(f"[POPULARITY] Enriching album: {artist} - {album}")
+                    log_scan_detail(f"[POPULARITY] Enriching album: {artist} - {album}")
 
                     album_result = _bounded_album_phase(
                         enrich_album,
@@ -3510,7 +3516,7 @@ def run_scan(
                         albums_processed += 1
                         continue
 
-                    log_unified(f"[POPULARITY] Album enriched: {artist} - {album} (type={album_result.get('detected_album_type')})")
+                    log_scan_detail(f"[POPULARITY] Album enriched: {artist} - {album} (type={album_result.get('detected_album_type')})")
 
                 # Re-derive live-album context and per-track exclude_from_stats now
                 # that the detected album type is known.
@@ -3654,7 +3660,7 @@ def run_scan(
                             except Exception as exc:
                                 logger.debug("Missing-releases refresh failed", artist=artist, error=str(exc))
 
-                    log_unified(f"[POPULARITY] Prefetching popularity + release data for '{artist}'")
+                    log_scan_detail(f"[POPULARITY] Prefetching popularity + release data for '{artist}'")
                     _prefetch_start = time.monotonic()
                     _prefetch_report = _bounded_call_report(
                         _prefetch_artist_work,
@@ -3668,7 +3674,7 @@ def run_scan(
 
                     _prefetch_elapsed = time.monotonic() - _prefetch_start
                     prefetched_popularity = _prefetch_state["prefetched_popularity"]
-                    log_unified(f"[POPULARITY] Prefetch complete for '{artist}' in {_prefetch_elapsed:.1f}s ({len(prefetched_popularity or {})} tracks pre-loaded)")
+                    log_scan_detail(f"[POPULARITY] Prefetch complete for '{artist}' in {_prefetch_elapsed:.1f}s ({len(prefetched_popularity or {})} tracks pre-loaded)")
 
                 # -------------------------------------------------------------
                 # ⭐ ONE RELEASE PULL PER ALBUM.
@@ -3841,7 +3847,7 @@ def run_scan(
                                     _cur.pop("recording_mbid", None)
                                     _cur.pop("release_track_title", None)
                                     _cur["source"] = ""
-                                    log_unified(
+                                    log_scan_detail(
                                         f"[scan_runner] Album-tracklist identity dropped — release no longer "
                                         f"corroborates title='{_t.get('title')}' ({artist} - {album})"
                                     )
@@ -3878,7 +3884,7 @@ def run_scan(
                                         if _row_entry
                                         else int(_cur["listenbrainz_listens"] or 0)
                                     )
-                                    log_unified(
+                                    log_scan_detail(
                                         f"[scan_runner] Album-tracklist LB match for '{_t.get('title')}' "
                                         f"({artist} - {album}): {_shown_listens} listens "
                                         f"(release={_rel_listens}, kept={_lb_won}, "
@@ -4462,7 +4468,7 @@ def run_scan(
                         except Exception as exc:
                             logger.debug("Post-singles enrichment failed", artist=artist, album=album, error=str(exc))
 
-                    log_unified(f"[POPULARITY] Post-singles enrichment for '{artist} - {album}' (covers, genres, artist metadata)")
+                    log_scan_detail(f"[POPULARITY] Post-singles enrichment for '{artist} - {album}' (covers, genres, artist metadata)")
                     _bounded_album_phase(
                         _post_singles_enrichment_work,
                         section="post_singles_enrichment",
@@ -4967,7 +4973,7 @@ def run_scan(
                                     proposed=_new_name, reason=_verdict,
                                 )
                                 if "duplicat" in _verdict:
-                                    log_unified(
+                                    log_scan_detail(
                                         f"[ALBUM_NAME] Rejected duplicate-annotation rename for "
                                         f"'{artist} - {album}' → '{_new_name}' ({_verdict})"
                                     )

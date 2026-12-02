@@ -1693,12 +1693,12 @@ class CoverDetector:
         ]
         _settled = len(seen_track_ids)
         if _to_check:
-            log_unified(
+            log_scan_detail(
                 f"[COVER_DETECT] Checking {len(_to_check)} track(s) for "
                 f"'{artist} - {album}' ({_settled} already settled)"
             )
         else:
-            log_unified(
+            log_scan_detail(
                 f"[COVER_DETECT] All {len(tracks)} track(s) already settled for "
                 f"'{artist} - {album}' — nothing to check"
             )
