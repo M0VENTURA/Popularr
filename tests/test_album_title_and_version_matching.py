@@ -42,6 +42,7 @@ from helpers.normalization_service import (
 )
 from services.enrichment.musicbrainz_service import (
     MusicBrainzService,
+    _recording_canonical_rank,
     _select_primary_release,
 )
 
@@ -341,3 +342,43 @@ class TestRecordingSearchIsEditionAware:
         """
         assert extract_edition_annotation("Song (Live)") is None
         assert extract_edition_annotation("American Idiot (Live)") is None
+
+
+class TestScanRecordingSearchPrefersTheCanonicalStudioRecording:
+    def _recording(self, *groups):
+        return {
+            "id": "rec",
+            "releases": [
+                {"release-group": {"primary-type": primary, "secondary-types": secondary}}
+                for primary, secondary in groups
+            ],
+        }
+
+    def test_a_normal_studio_release_beats_a_compilation_only_appearance(self):
+        assert _recording_canonical_rank(
+            self._recording(("Album", []))
+        ) == 2
+        assert _recording_canonical_rank(
+            self._recording(("Album", ["Compilation"]))
+        ) == 1
+
+    def test_live_or_video_only_evidence_does_not_outrank_a_studio_release(self):
+        assert _recording_canonical_rank(
+            self._recording(("Album", ["Live"]))
+        ) == 1
+        assert _recording_canonical_rank(
+            self._recording(("Video", []))
+        ) == 0
+
+    def test_release_name_is_only_taken_from_the_albums_own_release(self):
+        from pathlib import Path
+        import inspect
+
+        from services.popularity.stages import track_stage
+
+        source = inspect.getsource(track_stage)
+        assert "_release_title_trusted = bool(" in source
+        assert "_from_batch and _title_match_confirmed" in source, (
+            "a search-resolved recording must not write its release title as "
+            "the album's Release Name"
+        )

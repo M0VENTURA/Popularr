@@ -706,6 +706,36 @@ def _recording_live_affinity(recording: Any) -> bool | None:
 _REMIX_TITLE_TOKENS = frozenset({"remix", "remixed", "re-mix", "re-mixed", "mix"})
 
 
+def _recording_canonical_rank(recording: Any) -> int:
+    """Prefer a recording that appears on a normal studio release.
+
+    The manual track picker already ranks studio releases above compilation
+    appearances. The scan's search used the raw MusicBrainz order, so a
+    compilation-only recording with the same title and length could win over
+    the canonical recording. 2 = studio non-compilation, 1 = studio, 0 = only
+    compilation/live/video evidence or no releases.
+    """
+    if not isinstance(recording, dict):
+        return 0
+    releases = [r for r in (recording.get("releases") or []) if isinstance(r, dict)]
+    if not releases:
+        return 0
+    studio_primary = {"album", "single", "ep", "other"}
+    best = 0
+    for release in releases:
+        primary = _release_group_primary_type_of(release)
+        secondary = {
+            str(s).strip().casefold()
+            for s in _release_group_secondary_types_of(release)
+        }
+        if primary not in studio_primary:
+            continue
+        best = max(best, 1)
+        if not secondary & {"compilation", "live", "remix", "soundtrack", "video"}:
+            best = 2
+    return best
+
+
 def _recording_remix_affinity(recording: Any) -> bool | None:
     """Is this search candidate a REMIX recording, an original, or unknown?
 
@@ -1069,6 +1099,7 @@ class MusicBrainzService:
         annotation: str | None = None,
         is_remix: bool = False,
         length_bucket: int | None = None,
+        limit: int = 15,
     ) -> str:
         base = f"{artist.casefold().strip()}::{title.casefold().strip()}"
         if is_live:
@@ -1079,9 +1110,15 @@ class MusicBrainzService:
             base = f"{base}::{annotation}"
         if length_bucket is not None:
             base = f"{base}::len{length_bucket}"
+        # The search WINDOW is part of the answer: a result chosen from the
+        # first 5 candidates cannot stand for one chosen from 15 after the
+        # canonical-recording rank was added. Including it also retires stale
+        # pre-fix cache entries once, so a wrongly bound compilation recording
+        # is re-resolved on the next scan instead of surviving for 30 days.
+        base = f"{base}::limit{int(limit)}"
         return base
 
-    def get_suggested_mbid(self, title: str, artist: str, limit: int = 5, **kwargs: Any) -> tuple[str, float]:
+    def get_suggested_mbid(self, title: str, artist: str, limit: int = 15, **kwargs: Any) -> tuple[str, float]:
         is_live_release = bool(kwargs.get("is_live_release"))
         is_remix_release = bool(kwargs.get("is_remix_release"))
         if not is_remix_release:
@@ -1122,6 +1159,7 @@ class MusicBrainzService:
             annotation=edition_annotation,
             is_remix=is_remix_release,
             length_bucket=length_bucket,
+            limit=limit,
         )
         now = time.time()
         with self._mem_lock:
@@ -1251,6 +1289,7 @@ class MusicBrainzService:
                     1 if annotation_ok else 0,
                     _title_rank,
                     _length_rank,
+                    _recording_canonical_rank(recording),
                     score,
                 )
 

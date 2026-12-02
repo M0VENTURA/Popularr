@@ -2060,14 +2060,22 @@ def _resolve_track_mb_metadata(
                 if _should_update_year:
                     payload["year"] = _mb_year
 
+            # Release Name is ALBUM scope, not track scope. A recording search
+            # can resolve a recording from an unrelated compilation ("Kong 2"
+            # for a Hottest 100 row) and writing its release title here made the
+            # album display that release. Only the album's OWN position-verified
+            # release tracklist may supply this value.
+            _release_title_trusted = bool(
+                _from_batch and _title_match_confirmed
+            )
             _mb_release_title = _as_str(mb_data.get("release_title") or "").strip()
-            if _mb_release_title and (
+            if _release_title_trusted and _mb_release_title and (
                 _force_meta or not _as_str(track.get("release_title") or "").strip()
             ):
                 payload["release_title"] = _mb_release_title
 
             _mb_release_year = mb_data.get("release_year")
-            if _mb_release_year and (
+            if _release_title_trusted and _mb_release_year and (
                 _force_meta or not _as_str(track.get("release_year") or "").strip()
             ):
                 try:
