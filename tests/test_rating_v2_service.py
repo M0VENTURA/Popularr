@@ -72,6 +72,32 @@ def test_apply_writes_stars_and_keeps_diagnostics(db_session):
     assert row[0] == row[1] == 5
 
 
+def test_artist_scope_writes_only_that_artist(db_session):
+    _seed(db_session)
+    db_session.execute(text("""
+        INSERT INTO tracks (
+            id, artist, album, album_artist, title, year,
+            listenbrainz_listens, listenbrainz_users, stars, stars_reconciled,
+            single_confidence, file_path
+        ) VALUES (
+            'other-artist', 'Other', 'Other Album', 'Other', 'Other Song', 2020,
+            5000, 500, 3, TRUE, 'low', '/music/other.flac'
+        )
+    """))
+    db_session.commit()
+
+    run_rating_v2(artist="Artist", apply=False, config=_cfg())
+
+    target = db_session.execute(text(
+        "SELECT v2_stars FROM tracks WHERE id='v2a'"
+    )).fetchone()
+    untouched = db_session.execute(text(
+        "SELECT v2_stars FROM tracks WHERE id='other-artist'"
+    )).fetchone()
+    assert target[0] == 5
+    assert untouched[0] is None, "a scoped scan must not write another artist's diagnostics"
+
+
 def test_report_contains_current_and_v2(db_session):
     _seed(db_session)
     run_rating_v2(apply=False, config=_cfg())

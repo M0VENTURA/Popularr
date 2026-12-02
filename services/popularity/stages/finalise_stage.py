@@ -10276,8 +10276,25 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
         if _v2_cfg.get("enabled") and results and not options.get("metadata_only"):
             from services.popularity.rating_v2.service import run_rating_v2
 
+            # Scope the WRITE half to what this scan processed, while
+            # ``run_rating_v2`` still loads the whole library for age cohorts
+            # and artist percentiles. A single-album scan would otherwise
+            # rewrite every diagnostic row and retag unrelated tracks.
+            _v2_pairs = {
+                (
+                    str(r.get("album_artist") or r.get("artist") or "").strip(),
+                    str(r.get("album") or "").strip(),
+                )
+                for r in results
+            }
+            _v2_artists = {artist for artist, _album in _v2_pairs if artist}
+            _v2_albums = {album for _artist, album in _v2_pairs if album}
+            _v2_scope_artist = next(iter(_v2_artists)) if len(_v2_artists) == 1 else None
+            _v2_scope_album = next(iter(_v2_albums)) if len(_v2_albums) == 1 else None
             _sr_cfg = get_star_resync_config()
             _v2_result = run_rating_v2(
+                artist=_v2_scope_artist,
+                album=_v2_scope_album,
                 apply=True,
                 write_file_tags=bool(_sr_cfg.get("write_file_tags")),
                 sync_navidrome=bool(_sr_cfg.get("sync_navidrome")),

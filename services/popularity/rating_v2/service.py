@@ -373,8 +373,17 @@ def run_rating_v2(
         if (not artist or str(row.get("album_artist") or row.get("artist") or "") == artist)
         and (not album or str(row.get("album") or "") == album)
     ]
+    target_ids = {track_id(row) for row in rows}
     computed_at = datetime.now()
-    persisted = persist_v2_diagnostics(results, computed_at=computed_at)
+    # The whole library is computed for cohort/catalogue context, but only the
+    # requested scope is written. A single-album scan must not rewrite 66k
+    # diagnostic rows or apply 66k file/Navidrome changes.
+    scoped_results = {
+        rid: result
+        for rid, result in results.items()
+        if not target_ids or rid in target_ids
+    }
+    persisted = persist_v2_diagnostics(scoped_results, computed_at=computed_at)
     changed = _changed_rows(rows, results)
     stats = {"stars": 0, "files": 0, "file_failures": 0, "navidrome": 0}
     if apply:
@@ -386,7 +395,7 @@ def run_rating_v2(
         )
 
     diagnostics = Counter(
-        str(result.diagnostic or "OK") for result in results.values()
+        str(result.diagnostic or "OK") for result in scoped_results.values()
     )
     albums = len({
         (str(row.get("album_artist") or row.get("artist") or ""), str(row.get("album") or ""))
