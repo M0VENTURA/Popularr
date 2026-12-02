@@ -6750,8 +6750,11 @@ def _create_genre_top_track_playlists(
             winners,
             key=lambda r: (
                 0 if int(r.get("is_compilation") or 0) == 0 else 1,
-                -_essential_reach(r),
+                # ⭐ TIER BEFORE REACH. This key used reach first, so a
+                # higher-reach 4★ could outrank an eligible 5★ and the final
+                # playlist violated "5★ first, then 4★" (LOWER_STAR_USED).
                 -int(r.get("stars") or 0),
+                -_essential_reach(r),
                 str(r.get("title") or "").casefold(),
                 str(r.get("id") or ""),
             ),
@@ -10260,9 +10263,20 @@ def _sync_isrc_popularity() -> tuple[int, list[dict[str, str]]]:
     of ending with "will be recalculated next time".
     """
     try:
-        with db_session() as session:
-            result = session.execute(
-                text("""
+        from services.popularity.rating_write_lock import rating_write_lock
+
+        with rating_write_lock() as _isrc_lock:
+            if not _isrc_lock:
+                logger.warning(
+                    "ISRC popularity sync skipped — another rating writer is running"
+                )
+                log_unified(
+                    "[FINALISE_STAGE] ISRC popularity sync skipped — another rating writer is running"
+                )
+                return 0, []
+            with db_session() as session:
+                result = session.execute(
+                    text("""
                     UPDATE tracks AS target
                     SET popularity = CASE
                             WHEN COALESCE(target.popularity, target.final_score, 0) <= 0
@@ -10309,16 +10323,16 @@ def _sync_isrc_popularity() -> tuple[int, list[dict[str, str]]]:
                     RETURNING id, album,
                               COALESCE(NULLIF(album_artist, ''), artist) AS artist
                 """)
-            )
-            rows = result.fetchall() or []
-            affected: list[dict[str, str]] = []
-            for row in rows:
-                mapping = row._mapping
-                artist = str(mapping.get("artist") or "").strip()
-                album = str(mapping.get("album") or "").strip()
-                if artist and album:
-                    affected.append({"artist": artist, "album": album})
-            return len(rows), affected
+                )
+                rows = result.fetchall() or []
+                affected: list[dict[str, str]] = []
+                for row in rows:
+                    mapping = row._mapping
+                    artist = str(mapping.get("artist") or "").strip()
+                    album = str(mapping.get("album") or "").strip()
+                    if artist and album:
+                        affected.append({"artist": artist, "album": album})
+                return len(rows), affected
     except Exception as exc:
         logger.warning("ISRC popularity sync failed", error=str(exc))
         return 0, []

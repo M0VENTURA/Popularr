@@ -10,6 +10,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
+import time as _time
 from typing import Any, Callable, Iterable
 
 import structlog
@@ -179,6 +180,64 @@ def load_rating_v2_rows(
     return [_row_to_track(row) for row in rows]
 
 
+#: Bounded write batches. A whole-catalogue UPDATE held one transaction (and
+#: the row locks for every touched track) until the very end; a lock wait or a
+#: database restart then discarded all of it. 500 rows keeps each transaction
+#: short enough to commit between other writers.
+_V2_WRITE_BATCH = 500
+
+
+def _is_retryable_write_error(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in (
+            "lock timeout",
+            "locknotavailable",
+            "deadlock detected",
+            "canceling statement",
+            "connection",
+            "server closed the connection",
+            "in recovery mode",
+            "could not serialize",
+        )
+    )
+
+
+def _execute_batched_update(
+    stmt: Any,
+    params: list[dict[str, Any]],
+    *,
+    label: str,
+) -> int:
+    """Commit ``stmt`` in bounded batches, retrying transient DB failures."""
+    total = 0
+    for start in range(0, len(params), _V2_WRITE_BATCH):
+        chunk = params[start:start + _V2_WRITE_BATCH]
+        for attempt in range(4):
+            try:
+                with db_session() as session:
+                    session.execute(stmt, chunk)
+                    session.commit()
+                total += len(chunk)
+                break
+            except Exception as exc:
+                if attempt >= 3 or not _is_retryable_write_error(exc):
+                    raise
+                delay = 2 ** attempt
+                logger.warning(
+                    "Rating V2 write batch retrying after DB contention",
+                    label=label,
+                    batch_start=start,
+                    batch_size=len(chunk),
+                    attempt=attempt + 1,
+                    retry_in_s=delay,
+                    error=str(exc),
+                )
+                _time.sleep(delay)
+    return total
+
+
 def _diagnostic_values(result: RatingV2Result, computed_at: datetime) -> dict[str, Any]:
     values = result.as_dict()
     values["v2_computed_at"] = computed_at
@@ -205,10 +264,7 @@ def persist_v2_diagnostics(
         .where(Track.__table__.c.id == bindparam("b_id"))
         .values({key: bindparam(key) for key in _DIAGNOSTIC_KEYS})
     )
-    with db_session() as session:
-        session.execute(stmt, params)
-        session.commit()
-    return len(params)
+    return _execute_batched_update(stmt, params, label="diagnostics")
 
 
 def _changed_rows(
@@ -281,9 +337,7 @@ def apply_v2_stars(
         .where(Track.__table__.c.id == bindparam("b_id"))
         .values(stars=bindparam("stars"), stars_reconciled=True)
     )
-    with db_session() as session:
-        session.execute(stmt, params)
-        session.commit()
+    _execute_batched_update(stmt, params, label="stars")
 
     file_ok: list[str] = []
     file_failures = 0
@@ -430,12 +484,22 @@ def run_rating_v2(
     )
     stats = {"stars": 0, "files": 0, "file_failures": 0, "navidrome": 0}
     if apply:
-        stats = apply_v2_stars(
-            rows,
-            results,
-            write_file_tags=write_file_tags,
-            sync_navidrome=sync_navidrome,
-        )
+        from services.popularity.rating_write_lock import rating_write_lock
+
+        with rating_write_lock() as _write_lock:
+            if not _write_lock:
+                return {
+                    "ok": False,
+                    "engine": "v2",
+                    "apply": True,
+                    "error": "Another rating writer is active; V2 apply was skipped.",
+                }
+            stats = apply_v2_stars(
+                rows,
+                results,
+                write_file_tags=write_file_tags,
+                sync_navidrome=sync_navidrome,
+            )
         _stage(
             95.0,
             f"Applied {stats.get('stars', 0):,} star change(s), "
