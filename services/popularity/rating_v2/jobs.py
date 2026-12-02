@@ -180,7 +180,7 @@ def start_rating_v2(
                     progress=_progress,
                 )
             else:
-                from services.popularity.star_resync_service import get_star_resync_config
+                from helpers.config_helpers import get_star_resync_config
 
                 sr = get_star_resync_config()
                 from services.scanning.navidrome_rescan_service import defer_rescan
