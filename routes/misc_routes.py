@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import threading
 from collections import Counter
@@ -280,6 +281,43 @@ def _self_heal_tracks_schema() -> None:
         logger.warning("Search schema self-heal failed", error=str(exc))
 
 
+def _search_token_params(query: str) -> tuple[list[str], dict[str, str]]:
+    """Lower-case word tokens and their escaped LIKE parameters."""
+    tokens = re.findall(r"[a-z0-9]+", str(query or "").casefold())[:8]
+    params: dict[str, str] = {}
+    for index, token in enumerate(tokens):
+        escaped = (
+            token.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        params[f"tok{index}"] = f"%{escaped}%"
+    return tokens, params
+
+
+def _search_token_filter(tokens: list[str], fields: list[str]) -> str:
+    """SQL OR/AND fragment for all-token matching across several columns.
+
+    Each token may appear in ANY field; every token must appear in at least
+    one. This is what lets ``hottest 100 2004`` match
+    ``Triple J's Hottest 100 (2004) (2004)`` despite the punctuation.
+    """
+    if not tokens:
+        return ""
+    clauses: list[str] = []
+    for index in range(len(tokens)):
+        alternatives = [
+            f"LOWER(COALESCE({field}, '')) LIKE :tok{index}"
+            for field in fields
+            if str(field or "").strip()
+        ]
+        if alternatives:
+            clauses.append("(" + " OR ".join(alternatives) + ")")
+    if not clauses:
+        return ""
+    return " OR (" + " AND ".join(clauses) + ")"
+
+
 async def _api_search_impl() -> Any:
     """Search artists, albums and tracks with legacy ranking behaviour.
 
@@ -303,6 +341,14 @@ async def _api_search_impl() -> Any:
         exact_pattern = query
         starts_pattern = f"{query}%"
         contains_pattern = f"%{query}%"
+
+        # Multi-word searches must not require one contiguous substring. The
+        # reported miss was "hottest 100 2004" against
+        # "Triple J's Hottest 100 (2004) (2004)": every word is present, but
+        # the punctuation breaks a whole-query LIKE. Each token may match any
+        # searchable field; ALL tokens must be present. Exact/prefix matching
+        # still ranks first.
+        _tokens, _token_params = _search_token_params(query)
 
         # Discover the ACTUAL columns on the search_path-resolved ``tracks``
         # table (via to_regclass, not information_schema — which could see a
@@ -380,13 +426,14 @@ async def _api_search_impl() -> Any:
 
         _can_search = bool(_artist_expr) and ("title" in _tracks_cols or "album" in _tracks_cols)
 
-        def _sql(template: str):
+        def _sql(template: str, token_filter: str = ""):
             """Inject the artist expression into a SQL template and return a
             SQLAlchemy text() object ready to execute."""
             return text(
                 template
                 .replace("{artist_expr}", _artist_expr)
                 .replace("{artist_like}", _artist_like)
+                .replace("{token_filter}", token_filter)
             )
 
         # No searchable columns (truly bare tracks(id) table) — return an
@@ -426,6 +473,18 @@ async def _api_search_impl() -> Any:
                     else:
                         _artist_expr = ""
                         _artist_like = ""
+
+            _album_token_filter = _search_token_filter(_tokens, [
+                "album",
+                _artist_expr or "artist",
+                "artist",
+            ])
+            _track_token_filter = _search_token_filter(_tokens, [
+                "title",
+                _artist_expr or "artist",
+                "artist",
+                "album",
+            ])
 
             if _trgm_ok:
                 # Trigram similarity fallback column: 0 when the extension is
@@ -575,6 +634,7 @@ async def _api_search_impl() -> Any:
                             WHERE LOWER(COALESCE(album, '')) LIKE :contains
                                OR LOWER({artist_like}) LIKE :contains
                                OR LOWER(COALESCE(artist, '')) LIKE :contains
+                               {token_filter}
                             GROUP BY
                                 {artist_expr},
                                 album
@@ -607,12 +667,13 @@ async def _api_search_impl() -> Any:
                             sim DESC,
                             track_count DESC
                         LIMIT 20
-                    """),
+                    """, _album_token_filter),
                     {
                         "exact": exact_pattern,
                         "starts": starts_pattern,
                         "contains": contains_pattern,
                         "query": query,
+                        **_token_params,
                     },
                 )
             else:
@@ -642,6 +703,7 @@ async def _api_search_impl() -> Any:
                             WHERE LOWER(COALESCE(album, '')) LIKE :contains
                                OR LOWER({artist_like}) LIKE :contains
                                OR LOWER(COALESCE(artist, '')) LIKE :contains
+                               {token_filter}
                             GROUP BY
                                 {artist_expr},
                                 album
@@ -673,11 +735,12 @@ async def _api_search_impl() -> Any:
                             match_rank ASC,
                             track_count DESC
                         LIMIT 20
-                    """),
+                    """, _album_token_filter),
                     {
                         "exact": exact_pattern,
                         "starts": starts_pattern,
                         "contains": contains_pattern,
+                        **_token_params,
                     },
                 )
 
@@ -753,18 +816,20 @@ async def _api_search_impl() -> Any:
                         WHERE LOWER(COALESCE(title, '')) LIKE :contains
                            OR LOWER(COALESCE(artist, '')) LIKE :contains
                            OR LOWER({artist_like}) LIKE :contains
+                           {token_filter}
                         ORDER BY
                             match_rank ASC,
                             sim DESC,
                             stars DESC NULLS LAST,
                             LOWER(COALESCE(title, '')) ASC
                         LIMIT 50
-                    """),
+                    """, _track_token_filter),
                     {
                         "exact": exact_pattern,
                         "starts": starts_pattern,
                         "contains": contains_pattern,
                         "query": query,
+                        **_token_params,
                     },
                 )
             else:
@@ -786,16 +851,18 @@ async def _api_search_impl() -> Any:
                         WHERE LOWER(COALESCE(title, '')) LIKE :contains
                            OR LOWER(COALESCE(artist, '')) LIKE :contains
                            OR LOWER({artist_like}) LIKE :contains
+                           {token_filter}
                         ORDER BY
                             match_rank ASC,
                             stars DESC NULLS LAST,
                             LOWER(COALESCE(title, '')) ASC
                         LIMIT 50
-                    """),
+                    """, _track_token_filter),
                     {
                         "exact": exact_pattern,
                         "starts": starts_pattern,
                         "contains": contains_pattern,
+                        **_token_params,
                     },
                 )
 
