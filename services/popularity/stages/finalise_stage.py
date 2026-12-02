@@ -10340,6 +10340,10 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
 
         _v2_cfg = get_rating_v2_config()
         _v2_active = bool(_v2_cfg.get("enabled"))
+        if _v2_active:
+            log_unified(
+                "[FINALISE_STAGE] Rating engine: V2 — V1 rating passes disabled"
+            )
         if _v2_active and results and not options.get("metadata_only"):
             from services.popularity.rating_v2.service import run_rating_v2
 
@@ -10375,11 +10379,17 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                 f"navidrome={(_v2_result.get('file_tags') or {}).get('navidrome', 0)}"
             )
     except Exception as _v2_exc:
-        # If V2 could not run, fall back to the V1 finalise path rather than
-        # leaving the scan with no final stars.
-        _v2_active = False
-        logger.warning("Rating V2 scan pass failed", error=str(_v2_exc))
-        log_unified(f"[FINALISE_STAGE] Rating V2 failed: {_v2_exc}")
+        # ⚠️ DO NOT fall back to V1 when V2 is enabled. Falling back made a V2
+        # failure invisible: V1 re-rated the album and the scan table looked
+        # like V2 was simply off. Keep V1 gated and surface the real error.
+        logger.error(
+            "Rating V2 scan pass failed; V1 fallback is disabled",
+            error=str(_v2_exc),
+            exc_info=True,
+        )
+        log_unified(
+            f"[FINALISE_STAGE] Rating V2 FAILED — V1 fallback disabled: {_v2_exc}"
+        )
 
     try:
         from helpers.config_helpers import get_config

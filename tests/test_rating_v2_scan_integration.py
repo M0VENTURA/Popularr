@@ -26,6 +26,13 @@ def test_finalise_skips_v1_rating_fallback_when_v2_ran():
     src = inspect.getsource(finalise_stage.finalise_scan)
     assert "if _v2_active:" in src
     assert "do not run V1's rating rules" in src
+    assert "V1 fallback is disabled" in src, (
+        "a V2 failure must not silently re-rate with V1"
+    )
+    failure_block = src[src.index("Rating V2 scan pass failed"):][:700]
+    assert "_v2_active = False" not in failure_block, (
+        "V2 failure must not hand the final stars back to V1"
+    )
 
 
 def test_v1_external_rating_writes_are_suppressed_when_v2_owns_them():
