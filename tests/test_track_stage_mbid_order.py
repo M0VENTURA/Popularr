@@ -40,6 +40,20 @@ def test_a_zero_mbid_scoped_lb_count_falls_back_to_title_artist():
     assert "isrc=None" in window
 
 
+def test_zero_or_forced_lb_bypasses_prefetched_counts():
+    source = TRACK_STAGE.read_text(encoding="utf-8")
+    block = source[source.index('_lb_source = "none"'):]
+    block = block[: block.index("if recording_mbid:", 500)]
+    assert 'and _prefetch_entry.get("listenbrainz_listens")' in block
+    assert "and not _force" in block, "Force must re-query instead of reusing prefetch"
+    assert 'if _prefetch_entry and not recording_mbid:' in block, (
+        "a zero prefetch still supplies the recording identity so LB can be queried"
+    )
+    assert "_album_tracklist_entry" not in block, (
+        "an album-tracklist identity with no count must not skip the LB call"
+    )
+
+
 def test_the_debug_identity_event_exists():
     source = TRACK_STAGE.read_text(encoding="utf-8")
     assert "listenbrainz.identity" in source

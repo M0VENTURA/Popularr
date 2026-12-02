@@ -2849,10 +2849,13 @@ def process_track(
 
                 if _force or not has_fresh_lb or listenbrainz_listens == 0:
                     _lb_source = "none"
-                    _album_tracklist_entry = bool(_prefetch_entry and _prefetch_entry.get("_album_tracklist"))
 
-                    if _prefetch_entry and (_prefetch_entry.get("listenbrainz_listens") or _album_tracklist_entry):
-                        _lb_source = "prefetch" if _prefetch_entry.get("listenbrainz_listens") else "album_tracklist"
+                    if (
+                        _prefetch_entry
+                        and _prefetch_entry.get("listenbrainz_listens")
+                        and not _force
+                    ):
+                        _lb_source = "prefetch"
                         listenbrainz_listens = _as_int(_prefetch_entry.get("listenbrainz_listens") or 0)
                         listenbrainz_users = _as_int(_prefetch_entry.get("listenbrainz_users") or 0)
                         _album_rec_mbid = _prefetch_entry.get("recording_mbid")
@@ -2861,6 +2864,19 @@ def process_track(
                             update_payload["recording_mbid"] = _album_rec_mbid
                             update_payload["mbid"] = _album_rec_mbid
                     else:
+                        # ⭐ A prefetch entry can carry the recording ID without
+                        # a count (an album-tracklist identity, or a cached zero).
+                        # Reuse the ID, but still ask LB — otherwise a zero is
+                        # reported as "stored" forever and never refreshed.
+                        if _prefetch_entry and not recording_mbid:
+                            _pre_id = str(
+                                _prefetch_entry.get("recording_mbid") or ""
+                            ).strip()
+                            if _pre_id:
+                                recording_mbid = _pre_id
+                                update_payload["recording_mbid"] = _pre_id
+                                update_payload["mbid"] = _pre_id
+                                _lb_source = "album_tracklist"
                         if not recording_mbid and (raw_title or title) and artist:
                             try:
                                 if isrc:
