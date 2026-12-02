@@ -245,6 +245,42 @@ class TestSingleDiscReleasesStillStripDiscOne:
             "the unconditional disc-1 strip is the reported bug"
         )
 
+    def _inserted_payload(self, monkeypatch, disctotal):
+        from db.repositories import tracks as track_repo
+
+        captured = {}
+
+        monkeypatch.setattr(
+            dcs, "_resolve_album_level_metadata", lambda item: {"disctotal": disctotal}
+        )
+        monkeypatch.setattr(dcs, "_resolve_track_id_for_import", lambda **kw: None)
+        monkeypatch.setattr(dcs, "_new_import_track_id", lambda: "new-track")
+        monkeypatch.setattr(
+            track_repo,
+            "insert_or_update_track",
+            lambda track_id, payload: captured.update(payload),
+        )
+        return captured
+
+    def test_the_single_disc_clear_reaches_the_inserted_db_row(
+        self, capture, monkeypatch
+    ):
+        captured = self._inserted_payload(monkeypatch, "1")
+        dcs._apply_stored_metadata(make_item(1), FAKE_PATH, allow_insert=True)
+
+        assert captured.get("disc_number") is None, (
+            "the insert fallback re-read the queue row's raw disc 1 and put it "
+            "back after stored_disc_number had cleared it"
+        )
+
+    def test_the_multi_disc_position_reaches_the_inserted_db_row(
+        self, capture, monkeypatch
+    ):
+        captured = self._inserted_payload(monkeypatch, "2")
+        dcs._apply_stored_metadata(make_item(1), FAKE_PATH, allow_insert=True)
+
+        assert captured.get("disc_number") == "1"
+
 
 # ---------------------------------------------------------------------------
 # 2. Album MBIDs

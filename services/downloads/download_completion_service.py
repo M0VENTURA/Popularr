@@ -1991,6 +1991,14 @@ def _apply_stored_metadata(
             if meta.get(_col) not in (None, ""):
                 _db_payload[_col] = meta[_col]
 
+        # ``disc_number`` is decided ONCE above by ``stored_disc_number``.
+        # Empty means "single-disc release: clear the position", and that clear
+        # must reach the DB. Falling back to the queue row's raw "1" below
+        # re-added the stray disc and split a single-disc album into a
+        # phantom "Disc 1" group on the album page.
+        if _disc_value is not None:
+            _db_payload["disc_number"] = _disc_value or None
+
         # The recording id has two spellings in the schema; a writer that sets
         # only one leaves the other stale, and the album review reads `mbid`
         # while everything else reads `recording_mbid`.
@@ -2041,7 +2049,7 @@ def _apply_stored_metadata(
                 _db_payload["file_path"] = file_path
                 for _col in (
                     "title", "artist", "album", "album_artist", "year",
-                    "track_number", "disc_number", "duration",
+                    "track_number", "duration",
                 ):
                     _val = meta.get(_col)
                     if _val in (None, ""):
