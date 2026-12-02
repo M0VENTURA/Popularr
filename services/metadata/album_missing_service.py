@@ -1767,6 +1767,38 @@ def _coerce_csv_row(entry: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
+def _delete_missing_row_ids(session: Any, ids: list[Any]) -> None:
+    """The ONE delete statement for ``missing_album_tracks`` rows."""
+    clean = [row_id for row_id in ids if row_id is not None]
+    if not clean:
+        return
+    placeholders = ", ".join(f":id_{i}" for i in range(len(clean)))
+    session.execute(
+        text(f"DELETE FROM missing_album_tracks WHERE id IN ({placeholders})"),
+        {f"id_{i}": row_id for i, row_id in enumerate(clean)},
+    )
+
+
+def _delete_healed_missing_rows(ids: list[Any]) -> None:
+    """Remove persisted missing rows the library already owns.
+
+    The view-level anti-join below used to leave them in the table, so every
+    scan/page load re-read the same rows and logged the same "healed=N" line.
+    Deleting them here is the same healing act, made durable.
+    """
+    if not ids:
+        return
+    try:
+        with db_session() as session:
+            _delete_missing_row_ids(session, ids)
+    except Exception as exc:
+        logger.debug(
+            "Could not delete healed missing rows",
+            count=len(ids),
+            error=str(exc),
+        )
+
+
 def get_missing_tracks_from_db(artist: str, album: str) -> dict[str, Any]:
     """The persisted missing-track list for one album — DATABASE ONLY.
 
@@ -1786,7 +1818,7 @@ def get_missing_tracks_from_db(artist: str, album: str) -> dict[str, Any]:
         with db_session() as session:
             rows = session.execute(
                 text(
-                    "SELECT title, track_number, disc_number, track_artist, year, "
+                    "SELECT id, title, track_number, disc_number, track_artist, year, "
                     "       release_id, recording_mbid, duration, "
                     "       COALESCE(is_bonus, FALSE) AS is_bonus "
                     "FROM missing_album_tracks "
@@ -1916,7 +1948,7 @@ def get_missing_tracks_from_db(artist: str, album: str) -> dict[str, Any]:
 
     if _owned_titles or _owned_positions:
         _kept: list[dict[str, Any]] = []
-        _healed = 0
+        _healed_ids: list[Any] = []
         for _row in missing:
             _num = str(_row.get("track_number") or "").strip()
             _row_title = _title_match_key(str(_row.get("title") or ""))
@@ -1926,18 +1958,27 @@ def get_missing_tracks_from_db(artist: str, album: str) -> dict[str, Any]:
             # numbered across the whole set), which is the same rule the live
             # matcher applies. The position is a second chance, not a gate.
             if _row_title and _row_title in _owned_titles:
-                _healed += 1
+                _healed_ids.append(_row.get("id"))
                 continue
             if _num and (_pos_key, _row_title) in _owned_positions:
-                _healed += 1
+                _healed_ids.append(_row.get("id"))
                 continue
             _kept.append(_row)
-        if _healed:
+        if _healed_ids:
+            _delete_healed_missing_rows(
+                [row_id for row_id in _healed_ids if row_id is not None]
+            )
             logger.info(
                 "Missing-track list healed against the library",
-                artist=artist, album=album, healed=_healed, remaining=len(_kept),
+                artist=artist, album=album,
+                healed=len(_healed_ids), remaining=len(_kept),
             )
         missing = _kept
+
+    # ``id`` was selected only to delete healed rows; it is not part of this
+    # reader's public row shape.
+    for _row in missing:
+        _row.pop("id", None)
 
     # ``track_number`` is TEXT here too: ``COALESCE(track_number, '999')``
     # still compares "10" < "2", which is the reported missing-track order
@@ -2064,14 +2105,41 @@ def _persist_missing_tracks(artist: str, album: str, missing: list[dict[str, Any
             {"artist": artist, "album": album},
         ).mappings().all()
 
+        # ⭐ Never persist a track the library already owns. The album page
+        # heals those on read, but that used to be view-only: the recompute
+        # wrote them straight back, so every scan re-healed the same rows and
+        # logged the same "Missing-track list healed" line.
+        owned_titles = {
+            _title_match_key(str(row[0] or ""))
+            for row in session.execute(
+                text(
+                    "SELECT title FROM tracks "
+                    "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
+                    "  AND LOWER(COALESCE(album, '')) = LOWER(:album) "
+                    "  AND COALESCE(file_path, '') NOT LIKE '%__queued_for_download__%'"
+                ),
+                {"artist": artist, "album": album},
+            ).fetchall()
+        }
+        owned_titles.discard("")
+        if owned_titles:
+            before = len(missing)
+            missing = [
+                m
+                for m in missing
+                if _title_match_key(str(m.get("title") or "")) not in owned_titles
+            ]
+            if len(missing) != before:
+                logger.debug(
+                    "Skipped persisting missing tracks already in the library",
+                    artist=artist, album=album, skipped=before - len(missing),
+                )
+
         current_keys = {_missing_row_key(m) for m in missing}
 
         for row in existing:
             if _missing_row_key(row) not in current_keys and not row.get("ignored"):
-                session.execute(
-                    text("DELETE FROM missing_album_tracks WHERE id = :id"),
-                    {"id": row.get("id")},
-                )
+                _delete_missing_row_ids(session, [row.get("id")])
 
         # Rows already persisted for this album — including rejected ones —
         # must not be re-inserted.  ``ON CONFLICT DO NOTHING`` without a

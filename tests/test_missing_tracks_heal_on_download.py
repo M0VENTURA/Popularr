@@ -82,6 +82,49 @@ def test_a_downloaded_track_leaves_the_missing_list(db_session):
     )
     assert after["missing_count"] == 0
 
+    persisted = {
+        row[0]
+        for row in db_session.execute(
+            text(
+                "SELECT title FROM missing_album_tracks "
+                "WHERE album_name = 'Heal Album'"
+            )
+        ).fetchall()
+    }
+    assert persisted == set(), (
+        "the healed rows must be deleted, not just hidden for this request — "
+        "otherwise every scan re-heals and logs the same count"
+    )
+
+
+def test_a_recompute_does_not_persist_a_track_the_library_owns(db_session):
+    """The scan must not write owned tracks back into the missing snapshot."""
+    from services.metadata.album_missing_service import _persist_missing_tracks
+
+    _seed(db_session, include_downloaded=False)
+    _persist_missing_tracks(
+        "Healer",
+        "Heal Album",
+        [
+            {"title": "First Song", "track_number": "1", "disc_number": 1},
+            {"title": "Second Song", "track_number": "2", "disc_number": 1},
+        ],
+    )
+
+    persisted = {
+        row[0]
+        for row in db_session.execute(
+            text(
+                "SELECT title FROM missing_album_tracks "
+                "WHERE album_name = 'Heal Album'"
+            )
+        ).fetchall()
+    }
+    assert persisted == {"Second Song"}, (
+        "'First Song' exists in tracks; persisting it as missing is what made "
+        "every scan re-heal the same row"
+    )
+
 
 def test_a_queued_placeholder_does_not_count_as_owned(db_session):
     """The `__queued_for_download__` sentinel row is not a file on disk."""
