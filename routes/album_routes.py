@@ -1004,6 +1004,34 @@ async def api_album_tracklist_csv() -> Any:
         return jsonify({"error": str(exc)}), 500
 
 
+@album_bp.route("/csv/apply", methods=["POST"])
+async def api_album_csv_apply() -> Any:
+    """Apply reviewed CSV title/artist corrections to this album's tracks."""
+    body = await request.get_json(silent=True) or {}
+    artist = str(body.get("artist") or "").strip()
+    album = str(body.get("album") or "").strip()
+    corrections = body.get("corrections")
+    if not isinstance(corrections, list) or not corrections:
+        return jsonify({"success": False, "error": "corrections are required"}), 400
+    try:
+        from services.metadata.album_missing_service import (
+            apply_csv_track_corrections,
+        )
+
+        result = await asyncio.to_thread(
+            apply_csv_track_corrections,
+            artist,
+            album,
+            corrections,
+            sync_to_file=bool(body.get("sync_to_file", True)),
+        )
+        status = 200 if result.get("success") else 400
+        return jsonify(result), status
+    except Exception as exc:
+        logger.error("Applying CSV track corrections failed", artist=artist, album=album, error=str(exc))
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
 @album_bp.route("/lookup-skip", methods=["POST"])
 async def api_album_lookup_skip() -> Any:
     """Save ONLY the "Do not search album release" (custom album) flag.

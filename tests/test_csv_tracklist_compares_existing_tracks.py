@@ -189,6 +189,17 @@ class TestTheMismatchIsShownInline:
             "upload area"
         )
 
+    def test_each_diff_has_an_apply_action(self) -> None:
+        import pathlib
+
+        source = (
+            pathlib.Path(__file__).resolve().parent.parent
+            / "test_site/static/js/pages/album.js"
+        ).read_text(encoding="utf-8")
+        assert "csv-apply-one" in source
+        assert "Apply all CSV corrections" in source
+        assert "/api/album/csv/apply" in source
+
 
 class TestTheImportLoadsTheArtistItCompares:
     def test_the_library_query_selects_artist(self) -> None:

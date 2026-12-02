@@ -3597,12 +3597,46 @@
    * Each row carries BOTH values so the user can judge which one is right; a
    * name alone is not enough to tell a typo from a genuinely different edition.
    */
+  let albumCsvCorrections = [];
+
+  async function applyCsvCorrections(corrections) {
+    if (!Array.isArray(corrections) || !corrections.length) return;
+    const status = document.getElementById('albumCsvStatus');
+    const buttons = document.querySelectorAll(
+      '#albumTracksTbody .csv-apply-one, #albumCsvApplyAllBtn'
+    );
+    buttons.forEach((button) => { button.disabled = true; });
+    if (status) status.innerHTML = '<span class="text-muted">Applying CSV corrections…</span>';
+    try {
+      const data = await global.api.postJson(
+        '/api/album/csv/apply',
+        { artist: pageArtist(), album: pageAlbum(), corrections },
+        { timeoutMs: 120000 },
+      );
+      if (!data || !data.success) {
+        throw new Error((data && data.error) || 'save failed');
+      }
+      if (status) {
+        status.innerHTML = `<span class="text-success">Applied <strong>${Number(data.updated || 0)}</strong> `
+          + `CSV correction(s). Reloading…</span>`;
+      }
+      setTimeout(() => { if (global.location) global.location.reload(); }, 700);
+    } catch (error) {
+      if (status) {
+        status.innerHTML = `<span class="text-danger">CSV corrections failed: ${esc(String(error.message || error))}</span>`;
+      }
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  }
+
   function renderCsvMismatches(mismatches) {
     const host = document.getElementById('albumCsvMismatches');
     const tbody = document.getElementById('albumTracksTbody');
     // Idempotent: a second upload replaces the previous inline diffs.
     document.querySelectorAll('.csv-diff-row').forEach((el) => el.remove());
+    document.querySelectorAll('.csv-apply-all-row').forEach((el) => el.remove());
     document.querySelectorAll('.csv-mismatch-badge').forEach((el) => el.remove());
+    albumCsvCorrections = [];
     if (host) {
       host.innerHTML = '';
       host.classList.add('d-none');
@@ -3615,6 +3649,12 @@
       const row = tbody && trackId
         ? tbody.querySelector(`tr[data-track-id="${CSS.escape(trackId)}"]`)
         : null;
+      const correction = { track_id: trackId };
+      if (m.title_differs) correction.title = String(m.csv_title || '');
+      if (m.artist_differs) correction.artist = String(m.csv_artist || '');
+      if (trackId && (correction.title || correction.artist)) {
+        albumCsvCorrections.push(correction);
+      }
       if (!row) {
         unplaced.push(m);
         return;
@@ -3664,10 +3704,34 @@
               <i class="bi bi-filetype-csv me-1"></i><strong>CSV:</strong>
             </small>
             <small class="text-muted">${diffs.join('')}</small>
+            <button type="button"
+                    class="btn btn-sm btn-outline-success py-0 px-2 csv-apply-one ms-auto"
+                    data-track-id="${esc(trackId)}"
+                    title="Write the CSV title/artist to this track and its file tags">
+              <i class="bi bi-check2-circle me-1"></i>Apply CSV
+            </button>
           </div>
         </td>`;
       row.insertAdjacentElement('afterend', diffRow);
     });
+
+    if (albumCsvCorrections.length && tbody) {
+      const applyRow = document.createElement('tr');
+      applyRow.className = 'csv-apply-all-row';
+      applyRow.innerHTML = `
+        <td colspan="5" style="padding:0.35rem 0.75rem;border-top:none;">
+          <div class="d-flex align-items-center gap-2 flex-wrap rounded px-2 py-1 bg-success bg-opacity-10">
+            <small class="text-success-emphasis">
+              <i class="bi bi-filetype-csv me-1"></i>
+              ${albumCsvCorrections.length} reviewed CSV correction(s) ready.
+            </small>
+            <button type="button" class="btn btn-sm btn-success py-0 px-2 ms-auto" id="albumCsvApplyAllBtn">
+              <i class="bi bi-check2-all me-1"></i>Apply all CSV corrections
+            </button>
+          </div>
+        </td>`;
+      tbody.insertBefore(applyRow, tbody.firstChild);
+    }
 
     // A mismatch whose row is not rendered (filtered by release scope) still
     // has to be visible somewhere; keep the old list only for those leftovers.
@@ -3745,7 +3809,8 @@
           let extra = '';
           if (mismatches.length) {
             extra = ` <span class="text-warning">${mismatches.length} existing `
-              + `track(s) differ from the CSV — highlighted in the tracklist.</span>`;
+              + `track(s) differ from the CSV — highlighted in the tracklist; `
+              + `use <strong>Apply CSV</strong> or <strong>Apply all</strong> to save the correction.</span>`;
           }
           status.innerHTML = `<span class="text-success">Tracklist imported — `
             + `<strong>${n}</strong> track(s) missing from the library (of ${read} read). `
@@ -4248,6 +4313,29 @@
   global.openAlbumLookupModal = openAlbumLookupModal;
   global.applyAlbumMbid = applyAlbumMbid;
   global.openAlbumReleaseSelector = openAlbumReleaseSelector;
+  // CSV correction buttons are created on demand, so delegate from the document
+  // rather than binding each row after every import.
+  document.addEventListener('click', function (event) {
+    const target = event.target;
+    if (!target || !target.closest) return;
+    const one = target.closest('.csv-apply-one');
+    if (one) {
+      const trackId = String(one.getAttribute('data-track-id') || '');
+      const correction = albumCsvCorrections.find(
+        (entry) => String(entry.track_id) === trackId
+      );
+      if (correction) {
+        event.preventDefault();
+        applyCsvCorrections([correction]);
+      }
+      return;
+    }
+    if (target.closest('#albumCsvApplyAllBtn')) {
+      event.preventDefault();
+      applyCsvCorrections(albumCsvCorrections.slice());
+    }
+  });
+
   global.refreshAlbumTrackFindings = refreshAlbumTrackFindings;
   global.compareWithMusicBrainz = compareWithMusicBrainz;
   global.clearMBComparison = clearComparison;

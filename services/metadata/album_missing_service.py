@@ -1318,6 +1318,151 @@ def import_csv_tracklist(artist: str, album: str, csv_text: str) -> dict[str, An
     }
 
 
+def apply_csv_track_corrections(
+    artist: str,
+    album: str,
+    corrections: list[dict[str, Any]],
+    *,
+    sync_to_file: bool = True,
+) -> dict[str, Any]:
+    """Apply reviewed CSV title/artist corrections to existing album tracks.
+
+    The import remains advisory until this is called. Each correction is scoped
+    to this album and may change only ``title`` and ``artist`` (the CSV's track
+    artist — not the album artist). The DB write is authoritative; file tags are
+    synced on a daemon thread and one Navidrome rescan is requested afterwards.
+    """
+    artist = str(artist or "").strip()
+    album = str(album or "").strip()
+    if not artist or not album:
+        return {"success": False, "error": "artist and album are required"}
+    if not isinstance(corrections, list) or not corrections:
+        return {"success": False, "error": "corrections are required"}
+
+    album_key = _album_key(album)
+    updated_ids: list[str] = []
+    skipped: list[str] = []
+    errors: list[dict[str, str]] = []
+
+    with db_session() as session:
+        rows = session.execute(
+            text(
+                "SELECT id, title, artist, album, album_artist FROM tracks "
+                "WHERE LOWER(TRIM(COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)))) "
+                "      = LOWER(:artist)"
+            ),
+            {"artist": artist},
+        ).mappings().all()
+        by_id = {
+            str(row.get("id") or ""): dict(row)
+            for row in rows
+            if _album_key(str(row.get("album") or "")) == album_key
+        }
+
+        for correction in corrections:
+            if not isinstance(correction, dict):
+                continue
+            track_id = str(correction.get("track_id") or "").strip()
+            current = by_id.get(track_id)
+            if not current:
+                skipped.append(track_id)
+                continue
+            new_title = str(
+                correction.get("title")
+                if "title" in correction
+                else correction.get("csv_title") or ""
+            ).strip()
+            new_artist = str(
+                correction.get("artist")
+                if "artist" in correction
+                else correction.get("csv_artist") or ""
+            ).strip()
+            update_title = bool(new_title) and new_title != str(current.get("title") or "")
+            update_artist = bool(new_artist) and new_artist != str(current.get("artist") or "")
+            if not update_title and not update_artist:
+                skipped.append(track_id)
+                continue
+            try:
+                if update_title and update_artist:
+                    session.execute(
+                        text("UPDATE tracks SET title = :title, artist = :artist "
+                             "WHERE CAST(id AS TEXT) = :id"),
+                        {"title": new_title, "artist": new_artist, "id": track_id},
+                    )
+                elif update_title:
+                    session.execute(
+                        text("UPDATE tracks SET title = :title WHERE CAST(id AS TEXT) = :id"),
+                        {"title": new_title, "id": track_id},
+                    )
+                else:
+                    session.execute(
+                        text("UPDATE tracks SET artist = :artist WHERE CAST(id AS TEXT) = :id"),
+                        {"artist": new_artist, "id": track_id},
+                    )
+                updated_ids.append(track_id)
+            except Exception as exc:
+                errors.append({"track_id": track_id, "error": str(exc)})
+
+    if updated_ids:
+        try:
+            from services.scanning.reconciliation import (
+                mark_local_tags_written_for_track_ids,
+            )
+
+            mark_local_tags_written_for_track_ids(updated_ids)
+        except Exception as exc:
+            logger.debug("CSV correction authority stamp failed", error=str(exc))
+
+    file_sync_started = False
+    if sync_to_file and updated_ids:
+        try:
+            import threading
+
+            def _sync_files() -> None:
+                from services.metadata.tag_file_service import sync_track_tags_to_file
+
+                written = 0
+                for track_id in updated_ids:
+                    try:
+                        if sync_track_tags_to_file(track_id):
+                            written += 1
+                    except Exception as exc:
+                        logger.warning(
+                            "CSV correction file sync failed",
+                            track_id=track_id, error=str(exc),
+                        )
+                if written:
+                    try:
+                        from services.scanning.navidrome_rescan_service import (
+                            request_rescan,
+                        )
+
+                        request_rescan("album CSV corrections")
+                    except Exception as exc:
+                        logger.debug("CSV correction rescan request failed", error=str(exc))
+
+            threading.Thread(
+                target=_sync_files, name="album-csv-corrections", daemon=True
+            ).start()
+            file_sync_started = True
+        except Exception as exc:
+            logger.warning("CSV correction file sync could not start", error=str(exc))
+
+    logger.info(
+        "Applied CSV track corrections",
+        artist=artist, album=album, requested=len(corrections),
+        updated=len(updated_ids), skipped=len(skipped), errors=len(errors),
+    )
+    return {
+        "success": True,
+        "updated": len(updated_ids),
+        "updated_track_ids": updated_ids,
+        "skipped": skipped,
+        "errors": errors,
+        "file_sync_started": file_sync_started,
+    }
+
+
 def _fold_credit(value: Any) -> str:
     """Case- and punctuation-folded credit text, KEEPING the guest part.
 
