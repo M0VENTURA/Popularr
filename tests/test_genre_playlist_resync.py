@@ -386,17 +386,22 @@ class TestThePreviewRunsInTheBackground:
         from pathlib import Path
 
         root = Path(__file__).resolve().parents[1]
-        for rel in ("test_site/static/js/pages/config.js", "test_site/static/js/pages/config.js"):
-            src = (root / rel).read_text(encoding="utf-8")
-            block = src[src.index("async function runGenrePlaylistPreview"):]
-            block = block[:block.index("async function runGenrePlaylistApply")]
-            assert "application/json" in block, (
-                f"{rel} calls resp.json() without checking the content type; a "
-                "proxy HTML error page throws 'Unexpected token <'"
+        src = "\n".join(
+            (root / rel).read_text(encoding="utf-8")
+            for rel in (
+                "test_site/static/js/pages/config.js",
+                "test_site/static/js/pages/config/genre-playlist-resync.js",
             )
-            assert "pollGenrePlaylistPreview" in block, (
-                f"{rel} does not poll for the background preview result"
-            )
+        )
+        block = src[src.index("async function runGenrePlaylistPreview"):]
+        block = block[:block.index("async function runGenrePlaylistApply")]
+        assert "application/json" in block, (
+            "the preview calls resp.json() without checking the content type; a "
+            "proxy HTML error page throws 'Unexpected token <'"
+        )
+        assert "pollGenrePlaylistPreview" in block, (
+            "the preview does not poll for the background result"
+        )
 
 
 class TestTheServerReadIsScoped:

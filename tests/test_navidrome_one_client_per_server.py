@@ -285,9 +285,15 @@ class TestThePerUserConsumersAreUntouched:
             text = path.read_text(encoding="utf-8", errors="replace")
             for match in re.finditer(r"_navidrome_clients\s*\(", text):
                 users.append(path.name)
-        assert set(users) == {"finalise_stage.py"}, (
+        assert set(users) == {"finalise_stage.py", "genre_family_playlists.py"}, (
             f"_navidrome_clients is now used by {sorted(set(users))} — the "
-            "server-scoped dedupe assumes playlist-only callers"
+            "server-scoped dedupe assumes playlist-only callers. "
+            # ⚠️ ``genre_family_playlists`` is a PLAYLIST writer (§4.2/§4.3:
+            # <Family> - Great Covers / <Family> Christmas / Top Christmas); it
+            # resolves clients from this factory precisely so it does NOT build a
+            # second, server-unaware set. Any NON-playlist consumer is still a
+            # failure.
+            "a non-playlist consumer must resolve its clients another way"
         )
 
 

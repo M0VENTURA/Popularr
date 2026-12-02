@@ -1680,6 +1680,535 @@ def get_playlist_shuffle_config() -> dict[str, Any]:
     }
 
 
+# -----------------------------------------------------------------------------
+# Final Genres + genre-playlist selection policy
+# (documentation/genre-playlist-selection-spec.md §1)
+# -----------------------------------------------------------------------------
+#
+# ⭐ NEW KEYS ARE MAPPED ONTO THEIR EXISTING EQUIVALENTS, NEVER DUPLICATED.
+#
+# The specification names a ``genres.*``/``playlists.*`` block with its own
+# defaults. Several of those values ALREADY exist under the older flat
+# ``playlists.genre_playlists_*`` names, and an install that tuned them must not
+# silently lose its tuning to a spec default. The order is therefore:
+#
+#   1. the NEW key, when the user has actually written it;
+#   2. the EXISTING equivalent, when it is present;
+#   3. the SPEC default.
+#
+# The getters below are the single place that precedence is implemented, so the
+# playlist builders, the resync and the config page cannot disagree.
+
+#: ``genres.selection.max_genres`` — how many MUSICAL genres a track may keep.
+FINAL_GENRES_MAX_DEFAULT = 3
+
+#: ``genres.tags.order`` — the order appended tags are written in (§2.7).
+FINAL_GENRE_TAG_ORDER: tuple[str, ...] = (
+    "Cover", "Live", "Acoustic", "Remix", "Christmas", "Soundtrack", "Comedy",
+)
+
+#: ``genres.tags.aliases`` — provider spellings that are TAGS, not music, and
+#: the token each one collapses to. ``None`` means "drop the value entirely"
+#: (``comedy rock`` is neither a tag nor a music genre worth keeping).
+FINAL_GENRE_TAG_ALIASES: dict[str, str | None] = {
+    "holiday": "Christmas",
+    "holiday music": "Christmas",
+    "christmas music": "Christmas",
+    "xmas": "Christmas",
+    "live recording": "Live",
+    "remixed": "Remix",
+    "ost": "Soundtrack",
+    "comedy rock": None,
+}
+
+#: ``genres.fallback`` — what to use when a track has no music genre of its own.
+FINAL_GENRES_FALLBACK_DEFAULT: dict[str, Any] = {
+    "order": ["album", "artist"],
+    "album_min_share": 0.5,
+    "artist_top_n": 3,
+}
+
+#: ``genres.synonyms`` — the specification's canonical spellings. Merged UNDER
+#: the existing ``get_genre_synonyms()`` so a user mapping still wins.
+FINAL_GENRES_SYNONYM_DEFAULTS: dict[str, str] = {
+    "hip hop": "Hip-Hop",
+    "hip-hop": "Hip-Hop",
+    "britpop": "Brit Pop",
+    "synth-pop": "Synthpop",
+    "synth pop": "Synthpop",
+    "rock and roll": "Rock & Roll",
+    "children's music": "Children's Music",
+    "hardcore hip hop": "Hardcore Hip-Hop",
+}
+
+#: ``genres.parent_overrides`` — genres whose FAMILY is decided by another genre.
+FINAL_GENRES_PARENT_OVERRIDES: dict[str, str] = {
+    "Post-Punk": "Alternative Rock",
+    "Post-Punk Revival": "Alternative Rock",
+    "Dance-Punk": "Alternative Rock",
+    "Punk Blues": "Blues Rock",
+    "Coldwave": "Alternative Rock",
+    "Gothic Rock": "Alternative Rock",
+}
+
+#: ``playlists.dedupe`` — duplicate-merge policy (§6).
+PLAYLIST_DEDUPE_DEFAULT: dict[str, Any] = {
+    "enabled": True,
+    "key": ["artist_normalised", "title_normalised"],
+    "strip_title_qualifiers": [
+        "remaster", "remastered", "radio edit", "radio mix", "single version",
+        "album version", "deluxe", "edition", "extended", "expanded", "edited",
+        "mono", "stereo", "explicit", "clean", "bonus track", r"\d{4} mix",
+    ],
+    "keep_separate_tags": ["Live", "Acoustic", "Remix"],
+    # ⭐ §6's PROSE HAS A STEP §1's LIST OMITS: "then original studio over
+    # compilation/Greatest Hits/Best of/soundtrack". Without it a 5★
+    # greatest-hits copy can beat the 3★ album original on the star step alone,
+    # which is the "wrong version" complaint the rule exists to settle.
+    "canonical_preference": [
+        "non_live", "studio", "highest_stars", "highest_final_score",
+    ],
+}
+
+#: The spec's own defaults per playlist kind (§1).
+GENRE_PLAYLIST_DEFAULTS: dict[str, Any] = {
+    "min_tracks": 75,
+    "delete_below": 60,
+    "max_tracks": 300,
+    "allowed_stars": [5, 4],
+    "max_per_artist": 5,
+    "match_genres_considered": 3,
+    "exclude_tags": ["Christmas", "Live"],
+    "order_mode": "random",
+}
+
+COVER_PLAYLIST_DEFAULTS: dict[str, Any] = {
+    "min_tracks": 50,
+    "max_tracks": 150,
+    "allowed_stars": [5, 4],
+    "max_per_artist": 5,
+    "require_tags": ["Cover"],
+    "exclude_tags": ["Christmas"],
+    "order_mode": "random",
+}
+
+CHRISTMAS_PLAYLIST_DEFAULTS: dict[str, Any] = {
+    "enabled": True,
+    "min_tracks": 50,
+    "max_tracks": 150,
+    "allowed_stars": [5, 4, 3],
+    "max_per_artist": 10,
+    "require_tags": ["Christmas"],
+    "order_mode": "random",
+}
+
+TOP_CHRISTMAS_DEFAULTS: dict[str, Any] = {
+    "enabled": True,
+    "name": "Top Christmas",
+    "max_tracks": 150,
+}
+
+
+def _cfg_block(container: Any, key: str) -> dict[str, Any]:
+    """A nested config mapping, or ``{}``.
+
+    A hand-edited ``genres.genre: true`` must not raise on ``.get`` — the same
+    defensive rule the rest of this module uses for YAML-typed slips.
+    """
+    if not isinstance(container, dict):
+        return {}
+    value = container.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _int_or(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _float_or(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _flag(value: Any, default: bool) -> bool:
+    """A YAML/UI boolean, accepting the string spellings a config page writes."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().casefold()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off", ""):
+        return False
+    return default
+
+
+def _int_list(value: Any, default: list[Any]) -> list[Any]:
+    """A list-valued config key, or the default when it is not a list."""
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    if isinstance(value, str) and value.strip():
+        return [part.strip() for part in value.split(",") if part.strip()]
+    return list(default)
+
+
+def _str_map(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        str(k).strip(): (None if v is None else str(v).strip())
+        for k, v in value.items()
+        if str(k).strip()
+    }
+
+
+def get_genre_family_config(config: dict | None = None) -> dict[str, Any]:
+    """Family classification inputs (§3): ``genres.parent_overrides``.
+
+    Read from ``genres.parent_overrides``, falling back to the same block under
+    ``genres.selection`` (where a first cut of this feature put it) and then to
+    the specification's shipped list.
+    """
+    cfg = config if isinstance(config, dict) else (get_config() or {})
+    genres = _cfg_block(cfg, "genres")
+    overrides = _str_map(genres.get("parent_overrides")) or _str_map(
+        _cfg_block(genres, "selection").get("parent_overrides")
+    )
+    return {"parent_overrides": overrides or dict(FINAL_GENRES_PARENT_OVERRIDES)}
+
+
+def get_final_genres_config(config: dict | None = None) -> dict[str, Any]:
+    """The FINAL GENRES write policy (§1 ``genres.selection`` / ``tags`` /
+    ``fallback`` / ``synonyms`` / ``parent_overrides``).
+
+    Returns::
+
+        {
+          "max_genres": 3,                    # musical genres, never tags
+          "remove_generic_parents": True,
+          "enforce_on_write": True,           # validate before persisting
+          "tag_order": [...], "tag_aliases": {...},
+          "fallback": {"order": [...], "album_min_share": .5, "artist_top_n": 3},
+          "synonyms": {...}, "parent_overrides": {...},
+        }
+
+    ``max_genres`` mirrors :func:`get_genre_track_limit`, which already reads
+    ``genres.max_genres_per_track`` then ``genres.selection.max_genres`` — so a
+    value tuned in either place applies to the write path too.
+    """
+    cfg = config if isinstance(config, dict) else (get_config() or {})
+    genres = _cfg_block(cfg, "genres")
+    selection = _cfg_block(genres, "selection")
+    tags = _cfg_block(genres, "tags")
+    fallback = _cfg_block(genres, "fallback")
+    selection_cfg = get_genre_selection_config() if not isinstance(config, dict) else {}
+
+    max_genres = selection.get("max_genres")
+    if max_genres is None:
+        max_genres = genres.get("max_genres_per_track")
+    # ⚠️ THE SPEC DEFAULT IS 3, NOT THE ENGINE'S CODE DEFAULT. The selection
+    # engine's own ``max_genres`` default (4) is a tuning constant of the
+    # scoring pipeline; the written Final Genre list is capped at 3 by the
+    # specification, and a track that already holds a configured value keeps it.
+    if max_genres is None:
+        max_genres = FINAL_GENRES_MAX_DEFAULT
+
+    synonyms = dict(FINAL_GENRES_SYNONYM_DEFAULTS)
+    try:
+        synonyms.update(get_genre_synonyms() or {})
+    except Exception:
+        pass
+    synonyms.update(_str_map(genres.get("synonyms")))
+
+    fallback_order = [
+        str(v).strip().lower()
+        for v in _int_list(fallback.get("order"), FINAL_GENRES_FALLBACK_DEFAULT["order"])
+        if str(v).strip()
+    ]
+
+    return {
+        "max_genres": max(1, min(10, _int_or(max_genres, FINAL_GENRES_MAX_DEFAULT))),
+        "remove_generic_parents": _flag(
+            selection.get("remove_generic_parents", selection_cfg.get("remove_generic_parents")),
+            True,
+        ),
+        "enforce_on_write": _flag(selection.get("enforce_on_write"), True),
+        # The stored ``tracks.genres`` separator. Defaults to the project's
+        # comma form; the specification's example uses the ID3 semicolon form
+        # ("Heavy Metal; Progressive Metal; Cover"), which is honoured when this
+        # is set to "; ".
+        "value_separator": str(
+            selection.get("value_separator") or ", "
+        ),
+        "tag_order": [
+            str(v).strip()
+            for v in _int_list(tags.get("order"), list(FINAL_GENRE_TAG_ORDER))
+            if str(v).strip()
+        ] or list(FINAL_GENRE_TAG_ORDER),
+        "tag_aliases": {
+            **FINAL_GENRE_TAG_ALIASES,
+            **_str_map(tags.get("aliases")),
+        },
+        "fallback": {
+            "order": [
+                str(v).strip().lower()
+                for v in _int_list(
+                    fallback.get("order"), list(FINAL_GENRES_FALLBACK_DEFAULT["order"])
+                )
+                if str(v).strip()
+            ] or list(fallback_order or FINAL_GENRES_FALLBACK_DEFAULT["order"]),
+            "album_min_share": max(
+                0.0,
+                min(
+                    1.0,
+                    _float_or(
+                        fallback.get("album_min_share"),
+                        float(FINAL_GENRES_FALLBACK_DEFAULT["album_min_share"]),
+                    ),
+                ),
+            ),
+            "artist_top_n": max(
+                1,
+                _int_or(
+                    fallback.get("artist_top_n"),
+                    int(FINAL_GENRES_FALLBACK_DEFAULT["artist_top_n"]),
+                ),
+            ),
+        },
+        "synonyms": synonyms,
+        "parent_overrides": get_genre_family_config(cfg)["parent_overrides"],
+    }
+
+
+def get_genre_playlist_policy_config(config: dict | None = None) -> dict[str, Any]:
+    """Eligibility/selection/ordering policy for the generated playlists (§1).
+
+    Returns ``{"excluded_artists", "dedupe", "genre", "cover", "christmas",
+    "shuffle"}`` with the new keys MAPPED onto their existing equivalents:
+
+    ================================  ==========================================
+    new key                           existing equivalent (used when present)
+    ================================  ==========================================
+    ``genre.min_tracks``              ``genre_playlists_create_threshold``
+    ``genre.delete_below``            ``genre_playlists_delete_threshold``
+    ``genre.max_tracks``              ``genre_playlists_max_tracks``
+    ``genre.allowed_stars``           ``genre_playlists_min_stars`` .. 5
+    ``genre.max_per_artist``          ``genre_playlists_max_per_artist``
+    ``genre.match_genres_considered`` ``genre_playlists_max_genres``
+    ``genre.order_mode``              ``playlist_order_mode``
+    ``cover.min_tracks``              ``covers_genre_playlists_min_tracks``
+    ``cover.max_tracks``              ``covers_genre_playlists_max_tracks``
+    ``christmas.max_per_artist``      ``genre_playlists_max_per_artist``
+    ``shuffle.interleave_artists``    ``playlist_interleave_artists``
+    ================================  ==========================================
+    """
+    cfg = config if isinstance(config, dict) else (get_config() or {})
+    playlists = _cfg_block(cfg, "playlists")
+
+    genre_block = _cfg_block(playlists, "genre")
+    cover_block = _cfg_block(playlists, "cover")
+    christmas_block = _cfg_block(playlists, "christmas")
+    top_christmas_block = _cfg_block(christmas_block, "top_christmas")
+    dedupe_block = _cfg_block(playlists, "dedupe")
+    shuffle_block = _cfg_block(playlists, "shuffle")
+
+    genre = dict(GENRE_PLAYLIST_DEFAULTS)
+    genre["min_tracks"] = max(
+        1,
+        _int_or(
+            genre_block.get("min_tracks"),
+            _int_or(playlists.get("genre_playlists_create_threshold"), GENRE_PLAYLIST_DEFAULTS["min_tracks"]),
+        ),
+    )
+    genre["delete_below"] = max(
+        1,
+        _int_or(
+            genre_block.get("delete_below"),
+            _int_or(playlists.get("genre_playlists_delete_threshold"), GENRE_PLAYLIST_DEFAULTS["delete_below"]),
+        ),
+    )
+    genre["max_tracks"] = max(
+        0,
+        _int_or(
+            genre_block.get("max_tracks"),
+            _int_or(playlists.get("genre_playlists_max_tracks"), GENRE_PLAYLIST_DEFAULTS["max_tracks"]),
+        ),
+    )
+    genre["max_per_artist"] = max(
+        0,
+        _int_or(
+            genre_block.get("max_per_artist"),
+            _int_or(playlists.get("genre_playlists_max_per_artist"), GENRE_PLAYLIST_DEFAULTS["max_per_artist"]),
+        ),
+    )
+    genre["match_genres_considered"] = max(
+        1,
+        _int_or(
+            genre_block.get("match_genres_considered"),
+            _int_or(playlists.get("genre_playlists_max_genres"), GENRE_PLAYLIST_DEFAULTS["match_genres_considered"]),
+        ),
+    )
+    if "allowed_stars" in genre_block:
+        genre["allowed_stars"] = sorted(
+            {int(v) for v in _int_list(genre_block.get("allowed_stars"), [5, 4]) if str(v).strip().isdigit() and 1 <= int(v) <= 5},
+            reverse=True,
+        ) or [5, 4]
+    else:
+        # The existing equivalent is a FLOOR ("minimum stars"), so it expands to
+        # every tier at or above it — which is the same membership.
+        floor = max(1, min(5, _int_or(playlists.get("genre_playlists_min_stars"), 4)))
+        genre["allowed_stars"] = [s for s in (5, 4, 3, 2, 1) if s >= floor]
+    genre["exclude_tags"] = [
+        str(v).strip() for v in _int_list(genre_block.get("exclude_tags"), ["Christmas", "Live"]) if str(v).strip()
+    ]
+    genre["order_mode"] = str(
+        genre_block.get("order_mode")
+        or playlists.get("playlist_order_mode")
+        or GENRE_PLAYLIST_DEFAULTS["order_mode"]
+    ).strip().lower()
+
+    cover = dict(COVER_PLAYLIST_DEFAULTS)
+    cover["enabled"] = _flag(
+        cover_block.get("enabled", playlists.get("covers_genre_playlists_enabled")), False
+    )
+    cover["min_tracks"] = max(
+        1,
+        _int_or(
+            cover_block.get("min_tracks"),
+            _int_or(playlists.get("covers_genre_playlists_min_tracks"), COVER_PLAYLIST_DEFAULTS["min_tracks"]),
+        ),
+    )
+    cover["max_tracks"] = max(
+        0,
+        _int_or(
+            cover_block.get("max_tracks"),
+            _int_or(playlists.get("covers_genre_playlists_max_tracks"), COVER_PLAYLIST_DEFAULTS["max_tracks"]),
+        ),
+    )
+    cover["allowed_stars"] = sorted(
+        {int(v) for v in _int_list(cover_block.get("allowed_stars"), [5, 4]) if str(v).strip().isdigit() and 1 <= int(v) <= 5},
+        reverse=True,
+    ) or [5, 4]
+    cover["max_per_artist"] = max(
+        0,
+        _int_or(cover_block.get("max_per_artist"), COVER_PLAYLIST_DEFAULTS["max_per_artist"]),
+    )
+    cover["require_tags"] = [
+        str(v).strip() for v in _int_list(cover_block.get("require_tags"), ["Cover"]) if str(v).strip()
+    ]
+    cover["exclude_tags"] = [
+        str(v).strip() for v in _int_list(cover_block.get("exclude_tags"), ["Christmas"]) if str(v).strip()
+    ]
+    cover["order_mode"] = str(cover_block.get("order_mode") or "random").strip().lower()
+    cover["name_template"] = str(
+        playlists.get("covers_genre_playlists_name_template") or "{genre} - Great Covers"
+    )
+    cover["selection"] = normalise_main_genre_selection(
+        playlists.get("covers_genre_playlists_genres")
+    )
+
+    christmas = dict(CHRISTMAS_PLAYLIST_DEFAULTS)
+    christmas["enabled"] = _flag(christmas_block.get("enabled"), True)
+    christmas["min_tracks"] = max(
+        1, _int_or(christmas_block.get("min_tracks"), CHRISTMAS_PLAYLIST_DEFAULTS["min_tracks"])
+    )
+    christmas["max_tracks"] = max(
+        0, _int_or(christmas_block.get("max_tracks"), CHRISTMAS_PLAYLIST_DEFAULTS["max_tracks"])
+    )
+    christmas["allowed_stars"] = sorted(
+        {int(v) for v in _int_list(christmas_block.get("allowed_stars"), [5, 4, 3]) if str(v).strip().isdigit() and 1 <= int(v) <= 5},
+        reverse=True,
+    ) or [5, 4, 3]
+    christmas["max_per_artist"] = max(
+        0,
+        _int_or(
+            christmas_block.get("max_per_artist"),
+            _int_or(playlists.get("genre_playlists_max_per_artist"), CHRISTMAS_PLAYLIST_DEFAULTS["max_per_artist"]),
+        ),
+    )
+    christmas["require_tags"] = [
+        str(v).strip() for v in _int_list(christmas_block.get("require_tags"), ["Christmas"]) if str(v).strip()
+    ]
+    christmas["order_mode"] = str(christmas_block.get("order_mode") or "random").strip().lower()
+    christmas["name_template"] = str(christmas_block.get("name_template") or "{family} Christmas")
+    christmas["top_christmas"] = {
+        "enabled": _flag(top_christmas_block.get("enabled"), True),
+        "name": str(top_christmas_block.get("name") or TOP_CHRISTMAS_DEFAULTS["name"]).strip()
+        or str(TOP_CHRISTMAS_DEFAULTS["name"]),
+        "max_tracks": max(
+            0,
+            _int_or(
+                top_christmas_block.get("max_tracks"), int(TOP_CHRISTMAS_DEFAULTS["max_tracks"])
+            ),
+        ),
+    }
+
+    dedupe = {
+        "enabled": _flag(dedupe_block.get("enabled"), True),
+        "key": [str(v).strip() for v in _int_list(dedupe_block.get("key"), list(PLAYLIST_DEDUPE_DEFAULT["key"])) if str(v).strip()]
+        or list(PLAYLIST_DEDUPE_DEFAULT["key"]),
+        "strip_title_qualifiers": [
+            str(v) for v in _int_list(
+                dedupe_block.get("strip_title_qualifiers"),
+                list(PLAYLIST_DEDUPE_DEFAULT["strip_title_qualifiers"]),
+            )
+        ],
+        "keep_separate_tags": [
+            str(v).strip()
+            for v in _int_list(
+                dedupe_block.get("keep_separate_tags"),
+                list(PLAYLIST_DEDUPE_DEFAULT["keep_separate_tags"]),
+            )
+            if str(v).strip()
+        ],
+        "canonical_preference": [
+            str(v).strip()
+            for v in _int_list(
+                dedupe_block.get("canonical_preference"),
+                list(PLAYLIST_DEDUPE_DEFAULT["canonical_preference"]),
+            )
+            if str(v).strip()
+        ],
+    }
+
+    shuffle_cfg = get_playlist_shuffle_config() if not isinstance(config, dict) else {}
+    shuffle = {
+        "interleave_artists": _flag(
+            shuffle_block.get("interleave_artists", playlists.get("playlist_interleave_artists")),
+            True,
+        ),
+        "reshuffle": str(shuffle_block.get("reshuffle") or "weekly").strip().lower(),
+        "enabled": _flag(
+            shuffle_block.get("enabled", shuffle_cfg.get("enabled")), True
+        ),
+    }
+
+    excluded = playlists.get("excluded_artists")
+    if isinstance(excluded, dict):
+        excluded = list(excluded.keys())
+    if isinstance(excluded, str):
+        excluded = [excluded]
+    if not isinstance(excluded, (list, tuple, set, frozenset)):
+        excluded = []
+
+    return {
+        "excluded_artists": [str(v).strip() for v in excluded if str(v).strip()],
+        "dedupe": dedupe,
+        "genre": genre,
+        "cover": cover,
+        "christmas": christmas,
+        "shuffle": shuffle,
+    }
+
+
 #: ⚠️ REMOVED: ``get_genre_exclusion_config`` and ``DEFAULT_METAL_EXCLUDED_FROM``.
 #:
 #: The "Genre Exclusions" settings (config section

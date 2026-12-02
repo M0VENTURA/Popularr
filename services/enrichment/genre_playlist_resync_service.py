@@ -984,6 +984,32 @@ def apply_genre_playlist_resync(*, limit_tracks: int | None = None) -> dict[str,
 
         written = _create_genre_top_track_playlists(cleanup_orphans=True)
 
+        # ⭐ §4.2/§4.3 — THE FAMILY PLAYLISTS, FROM THE SPEC'S OWN POLICY.
+        #
+        # ``<Family> - Great Covers``, ``<Family> Christmas`` and ``Top
+        # Christmas`` are planned by ``genre_playlist_policy`` and written by
+        # ``genre_family_playlists``. This is the Config page's "Apply & Rebuild
+        # playlists" path, so the button and the scan produce the same lists.
+        family_report: dict[str, Any] = {}
+        try:
+            from services.playlists.genre_family_playlists import (
+                rebuild_genre_family_playlists,
+            )
+
+            _write_progress(
+                running=True, percent=70.0, phase=PHASE_PLAYLISTS,
+                detail="Rebuilding family covers / Christmas playlists…",
+                status="running",
+            )
+            family_report = rebuild_genre_family_playlists()
+        except Exception as exc:
+            # Never fail the genre job: the genres are written and the top-track
+            # charts are already synced.
+            logger.warning(
+                "Genre/playlist resync: family playlist rebuild failed",
+                error=str(exc),
+            )
+
         # ⭐ THE CURATED PLAYLISTS ARE GENRE-DERIVED TOO.
         #
         # "Metal - Great Covers" decides its membership with
@@ -1066,6 +1092,18 @@ def apply_genre_playlist_resync(*, limit_tracks: int | None = None) -> dict[str,
             "playlists_written": int(written or 0),
             "seconds": elapsed,
         }
+        if family_report:
+            # §9: the per-playlist counts, so the report says what the family
+            # builder did rather than only that the job finished.
+            result["family_playlists"] = family_report.get("totals") or {}
+            result["family_playlists_written"] = int(family_report.get("written") or 0)
+            result["family_playlists_deleted"] = int(family_report.get("deleted") or 0)
+        try:
+            from services.enrichment.final_genres import report_snapshot
+
+            result["genre_report"] = report_snapshot()
+        except Exception:  # pragma: no cover - reporting only
+            pass
         if import_deferred:
             # ⚠️ SAY SO. Reporting a plain "N playlist(s) synced" here would
             # claim work the import gate prevented.

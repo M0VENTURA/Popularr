@@ -1936,6 +1936,37 @@ def various_artists_final_genres(
     return out
 
 
+def _final_genre_write_value(
+    genres: list[str],
+    *,
+    title: str = "",
+    album: str = "",
+    album_track_genres: list[list[str]] | None = None,
+) -> str:
+    """Format a genre list for WRITING through the Final Genres authority (§2).
+
+    ⭐ THE RAW PASS-THROUGH WRITERS USE THIS, NOT ``", ".join(...)``. Those joins
+    bypassed the final-value rules entirely: they could write a 4th music genre,
+    a lowercase provider spelling, a duplicate, or a tag before the music — the
+    exact values ``genres.selection.enforce_on_write`` exists to reject. Returns
+    ``""`` when the value must not be written.
+    """
+    if not genres:
+        return ""
+    try:
+        from services.enrichment.final_genres import final_genre_value
+
+        return final_genre_value(
+            list(genres),
+            title=title,
+            album=album,
+            album_track_genres=album_track_genres,
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("Final genre formatter unavailable", error=str(exc))
+        return ", ".join(genres)
+
+
 def sync_various_artists_track_genres(
     tracks: list[dict[str, Any]], album: str = ""
 ) -> int:
@@ -1969,7 +2000,13 @@ def sync_various_artists_track_genres(
         if not top_genres:
             continue
 
-        genres_str = ", ".join(top_genres)
+        genres_str = _final_genre_write_value(
+            top_genres,
+            title=str(track.get("title") or ""),
+            album=str(album or ""),
+        )
+        if not genres_str:
+            continue
         if _same_genre_value(track.get("genres"), genres_str):
             continue
 
@@ -2056,7 +2093,13 @@ def sync_confident_genres(
                     "UPDATE tracks SET genres = :genres_str "
                     "WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist AND album = :album"
                 ),
-                {"genres_str": ", ".join(top), "artist": artist, "album": album},
+                {
+                    "genres_str": _final_genre_write_value(
+                        top, album=str(album or "")
+                    ),
+                    "artist": artist,
+                    "album": album,
+                },
             )
         logger.info(
             "Synced confident genres, cleared prior values",
@@ -2160,7 +2203,10 @@ def enrich_genres_aggressively(artist_name: str, conn: Any = None, verbose: bool
                         "WHERE LOWER(TRIM(COALESCE(NULLIF(album_artist, ''), artist))) = LOWER(TRIM(:artist_name)) "
                         "  AND (genres IS NULL OR TRIM(genres) = '')"
                     ),
-                    {"genres_str": ", ".join(cleaned), "artist_name": artist_name},
+                    {
+                        "genres_str": _final_genre_write_value(cleaned),
+                        "artist_name": artist_name,
+                    },
                 )
             if verbose:
                 logger.info(

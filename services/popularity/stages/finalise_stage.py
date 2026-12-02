@@ -6040,6 +6040,123 @@ def refresh_genre_playlist_covers_for_artist(artist: str, albums: list[str]) -> 
         return []
 
 
+def _playlist_policy_config() -> dict[str, Any]:
+    """The §1 eligibility/selection policy, or ``{}`` when it cannot be read.
+
+    FAILS OPEN: a builder that cannot read its policy must still build the
+    playlists it always did, rather than silently stop.
+    """
+    try:
+        from helpers.config_helpers import get_genre_playlist_policy_config
+
+        return get_genre_playlist_policy_config()
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("Genre playlist policy config unreadable", error=str(exc))
+        return {}
+
+
+def _policy_genre_eligible(
+    row: dict[str, Any],
+    genre: str,
+    policy: dict[str, Any],
+    *,
+    parent_overrides: dict[str, Any] | None = None,
+) -> bool:
+    """§4.1's genre-eligibility test, FAILING OPEN.
+
+    Only the rules the builder cannot already express are asked for here: the
+    BROAD-genre family rule and the Punk/Punk Rock rule. A specific genre's rule
+    is presence, which the pool loop has already established. ``Christmas`` is
+    excluded from these pools (seasonal tracks pool by their own branch), and
+    ``Live`` is left to ``_track_is_playlist_eligible``, which already excludes a
+    live take — the one existing contract this build must not weaken.
+    """
+    if not policy:
+        return True
+    try:
+        from services.playlists.genre_playlist_policy import genre_eligible
+
+        genre_cfg = policy.get("genre") or {}
+        return bool(
+            genre_eligible(
+                row,
+                genre,
+                considered=int(genre_cfg.get("match_genres_considered", 3) or 3),
+                parent_overrides=parent_overrides,
+                exclude_tags=("Christmas",),
+            )
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("Genre eligibility policy unavailable", error=str(exc))
+        return True
+
+
+def _policy_artist_excluded(row: dict[str, Any], policy: dict[str, Any]) -> bool:
+    """Is this row's artist on ``playlists.excluded_artists``? FAILS OPEN."""
+    if not policy or not policy.get("excluded_artists"):
+        return False
+    try:
+        from services.playlists.genre_playlist_policy import artist_excluded
+
+        return bool(artist_excluded(row, policy.get("excluded_artists")))
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("Artist exclusion policy unavailable", error=str(exc))
+        return False
+
+
+def _pick_canonical_duplicate(
+    group: list[dict[str, Any]],
+    dedupe: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The canonical copy of a duplicate group (§6), with star inheritance.
+
+    ``_group_duplicate_tracks`` decides WHICH rows are one recording (it also
+    matches on track id, which the policy's key cannot see); this function
+    decides which COPY survives, using the configured canonical preference —
+    non-live, then the studio original over a compilation, then stars, then
+    final score. The survivor carries the group's HIGHEST stars, because "all
+    copies inherit canonical stars for playlist purposes".
+    """
+    cfg = dedupe or {}
+    preference = cfg.get("canonical_preference") or (
+        "non_live", "studio", "highest_stars", "highest_final_score"
+    )
+    if not group:
+        return {}
+    try:
+        from services.playlists.genre_playlist_policy import canonical_rank
+
+        winner = dict(min(group, key=lambda row: canonical_rank(row, preference)))
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("Canonical duplicate rule unavailable", error=str(exc))
+        winner = dict(
+            min(
+                group,
+                key=lambda item: (
+                    int(item.get("is_live") or 0),
+                    int(item.get("is_compilation") or 0),
+                    -int(item.get("stars") or 0),
+                    -float(item.get("popularity_score") or item.get("score") or 0),
+                    str(item.get("title") or "").casefold(),
+                ),
+            )
+        )
+    best_stars = max((int(row.get("stars") or 0) for row in group), default=0)
+    winner["stars"] = max(best_stars, int(winner.get("stars") or 0))
+    winner["_merged_ids"] = [str(row.get("id") or "") for row in group]
+    winner["_merged_count"] = len(group)
+    if len(group) > 1:
+        logger.info(
+            "DUPLICATE_MERGED",
+            artist=str(winner.get("artist") or ""),
+            title=str(winner.get("title") or ""),
+            kept=str(winner.get("id") or ""),
+            merged=[str(row.get("id") or "") for row in group if row is not winner],
+            stars=winner["stars"],
+        )
+    return winner
+
+
 def _create_genre_top_track_playlists(
     prune_only: bool = False,
     only_genres: set[str] | None = None,
@@ -6286,8 +6403,18 @@ def _create_genre_top_track_playlists(
     # Filtering the input is the only place where "every eligible track" and
     # "the top N" are the same promise.
     _ineligible_count = 0
+    # ⭐ THE §1 POLICY IS READ ONCE PER BUILD, not per row.
+    _policy = _playlist_policy_config()
+    _family_overrides = (
+        (_policy.get("parent_overrides") if isinstance(_policy, dict) else None)
+        or {}
+    )
     for _row_index, row in enumerate(rows):
         if not _track_is_playlist_eligible(row):
+            _ineligible_count += 1
+            continue
+        # §4 common rule: an excluded artist never reaches ANY pool.
+        if _policy_artist_excluded(row, _policy):
             _ineligible_count += 1
             continue
         track_genres = _track_genres(row)
@@ -6312,6 +6439,23 @@ def _create_genre_top_track_playlists(
             track_genres = [_CHRISTMAS_POOL_DISPLAY]
 
         for genre in track_genres:
+            # ⭐ §4.1 — THE BROAD-GENRE AND PUNK FAMILY RULES.
+            #
+            # A broad genre ("Rock", "Metal", "Pop", "Hardcore", "Industrial",
+            # "Electronic", "Folk", "Alternative Rock") is eligible only when it
+            # is the track's only music genre, its first with no different-family
+            # genre beside it, or it has a same-family companion; "Punk"/"Punk
+            # Rock" needs Punk Rock, two Punk-family genres, or Punk alone. The
+            # rule can only ever NARROW a pool (a specific genre's rule is plain
+            # presence), which is why applying it here is safe for every other
+            # playlist this loop builds.
+            #
+            # Seasonal rows keep their own branch below: §4.3 places them.
+            if not is_christmas and not _policy_genre_eligible(
+                row, genre, _policy, parent_overrides=_family_overrides
+            ):
+                continue
+
             # ⭐ ONE KEY PER GENRE, NOT ONE PER SPELLING.
             # "Synth-pop" and "Synthpop" canonicalise to the same key here, so
             # they share one pool and therefore one playlist.
@@ -6593,7 +6737,7 @@ def _create_genre_top_track_playlists(
         genre = genre_display[norm_key]
 
         winners = [
-            min(group, key=_tiebreak)
+            _pick_canonical_duplicate(group, _policy.get("dedupe") if _policy else None)
             for group in _group_duplicate_tracks(tracks)
         ]
         # ⭐ DE-DUPLICATE BEFORE THE CAP, NOT AFTER IT.
@@ -9920,6 +10064,33 @@ def regenerate_managed_playlist(
     }
 
 
+def _rebuild_family_playlists() -> dict[str, Any]:
+    """Rebuild ``<Family> - Great Covers`` / ``<Family> Christmas`` / Top Christmas.
+
+    Thin seam: the policy lives in ``services.playlists.genre_playlist_policy``
+    and the writes in ``services.playlists.genre_family_playlists``, both of
+    which are also used by the Config page's genre/playlist resync — so the
+    button and the scan rebuild the same lists the same way. Never raises.
+    """
+    try:
+        from services.playlists.genre_family_playlists import (
+            rebuild_genre_family_playlists,
+        )
+
+        report = rebuild_genre_family_playlists()
+    except Exception as exc:
+        logger.warning("Family playlist rebuild failed", error=str(exc))
+        return {}
+    totals = (report or {}).get("totals") or {}
+    if totals.get("playlists"):
+        log_unified(
+            "[FINALISE_STAGE] Family playlists: "
+            f"{report.get('written', 0)} synced, {report.get('deleted', 0)} deleted, "
+            f"{totals.get('skipped', 0)} skipped (below their minimum)"
+        )
+    return report or {}
+
+
 # ---------------------------------------------------------------------------
 # Global playlist rebuild coalescing
 # ---------------------------------------------------------------------------
@@ -9983,6 +10154,24 @@ def _run_global_playlist_rebuild(
                 logger.warning("Genre playlist generation failed", error=str(exc))
             finally:
                 timings["genre_playlists"] = time.monotonic() - _started
+
+            # ⭐ §4.2/§4.3 — THE FAMILY PLAYLISTS.
+            #
+            # ``<Family> - Great Covers``, ``<Family> Christmas`` and the single
+            # ``Top Christmas`` are planned and written by
+            # ``services.playlists.genre_family_playlists`` (the policy module is
+            # pure; that one performs the Navidrome writes through these same
+            # helpers). Run inside the playlist mutation lock, right after the
+            # genre charts, so a rebuild cannot race itself.
+            _started = time.monotonic()
+            try:
+                _rebuild_family_playlists()
+            except Exception as exc:
+                logger.warning("Family playlist generation failed", error=str(exc))
+            finally:
+                timings.setdefault(
+                    "family_playlists", time.monotonic() - _started
+                )
 
             _started = time.monotonic()
             try:

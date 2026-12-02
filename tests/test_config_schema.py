@@ -17,7 +17,9 @@ import pytest
 from helpers.config_export import build_config_export
 from helpers.config_schema import (
     SCHEMA,
+    _MISSING,
     _PLAYLIST_FIELDS,
+    _lookup,
     fields_for_group,
     groups,
     schema_defaults,
@@ -91,7 +93,13 @@ class TestDefaults:
     def test_the_shipped_default_exists_for_every_field(self):
         defaults = schema_defaults()["playlists"]
         for field in _PLAYLIST_FIELDS:
-            assert field.key in defaults
+            # ⚠️ RESOLVED THROUGH THE SAME DOTTED-PATH LOOKUP THE RENDERER USES.
+            # The playlists section now contains nested keys
+            # (``christmas.min_tracks``), which ``schema_defaults`` stores as a
+            # nested dict. A flat ``field.key in defaults`` check would report
+            # those as missing while the export's drift comparison (which
+            # flattens dotted paths) saw them correctly.
+            assert _lookup(defaults, field.key) is not _MISSING, field.key
 
     def test_the_export_can_now_report_drift_for_the_pilot(self):
         """The route used to call build_config_export with NO defaults, so this

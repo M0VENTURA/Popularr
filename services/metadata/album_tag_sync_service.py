@@ -780,21 +780,58 @@ def _genre_tokens(value: Any) -> list[str]:
     return [g.strip() for g in re.split(r"[,;/\\|]+", text_value) if g.strip()]
 
 
+def _finalize_genre_value(
+    base: Any,
+    markers: list[str] | None = None,
+    *,
+    title: str = "",
+    album: str = "",
+    album_track_genres: list[list[str]] | None = None,
+) -> str:
+    """The canonical Final Genre value for one track (§2).
+
+    ⭐ EVERY writer goes through ``services.enrichment.final_genres`` so the
+    stored value cannot depend on WHICH one ran. It enforces the rules the
+    earlier ad-hoc joins did not: tags after music, tags in ``tags.order``,
+    Holiday→Christmas (never both), no duplicate entries, Title Case, at most
+    three MUSIC genres, and the album/artist fallback when a track has no music
+    genre of its own.
+    """
+    try:
+        from services.enrichment.final_genres import final_genre_value
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("Final genre formatter unavailable", error=str(exc))
+        merged = _genre_tokens(base)
+        seen = {g.casefold() for g in merged}
+        for marker in markers or []:
+            if marker.casefold() not in seen:
+                seen.add(marker.casefold())
+                merged.append(marker)
+        return ", ".join(merged)
+
+    candidates = _genre_tokens(base) + [str(m) for m in (markers or []) if str(m or "").strip()]
+    if not candidates:
+        return ""
+    return final_genre_value(
+        candidates,
+        title=title,
+        album=album,
+        album_track_genres=album_track_genres,
+    )
+
+
 def _merge_album_blend_with_affiliations(
     blend: str, markers: list[str]
 ) -> str:
     """The album blend plus the affiliation markers THIS track earned.
 
-    Dedupes case-insensitively and appends, so the album's musical genres stay
-    in the leading positions (the playlist builder reads only the first few).
+    Delegates the composition to :func:`_finalize_genre_value`, so the album's
+    musical genres stay in the leading positions (the playlist builder reads only
+    the first few) while the tags are appended in the configured order.
     """
-    merged = _genre_tokens(blend)
-    seen = {g.casefold() for g in merged}
-    for marker in markers or []:
-        if marker.casefold() not in seen:
-            seen.add(marker.casefold())
-            merged.append(marker)
-    return ", ".join(merged)
+    if not markers:
+        return _finalize_genre_value(blend)
+    return _finalize_genre_value(blend, markers)
 
 
 def compute_final_genres_for_album(
@@ -822,19 +859,34 @@ def compute_final_genres_for_album(
     )
 
     out: dict[str, str] = {}
-    if is_various_artists_album(tracks, artist, album):
+    # ⭐ THE ALBUM FALLBACK INPUT FOR §2.5. A track with no music genre of its
+    # own may take a genre that at least ``album_min_share`` of the album's
+    # tracks carry; the album's own rows are the only evidence available here
+    # (the resync has no artist-wide read).
+    _album_track_genres: list[list[str]] = [
+        [g for g in _genre_tokens(_t.get("genres"))]
+        for _t in (tracks or [])
+        if _t.get("genres")
+    ]
+
+    va_album = is_various_artists_album(tracks, artist, album)
+    if va_album:
         per_track = various_artists_final_genres(tracks, album)
         for track in tracks or []:
             track_id = str(track.get("id") or "")
             own = per_track.get(track_id) or []
             if not track_id or not own:
                 continue
-            base = ", ".join(own)
             markers = _track_affiliation_markers(track)
-            out[track_id] = (
-                _merge_album_blend_with_affiliations(base, markers)
-                if markers else base
+            value = _finalize_genre_value(
+                ", ".join(own),
+                markers,
+                title=str(track.get("title") or ""),
+                album=album,
+                album_track_genres=_album_track_genres,
             )
+            if value:
+                out[track_id] = value
         return out
 
     rec_data = get_track_recommendations(artist, album, rows=tracks)
@@ -851,10 +903,17 @@ def compute_final_genres_for_album(
             # value alone rather than clearing it.
             continue
         markers = _track_affiliation_markers(track)
-        out[track_id] = (
-            _merge_album_blend_with_affiliations(base, markers)
-            if markers else base
+        value = _finalize_genre_value(
+            base,
+            markers,
+            title=str(track.get("title") or ""),
+            album=album,
+            album_track_genres=_album_track_genres,
         )
+        # ``""`` means ``enforce_on_write`` REJECTED the value — the caller keeps
+        # the stored one rather than persisting a broken list.
+        if value:
+            out[track_id] = value
     return out
 
 
@@ -1111,15 +1170,28 @@ def sync_album_file_tags(
                 # (a piano ballad on a metal album) and Linkin Park's "One More
                 # Light" — because those tracks now answer for themselves.
                 _per_track_genres = _select_track_own_genres(tracks)
+                _album_pool_genres = [
+                    _genre_tokens(_t.get("genres"))
+                    for _t in tracks
+                    if _t.get("genres")
+                ]
 
                 def _final_genres_for(_track: dict[str, Any]) -> str:
-                    """One track's stored value: its own evidence, else the blend."""
+                    """One track's stored value: its own evidence, else the blend.
+
+                    ⭐ THE SAME FORMATTER THE RESYNC USES. ``_finalize_genre_value``
+                    is §2's single authority, so a scan and a re-evaluation cannot
+                    disagree about the value they store.
+                    """
                     _own = _per_track_genres.get(str(_track.get("id") or "")) or []
                     _base = ", ".join(_own) if _own else clean_genres
                     _markers = _track_affiliation_markers(_track)
-                    return (
-                        _merge_album_blend_with_affiliations(_base, _markers)
-                        if _markers else _base
+                    return _finalize_genre_value(
+                        _base,
+                        _markers,
+                        title=str(_track.get("title") or ""),
+                        album=album,
+                        album_track_genres=_album_pool_genres,
                     )
 
                 with db_session() as session:
@@ -1130,9 +1202,13 @@ def sync_album_file_tags(
                     for _t in tracks:
                         if _t.get("id") is None:
                             continue
-                        _by_value.setdefault(_final_genres_for(_t), []).append(
-                            str(_t.get("id"))
-                        )
+                        _value = _final_genres_for(_t)
+                        if not _value:
+                            # ``enforce_on_write`` refused this track's value;
+                            # leave whatever it already holds rather than write
+                            # a blank genre list.
+                            continue
+                        _by_value.setdefault(_value, []).append(str(_t.get("id")))
                     for _value, _ids in _by_value.items():
                         session.execute(
                             text(
@@ -1145,7 +1221,9 @@ def sync_album_file_tags(
                 # Bind the STORED values onto the rows so the file pass writes
                 # exactly what the database now holds.
                 for t in tracks:
-                    t["genres"] = _final_genres_for(t)
+                    _stored = _final_genres_for(t)
+                    if _stored:
+                        t["genres"] = _stored
     except Exception as exc:
         logger.warning("Active genre database cleanup failed", error=str(exc))
     # -------------------------------------------------------------------------

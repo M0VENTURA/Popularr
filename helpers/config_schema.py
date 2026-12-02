@@ -276,6 +276,75 @@ _PLAYLIST_FIELDS = _PLAYLIST_FIELDS + (
         help="A playlist whose <em>name</em> contains this text may hold Christmas tracks. "
              "Default: <strong>christmas</strong>",
     ),
+    # ── Family Christmas playlists (spec §4.3) ────────────────────────────
+    #
+    # ⭐ THE KEYS ARE NESTED (``playlists.christmas.*``) because they belong to
+    # one feature block, and they are declared here so the Config page renders
+    # them and the export reports drift for them. The absent-key default is the
+    # specification's, so an install that never touches them behaves as §1 says.
+    ConfigField(
+        key="christmas.enabled", id="playlists_christmas_enabled",
+        label="Create Christmas Playlists", kind="bool", default=True,
+        group="christmas", layout="setting",
+        help="One <code>&lt;Family&gt; Christmas</code> playlist plus a single "
+             "<strong>Top Christmas</strong>. A track qualifies by carrying the Christmas "
+             "tag, so a seasonal record the providers never tagged is not included.",
+    ),
+    ConfigField(
+        key="christmas.min_tracks", id="playlists_christmas_min_tracks",
+        label="Christmas Minimum Tracks", kind="number", default=50,
+        min=1, max=5000, step=1, group="christmas",
+        help="A Christmas playlist is created/kept only at or above this many tracks. "
+             "Default: <strong>50</strong>",
+    ),
+    ConfigField(
+        key="christmas.max_tracks", id="playlists_christmas_max_tracks",
+        label="Christmas Max Tracks", kind="number", default=150,
+        min=1, max=5000, step=1, group="christmas",
+        help="Cap on a Christmas playlist, applied after selection. Default: "
+             "<strong>150</strong>",
+    ),
+    ConfigField(
+        key="christmas.max_per_artist", id="playlists_christmas_max_per_artist",
+        label="Christmas Max Per Artist", kind="number", default=10,
+        min=0, max=500, step=1, group="christmas",
+        help="How many tracks one artist may contribute to a Christmas list. 0 = no cap. "
+             "Default: <strong>10</strong>",
+    ),
+    ConfigField(
+        key="christmas.top_christmas.enabled", id="playlists_top_christmas_enabled",
+        label="Create Top Christmas", kind="bool", default=True,
+        group="christmas", layout="setting",
+        help="One library-wide <strong>Top Christmas</strong> list across every family.",
+    ),
+    ConfigField(
+        key="christmas.top_christmas.name", id="playlists_top_christmas_name",
+        label="Top Christmas Playlist Name", kind="text", default="Top Christmas",
+        group="christmas",
+        help="Default: <strong>Top Christmas</strong>",
+    ),
+    ConfigField(
+        key="christmas.top_christmas.max_tracks", id="playlists_top_christmas_max_tracks",
+        label="Top Christmas Max Tracks", kind="number", default=150,
+        min=1, max=5000, step=1, group="christmas",
+        help="Cap on the library-wide Christmas list. Default: <strong>150</strong>",
+    ),
+    # ── Covers family playlists (spec §4.2) ───────────────────────────────
+    ConfigField(
+        key="cover.min_tracks", id="playlists_cover_min_tracks",
+        label="Family Covers Minimum Tracks", kind="number", default=50,
+        min=1, max=5000, step=1, group="covers_genre",
+        help="A <code>&lt;Family&gt; - Great Covers</code> playlist is created only at or "
+             "above this many covers. Falls back to the minimum below when unset. "
+             "Default: <strong>50</strong>",
+    ),
+    ConfigField(
+        key="cover.max_tracks", id="playlists_cover_max_tracks",
+        label="Family Covers Max Tracks", kind="number", default=150,
+        min=1, max=5000, step=1, group="covers_genre",
+        help="Cap on a family covers playlist. Falls back to the maximum below when unset. "
+             "Default: <strong>150</strong>",
+    ),
     # ── Essential artist collections ─────────────────────────────────────
     ConfigField(
         key="essential_playlists_enabled", id="playlists_essential_enabled",

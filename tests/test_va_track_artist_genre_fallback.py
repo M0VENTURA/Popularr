@@ -321,8 +321,14 @@ class TestTheSyncFallsBack:
 
         gas.sync_various_artists_track_genres([_track()], album="Peasant Rising")
 
-        assert writes == [{"genres": "melodic death metal", "track_id": "t1"}], (
-            "a VA track with no sources must take its own artist's genres"
+        assert writes == [{"genres": "Melodic Death Metal", "track_id": "t1"}], (
+            "a VA track with no sources must take its own artist's genres. "
+            # ⚠️ SPEC genre-playlist-selection-spec.md §2.2: the WRITE PATH
+            # canonicalises the spelling ("Write canonical Title Case, never raw
+            # lowercase"), so the stored value is Title Cased even when the
+            # library's own tag was lower case. The COMPARISON is
+            # case-insensitive everywhere, so only the stored spelling changed.
+            "the value is Title Cased by the Final Genres formatter"
         )
 
     def test_the_write_is_still_per_track(self, monkeypatch):

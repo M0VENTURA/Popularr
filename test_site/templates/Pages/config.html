@@ -2194,6 +2194,13 @@
           </div>
         </div>
         <div class="col-12 col-md-6">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="genre_selection_enforce_on_write" {% if config.get('genres', {}).get('selection', {}).get('enforce_on_write', True) %}checked{% endif %}>
+            <label class="form-check-label" for="genre_selection_enforce_on_write"><strong>Validate Final Genres before saving</strong></label>
+            <small class="d-block text-muted">A track's Final Genres are checked before they are written: at most three music genres, no duplicate entries, no raw lowercase spelling, and tags only after the music. A value that breaks a rule FAILS the write and is logged against the track instead of being saved. Off, the value is saved and the violation is still logged.</small>
+          </div>
+        </div>
+        <div class="col-12 col-md-6">
           <label class="form-label form-label-sm" for="genre_selection_nu_companions">Crossover Metal Rock Companions</label>
           <input type="text" class="form-control form-control-sm" id="genre_selection_nu_companions" placeholder="hard_rock" value="{{ (config.get('genres', {}).get('selection', {}).get('nu_metal_rock_companions') or ['hard_rock'])|join(', ') }}">
           <small class="form-text text-muted">Comma-separated genre ids kept beside a CROSSOVER metal genre. Nu Metal pairs with <strong>hard_rock</strong>; it does NOT pair with alternative_rock (Nu Metal descends from it, so that restates the same identity). Death, Thrash and Heavy Metal still suppress rock. Default: <strong>hard_rock</strong></small>

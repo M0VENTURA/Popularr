@@ -465,6 +465,16 @@ def resync_genres(
     started = time.monotonic()
     max_genres = _track_limit()
 
+    # §9: start a fresh reporting window, so the caller's counters describe THIS
+    # pass (tracks rewritten, NO_MUSIC_GENRE, CHRISTMAS_BY_TITLE,
+    # DUPLICATE_MERGED, validation failures).
+    try:
+        from services.enrichment.final_genres import reset_report
+
+        reset_report()
+    except Exception:  # pragma: no cover - reporting only
+        pass
+
     _cfg_tags, _cfg_navidrome = _resync_tag_options()
     if write_file_tags is None:
         write_file_tags = _cfg_tags
@@ -624,6 +634,12 @@ def resync_genres(
         navidrome=pushed.get("navidrome"),
         seconds=elapsed,
     )
+    try:
+        from services.enrichment.final_genres import report_snapshot
+
+        genre_report = report_snapshot()
+    except Exception:  # pragma: no cover - reporting only
+        genre_report = {}
     return {
         "ok": True,
         "dry_run": dry_run,
@@ -632,6 +648,9 @@ def resync_genres(
         "changed": len(changes),
         "skipped_no_evidence": len(rows) - with_evidence,
         "changed_tracks": changed_rows,
+        # §9 counters (tracks rewritten, NO_MUSIC_GENRE, CHRISTMAS_BY_TITLE,
+        # DUPLICATE_MERGED, validation failures).
+        "genre_report": genre_report,
         # What actually reached the library, not just the database.
         "files_written": int(pushed.get("files_written") or 0),
         "files_failed": int(pushed.get("files_failed") or 0),

@@ -503,6 +503,47 @@
       // Genres now, which are already mutually exclusive per track.
         exclude_christmas_from_playlists: getChecked('playlists_exclude_christmas', true),
         christmas_playlist_marker: getValue('playlists_christmas_marker', 'christmas') || 'christmas',
+        // ⭐ SPEC §4.3 — the family Christmas playlists. Nested under
+        // ``playlists.christmas`` (the policy getter reads there) and merged over
+        // the loaded block, so a key the page does not surface survives a save.
+        christmas: Object.assign(
+          {},
+          (global.pageConfig && global.pageConfig.playlists
+            && global.pageConfig.playlists.christmas) || {},
+          {
+            enabled: getChecked('playlists_christmas_enabled', true),
+            min_tracks: parseInt(getValue('playlists_christmas_min_tracks', '50'), 10) || 50,
+            max_tracks: parseInt(getValue('playlists_christmas_max_tracks', '150'), 10) || 150,
+            max_per_artist: (() => {
+              const raw = parseInt(getValue('playlists_christmas_max_per_artist', '10'), 10);
+              return Number.isFinite(raw) ? Math.max(0, raw) : 10;
+            })(),
+            top_christmas: Object.assign(
+              {},
+              (global.pageConfig && global.pageConfig.playlists
+                && global.pageConfig.playlists.christmas
+                && global.pageConfig.playlists.christmas.top_christmas) || {},
+              {
+                enabled: getChecked('playlists_top_christmas_enabled', true),
+                name: getValue('playlists_top_christmas_name', 'Top Christmas') || 'Top Christmas',
+                max_tracks: parseInt(getValue('playlists_top_christmas_max_tracks', '150'), 10) || 150
+              }
+            )
+          }
+        ),
+        // ⭐ SPEC §4.2 — the family covers minimum/maximum. The ENABLE flag and
+        // the name template stay on the existing ``covers_genre_playlists_*``
+        // keys (the mapping in ``get_genre_playlist_policy_config``), so an
+        // install already using the per-genre covers lists keeps them.
+        cover: Object.assign(
+          {},
+          (global.pageConfig && global.pageConfig.playlists
+            && global.pageConfig.playlists.cover) || {},
+          {
+            min_tracks: parseInt(getValue('playlists_cover_min_tracks', '50'), 10) || 50,
+            max_tracks: parseInt(getValue('playlists_cover_max_tracks', '150'), 10) || 150
+          }
+        ),
         genre_playlists_name_template: getValue('playlists_genre_name_template', '{genre} - Top Tracks'),
         excluded_artists: window.getExcludedArtistsForSave
           ? window.getExcludedArtistsForSave()
@@ -1285,6 +1326,11 @@
       metal_suppresses_rock: getChecked('genre_selection_metal_suppresses_rock', true),
       nu_metal_exception: getChecked('genre_selection_nu_metal_exception', true),
       remove_generic_parents: getChecked('genre_selection_remove_generic_parents', true),
+      // ⭐ SPEC §2.8 — validate the Final Genres value before persisting it.
+      // A failing value is NOT written; the violation is logged against the
+      // track. Default on ("never silently persist"), and it stays here (rather
+      // than only in YAML) so the switch is discoverable on the page.
+      enforce_on_write: getChecked('genre_selection_enforce_on_write', true),
       entity_weights: entityWeights,
       source_weights: sourceWeights,
       thresholds: Object.assign({}, existing.thresholds || {}, {
