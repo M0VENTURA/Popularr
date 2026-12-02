@@ -33,7 +33,8 @@ def test_schema_registers_every_group():
 
     assert set(groups("rating_v2")) == {
         "engine", "signal", "coverage", "age", "scoring", "five_star",
-        "four_star", "curve", "caps", "live", "compilations", "essential",
+        "four_star", "curve", "caps", "live", "compilations",
+        "single_artist_compilations", "various_artists", "essential",
     }
 
 
@@ -50,9 +51,8 @@ def test_config_page_shows_only_the_enabled_engine_rules():
     root = Path(__file__).resolve().parent.parent
     template = (root / "test_site/templates/Pages/config.html").read_text(encoding="utf-8")
     js = (root / "test_site/static/js/pages/config/rating-v2.js").read_text(encoding="utf-8")
-    assert 'class="rating-v1-only"' in template
+    assert 'class="rating-v1-only"' not in template
     assert 'class="rating-v2-only col-12"' in template
-    assert "ratingV1HiddenNote" in template
     assert "ratingV2DisabledNote" in template
     assert "syncRatingEngineSections" in js
     assert "classList.toggle('d-none', enabled)" in js

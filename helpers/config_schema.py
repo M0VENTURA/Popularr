@@ -3133,13 +3133,159 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
         help="Comma-separated fields. Default: catalogue percentile, stars, "
              "album percentile, adjusted score, LB users.",
     ),
+    ConfigField(
+        key="coverage.minimum_catalogue_tracks",
+        id="rating_v2_min_catalogue_tracks",
+        label="Minimum Catalogue Tracks", kind="number", default=8,
+        min=1, step=1, group="coverage", section="rating_v2", layout="row",
+        help="A catalogue smaller than this cannot create 5★. Default: <strong>8</strong>.",
+    ),
+    ConfigField(
+        key="live.canonical_live_allows_unlimited",
+        id="rating_v2_live_canonical_unlimited",
+        label="Live-Only Originals Unlimited", kind="bool", default=True,
+        group="live", section="rating_v2", layout="row-switch",
+        help="A live-only original (No Leaf Clover) has no studio counterpart and "
+             "is not capped as a rendition. Default: <strong>On</strong>.",
+    ),
+    ConfigField(
+        key="live.override_five_catalogue_min",
+        id="rating_v2_live_override_five",
+        label="Live Override 5★ Catalogue", kind="number", default=0.70,
+        min=0, max=1, step=0.01, group="live", section="rating_v2", layout="row",
+        help="Recording-specific live evidence may reach 5★ at this catalogue percentile. "
+             "Default: <strong>0.70</strong>.",
+    ),
+    ConfigField(
+        key="live.override_four_catalogue_min",
+        id="rating_v2_live_override_four",
+        label="Live Override 4★ Catalogue", kind="number", default=0.60,
+        min=0, max=1, step=0.01, group="live", section="rating_v2", layout="row",
+        help="Default: <strong>0.60</strong>.",
+    ),
+    ConfigField(
+        key="live.override_four_album_min",
+        id="rating_v2_live_override_four_album",
+        label="Live Override 4★ Album", kind="number", default=0.50,
+        min=0, max=1, step=0.01, group="live", section="rating_v2", layout="row",
+        help="Default: <strong>0.50</strong>.",
+    ),
+    ConfigField(
+        key="various_artists.enabled", id="rating_v2_va_enabled",
+        label="V2 Various Artists Mode", kind="bool", default=True,
+        group="various_artists", section="rating_v2", layout="row-switch",
+        help="Rate each VA track on its own absolute age-adjusted LB score. Default: <strong>On</strong>.",
+    ),
+    ConfigField(
+        key="various_artists.require_album_artist",
+        id="rating_v2_va_album_artist",
+        label="VA Album Artist", kind="text", default="Various Artists",
+        group="various_artists", section="rating_v2", layout="row",
+        help="Album-artist value that activates VA mode.",
+    ),
+    ConfigField(
+        key="various_artists.star_thresholds.star_5",
+        id="rating_v2_va_star5", label="VA 5★ Score", kind="number", default=90.0,
+        min=0, max=100, step=0.1, group="various_artists", section="rating_v2", layout="row",
+        help="Absolute 0–100 threshold. Default: <strong>90</strong>.",
+    ),
+    ConfigField(
+        key="various_artists.star_thresholds.star_4",
+        id="rating_v2_va_star4", label="VA 4★ Score", kind="number", default=70.0,
+        min=0, max=100, step=0.1, group="various_artists", section="rating_v2", layout="row",
+        help="Default: <strong>70</strong>.",
+    ),
+    ConfigField(
+        key="various_artists.star_thresholds.star_3",
+        id="rating_v2_va_star3", label="VA 3★ Score", kind="number", default=40.0,
+        min=0, max=100, step=0.1, group="various_artists", section="rating_v2", layout="row",
+        help="Default: <strong>40</strong>.",
+    ),
+    ConfigField(
+        key="various_artists.star_thresholds.star_2",
+        id="rating_v2_va_star2", label="VA 2★ Score", kind="number", default=15.0,
+        min=0, max=100, step=0.1, group="various_artists", section="rating_v2", layout="row",
+        help="Default: <strong>15</strong>.",
+    ),
+    ConfigField(
+        key="various_artists.singles.high_stars",
+        id="rating_v2_va_high_single", label="VA HIGH Single Stars", kind="number", default=5,
+        min=1, max=5, step=1, group="various_artists", section="rating_v2", layout="row",
+        help="Default: <strong>5</strong>.",
+    ),
+    ConfigField(
+        key="various_artists.singles.medium_stars",
+        id="rating_v2_va_medium_single", label="VA MEDIUM Single Stars", kind="number", default=4,
+        min=1, max=5, step=1, group="various_artists", section="rating_v2", layout="row",
+        help="Hard maximum from medium single evidence. Default: <strong>4</strong>.",
+    ),
+    ConfigField(
+        key="various_artists.missing_data.use_canonical_copy",
+        id="rating_v2_va_use_canonical", label="VA Reuse Canonical Copy", kind="bool", default=True,
+        group="various_artists", section="rating_v2", layout="row-switch",
+        help="Default: <strong>On</strong>.",
+    ),
+    ConfigField(
+        key="various_artists.missing_data.preserve_existing",
+        id="rating_v2_va_preserve", label="VA Preserve Existing Rating", kind="bool", default=True,
+        group="various_artists", section="rating_v2", layout="row-switch",
+        help="Missing provider data is unknown, never zero. Default: <strong>On</strong>.",
+    ),
+    ConfigField(
+        key="single_artist_compilations.enabled",
+        id="rating_v2_sac_enabled", label="Single-Artist Compilation Mode", kind="bool", default=True,
+        group="single_artist_compilations", section="rating_v2", layout="row-switch",
+        help="Garage Inc./Greatest Hits: catalogue leads, album is secondary. Default: <strong>On</strong>.",
+    ),
+    ConfigField(
+        key="single_artist_compilations.five_star_catalogue_min",
+        id="rating_v2_sac_five", label="Compilation 5★ Catalogue", kind="number", default=0.70,
+        min=0, max=1, step=0.01, group="single_artist_compilations", section="rating_v2", layout="row",
+        help="Default: <strong>0.70</strong>.",
+    ),
+    ConfigField(
+        key="single_artist_compilations.five_star_album_min",
+        id="rating_v2_sac_five_album", label="Compilation 5★ Album Support", kind="number", default=0.40,
+        min=0, max=1, step=0.01, group="single_artist_compilations", section="rating_v2", layout="row",
+        help="Supporting evidence only; it does not veto a catalogue-strong track. Default: <strong>0.40</strong>.",
+    ),
+    ConfigField(
+        key="single_artist_compilations.four_star_catalogue_min",
+        id="rating_v2_sac_four", label="Compilation 4★ Catalogue", kind="number", default=0.40,
+        min=0, max=1, step=0.01, group="single_artist_compilations", section="rating_v2", layout="row",
+        help="Default: <strong>0.40</strong>.",
+    ),
+    ConfigField(
+        key="single_artist_compilations.four_star_alternate_catalogue_min",
+        id="rating_v2_sac_four_alt", label="Compilation 4★ Alternate Catalogue", kind="number", default=0.30,
+        min=0, max=1, step=0.01, group="single_artist_compilations", section="rating_v2", layout="row",
+        help="Used with the alternate album minimum. Default: <strong>0.30</strong>.",
+    ),
+    ConfigField(
+        key="single_artist_compilations.four_star_alternate_album_min",
+        id="rating_v2_sac_four_alt_album", label="Compilation 4★ Alternate Album", kind="number", default=0.80,
+        min=0, max=1, step=0.01, group="single_artist_compilations", section="rating_v2", layout="row",
+        help="Default: <strong>0.80</strong>.",
+    ),
 )
+
+#: V1-only single-detection groups. V2 no longer uses these, and the Config
+#: page has removed their cards; keeping them in SCHEMA only made the export and
+#: render check advertise controls that no longer exist.
+_V1_SINGLE_DETECTION_GROUPS = frozenset({
+    "sd_standout", "score_adjustments", "compilation_ladder",
+    "album_star_curve", "compilation_online", "star5", "star4", "star3",
+    "star2", "sd_paths", "album_ratios", "va_guard",
+})
 
 #: Every field declared in this module, by section. The export/validation use
 #: this; the template asks for one GROUP at a time.
 SCHEMA: dict[str, tuple[ConfigField, ...]] = {
     "playlists": _PLAYLIST_FIELDS,
-    "single_detection": _SINGLE_DETECTION_FIELDS,
+    "single_detection": tuple(
+        field for field in _SINGLE_DETECTION_FIELDS
+        if field.group not in _V1_SINGLE_DETECTION_GROUPS
+    ),
     "rating_v2": _RATING_V2_FIELDS,
     "features": _FEATURE_FIELDS,
     "logging": _LOGGING_FIELDS,

@@ -701,6 +701,15 @@ def preview_genre_playlist_resync(
             scan_type=PREVIEW_SCAN_TYPE,
             progress_file=PREVIEW_PROGRESS_FILE,
         )
+    try:
+        from helpers.logging_config import log_unified
+
+        log_unified(
+            "[PLAYLISTS] Genre/Playlist preview complete — "
+            f"{totals.get('playlists_touched', 0)} playlist(s) would change"
+        )
+    except Exception:
+        pass
 
     return result
 
@@ -731,6 +740,12 @@ def start_preview_genre_playlist_resync(*, limit_tracks: int | None = None) -> d
         detail="Starting…", status="running",
         scan_type=PREVIEW_SCAN_TYPE, progress_file=PREVIEW_PROGRESS_FILE,
     )
+    try:
+        from helpers.logging_config import log_unified
+
+        log_unified("[PLAYLISTS] Genre/Playlist preview started")
+    except Exception:
+        pass
 
     def _run() -> None:
         global _PREVIEW_RUNNING
@@ -855,6 +870,12 @@ def apply_genre_playlist_resync(*, limit_tracks: int | None = None) -> dict[str,
     # that.
 
     started = time.monotonic()
+    try:
+        from helpers.logging_config import log_unified
+
+        log_unified("[PLAYLISTS] Genre/Playlist resync started")
+    except Exception:
+        pass
     try:
         _write_progress(
             running=True, percent=2.0, phase=PHASE_APPLY,
@@ -1091,6 +1112,17 @@ def apply_genre_playlist_resync(*, limit_tracks: int | None = None) -> dict[str,
             playlists_written=result["playlists_written"],
             seconds=elapsed,
         )
+        try:
+            from helpers.logging_config import log_unified
+
+            log_unified(
+                "[PLAYLISTS] Genre/Playlist resync complete — "
+                f"{changed} track genre set(s), "
+                f"{result['playlists_written']} playlist(s) synced"
+                + (" (playlist updates DEFERRED: import running)" if import_deferred else "")
+            )
+        except Exception:
+            pass
         return {"ok": True, **result}
 
     except Exception as exc:

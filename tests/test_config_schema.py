@@ -304,9 +304,10 @@ class TestSingleDetectionDefaults:
     def test_nested_defaults_are_nested(self):
         defaults = schema_defaults()["single_detection"]
         assert defaults["star_resync"]["write_file_tags"] is True
-        assert defaults["album_star_curve"]["curve_5star_percentile"] == 0.85
-        assert defaults["compilation_ladder"]["five_star_listeners"] == 900000
-        assert defaults["compilation_online_catalogue"]["top_tier_min_listeners"] == 250000
+        for retired in ("album_star_curve", "compilation_ladder", "compilation_online_catalogue"):
+            assert retired not in defaults, (
+                "V1-only settings must not be advertised by the Config schema"
+            )
 
     def test_nested_value_overrides_the_default(self):
         fields = {

@@ -4256,7 +4256,22 @@ def process_track(
         _stored_stars = int(track.get("stars") or track.get("star_rating") or 0)
     except (TypeError, ValueError):
         _stored_stars = 0
-    _stars_part = f" | Stars: {'★' * _stored_stars}" if 1 <= _stored_stars <= 5 else ""
+    _v2_owns_ratings = False
+    try:
+        from helpers.config_helpers import get_rating_v2_config
+
+        _v2_owns_ratings = bool(get_rating_v2_config().get("enabled"))
+    except Exception:
+        pass
+    # The stars on the row are the PREVIOUS pass's, and V2 will replace them at
+    # finalise. Showing them as "provisional" during a V2 scan read as if V1 had
+    # just assigned them.
+    _stars_part = (
+        f" | Stars: {'★' * _stored_stars}"
+        if 1 <= _stored_stars <= 5 and not _v2_owns_ratings
+        else ""
+    )
+    _rating_label = "scored (V2 pending)" if _v2_owns_ratings else "provisional"
 
     _src_names: list[str] = []
     try:
@@ -4280,7 +4295,7 @@ def process_track(
         f"{_isrc_part}"
         f" | {_single_summary}"
         f" | {_track_total_elapsed:.1f}s"
-        f" | provisional"
+        f" | {_rating_label}"
     )
     if _src_names:
         _consolidated += f" | Matched: {', '.join(_src_names)}"

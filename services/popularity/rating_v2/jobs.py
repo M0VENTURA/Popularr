@@ -169,6 +169,17 @@ def start_rating_v2(
             alias_progress_file=alias_progress_file,
         )
 
+    try:
+        from helpers.logging_config import log_unified
+
+        log_unified(
+            "[RATING_V2] Preview started — diagnostics only"
+            if preview else
+            "[RATING_V2] Apply started — ratings, files and Navidrome"
+        )
+    except Exception:
+        pass
+
     def _run() -> None:
         try:
             if preview:
@@ -200,16 +211,39 @@ def start_rating_v2(
                 # additive refreshes left tracks that had dropped below 4★ in
                 # Top Tracks / Essential Collections.
                 try:
+                    from helpers.logging_config import log_unified
                     from services.popularity.star_resync_service import (
                         _refresh_generated_playlists,
                     )
 
+                    log_unified("[RATING_V2] Rebuilding generated playlists from committed ratings…")
                     result["playlists"] = _refresh_generated_playlists(artist=artist)
+                    log_unified(
+                        "[RATING_V2] Playlist rebuild complete "
+                        f"essential={result['playlists'].get('essential', 0)} "
+                        f"global={result['playlists'].get('global', False)}"
+                    )
                 except Exception as _pl_exc:
                     logger.warning(
                         "Rating V2 applied but playlist rebuild failed",
                         error=str(_pl_exc),
                     )
+                    try:
+                        from helpers.logging_config import log_unified
+
+                        log_unified(f"[RATING_V2] Playlist rebuild failed: {_pl_exc}")
+                    except Exception:
+                        pass
+            try:
+                from helpers.logging_config import log_unified
+
+                log_unified(
+                    f"[RATING_V2] {'Preview' if preview else 'Apply'} complete — "
+                    f"changed={result.get('changed', 0)}, "
+                    f"tracks={result.get('tracks', 0)}"
+                )
+            except Exception:
+                pass
             _write_progress(
                 scan_type,
                 progress_file,

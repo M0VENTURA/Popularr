@@ -1451,73 +1451,6 @@
         Turn off <strong>Use Rating Engine V2</strong> in the card below to edit them.
       </div>
 
-      <div class="rating-v1-only">
-      {# ── The order the rules actually run in ──────────────────────────────
-           Read from services/popularity/stages/finalise_stage.py at the lines
-           below. This is the answer to "which rule wins when two disagree":
-           the FIRST matching step returns, and the ordered caps afterwards can
-           only ever demote. Keep the line references current when the function
-           moves; tests/test_star_rule_order.py pins the sequence. #}
-      <div class="alert alert-secondary mb-3 py-2">
-        <details>
-          <summary class="fw-semibold" style="cursor:pointer;">
-            <i class="bi bi-list-ol"></i> The order the star rules run in — and which one wins
-          </summary>
-          <ol class="small text-muted mt-2 mb-0 ps-3">
-            <li class="mb-1">
-              <strong>A user's own rating always wins.</strong>
-              <code>single_confidence == "user"</code> returns 5★ before any rule is
-              evaluated, and the caps below treat it as protected
-              (<code>_assign_stars</code> L1515).
-            </li>
-            <li class="mb-1">
-              <strong>Live albums</strong> are rated on artist-z
-              (<code>_live_album_stars</code>, L1523) and return there. Compilations
-              take their own path next (L1635); everything below is a regular album.
-            </li>
-            <li class="mb-1">
-              <strong>Global 5★ catalogue lock.</strong> A pre-pass flags the artist's
-              catalogue-top tracks. A flagged track returns 5★ if it clears the 5★
-              <em>album-z and artist-z</em> bounds, otherwise 4★ (L1567). Skipped in a
-              popularity-only scan, so those scans cap regular albums at 4★.
-            </li>
-            <li class="mb-1">
-              <strong>Forced artist percentile</strong> — top 3% by raw listeners
-              returns 5★, top 10% returns 4★ (L1603). This is the failsafe against
-              within-album normalisation and short-circuits every later rule.
-            </li>
-            <li class="mb-1">
-              <strong>Base tier</strong>: the <em>Album Star Curve</em> if enabled and the
-              album has enough scored tracks, otherwise the z-score bands
-              (L1940-1986). The curve replaces the base only.
-            </li>
-            <li class="mb-1">
-              <strong>5★ promotion</strong>: a standout (album-z and artist-z above the
-              5★ bounds, plus a top-10% catalogue flag) AND organic reach AND clear of
-              the album-shape gate returns 5★ (L1988). The
-              <em>Album Standout Ratios</em> gate only applies here, and only to old
-              minor-era albums.
-            </li>
-            <li class="mb-1">
-              <strong>Dedicated-single floor</strong>: a confirmed single release cannot
-              sit below 4★ (L2033).
-            </li>
-            <li class="mb-1">
-              <strong>Then the ordered caps, which can only demote</strong> —
-              live-album slots, then the era 5★/4★ slots, then the minor-era penalty,
-              then the short-track cap (L6881-6968). Caps are applied
-              <em>after</em> the whole album is rated, because a slot limit is a
-              property of the album, not of one track.
-            </li>
-          </ol>
-          <p class="small text-muted mt-2 mb-0">
-            <strong>Protected from every cap:</strong> a user rating, a
-            <code>_lock_honoured</code> catalogue-top track, a forced-percentile 5★, and
-            (on a penalised minor-era album) a genuine standout.
-          </p>
-        </details>
-      </div>
-      </div>{# /rating-v1-only: V1 rule order #}
 
 
   <div class="card shadow-sm mb-3" id="single-detection-zscore">
@@ -1545,160 +1478,6 @@
         {% for field in schema_single_detection.sd_confidence %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
-      <div class="rating-v1-only">
-      <h6 class="mb-3">Standout Marking — Artist Catalogue Context</h6>
-      <p class="text-muted small mb-3">
-        These thresholds decide whether a track is flagged as standing out within its <strong>artist's
-        whole catalogue</strong>. Tracks in the top band (default top 10%) are marked "popular" and earn
-        5★ without any single-detection source; the marking band widens (default to 20%) for tracks that
-        carry a MEDIUM-confidence single source, bumping them to HIGH → 5★. Combined with the album
-        z-score, the marking is also one of the paths to 5★ for genuine standouts.
-      </p>
-      <div class="row g-3 mb-4">
-        {% for field in schema_single_detection.sd_standout %}{{ render_config_field(field) }}{% endfor %}
-      </div>
-
-      <hr class="my-3">
-      <h6 class="mb-3">2 · Star Ratings</h6>
-      <p class="text-muted small mb-3">
-        After 5★ tracks (confirmed singles and genuine standouts) are set, the <strong>rest of the album</strong>
-        is rated purely by where each track falls in the album's own popularity distribution — no artist
-        context is consulted. A track lands in the first band its album z-score clears. These bands form a
-        continuous ladder, so 2★ automatically sits between 3★ and 1★:
-      </p>
-      <div class="row g-3">
-        <div class="col-12 col-md-3">
-          <div class="border rounded p-3 h-100">
-            <h6 class="text-warning mb-2">⭐⭐⭐⭐⭐ 5★</h6>
-            <div class="row g-2">
-              {% for field in schema_single_detection.star5 %}<div class="col-6">{{ render_config_field(field) }}</div>{% endfor %}
-            </div>
-            <small class="form-text text-muted d-block mt-2">Reserved for confirmed singles and genuine triple-standouts: album z <strong>and</strong> artist z above these bounds <strong>and</strong> a top-10% catalogue flag. Popularity alone never grants 5★.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-3">
-          <div class="border rounded p-3 h-100">
-            <h6 class="text-info mb-2">⭐⭐⭐⭐ 4★</h6>
-            <div class="row g-2">
-              {% for field in schema_single_detection.star4 %}<div class="col-6">{{ render_config_field(field) }}</div>{% endfor %}
-            </div>
-            <small class="form-text text-muted d-block mt-2">Album z ≥ this value (default <strong>0.5</strong>) AND artist-catalogue z ≥ the Artist Z gate (default <strong>1.0</strong>) → catalogue standout. The artist gate keeps a minor album's top track from auto-earning 4★.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-3">
-          <div class="border rounded p-3 h-100">
-            <h6 class="text-secondary mb-2">⭐⭐⭐ 3★</h6>
-            <div class="row g-2">
-              <div class="col-6">{{ render_config_field(schema_single_detection.star3[0]) }}</div>
-            </div>
-            <small class="form-text text-muted d-block mt-2">Album z ≥ this value but below the 4★ band (default <strong>-0.5</strong>) → standard album track.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-3">
-          <div class="border rounded p-3 h-100">
-            <h6 class="text-muted mb-2">⭐⭐ 2★</h6>
-            <div class="row g-2">
-              <div class="col-6">{{ render_config_field(schema_single_detection.star2[0]) }}</div>
-            </div>
-            <small class="form-text text-muted d-block mt-2">Album z ≥ this value but below the 3★ band (default <strong>-1.2</strong>) → deep cut / minor track.</small>
-          </div>
-        </div>
-        <div class="col-12 col-md-3">
-          <div class="border rounded p-3 h-100">
-            <h6 class="text-muted mb-2">⭐ 1★</h6>
-            <small class="form-text text-muted d-block mt-2">Album z below the 2★ band ({{ schema_single_detection.star2[0].value }}) → filler / outlier. There is no separate 1★ boundary to configure — everything below the 2★ band is 1★.</small>
-          </div>
-        </div>
-      </div>
-      <div class="border rounded p-3 mt-3">
-        <h6 class="mb-2">Special 5★ paths (non-singles)</h6>
-        <div class="row g-3">
-          {% for field in schema_single_detection.sd_paths %}{{ render_config_field(field) }}{% endfor %}
-        </div>
-      </div>
-
-      {#
-        Album RATIO standout gate — the "shape of popularity" test.
-
-        A z-score answers "how far above this album's mean is the track?", but
-        on a small FLAT album the spread shrinks too, so a 6-listener gap over
-        the runner-up can clear every z-bound while the album plainly has no
-        standout. These MULTIPLIERS are scale-free, so they mean the same thing
-        whether the artist has 100 listeners or 10 million.
-
-        The three tests (values must be > 1x — 1x means "no separation"):
-          runner-up  top / #2      is #1 separated from its nearest rival?
-          median     top / median  how far above the album's standard fare?
-          floor      top / bottom  total dynamic range of the album
-
-        KEEP IN STEP WITH templates/pages/config.html — the Config page is the
-        source of truth for user-editable settings, so both trees must offer
-        the same fields or a saved value would differ by UI mode.
-      #}
-      <div class="border rounded p-3 mt-3">
-        <div class="d-flex justify-content-between align-items-center mb-1">
-          <h6 class="mb-0">Album Standout Ratios (5★ shape test)</h6>
-          {{ render_config_field(schema_single_detection.album_ratios[0]) }}
-        </div>
-        <small class="form-text text-muted d-block mb-3">
-          A 5★ track must also be a genuine standout <strong>within its own album</strong> — measured by
-          multipliers rather than z-scores, so the test is scale-free. Turn this OFF to rate 5★ on the
-          z-score bands alone. A user-set rating is never overridden either way.
-        </small>
-        <div class="row g-3">
-          {% for field in schema_single_detection.album_ratios if field.layout == 'row' and 'live_' not in field.key %}{{ render_config_field(field) }}{% endfor %}
-        </div>
-        <div class="row g-3 mt-1">
-          <div class="col-12">
-            <small class="form-text text-muted">
-              <strong>Live albums</strong> use looser values (default 2 of 3, and lower multipliers), because a live
-              recording has crowd noise and applause on <em>every</em> track — the bottom cut is never far below the
-              top, so the floor ratio carries little signal there.
-            </small>
-          </div>
-          {% for field in schema_single_detection.album_ratios if 'live_' in field.key %}{{ render_config_field(field) }}{% endfor %}
-        </div>
-      </div>
-
-      <hr class="my-3">
-      <h6 class="mb-3">2b · Compilation Online Catalogue</h6>
-      <p class="text-muted small mb-3">
-        A compilation (<strong>Various Artists</strong>) groups many different recording artists in one
-        folder. Each track is rated against the artist credited on that song &mdash; but the local
-        database only knows the songs <strong>this library owns</strong>, which for a soundtrack is often
-        one or two per artist. With nothing to rank against, an artist's genuine global #1 could not be
-        told apart from album filler.
-        <br><br>
-        When the local catalogue for a credited artist is too thin, the artist's
-        <strong>online catalogue</strong> is consulted instead (Last.fm <code>artist.getTopTracks</code>,
-        ordered by global playcount) and the track is rated by its real-world
-        <strong>rank</strong> among that artist's songs. A track in the artist's top 2% worldwide is
-        their signature song.
-      </p>
-      <div class="row g-3">
-        {% for field in schema_single_detection.compilation_online %}{{ render_config_field(field) }}{% endfor %}
-      </div>
-      <hr class="my-3">
-      <h6 class="mb-1">Compilation Absolute Ladder</h6>
-      <p class="text-muted small mb-3">
-        Grades a compilation track on its own audience instead of its rank inside one artist's
-        catalogue. Enabling this changes compilation ratings — preview with the Star Rating Resync below.
-      </p>
-      <div class="row g-3 mb-3">
-        {% for field in schema_single_detection.compilation_ladder %}{{ render_config_field(field) }}{% endfor %}
-      </div>
-
-      <hr class="my-3">
-      <h6 class="mb-1">Album Star Curve</h6>
-      <p class="text-muted small mb-3">
-        Spreads every regular album across all five star tiers by within-album rank, then caps each
-        tier by the track's place in the artist's whole catalogue. Compilations, live albums and
-        singles keep their existing paths. Disable to restore the plain z-score bands.
-      </p>
-      <div class="row g-3 mb-3">
-        {% for field in schema_single_detection.album_star_curve %}{{ render_config_field(field) }}{% endfor %}
-      </div>
-      </div>{# /rating-v1-only: V1 star, album, compilation and curve rules #}
 
       <hr class="my-3">
       <h6 class="mb-1">Star Rating Resync</h6>
@@ -1743,6 +1522,8 @@
         {% for field in schema_rating_v2.caps %}{{ render_config_field(field) }}{% endfor %}
         {% for field in schema_rating_v2.live %}{{ render_config_field(field) }}{% endfor %}
         {% for field in schema_rating_v2.compilations %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_rating_v2.single_artist_compilations %}{{ render_config_field(field) }}{% endfor %}
+        {% for field in schema_rating_v2.various_artists %}{{ render_config_field(field) }}{% endfor %}
         {% for field in schema_rating_v2.essential %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12">
           <button type="button" class="btn btn-outline-secondary btn-sm" id="rating_v2_preview_btn">Preview Rating V2</button>
@@ -1765,13 +1546,6 @@
         file-retag and Navidrome-rescan switches.
       </div>
 
-      <div class="rating-v1-only">
-      <hr class="my-3">
-      <h6 class="mb-3">3 · Score Adjustments</h6>
-      <div class="row g-3">
-        {% for field in schema_single_detection.score_adjustments %}{{ render_config_field(field) }}{% endfor %}
-      </div>
-      </div>{# /rating-v1-only: V1 score adjustments #}
 
       <hr class="my-3">
       <h6 class="mb-3">3b · Cross-Platform Playcount Audit (Log-MAD)</h6>
@@ -1800,25 +1574,6 @@
         {% for field in schema_single_detection.interlude_filter %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
-      <div class="rating-v1-only">
-      <hr class="my-3">
-      <h6 class="mb-3">3e · Various Artists Compilation Guard</h6>
-      <p class="text-muted small mb-3">
-        Every MusicBrainz release-group credited <em>Various Artists</em> scores a free 1.0 on the artist
-        half of the name-match, so a compilation whose title is generic ("Greatest Hits", "Best Of") can
-        bind to an unrelated release-group on title similarity alone. With this on, a VA compilation must
-        also have a <strong>tracklist that resembles the candidate release</strong> before its MBID is
-        stored or its album type is adopted. Nothing is written when it fails — the album simply keeps its
-        title-based type.
-      </p>
-      <p class="text-muted small mb-3">
-        Only applies to <strong>Various Artists</strong> compilations, so normal artist albums pay no
-        extra lookups. Read per album, so no restart is needed.
-      </p>
-      <div class="row g-3">
-        {% for field in schema_single_detection.va_guard %}{{ render_config_field(field) }}{% endfor %}
-      </div>
-      </div>{# /rating-v1-only: V1 compilation guard #}
 
       <hr class="my-3">
       <h6 class="mb-3">4 · Single Detection Sources — Confidence Weights</h6>
@@ -1988,84 +1743,9 @@
           </div>
         </div>
       </div>
+      </div>{# /single-detection card-body #}
+      </div>{# /single-detection card #}
 
-      {#
-        ⭐⭐ LIVE-ALBUM RATING (<code>single_detection.live_album_scaling.*</code>).
-        Live albums are rated on a different model from studio albums: an
-        ordinary live track is capped below 5★, and only a genuine standout
-        (high artist-z AND an album-z gate) is promoted. These were the last
-        scoring knobs with no UI — editable only by hand in config.yaml.
-      #}
-      {% set las = (config.get('single_detection', {}) or {}).get('live_album_scaling', {}) or {} %}
-      <h6 class="mb-2 mt-4"><i class="bi bi-broadcast"></i> Live Album Rating (<code>live_album_scaling.*</code>)</h6>
-      <small class="text-muted d-block mb-3">
-        Live releases use their own rating model so a concert album is not scored like a studio one.
-        An ordinary live track is capped at <strong>Max Stars</strong>; a standout is promoted only when it clears
-        both the artist-z band and the album-z gate.
-      </small>
-      <div class="row g-3">
-        <div class="col-12 col-md-4">
-          <div class="form-check form-switch mb-2">
-            <input class="form-check-input" type="checkbox" id="live_album_scaling_enabled" {% if las.get('enabled', True) %}checked{% endif %}>
-            <label class="form-check-label" for="live_album_scaling_enabled"><strong>Enable live-album rating model</strong></label>
-            <small class="d-block text-muted">Off rates live tracks with the ordinary studio model.</small>
-          </div>
-          <label class="form-label form-label-sm" for="live_album_scaling_mode">Mode</label>
-          <select class="form-select form-select-sm" id="live_album_scaling_mode">
-            <option value="artist_and_album" {% if (las.get('mode', 'artist_and_album') | string) == 'artist_and_album' %}selected{% endif %}>artist_and_album (default)</option>
-            <option value="artist_z" {% if (las.get('mode', 'artist_and_album') | string) == 'artist_z' %}selected{% endif %}>artist_z</option>
-          </select>
-        </div>
-        <div class="col-6 col-md-4">
-          <label class="form-label form-label-sm" for="live_album_scaling_max_stars">Max Stars (ordinary live track)</label>
-          <input type="number" step="1" min="1" max="5" class="form-control form-control-sm" id="live_album_scaling_max_stars" placeholder="3" value="{{ las.get('max_stars', 3) }}">
-          <small class="form-text text-muted">Ceiling for a live track that is not a standout. Default: <strong>3</strong></small>
-        </div>
-        <div class="col-6 col-md-4">
-          <label class="form-label form-label-sm" for="live_album_scaling_album_z_gate">Album-Z Gate</label>
-          <input type="number" step="0.05" class="form-control form-control-sm" id="live_album_scaling_album_z_gate" placeholder="2.00" value="{{ las.get('album_z_gate', 2.00) }}">
-          <small class="form-text text-muted">Album-z a live track must clear to be promoted. Default: <strong>2.00</strong></small>
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="live_album_scaling_artist_z_star5">Artist-Z → 5★</label>
-          <input type="number" step="0.05" class="form-control form-control-sm" id="live_album_scaling_artist_z_star5" placeholder="1.50" value="{{ las.get('artist_z_star5', 1.50) }}">
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="live_album_scaling_artist_z_star4">Artist-Z → 4★</label>
-          <input type="number" step="0.05" class="form-control form-control-sm" id="live_album_scaling_artist_z_star4" placeholder="1.00" value="{{ las.get('artist_z_star4', 1.00) }}">
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="live_album_scaling_artist_z_star3">Artist-Z → 3★</label>
-          <input type="number" step="0.05" class="form-control form-control-sm" id="live_album_scaling_artist_z_star3" placeholder="-0.25" value="{{ las.get('artist_z_star3', -0.25) }}">
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="live_album_scaling_artist_z_star2">Artist-Z → 2★</label>
-          <input type="number" step="0.05" class="form-control form-control-sm" id="live_album_scaling_artist_z_star2" placeholder="-1.20" value="{{ las.get('artist_z_star2', -1.20) }}">
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="live_album_scaling_promote_artist_z_min">Promote Artist-Z Min</label>
-          <input type="number" step="0.05" class="form-control form-control-sm" id="live_album_scaling_promote_artist_z_min" placeholder="0.50" value="{{ las.get('promote_artist_z_min', 0.50) }}">
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="live_album_scaling_min_catalogue">Min Catalogue (artist-z noise floor)</label>
-          <input type="number" step="1" min="0" class="form-control form-control-sm" id="live_album_scaling_min_catalogue" placeholder="8" value="{{ las.get('min_catalogue', 8) }}">
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="live_album_scaling_max_5star_slots">Max 5★ Slots</label>
-          <input type="number" step="1" min="0" class="form-control form-control-sm" id="live_album_scaling_max_5star_slots" placeholder="1" value="{{ las.get('max_5star_slots', 1) }}">
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="live_album_scaling_max_4star_slots">Max 4★ Slots</label>
-          <input type="number" step="1" min="0" class="form-control form-control-sm" id="live_album_scaling_max_4star_slots" placeholder="2" value="{{ las.get('max_4star_slots', 2) }}">
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label form-label-sm" for="live_album_scaling_track_fraction">Track Fraction (release is "live")</label>
-          <input type="number" step="0.05" min="0" max="1" class="form-control form-control-sm" id="live_album_scaling_track_fraction" placeholder="0.60" value="{{ las.get('track_fraction', 0.60) }}">
-          <small class="form-text text-muted">Share of tracks that must be live to mark the release. Default: <strong>0.60</strong></small>
-        </div>
-      </div>
-    </div>
-  </div>
         </div><!-- /single-detection-zscore -->
 
         </div><!-- /tab-stars -->

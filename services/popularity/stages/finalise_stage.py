@@ -10433,18 +10433,18 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
         _lz_source = "config" if "listener_5star_z_threshold" in _standout_cfg else "defaults"
         _sd_cfg = (get_config() or {}).get("single_detection") or {}
         _floor_source = "config" if isinstance(_sd_cfg, dict) and "single_organic_floor_score" in _sd_cfg else "defaults"
-        log_unified(
-            f"🧪 STAR CONFIG: organic_floor={_floor_score:g} (listeners {_floor_listeners:g}, {_floor_source}) | "
-            f"listener_5star_z={_lz:g} ({_lz_source})"
-        )
-
-        _lr = _live_album_rules()
-        log_unified(
-            f"🎤 LIVE CONFIG: mode={_lr['mode']}, max={int(_lr['max_stars'])}★, "
-            f"artist_z 5★≥{float(_lr['artist_z_star5']):.2f}/4★≥{float(_lr['artist_z_star4']):.2f}, "
-            f"album_z gate={float(_lr['album_z_gate']):.2f} "
-            f"({'config' if _live_album_scaling_configured() else 'defaults'})"
-        )
+        if not _v2_active:
+            log_unified(
+                f"🧪 STAR CONFIG: organic_floor={_floor_score:g} (listeners {_floor_listeners:g}, {_floor_source}) | "
+                f"listener_5star_z={_lz:g} ({_lz_source})"
+            )
+            _lr = _live_album_rules()
+            log_unified(
+                f"🎤 LIVE CONFIG: mode={_lr['mode']}, max={int(_lr['max_stars'])}★, "
+                f"artist_z 5★≥{float(_lr['artist_z_star5']):.2f}/4★≥{float(_lr['artist_z_star4']):.2f}, "
+                f"album_z gate={float(_lr['album_z_gate']):.2f} "
+                f"({'config' if _live_album_scaling_configured() else 'defaults'})"
+            )
     except Exception as exc:
         logger.debug("Star config banner failed", error=str(exc))
 
@@ -10579,7 +10579,8 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                                 "mad": _mad,
                             },
                         )
-                    logger.info(
+                    _stats_log = logger.debug if _v2_active else logger.info
+                    _stats_log(
                         "artist_stats updated",
                         artist=artist, track_count=len(_valid_scores), median=_med,
                     )

@@ -430,6 +430,16 @@ def _refresh_generated_playlists(artist: str | None = None) -> dict[str, Any]:
     stats: dict[str, Any] = {"essential": 0, "global": False}
 
     try:
+        from helpers.logging_config import log_unified
+
+        log_unified(
+            "[PLAYLISTS] Rebuilding generated playlists after rating changes"
+            + (f" for {artist}" if artist else "")
+        )
+    except Exception:
+        pass
+
+    try:
         from services.popularity.stages import finalise_stage as fs
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("Playlist refresh helpers unavailable", error=str(exc))
