@@ -261,6 +261,18 @@ class TestAlbumZBandStars:
         album = self._album()
         assert self._stars(46.0, album, is_single=True, single_confidence="medium") == 3
 
+    def test_medium_single_is_hard_capped_at_four_even_when_marked(self):
+        # Popularity standout is rating evidence, not stronger single evidence.
+        # A MEDIUM single may be raised to 4★ but must never reach 5★ from the
+        # single path, even when the popularity marking would otherwise.
+        assert self._stars(
+            100.0,
+            self._album(),
+            is_single=True,
+            single_confidence="medium",
+            popularity_marked=True,
+        ) == 4
+
     def test_popularity_marked_standout_gets_five(self):
         # A non-single triple-standout (album z + artist z + top-10% marking)
         # reaches 5★ per spec rule 5.

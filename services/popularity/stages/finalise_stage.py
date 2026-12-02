@@ -1475,7 +1475,7 @@ def _compilation_absolute_ladder_stars(
     return 1
 
 
-def _assign_stars(
+def _assign_stars_uncapped(
     track: dict[str, Any],
     album_scores: list[float],
     artist_scores: list[float],
@@ -2154,6 +2154,22 @@ def _assign_stars(
         )
 
     return base_stars
+
+
+def _assign_stars(*args: Any, **kwargs: Any) -> int:
+    """Every rating path applies the medium-single ceiling.
+
+    A MEDIUM MusicBrainz/Discogs match may RAISE a track to 4★ but must never
+    produce 5★ from single evidence alone. The old provisional path could
+    return 5 and rely on V2 to correct it later, which made the track log
+    misleading and left a wrong value if finalisation failed.
+    """
+    stars = _assign_stars_uncapped(*args, **kwargs)
+    track = args[0] if args else kwargs.get("track") or {}
+    confidence = str(track.get("single_confidence") or "low").strip().casefold()
+    if confidence == "medium":
+        return min(int(stars or 0), 4)
+    return stars
 
 
 def star_rating_reason(track: dict[str, Any]) -> str:
@@ -10751,11 +10767,23 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
 
     if _v2_active:
         _v2_files = _v2_result.get("file_tags") or {}
+        _v2_hist = (_v2_result.get("star_histogram") or {}).get("after") or {}
+        _v2_diag = _v2_result.get("diagnostic_counts") or {}
+        _v2_preserved = sum(
+            int(_v2_diag.get(_key, 0) or 0)
+            for _key in (
+                "NO_LB_DATA", "LOW_LB_COVERAGE", "LB_VERSION_COLLISION",
+                "OVERRIDE_MANUAL",
+            )
+        )
         log_unified(
             "[FINALISE_STAGE] Rating V2 summary — "
             f"changed={_v2_result.get('changed', 0)}, "
             f"tracks={_v2_result.get('tracks', 0)}, "
-            f"preserved/unchanged={max(0, int(_v2_result.get('tracks', 0)) - int(_v2_result.get('changed', 0)))}, "
+            f"preserved={_v2_preserved}, "
+            f"5★: {_v2_hist.get(5, 0)}, 4★: {_v2_hist.get(4, 0)}, "
+            f"3★: {_v2_hist.get(3, 0)}, 2★: {_v2_hist.get(2, 0)}, "
+            f"1★: {_v2_hist.get(1, 0)}, "
             f"files={_v2_files.get('files', 0)}, "
             f"navidrome={_v2_files.get('navidrome', 0)}"
         )

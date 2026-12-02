@@ -749,8 +749,6 @@ def determine_final_status(
     if max_z >= max(0.0, zscore_high):
         if high >= 1 or medium >= 2:
             verdict = 'high'
-        elif z_standout and medium >= 1:
-            verdict = 'high'
         elif metadata_medium >= 1:
             verdict = 'medium'
         else:
@@ -1162,7 +1160,7 @@ def detect_single_for_track(
         discogs_confirmed
         and not _discogs_full_confidence
         and final in ("none", "medium")
-        and (_corroborating_medium >= 1 or z_standout)
+        and _corroborating_medium >= 1
     ):
         final = "high"
 

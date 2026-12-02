@@ -251,7 +251,16 @@ def _single_chips(sources_raw: Any) -> str:
         if not isinstance(s, dict):
             continue
         src = str(s.get("source") or "")
+        # Popularity standout is RATING evidence, not single evidence. Keeping
+        # it in this chip list made "Single: HIGH [MB: ✓, popularity_z_standout:
+        # ✓]" read as if the z-score upgraded the single verdict.
+        if src == "popularity_z_standout":
+            continue
         label = _SOURCE_LABELS.get(src, src)
+        if src == "musicbrainz":
+            quality = str((s.get("metadata") or {}).get("match_quality") or "").strip()
+            if quality:
+                label = f"MB:{quality}"
         chips.append(f"{label}: {'✓' if bool(s.get('matched')) else '✖'}")
     return "[" + ", ".join(chips) + "]" if chips else ""
 
