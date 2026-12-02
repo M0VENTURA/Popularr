@@ -532,13 +532,23 @@ def _run_album_file_sync_phases(
     # left; the import's freshness gate still forces/obeys a scan after the
     # write before reading Navidrome (``latest_local_tag_write_epoch``), so
     # clearing the flag here does not reopen the stale-import hole.
-    if rescanned and file_failures == 0 and jobs:
+    # Clear the pending flag for the files that ACTUALLY hold the saved values.
+    # A single unreadable/locked file must not leave the other 99 rows showing
+    # "pending" forever, and the rescan REQUEST succeeding is not the proof the
+    # files were written — the per-file result is. Failed files stay pending so
+    # the page still reports the work that is genuinely outstanding.
+    written_track_ids = [
+        job[0]
+        for job, (ok, _resolved) in zip(jobs, results)
+        if ok and job and job[0] is not None
+    ]
+    if written_track_ids:
         try:
             from services.scanning.reconciliation import (
                 confirm_local_writes,
             )
 
-            confirm_local_writes([job[0] for job in jobs])
+            confirm_local_writes(written_track_ids)
         except Exception as _confirm_exc:
             logger.debug(
                 "Post-save pending-clear failed", error=str(_confirm_exc)

@@ -72,7 +72,7 @@ def test_a_finished_save_clears_the_pending_flag(db_session):
     )
 
 
-def test_the_disk_phase_clears_after_a_successful_write_and_rescan():
+def test_the_disk_phase_clears_only_the_files_it_wrote():
     # The disk phase moved to services/albums/album_save_file_phase.py, and the
     # route's delegating ``_run_album_file_sync_phases`` seam was removed with
     # it, so the "pending" clear is read from the module that performs it.
@@ -80,8 +80,13 @@ def test_the_disk_phase_clears_after_a_successful_write_and_rescan():
 
     source = inspect.getsource(file_phase.run_album_file_sync_phases)
     assert "confirm_local_writes" in source
-    assert "rescanned and file_failures == 0" in source, (
-        "clearing when a file write failed would hide an unfinished save"
+    assert "written_track_ids" in source
+    assert "if ok and job" in source, (
+        "only the files whose write succeeded may leave the pending state"
+    )
+    assert "rescanned and file_failures == 0" not in source, (
+        "one failed file or a deferred rescan must not leave every other row "
+        "pending forever"
     )
 
 
