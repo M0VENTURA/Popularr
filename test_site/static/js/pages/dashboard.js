@@ -396,6 +396,27 @@
     </div>`;
   }
 
+  /**
+   * Push scan-state changes instead of waiting for the idle poll.
+   *
+   * The dashboard used to poll every 60s while nothing was running. A V2
+   * preview/apply can begin and finish inside that window, so the card never
+   * appeared even though the job was in ``scan_states``. The SSE endpoint
+   * already publishes every progress change, so use it as a wake-up signal and
+   * let ``updateActiveScans`` fetch the same authoritative payload.
+   */
+  function startScanProgressStream() {
+    if (!global.EventSource) return;
+    try {
+      const stream = new global.EventSource('/api/scan-progress/stream');
+      stream.onmessage = function () {
+        updateActiveScans();
+      };
+    } catch (_error) {
+      /* Polling remains the fallback. */
+    }
+  }
+
   async function updateActiveScans() {
     let data;
     try {
@@ -1369,6 +1390,7 @@
     }
 
     updateAll();
+    startScanProgressStream();
     statusPoller = global.poller.create({
       // Start at the IDLE pace: `updateAll()` above has just run, and the first
       // `updateActiveScans()` reply raises the pace to 5s if a scan is running.

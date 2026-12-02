@@ -3337,6 +3337,7 @@ def process_track(
                 _sd_recording_mbid = str(
                     sd_result.get("recording_mbid") or ""
                 ).strip()
+                _sd_new_mbid = False
                 if _sd_recording_mbid and not (
                     update_payload.get("recording_mbid")
                     or effective_track.get("recording_mbid")
@@ -3345,6 +3346,37 @@ def process_track(
                 ):
                     update_payload["recording_mbid"] = _sd_recording_mbid
                     update_payload["mbid"] = _sd_recording_mbid
+                    _sd_new_mbid = True
+
+                # The popularity stage may have run before single detection
+                # resolved the MBID. Use the ID it just found so a full/popularity
+                # pass does not leave the track with an MBID but no LB counts.
+                if (
+                    _sd_new_mbid
+                    and not singles_detection_only
+                    and not metadata_only
+                    and int(update_payload.get("listenbrainz_listens") or 0) == 0
+                ):
+                    try:
+                        _sd_lb = ListenBrainzClient().get_recording_popularity(
+                            _sd_recording_mbid
+                        )
+                        if isinstance(_sd_lb, dict) and _sd_lb:
+                            update_payload["listenbrainz_listens"] = _as_int(
+                                _sd_lb.get("total_listen_count") or 0
+                            )
+                            update_payload["listenbrainz_users"] = _as_int(
+                                _sd_lb.get("total_user_count") or 0
+                            )
+                            update_payload["listenbrainz_last_updated"] = now_ts
+                    except Exception as exc:
+                        logger.debug(
+                            "ListenBrainz backfill after single MBID failed",
+                            track_id=track_id,
+                            recording_mbid=_sd_recording_mbid,
+                            error=str(exc),
+                        )
+
                 update_payload["is_single"] = bool(sd_result.get("is_single", False))
                 update_payload["single_confidence"] = sd_result.get("confidence", "low")
                 update_payload["single_confidence_score"] = sd_result.get("confidence_score", 0.0)
