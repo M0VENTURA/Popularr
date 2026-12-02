@@ -3599,8 +3599,84 @@
    */
   let albumCsvCorrections = [];
 
-  async function applyCsvCorrections(corrections) {
+  function _updateCsvApplyAllRow() {
+    const row = document.querySelector('.csv-apply-all-row');
+    if (!row) return;
+    if (!albumCsvCorrections.length) {
+      row.remove();
+      return;
+    }
+    const count = row.querySelector('[data-csv-remaining]');
+    if (count) count.textContent = `${albumCsvCorrections.length} reviewed CSV correction(s) ready.`;
+  }
+
+  function _resolveOneCsvCorrection(correction, data) {
+    const trackId = String(correction.track_id || '');
+    const resolved = new Set([
+      ...(Array.isArray(data.updated_track_ids) ? data.updated_track_ids : []),
+      ...(Array.isArray(data.skipped) ? data.skipped : []),
+    ].map(String));
+    if (!resolved.has(trackId)) return;
+
+    const tbody = document.getElementById('albumTracksTbody');
+    const row = tbody
+      ? tbody.querySelector(`tr[data-track-id="${CSS.escape(trackId)}"]`)
+      : null;
+    if (row) {
+      if (correction.title) {
+        const anchor = row.cells && row.cells[1]
+          ? row.cells[1].querySelector('a')
+          : null;
+        if (anchor) anchor.textContent = correction.title;
+        row.setAttribute('data-track-title', correction.title);
+      }
+      if (correction.artist) {
+        const artistEl = row.cells && row.cells[1]
+          ? row.cells[1].querySelector('small.text-muted')
+          : null;
+        if (artistEl) artistEl.textContent = `— ${correction.artist}`;
+        row.setAttribute('data-track-artist', correction.artist);
+      }
+      const badge = row.querySelector('.csv-mismatch-badge');
+      if (badge) badge.remove();
+    }
+    const diffRow = tbody
+      ? tbody.querySelector(`tr.csv-diff-row[data-track-id="${CSS.escape(trackId)}"]`)
+      : null;
+    if (diffRow) diffRow.remove();
+    albumCsvCorrections = albumCsvCorrections.filter(
+      (entry) => String(entry.track_id) !== trackId
+    );
+  }
+
+  function dismissCsvCorrection(trackId) {
+    const id = String(trackId || '');
+    const tbody = document.getElementById('albumTracksTbody');
+    const row = tbody
+      ? tbody.querySelector(`tr[data-track-id="${CSS.escape(id)}"]`)
+      : null;
+    if (row) {
+      const badge = row.querySelector('.csv-mismatch-badge');
+      if (badge) badge.remove();
+    }
+    const diffRow = tbody
+      ? tbody.querySelector(`tr.csv-diff-row[data-track-id="${CSS.escape(id)}"]`)
+      : null;
+    if (diffRow) diffRow.remove();
+    albumCsvCorrections = albumCsvCorrections.filter(
+      (entry) => String(entry.track_id) !== id
+    );
+    _updateCsvApplyAllRow();
+    const status = document.getElementById('albumCsvStatus');
+    if (status) {
+      status.innerHTML = `<span class="text-muted">Dismissed one CSV difference. `
+        + `${albumCsvCorrections.length} still awaiting review.</span>`;
+    }
+  }
+
+  async function applyCsvCorrections(corrections, options) {
     if (!Array.isArray(corrections) || !corrections.length) return;
+    const reloadOnSuccess = !options || options.reload !== false;
     const status = document.getElementById('albumCsvStatus');
     const buttons = document.querySelectorAll(
       '#albumTracksTbody .csv-apply-one, #albumCsvApplyAllBtn'
@@ -3616,11 +3692,28 @@
       if (!data || !data.success) {
         throw new Error((data && data.error) || 'save failed');
       }
-      if (status) {
-        status.innerHTML = `<span class="text-success">Applied <strong>${Number(data.updated || 0)}</strong> `
-          + `CSV correction(s). Reloading…</span>`;
+      if (reloadOnSuccess) {
+        if (status) {
+          status.innerHTML = `<span class="text-success">Applied <strong>${Number(data.updated || 0)}</strong> `
+            + `CSV correction(s). Reloading…</span>`;
+        }
+        setTimeout(() => { if (global.location) global.location.reload(); }, 700);
+        return;
       }
-      setTimeout(() => { if (global.location) global.location.reload(); }, 700);
+
+      // ⭐ Approving ONE row must not discard the remaining CSV comparison.
+      // Resolve only this track in place, keep the others (and their badges)
+      // until they are individually approved or dismissed.
+      corrections.forEach((correction) => _resolveOneCsvCorrection(correction, data));
+      _updateCsvApplyAllRow();
+      buttons.forEach((button) => {
+        if (button.isConnected) button.disabled = false;
+      });
+      if (status) {
+        const remaining = albumCsvCorrections.length;
+        status.innerHTML = `<span class="text-success">Applied <strong>${Number(data.updated || 0)}</strong> `
+          + `CSV correction(s). ${remaining} still awaiting review.</span>`;
+      }
     } catch (error) {
       if (status) {
         status.innerHTML = `<span class="text-danger">CSV corrections failed: ${esc(String(error.message || error))}</span>`;
@@ -3704,12 +3797,20 @@
               <i class="bi bi-filetype-csv me-1"></i><strong>CSV:</strong>
             </small>
             <small class="text-muted">${diffs.join('')}</small>
-            <button type="button"
-                    class="btn btn-sm btn-outline-success py-0 px-2 csv-apply-one ms-auto"
-                    data-track-id="${esc(trackId)}"
-                    title="Write the CSV title/artist to this track and its file tags">
-              <i class="bi bi-check2-circle me-1"></i>Apply CSV
-            </button>
+            <span class="ms-auto d-inline-flex gap-1">
+              <button type="button"
+                      class="btn btn-sm btn-outline-success py-0 px-2 csv-apply-one"
+                      data-track-id="${esc(trackId)}"
+                      title="Write the CSV title/artist to this track and its file tags">
+                <i class="bi bi-check2-circle me-1"></i>Apply CSV
+              </button>
+              <button type="button"
+                      class="btn btn-sm btn-outline-secondary py-0 px-2 csv-dismiss-one"
+                      data-track-id="${esc(trackId)}"
+                      title="Dismiss this CSV difference without changing the track">
+                Dismiss
+              </button>
+            </span>
           </div>
         </td>`;
       row.insertAdjacentElement('afterend', diffRow);
@@ -3723,7 +3824,7 @@
           <div class="d-flex align-items-center gap-2 flex-wrap rounded px-2 py-1 bg-success bg-opacity-10">
             <small class="text-success-emphasis">
               <i class="bi bi-filetype-csv me-1"></i>
-              ${albumCsvCorrections.length} reviewed CSV correction(s) ready.
+              <span data-csv-remaining>${albumCsvCorrections.length} reviewed CSV correction(s) ready.</span>
             </small>
             <button type="button" class="btn btn-sm btn-success py-0 px-2 ms-auto" id="albumCsvApplyAllBtn">
               <i class="bi bi-check2-all me-1"></i>Apply all CSV corrections
@@ -4318,6 +4419,12 @@
   document.addEventListener('click', function (event) {
     const target = event.target;
     if (!target || !target.closest) return;
+    const dismiss = target.closest('.csv-dismiss-one');
+    if (dismiss) {
+      event.preventDefault();
+      dismissCsvCorrection(dismiss.getAttribute('data-track-id'));
+      return;
+    }
     const one = target.closest('.csv-apply-one');
     if (one) {
       const trackId = String(one.getAttribute('data-track-id') || '');
@@ -4326,13 +4433,13 @@
       );
       if (correction) {
         event.preventDefault();
-        applyCsvCorrections([correction]);
+        applyCsvCorrections([correction], { reload: false });
       }
       return;
     }
     if (target.closest('#albumCsvApplyAllBtn')) {
       event.preventDefault();
-      applyCsvCorrections(albumCsvCorrections.slice());
+      applyCsvCorrections(albumCsvCorrections.slice(), { reload: true });
     }
   });
 

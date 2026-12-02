@@ -197,8 +197,14 @@ class TestTheMismatchIsShownInline:
             / "test_site/static/js/pages/album.js"
         ).read_text(encoding="utf-8")
         assert "csv-apply-one" in source
+        assert "csv-dismiss-one" in source
         assert "Apply all CSV corrections" in source
         assert "/api/album/csv/apply" in source
+        assert "applyCsvCorrections([correction], { reload: false })" in source, (
+            "approving one CSV row must not reload and discard the remaining diffs"
+        )
+        assert "_resolveOneCsvCorrection" in source
+        assert "dismissCsvCorrection" in source
 
 
 class TestTheImportLoadsTheArtistItCompares:
