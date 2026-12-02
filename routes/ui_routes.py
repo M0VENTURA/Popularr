@@ -3372,16 +3372,42 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
     try:
         from helpers.config_schema import fields_for_group, groups
 
-        genre_enabled = fields_for_group("genre_enabled", config)
+        def _safe_fields(group: str, *, section: str | None = None) -> list[Any]:
+            """One malformed group must not blank the whole Playlists tab."""
+            if section is not None:
+                try:
+                    return fields_for_group(group, config, section=section)
+                except Exception as exc:
+                    logger.warning(
+                        "Config schema group failed; using defaults",
+                        group=group, section=section, error=str(exc),
+                    )
+                try:
+                    return fields_for_group(group, {}, section=section)
+                except Exception:
+                    return []
+            try:
+                return fields_for_group(group, config)
+            except Exception as exc:
+                logger.warning(
+                    "Config schema group failed; using defaults",
+                    group=group, error=str(exc),
+                )
+            try:
+                return fields_for_group(group, {})
+            except Exception:
+                return []
+
+        genre_enabled = _safe_fields("genre_enabled")
         return {
-            "schema_playlists_global": fields_for_group("global", config),
+            "schema_playlists_global": _safe_fields("global"),
             "schema_playlists_genre_enabled": genre_enabled[0] if genre_enabled else None,
-            "schema_playlists_genre": fields_for_group("genre", config),
+            "schema_playlists_genre": _safe_fields("genre"),
             # Every declared group, keyed by group name. The rest of the tab
             # (collections, library playlists, covers, favourites, artwork) reads
             # its fields from here.
             "schema_playlists": {
-                group: fields_for_group(group, config) for group in groups()
+                group: _safe_fields(group) for group in groups()
             },
             # Star Ratings → Single Detection (the migrated slice so far).
             "schema_single_detection": {
