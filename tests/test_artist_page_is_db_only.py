@@ -353,6 +353,27 @@ class TestMissingTracksEndpointIsDatabaseOnly:
         assert "[MISSING_TRACKS]" in source
 
 
+class TestArtistTopTrackDedupe:
+    def test_same_recording_on_two_albums_appears_once(self):
+        from routes.ui_routes import _dedupe_artist_top_tracks
+
+        rows = [
+            {"id": "1", "title": "Dragostea Din Tei (O-Zone Cover)", "recording_mbid": "rec-1"},
+            {"id": "2", "title": "Dragostea Din Tei (O-Zone Cover)", "recording_mbid": "rec-1"},
+            {"id": "3", "title": "Other", "duration": 200},
+        ]
+        assert [r["id"] for r in _dedupe_artist_top_tracks(rows)] == ["1", "3"]
+
+    def test_different_versions_without_mbid_are_not_collapsed_by_title_alone(self):
+        from routes.ui_routes import _dedupe_artist_top_tracks
+
+        rows = [
+            {"id": "studio", "title": "Song", "duration": 200},
+            {"id": "live", "title": "Song (Live)", "duration": 260},
+        ]
+        assert [r["id"] for r in _dedupe_artist_top_tracks(rows)] == ["studio", "live"]
+
+
 class TestMissingTracksReader:
     def _rows(self):
         return [

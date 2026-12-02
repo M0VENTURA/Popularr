@@ -1267,7 +1267,9 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
     # cross-album ``playlist_popularity_score``, then the stored score, then
     # the title. It is deliberately the same shape as the generated playlists'
     # ``_playlist_order_key`` so "top" cannot mean two things in one app.
-    top_tracks = sorted(tracks, key=star_then_popularity_order_key)[:20]
+    top_tracks = _dedupe_artist_top_tracks(
+        sorted(tracks, key=star_then_popularity_order_key)
+    )[:20]
 
     for track in top_tracks:
         if track.get("artist_z_score") is None:
@@ -3315,6 +3317,46 @@ def _sanitize_config_sections(config: dict) -> dict:
                 api_services[service] = {}
 
     return cleaned
+
+
+def _dedupe_artist_top_tracks(tracks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep one copy of a recording when it appears on several albums.
+
+    The same song can be present on an album and a compilation/best-of. The
+    artist page is a chart, not a release listing, so one slot per recording is
+    enough. Recording MBID is authoritative; without it, normalized title plus
+    duration avoids collapsing genuinely different versions.
+    """
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for track in tracks:
+        mbid = str(
+            track.get("recording_mbid")
+            or track.get("mbid")
+            or track.get("musicbrainz_trackid")
+            or ""
+        ).strip()
+        if mbid:
+            key: tuple[Any, ...] = ("mbid", mbid.casefold())
+        else:
+            try:
+                from helpers.normalization_service import normalize_title_for_compare
+
+                title_key = normalize_title_for_compare(
+                    str(track.get("title") or "")
+                )
+            except Exception:
+                title_key = str(track.get("title") or "").strip().casefold()
+            try:
+                duration = round(float(track.get("duration") or 0), 1)
+            except (TypeError, ValueError):
+                duration = 0.0
+            key = ("title", title_key, duration)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(track)
+    return out
 
 
 @ui_bp.route("/config/export", methods=["GET"])
