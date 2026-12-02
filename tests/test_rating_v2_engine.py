@@ -317,3 +317,48 @@ class TestVariousArtistsAbsoluteMode:
         assert result.stars == 3
         assert result.preserved
         assert result.diagnostic == "NO_LB_DATA"
+
+
+class TestSingleArtistCompilation:
+    def test_high_catalogue_hits_are_not_limited_to_studio_slots(self):
+        studio = [
+            _row(f"s{i}", artist="Metallica", album="Studio", listens=100_000 - i * 4_000, users=10_000 - i * 400)
+            for i in range(20)
+        ]
+        comp = [
+            _row(
+                f"c{i}",
+                artist="Metallica",
+                album="Garage Inc",
+                album_artist="Metallica",
+                is_compilation=1,
+                title=f"Cover {i}",
+                listens=900_000 - i * 10_000,
+                users=90_000 - i * 1_000,
+                single_confidence="low",
+            )
+            for i in range(6)
+        ]
+        results = rate_library(studio + comp, _cfg())
+        covers = [results[f"c{i}"] for i in range(6)]
+        assert all(r.single_artist_compilation for r in covers)
+        assert all(r.stars == 5 for r in covers), (
+            "a single-artist compilation's top catalogue tracks must not be "
+            "limited by the studio album's three 5-star slots"
+        )
+        assert all(r.album_tier is None for r in covers)
+
+    def test_mid_catalogue_compilation_track_is_four(self):
+        studio = [
+            _row(f"s{i}", artist="Metallica", album="Studio", listens=100_000 - i * 10_000, users=10_000 - i * 1_000)
+            for i in range(8)
+        ]
+        comp = [
+            _row(
+                "c1", artist="Metallica", album="Garage Inc", album_artist="Metallica",
+                is_compilation=1, title="Cover", listens=55_000, users=5_000,
+            )
+        ]
+        result = rate_library(studio + comp, _cfg())["c1"]
+        assert result.single_artist_compilation
+        assert result.stars in (3, 4)

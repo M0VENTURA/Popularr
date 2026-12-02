@@ -76,6 +76,7 @@ class RatingV2Result:
     single_exception: bool = False
     preserved: bool = False
     va_mode: bool = False
+    single_artist_compilation: bool = False
     absolute_popularity: float | None = None
     tokens: list[str] = field(default_factory=list)
 
@@ -629,6 +630,17 @@ def rate_library(
                     float(signal), sorted(signals.values())
                 )
         is_comp = _album_is_compilation(group)
+        _album_credits = {
+            str(_get(row, "album_artist") or "").strip().casefold()
+            for row in group
+            if str(_get(row, "album_artist") or "").strip()
+        }
+        _single_artist_comp = bool(
+            is_comp
+            and cfg["single_artist_compilations"].get("enabled", True)
+            and len(_album_credits) == 1
+            and not any(credit in _VARIOUS_ARTISTS for credit in _album_credits)
+        )
         ranked = _album_is_ranked(group, cfg["compilations"]["ranked_title_patterns"])
         strength = None
         if not is_comp:
@@ -640,6 +652,7 @@ def rate_library(
         album_meta[key] = {
             "core_count": len(core),
             "is_compilation": is_comp,
+            "single_artist_compilation": _single_artist_comp,
             "ranked": ranked,
             "strength": strength,
             "tier": None,
@@ -745,6 +758,69 @@ def rate_library(
 
         artist = track_artist(row).casefold()
         key = album_key(row)
+
+        meta = album_meta[key]
+        if meta["single_artist_compilation"]:
+            cat = row.get("_v2_catalogue_pct")
+            album = row.get("_v2_album_pct")
+            if signal is None:
+                result = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", None)
+                result.single_artist_compilation = True
+                results[rid] = result
+                continue
+            if cat is None or album is None:
+                result = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", float(signal))
+                result.single_artist_compilation = True
+                results[rid] = result
+                continue
+
+            sac = cfg["single_artist_compilations"]
+            single = str(_get(row, "single_confidence") or "low").strip().casefold()
+            adjusted = (
+                cfg["scoring"]["catalogue_weight"] * float(cat)
+                + cfg["scoring"]["album_weight"] * float(album)
+            )
+            base = base_curve_star(adjusted, cfg)
+            stars = min(3, base)
+            tokens = ["SINGLE_ARTIST_COMPILATION_BASE"]
+
+            # Catalogue leads. Album percentile is deliberately NOT a gate:
+            # Garage Inc's tracklist spans years/sessions, so its internal rank
+            # must support, not veto, a catalogue-strong track.
+            if float(cat) >= sac["five_star_catalogue_min"] or (
+                single in ("high", "user")
+                and float(cat) >= 0.60
+            ):
+                stars = 5
+                tokens = ["SINGLE_ARTIST_COMPILATION_5"]
+            elif float(cat) >= sac["four_star_catalogue_min"] or (
+                float(cat) >= sac["four_star_alternate_catalogue_min"]
+                and float(album) >= sac["four_star_alternate_album_min"]
+            ):
+                stars = 4
+                tokens = ["SINGLE_ARTIST_COMPILATION_4"]
+
+            result = RatingV2Result(
+                track_id=rid,
+                stars=stars,
+                catalogue_percentile=float(cat),
+                album_percentile=float(album),
+                adjusted_score=adjusted,
+                album_strength=None,
+                album_tier=None,
+                lb_signal=float(signal),
+                age_adjusted_signal=_as_float(row.get("_v2_age_signal")),
+                age_cohort_median=_as_float(row.get("_v2_cohort_median")),
+                age_cohort_label=str(row.get("_v2_cohort_label") or "") or None,
+                single_confidence=single,
+                coverage_ok=True,
+                base_star=base,
+                single_artist_compilation=True,
+            )
+            result.tokens = tokens
+            results[rid] = result
+            continue
+
         artist_cov = artist_valid[artist] / max(1, artist_totals[artist])
         album_cov = album_valid[key] / max(1, album_totals[key])
         coverage_ok = (
@@ -809,7 +885,7 @@ def rate_library(
             result = results.get(rid)
             if result is None or result.preserved or not result.coverage_ok:
                 continue
-            if result.va_mode:
+            if result.va_mode or result.single_artist_compilation:
                 continue
             cat = result.catalogue_percentile
             album = result.album_percentile
@@ -864,7 +940,7 @@ def rate_library(
                     result = results.get(track_id(row))
                     if result is None or result.preserved or not result.coverage_ok:
                         continue
-                    if result.va_mode:
+                    if result.va_mode or result.single_artist_compilation:
                         continue
                     if result.track_id in assigned_ids:
                         continue
@@ -897,7 +973,11 @@ def rate_library(
         result = results.get(rid)
         if result is None or result.preserved or not result.coverage_ok:
             continue
-        if result.va_mode or result.five_star_slot_rank is not None:
+        if (
+            result.va_mode
+            or result.single_artist_compilation
+            or result.five_star_slot_rank is not None
+        ):
             continue
         cat = result.catalogue_percentile
         album = result.album_percentile
@@ -940,6 +1020,7 @@ def rate_library(
             and not results[track_id(row)].preserved
             and results[track_id(row)].coverage_ok
             and not results[track_id(row)].va_mode
+            and not results[track_id(row)].single_artist_compilation
         ]
         five = [result for result in rated if result.stars == 5]
         fours = [result for result in rated if result.stars == 4]
@@ -1020,7 +1101,7 @@ def rate_library(
         result = results.get(track_id(row))
         if result is None or result.preserved or not result.coverage_ok:
             continue
-        if result.va_mode:
+        if result.va_mode or result.single_artist_compilation:
             continue
         ckey = canonical_key(row)
         canonical = canonical_results.get(ckey)

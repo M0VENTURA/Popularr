@@ -75,6 +75,14 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
         "max_stars": 4,
         "star_penalty": 1,
     },
+    "single_artist_compilations": {
+        "enabled": True,
+        "five_star_catalogue_min": 0.70,
+        "five_star_album_min": 0.40,
+        "four_star_catalogue_min": 0.40,
+        "four_star_alternate_catalogue_min": 0.30,
+        "four_star_alternate_album_min": 0.80,
+    },
     "various_artists": {
         "enabled": True,
         "require_album_artist": "Various Artists",
@@ -309,6 +317,22 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     live["max_stars"] = _int(live.get("max_stars"), 4, lo=1)
     live["star_penalty"] = _int(live.get("star_penalty"), 1, lo=0)
     cfg["live"] = live
+
+    sac = (
+        cfg.get("single_artist_compilations")
+        if isinstance(cfg.get("single_artist_compilations"), dict)
+        else {}
+    )
+    sac["enabled"] = _flag(sac.get("enabled"), True)
+    for key, default in (
+        ("five_star_catalogue_min", 0.70),
+        ("five_star_album_min", 0.40),
+        ("four_star_catalogue_min", 0.40),
+        ("four_star_alternate_catalogue_min", 0.30),
+        ("four_star_alternate_album_min", 0.80),
+    ):
+        sac[key] = _float(sac.get(key), default, lo=0.0, hi=1.0)
+    cfg["single_artist_compilations"] = sac
 
     va = cfg.get("various_artists") if isinstance(cfg.get("various_artists"), dict) else {}
     va["enabled"] = _flag(va.get("enabled"), True)
