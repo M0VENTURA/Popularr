@@ -3398,6 +3398,20 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
             except Exception:
                 return []
 
+        def _section(section: str) -> dict[str, list[Any]]:
+            """Every section falls back independently, not into a blank page."""
+            try:
+                return {
+                    group: _safe_fields(group, section=section)
+                    for group in groups(section)
+                }
+            except Exception as exc:
+                logger.warning(
+                    "Config schema section unavailable",
+                    section=section, error=str(exc),
+                )
+                return {}
+
         genre_enabled = _safe_fields("genre_enabled")
         return {
             "schema_playlists_global": _safe_fields("global"),
@@ -3410,104 +3424,41 @@ def _config_schema_context(config: dict[str, Any]) -> dict[str, Any]:
                 group: _safe_fields(group) for group in groups()
             },
             # Star Ratings → Single Detection (the migrated slice so far).
-            "schema_single_detection": {
-                group: fields_for_group(group, config, section="single_detection")
-                for group in groups("single_detection")
-            },
-            "schema_rating_v2": {
-                group: fields_for_group(group, config, section="rating_v2")
-                for group in groups("rating_v2")
-            },
+            "schema_single_detection": _section("single_detection"),
+            "schema_rating_v2": _section("rating_v2"),
             # Star Ratings → source confidence weights live under features.*.
-            "schema_features": {
-                group: fields_for_group(group, config, section="features")
-                for group in groups("features")
-            },
+            "schema_features": _section("features"),
             # System & Users → Logging / Album Save / Safe Shutdown.
-            "schema_logging": {
-                group: fields_for_group(group, config, section="logging")
-                for group in groups("logging")
-            },
-            "schema_album_save": {
-                group: fields_for_group(group, config, section="album_save")
-                for group in groups("album_save")
-            },
-            "schema_maintenance": {
-                group: fields_for_group(group, config, section="maintenance")
-                for group in groups("maintenance")
-            },
+            "schema_logging": _section("logging"),
+            "schema_album_save": _section("album_save"),
+            "schema_maintenance": _section("maintenance"),
             # Analytics & Scoring → popularity weights, velocity, parallelism.
-            "schema_popularity": {
-                group: fields_for_group(group, config, section="popularity")
-                for group in groups("popularity")
-            },
+            "schema_popularity": _section("popularity"),
             # Matching → track/queue thresholds and Last.fm advanced.
-            "schema_matching": {
-                group: fields_for_group(group, config, section="matching")
-                for group in groups("matching")
-            },
-            "schema_queue": {
-                group: fields_for_group(group, config, section="queue")
-                for group in groups("queue")
-            },
-            "schema_lastfm": {
-                group: fields_for_group(group, config, section="lastfm")
-                for group in groups("lastfm")
-            },
+            "schema_matching": _section("matching"),
+            "schema_queue": _section("queue"),
+            "schema_lastfm": _section("lastfm"),
             # Integrations → provider cards, Navidrome options, Wikidata terms.
-            "schema_api_integrations": {
-                group: fields_for_group(group, config, section="api_integrations")
-                for group in groups("api_integrations")
-            },
-            "schema_navidrome": {
-                group: fields_for_group(group, config, section="navidrome")
-                for group in groups("navidrome")
-            },
-            "schema_wikidata": {
-                group: fields_for_group(group, config, section="wikidata")
-                for group in groups("wikidata")
-            },
+            "schema_api_integrations": _section("api_integrations"),
+            "schema_navidrome": _section("navidrome"),
+            "schema_wikidata": _section("wikidata"),
             # File Management → conversion, tagging, filesystem formats.
-            "schema_downloads": {
-                group: fields_for_group(group, config, section="downloads")
-                for group in groups("downloads")
-            },
-            "schema_tagging": {
-                group: fields_for_group(group, config, section="tagging")
-                for group in groups("tagging")
-            },
-            "schema_filesystem": {
-                group: fields_for_group(group, config, section="filesystem")
-                for group in groups("filesystem")
-            },
-            "schema_essentia": {
-                group: fields_for_group(group, config, section="essentia")
-                for group in groups("essentia")
-            },
-            "schema_metadata_update": {
-                group: fields_for_group(group, config, section="metadata_update")
-                for group in groups("metadata_update")
-            },
+            "schema_downloads": _section("downloads"),
+            "schema_tagging": _section("tagging"),
+            "schema_filesystem": _section("filesystem"),
+            "schema_essentia": _section("essentia"),
+            "schema_metadata_update": _section("metadata_update"),
             # Downloads → slskd, search, watcher.
-            "schema_slskd": {
-                group: fields_for_group(group, config, section="slskd")
-                for group in groups("slskd")
-            },
-            "schema_search": {
-                group: fields_for_group(group, config, section="search")
-                for group in groups("search")
-            },
-            "schema_watcher": {
-                group: fields_for_group(group, config, section="watcher")
-                for group in groups("watcher")
-            },
-            "schema_scheduler": {
-                group: fields_for_group(group, config, section="scheduler")
-                for group in groups("scheduler")
-            },
+            "schema_slskd": _section("slskd"),
+            "schema_search": _section("search"),
+            "schema_watcher": _section("watcher"),
+            "schema_scheduler": _section("scheduler"),
         }
     except Exception as exc:
-        logger.debug("Config schema context unavailable", error=str(exc))
+        logger.warning(
+            "Config schema context unavailable — using empty groups",
+            error=str(exc),
+        )
         return {
             "schema_playlists_global": [],
             "schema_playlists_genre_enabled": None,

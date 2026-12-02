@@ -371,6 +371,25 @@ class TestTemplateUsesTheSchema:
         assert 'id="playlists_genre_min_stars"' not in text
         assert 'id="playlists_genre_create_threshold"' not in text
 
+    def test_one_failing_section_does_not_blank_the_playlists_tab(self, monkeypatch):
+        import helpers.config_schema as schema
+        from routes.ui_routes import _config_schema_context
+
+        real = schema.fields_for_group
+
+        def _fail_one(group, config, section=None, **kwargs):
+            if section == "rating_v2":
+                raise RuntimeError("bad rating_v2 declaration")
+            return real(group, config, section=section, **kwargs)
+
+        monkeypatch.setattr(schema, "fields_for_group", _fail_one)
+
+        ctx = _config_schema_context({})
+        assert ctx["schema_playlists"], "Playlists must not be emptied by another section"
+        assert all(
+            not fields for fields in ctx["schema_rating_v2"].values()
+        ), "the failing section itself may be empty, but it must not blank Playlists"
+
     def test_the_macro_renders_every_kind(self):
         text = (
             REPO_ROOT / "test_site/templates/Pages/_config_schema.html"
