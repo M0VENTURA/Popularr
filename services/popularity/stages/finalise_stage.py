@@ -1717,6 +1717,18 @@ def _assign_stars(
 
     if is_compilation:
         raw_lf = float(track.get("lastfm_listeners") or 0)
+        raw_lb = float(track.get("listenbrainz_listens") or 0)
+        # Absolute-reach evidence. Last.fm is preferred when it has a count;
+        # with Last.fm disabled (or genuinely missing) ListenBrainz is the only
+        # absolute evidence available, and treating it as zero silently demoted
+        # well-supported compilation tracks (the "LB is present, LF is off"
+        # report). The score bar is still applied independently.
+        if raw_lf > 0:
+            raw_absolute, absolute_source = raw_lf, "lastfm"
+        elif raw_lb > 0:
+            raw_absolute, absolute_source = raw_lb, "listenbrainz"
+        else:
+            raw_absolute, absolute_source = 0.0, "none"
         is_verified_single = single_confidence in ("high", "medium", "user")
 
         valid_catalogue_scores = [
@@ -1913,7 +1925,7 @@ def _assign_stars(
             # the guard silently short-circuiting.
             _clears_absolute = all((
                 _min_score <= 0 or score >= _min_score,
-                _min_listeners <= 0 or raw_lf >= _min_listeners,
+                _min_listeners <= 0 or raw_absolute >= _min_listeners,
             ))
             if not _clears_absolute:
                 comp_stars = 4
@@ -1923,11 +1935,14 @@ def _assign_stars(
                     title=track.get("title"),
                     artist=_compilation_track_artist(track),
                     score=round(float(score or 0), 1),
+                    absolute_reach=int(raw_absolute),
+                    reach_source=absolute_source,
                     lastfm_listeners=int(raw_lf),
+                    listenbrainz_listens=int(raw_lb),
                     min_score=_min_score,
                     min_listeners=int(_min_listeners),
                     failed_score_bar=bool(_min_score > 0 and score < _min_score),
-                    failed_listener_bar=bool(_min_listeners > 0 and raw_lf < _min_listeners),
+                    failed_listener_bar=bool(_min_listeners > 0 and raw_absolute < _min_listeners),
                 )
 
         # ⭐⭐ THE SAME GUARD ONE TIER DOWN — "no evidence" must not earn 4★.
@@ -1959,11 +1974,11 @@ def _assign_stars(
         ):
             _clears_high_evidence = all((
                 _hi_score <= 0 or score >= _hi_score,
-                _hi_listeners <= 0 or raw_lf >= _hi_listeners,
+                _hi_listeners <= 0 or raw_absolute >= _hi_listeners,
             ))
             if not _clears_high_evidence:
                 _ladder = _compilation_absolute_ladder_stars(
-                    score, raw_lf, is_verified_single=is_verified_single,
+                    score, raw_absolute, is_verified_single=is_verified_single,
                     rules=_ladder_rules,
                 )
                 # Never RAISE a tier here: this guard only removes evidence it
@@ -1976,7 +1991,10 @@ def _assign_stars(
                     artist=_compilation_track_artist(track),
                     stars=f"{comp_stars}★ → {_demoted}★",
                     score=round(float(score or 0), 1),
+                    absolute_reach=int(raw_absolute),
+                    reach_source=absolute_source,
                     lastfm_listeners=int(raw_lf),
+                    listenbrainz_listens=int(raw_lb),
                     min_score=_hi_score,
                     min_listeners=int(_hi_listeners),
                 )
@@ -10313,11 +10331,13 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
     # catalogue for age cohorts and artist percentiles, so a per-album call here
     # would be both wrong and expensive. V1 already staged intermediate DB stars
     # during the scan; V2 now owns the final stars, file tags and Navidrome sync.
+    _v2_active = False
     try:
         from helpers.config_helpers import get_rating_v2_config, get_star_resync_config
 
         _v2_cfg = get_rating_v2_config()
-        if _v2_cfg.get("enabled") and results and not options.get("metadata_only"):
+        _v2_active = bool(_v2_cfg.get("enabled"))
+        if _v2_active and results and not options.get("metadata_only"):
             from services.popularity.rating_v2.service import run_rating_v2
 
             # Scope the WRITE half to what this scan processed, while
@@ -10352,6 +10372,9 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                 f"navidrome={(_v2_result.get('file_tags') or {}).get('navidrome', 0)}"
             )
     except Exception as _v2_exc:
+        # If V2 could not run, fall back to the V1 finalise path rather than
+        # leaving the scan with no final stars.
+        _v2_active = False
         logger.warning("Rating V2 scan pass failed", error=str(_v2_exc))
         log_unified(f"[FINALISE_STAGE] Rating V2 failed: {_v2_exc}")
 
@@ -10531,6 +10554,11 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                 _artist_previous_genres[album] = _playlist_genres_from_rows(
                     album_results, max_genres=_artist_max_genres
                 )
+                if _v2_active:
+                    # V2 already rated this scan. Keep the album in the playlist
+                    # refresh set, but do not run V1's rating rules over it.
+                    _artist_updated_albums.append(album)
+                    continue
                 _posted = post_album_star_ratings(
                     album_results=album_results,
                     artist=artist,

@@ -2512,6 +2512,16 @@ def run_scan(
     def _post_album_stars(artist: str, album_results: list[dict[str, Any]], is_compilation: bool = False, is_va_compilation: bool = False, reconciled: bool = False, provisional: bool = False) -> dict[str, Any]:
         if not album_results or options.get("metadata_only"):
             return {}
+        # Rating Engine V2 owns the final stars. Running V1's provisional and
+        # reconciled passes first was wasted work and produced contradictory
+        # V1 demotion logs before V2 overwrote them at finalise.
+        try:
+            from helpers.config_helpers import get_rating_v2_config
+
+            if get_rating_v2_config().get("enabled"):
+                return {}
+        except Exception:
+            pass
 
         try:
             # FIX: Ensure single-artist compilations bypass standard album stretching

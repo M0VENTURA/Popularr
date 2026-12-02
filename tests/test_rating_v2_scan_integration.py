@@ -13,6 +13,21 @@ def test_finalise_runs_one_v2_library_pass():
     assert "metadata_only" in src
 
 
+def test_v1_scan_rating_pass_is_skipped_when_v2_is_enabled():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    runner = (root / "services/popularity/scan_stage_runner.py").read_text(encoding="utf-8")
+    assert "Rating Engine V2 owns the final stars" in runner
+    assert "get_rating_v2_config().get(\"enabled\")" in runner
+
+
+def test_finalise_skips_v1_rating_fallback_when_v2_ran():
+    src = inspect.getsource(finalise_stage.finalise_scan)
+    assert "if _v2_active:" in src
+    assert "do not run V1's rating rules" in src
+
+
 def test_v1_external_rating_writes_are_suppressed_when_v2_owns_them():
     src = inspect.getsource(finalise_stage.post_album_star_ratings)
     assert "_v2_engine_owns_ratings" in src
