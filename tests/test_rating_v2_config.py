@@ -44,6 +44,21 @@ def test_progress_allow_list_includes_v2_jobs():
     assert "rating_v2_apply" in SCAN_TYPES
 
 
+def test_config_page_shows_only_the_enabled_engine_rules():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    template = (root / "test_site/templates/Pages/config.html").read_text(encoding="utf-8")
+    js = (root / "test_site/static/js/pages/config/rating-v2.js").read_text(encoding="utf-8")
+    assert 'class="rating-v1-only"' in template
+    assert 'class="rating-v2-only col-12"' in template
+    assert "ratingV1HiddenNote" in template
+    assert "ratingV2DisabledNote" in template
+    assert "syncRatingEngineSections" in js
+    assert "classList.toggle('d-none', enabled)" in js
+    assert "classList.toggle('d-none', !enabled)" in js
+
+
 def test_star_resync_dispatches_to_v2_when_enabled(monkeypatch):
     import helpers.config_helpers as ch
     import services.popularity.rating_v2.service as v2_service

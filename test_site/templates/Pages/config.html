@@ -1446,6 +1446,12 @@
         <!-- ===== TAB: STAR RATINGS ===== -->
         <div class="tab-pane fade" id="tab-stars" role="tabpanel">
 
+      <div id="ratingV1HiddenNote" class="alert alert-info small d-none">
+        <strong>Rating Engine V2 is active.</strong> The V1 star and compilation rules are hidden.
+        Turn off <strong>Use Rating Engine V2</strong> in the card below to edit them.
+      </div>
+
+      <div class="rating-v1-only">
       {# ── The order the rules actually run in ──────────────────────────────
            Read from services/popularity/stages/finalise_stage.py at the lines
            below. This is the answer to "which rule wins when two disagree":
@@ -1511,6 +1517,7 @@
           </p>
         </details>
       </div>
+      </div>{# /rating-v1-only: V1 rule order #}
 
 
   <div class="card shadow-sm mb-3" id="single-detection-zscore">
@@ -1538,6 +1545,7 @@
         {% for field in schema_single_detection.sd_confidence %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
+      <div class="rating-v1-only">
       <h6 class="mb-3">Standout Marking — Artist Catalogue Context</h6>
       <p class="text-muted small mb-3">
         These thresholds decide whether a track is flagged as standing out within its <strong>artist's
@@ -1690,6 +1698,7 @@
       <div class="row g-3 mb-3">
         {% for field in schema_single_detection.album_star_curve %}{{ render_config_field(field) }}{% endfor %}
       </div>
+      </div>{# /rating-v1-only: V1 star, album, compilation and curve rules #}
 
       <hr class="my-3">
       <h6 class="mb-1">Star Rating Resync</h6>
@@ -1719,6 +1728,11 @@
       </p>
       <div class="row g-3 mb-3">
         {% for field in schema_rating_v2.engine %}{{ render_config_field(field) }}{% endfor %}
+        <div id="ratingV2DisabledNote" class="col-12 small text-muted d-none">
+          Rating Engine V2 is disabled — the V1 rules above are active. Enable V2 to edit its tuning.
+        </div>
+        <div class="rating-v2-only col-12">
+        <div class="row g-3">
         {% for field in schema_rating_v2.signal %}{{ render_config_field(field) }}{% endfor %}
         {% for field in schema_rating_v2.coverage %}{{ render_config_field(field) }}{% endfor %}
         {% for field in schema_rating_v2.age %}{{ render_config_field(field) }}{% endfor %}
@@ -1736,6 +1750,7 @@
           <a class="btn btn-outline-secondary btn-sm ms-2" href="/api/ratings/v2/report.csv">Download V1 vs V2 CSV</a>
           <div id="rating_v2_output" class="small mt-2"></div>
         </div>
+        </div>{# /rating-v2-only #}
       </div>
 
       <hr class="my-3">
@@ -1750,11 +1765,13 @@
         file-retag and Navidrome-rescan switches.
       </div>
 
+      <div class="rating-v1-only">
       <hr class="my-3">
       <h6 class="mb-3">3 · Score Adjustments</h6>
       <div class="row g-3">
         {% for field in schema_single_detection.score_adjustments %}{{ render_config_field(field) }}{% endfor %}
       </div>
+      </div>{# /rating-v1-only: V1 score adjustments #}
 
       <hr class="my-3">
       <h6 class="mb-3">3b · Cross-Platform Playcount Audit (Log-MAD)</h6>
@@ -1783,6 +1800,7 @@
         {% for field in schema_single_detection.interlude_filter %}{{ render_config_field(field) }}{% endfor %}
       </div>
 
+      <div class="rating-v1-only">
       <hr class="my-3">
       <h6 class="mb-3">3e · Various Artists Compilation Guard</h6>
       <p class="text-muted small mb-3">
@@ -1800,6 +1818,7 @@
       <div class="row g-3">
         {% for field in schema_single_detection.va_guard %}{{ render_config_field(field) }}{% endfor %}
       </div>
+      </div>{# /rating-v1-only: V1 compilation guard #}
 
       <hr class="my-3">
       <h6 class="mb-3">4 · Single Detection Sources — Confidence Weights</h6>

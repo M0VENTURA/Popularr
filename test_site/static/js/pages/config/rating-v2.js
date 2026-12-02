@@ -110,7 +110,25 @@
     }
   }
 
+  function syncRatingEngineSections() {
+    const toggle = document.getElementById('rating_v2_enabled');
+    const enabled = !!(toggle && toggle.checked);
+    document.querySelectorAll('.rating-v1-only').forEach((el) => {
+      el.classList.toggle('d-none', enabled);
+    });
+    document.querySelectorAll('.rating-v2-only').forEach((el) => {
+      el.classList.toggle('d-none', !enabled);
+    });
+    const v1Note = document.getElementById('ratingV1HiddenNote');
+    if (v1Note) v1Note.classList.toggle('d-none', !enabled);
+    const v2Note = document.getElementById('ratingV2DisabledNote');
+    if (v2Note) v2Note.classList.toggle('d-none', enabled);
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
+    const toggle = document.getElementById('rating_v2_enabled');
+    if (toggle) toggle.addEventListener('change', syncRatingEngineSections);
+    syncRatingEngineSections();
     const previewBtn = document.getElementById('rating_v2_preview_btn');
     const applyBtn = document.getElementById('rating_v2_apply_btn');
     if (previewBtn) previewBtn.addEventListener('click', () => run(true));
