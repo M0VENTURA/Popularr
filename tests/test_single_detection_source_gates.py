@@ -166,3 +166,45 @@ class TestDiscogsVideoConfigurable:
         from services.enrichment.single_detection_service import _always_check_discogs_video
 
         assert _always_check_discogs_video() is False
+
+
+class TestMissingRecordingMbidResolution:
+    def test_singles_detection_resolves_and_returns_recording_mbid(self, monkeypatch):
+        from services.enrichment import single_detection_service as sds
+
+        class _ResolverService:
+            def get_suggested_mbid(self, title, artist, **kwargs):
+                assert title == "Song"
+                assert artist == "Artist"
+                return "rec-42", 0.95
+
+            def is_single(self, *args, **kwargs):
+                return False
+
+        class _RecordingClient:
+            def get_recording(self, mbid, inc=None, timeout=None):
+                assert mbid == "rec-42"
+                return {
+                    "title": "Song",
+                    "releases": [
+                        {"release-group": {"primary-type": "Single"}}
+                    ],
+                }
+
+        monkeypatch.setattr(
+            "services.enrichment.musicbrainz_service.get_shared_mb_service",
+            lambda *a, **k: _ResolverService(),
+        )
+
+        result = sds._detect_musicbrainz(
+            "Song",
+            "Artist",
+            artist_mbid=None,
+            album_track_count=12,
+            mb_client=_RecordingClient(),
+            recording_mbid=None,
+            duration=180.0,
+        )
+
+        assert result["matched"] is True
+        assert result["metadata"]["recording_mbid"] == "rec-42"

@@ -388,7 +388,8 @@ def _cached_mb_release_group_search(query: str, limit: int, mb_client: Any) -> l
 def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
                         album_track_count: int | None, mb_client: Any = None,
                         mb_cached_singles: set[str] | None = None,
-                        recording_mbid: str | None = None) -> dict[str, Any]:
+                        recording_mbid: str | None = None,
+                        duration: float | None = None) -> dict[str, Any]:
                         
     if mb_cached_singles:
         normalized = single_match_key(title)
@@ -409,6 +410,38 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
 
         matched = False
         promo_only = False
+
+        # ⭐ The remaster qualifier comes off BEFORE the single lookup: the
+        # single releases are filed under the plain title ("Higher"), and the
+        # library copy may say "Higher (remastered 2024)". The mastering pass
+        # says nothing about whether the song was a single.
+        clean_title = strip_featured_guest_suffix(
+            strip_remaster_qualifier(strip_single_release_suffix(title) or title)
+        )
+
+        # A singles-only scan skips the metadata stage that normally resolves
+        # the recording MBID, so MusicBrainz only had a text search to work
+        # with. Resolve the recording here and reuse it for the release-group
+        # check; the caller persists the ID when it was previously missing.
+        if not recording_mbid and _within_budget():
+            try:
+                from services.enrichment.musicbrainz_service import get_shared_mb_service
+
+                _mb_service = get_shared_mb_service()
+                if hasattr(_mb_service, "get_suggested_mbid"):
+                    recording_mbid, _ = _mb_service.get_suggested_mbid(
+                        clean_title,
+                        artist,
+                        duration_seconds=duration,
+                    )
+                    recording_mbid = str(recording_mbid or "").strip() or None
+            except Exception as exc:
+                logger.debug(
+                    "Recording MBID resolution for single detection failed",
+                    artist=artist,
+                    track=title,
+                    error=str(exc),
+                )
 
         if recording_mbid and not matched and _within_budget():
             try:
@@ -446,14 +479,6 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
             except Exception as exc:
                 logger.debug("Recording release-group single check failed", recording_mbid=recording_mbid, error=str(exc))
                 
-        # ⭐ The remaster qualifier comes off BEFORE the single lookup: the
-        # single releases are filed under the plain title ("Higher"), and the
-        # library copy may say "Higher (remastered 2024)". The mastering pass
-        # says nothing about whether the song was a single.
-        clean_title = strip_featured_guest_suffix(
-            strip_remaster_qualifier(strip_single_release_suffix(title) or title)
-        )
-        
         if artist_mbid and hasattr(mb_client, "search_release_groups") and _within_budget() and not matched:
             try:
                 from difflib import SequenceMatcher as _SM
@@ -507,6 +532,8 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
                 pass
                 
         metadata: dict[str, Any] = {}
+        if recording_mbid:
+            metadata["recording_mbid"] = recording_mbid
         if release_date:
             metadata["release_date"] = release_date
         if matched and promo_only:
@@ -932,7 +959,8 @@ def detect_single_for_track(
     else:
         mr = _detect_musicbrainz(lookup_title, artist, artist_mbid, album_track_count, mb_client=mb_client,
                                  mb_cached_singles=mb_cached_singles,
-                                 recording_mbid=recording_mbid)
+                                 recording_mbid=recording_mbid,
+                                 duration=duration)
         sources.append(mr)
         if mr["matched"]:
             musicbrainz_confirmed = True
@@ -1142,6 +1170,10 @@ def detect_single_for_track(
         final_status=final,
     )
 
+    _resolved_recording_mbid = str(
+        (mr.get("metadata") or {}).get("recording_mbid") or ""
+    ).strip()
+
     result = {
         "is_single": is_single,
         "confidence": label_map.get(final, "low"),
@@ -1149,6 +1181,7 @@ def detect_single_for_track(
         "sources": sources,
         "reasons": reasons or ["no_source_match"],
         "single_status": final,
+        **({"recording_mbid": _resolved_recording_mbid} if _resolved_recording_mbid else {}),
         "decision": {
             "album_z": round(album_z, 2),
             "artist_z": round(artist_z, 2),

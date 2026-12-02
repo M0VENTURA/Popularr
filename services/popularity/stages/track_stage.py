@@ -3334,6 +3334,17 @@ def process_track(
                 sd_result = None
 
             if sd_result:
+                _sd_recording_mbid = str(
+                    sd_result.get("recording_mbid") or ""
+                ).strip()
+                if _sd_recording_mbid and not (
+                    update_payload.get("recording_mbid")
+                    or effective_track.get("recording_mbid")
+                    or effective_track.get("mbid")
+                    or effective_track.get("musicbrainz_trackid")
+                ):
+                    update_payload["recording_mbid"] = _sd_recording_mbid
+                    update_payload["mbid"] = _sd_recording_mbid
                 update_payload["is_single"] = bool(sd_result.get("is_single", False))
                 update_payload["single_confidence"] = sd_result.get("confidence", "low")
                 update_payload["single_confidence_score"] = sd_result.get("confidence_score", 0.0)
