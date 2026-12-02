@@ -359,6 +359,23 @@ def _duration_below_floor(track: dict[str, Any]) -> bool:
     return dur < 30.0
 
 
+def _provider_version_sensitive() -> bool:
+    """Whether provider matching keeps live/remix/acoustic/demo identity.
+
+    V2's ``live.version_sensitive_matching`` controls this for the scan that
+    feeds both engines. V1 always keeps the strict behaviour.
+    """
+    try:
+        from helpers.config_helpers import get_config
+
+        block = (get_config() or {}).get("rating_v2") or {}
+        if not block.get("enabled", True):
+            return True
+        return bool((block.get("live") or {}).get("version_sensitive_matching", True))
+    except Exception:
+        return True
+
+
 def _stage_is_forced(options: dict[str, Any], key: str) -> bool:
     """Whether one advanced-scan stage should ignore its stored data.
 
@@ -2437,6 +2454,9 @@ def process_track(
                 # the studio hit's ~1.3M listeners.
                 or _album_is_remix
             )
+            _version_sensitive_provider = _provider_version_sensitive()
+            _provider_live = bool(is_live_release and _version_sensitive_provider)
+            _provider_alt = bool(_alt_rendition and _version_sensitive_provider)
 
             if isrc.startswith("[") and isrc.endswith("]"):
                 from helpers.normalization_service import normalize_isrc
@@ -2685,8 +2705,8 @@ def process_track(
                                     lastfm_client=lf,
                                     isrc=isrc or None,
                                     recording_mbid=recording_mbid or None,
-                                    is_live_release=is_live_release,
-                                    target_is_alt_rendition=_alt_rendition,
+                                    is_live_release=_provider_live,
+                                    target_is_alt_rendition=_provider_alt,
                                 )
                                 if agg and (agg.get("listeners") or 0) > 0:
                                     lastfm_listeners = _as_int(agg.get("listeners") or 0)
@@ -2755,8 +2775,8 @@ def process_track(
                                         _perf_title,
                                         track_mbid=recording_mbid or None,
                                         lastfm_client=lf,
-                                        is_live_release=is_live_release,
-                                        target_is_alt_rendition=_alt_rendition,
+                                        is_live_release=_provider_live,
+                                        target_is_alt_rendition=_provider_alt,
                                     )
                                     lastfm_listeners = _as_int(lf_result.get("listeners") if isinstance(lf_result, dict) else 0)
                                     if isinstance(lf_result, dict) and (
@@ -2804,8 +2824,8 @@ def process_track(
                             _lf2 = LastFmClient(_lf_key2)
                             _search_agg = get_search_aggregated_lastfm_popularity(
                                 artist, _perf_title, lastfm_client=_lf2,
-                                is_live_release=is_live_release,
-                                target_is_alt_rendition=_alt_rendition,
+                                is_live_release=_provider_live,
+                                target_is_alt_rendition=_provider_alt,
                             ) or {}
                             _search_listeners = _as_int(_search_agg.get("listeners") or 0)
                             if _search_listeners > lastfm_listeners:
@@ -2847,7 +2867,7 @@ def process_track(
                                     from services.popularity.popularity_sources import resolve_isrc_recording
                                     _isrc_rec = resolve_isrc_recording(
                                         isrc, title=raw_title or title, artist=artist,
-                                        is_live_release=is_live_release,
+                                        is_live_release=_provider_live,
                                     )
                                     if _isrc_rec and _isrc_rec.get("recording_mbid"):
                                         recording_mbid = _isrc_rec["recording_mbid"]
@@ -2888,7 +2908,7 @@ def process_track(
                                         recording_mbid, _conf = get_shared_mb_service().get_suggested_mbid(
                                             _lookup_title,
                                             artist,
-                                            is_live_release=is_live_release,
+                                            is_live_release=_provider_live,
                                             edition_annotation=_album_annotation,
                                             duration_seconds=_safe_duration(
                                                 effective_track.get("duration")
@@ -2938,8 +2958,8 @@ def process_track(
                                         # can resolve to the same compilation-only
                                         # recording that just returned zero.
                                         isrc=None,
-                                        is_live_release=is_live_release,
-                                        target_is_alt_rendition=_alt_rendition,
+                                        is_live_release=_provider_live,
+                                        target_is_alt_rendition=_provider_alt,
                                     ) or {}
                                     _fallback_listens = _as_int(
                                         _lb_fallback.get("total_listen_count") or 0
@@ -2986,8 +3006,8 @@ def process_track(
                                 artist,
                                 primary_mbid=None,
                                 isrc=None,
-                                is_live_release=is_live_release,
-                                target_is_alt_rendition=_alt_rendition,
+                                is_live_release=_provider_live,
+                                target_is_alt_rendition=_provider_alt,
                             ) or {}
                             _fallback_listens = _as_int(
                                 _lb_fallback.get("total_listen_count") or 0

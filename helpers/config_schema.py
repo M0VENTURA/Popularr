@@ -2953,7 +2953,8 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
         key="five_star.fill_slots", id="rating_v2_five_fill_slots",
         label="Fill Empty 5★ Slots", kind="bool", default=False,
         group="five_star", section="rating_v2", layout="row-switch",
-        help="Never promote lower tracks just to fill the slots. Default: <strong>Off</strong>.",
+        help="When on, unused 5★ slots are filled with the strongest remaining "
+             "4★-quality tracks. Default: <strong>Off</strong> — slots are ceilings.",
     ),
     ConfigField(
         key="four_star.catalogue_min", id="rating_v2_four_catalogue",

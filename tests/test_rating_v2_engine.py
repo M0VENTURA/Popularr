@@ -187,6 +187,49 @@ class TestRateLibrary:
         assert results["comp"].stars == results["studio"].stars
         assert "COMPILATION_INHERIT" in results["comp"].reason
 
+    def test_fill_slots_can_opt_into_using_unused_five_star_slots(self):
+        rows = [
+            _row("1", listens=100_000, users=10_000),
+            _row("2", listens=80_000, users=8_000),
+            _row("3", listens=60_000, users=6_000),
+            _row("4", listens=40_000, users=4_000),
+            _row("5", listens=20_000, users=2_000),
+            _row("6", listens=1_000, users=100),
+        ]
+        no_fill = _cfg(five_star={
+            "fill_slots": False,
+            "catalogue_standout_min": 0.99,
+            "album_standout_album_min": 0.99,
+        })
+        filled = _cfg(five_star={
+            "fill_slots": True,
+            "catalogue_standout_min": 0.99,
+            "album_standout_album_min": 0.99,
+        })
+        base = rate_library(rows, no_fill)
+        with_fill = rate_library(rows, filled)
+        assert sum(1 for result in base.values() if result.stars == 5) == 1
+        assert sum(1 for result in with_fill.values() if result.stars == 5) >= 2
+        assert any("FIVE_STAR_FILL" in result.reason for result in with_fill.values())
+
+    def test_non_version_sensitive_matching_disables_the_collision_guard(self):
+        rows = [
+            _row("studio", title="Song", listens=50_000, users=5_000),
+            _row("live", title="Song (Live)", is_live=1, listens=50_000, users=5_000, stars=5),
+            _row("other", title="Other", listens=1000, users=100),
+        ]
+        cfg = _cfg(live={"version_sensitive_matching": False})
+        results = rate_library(rows, cfg)
+        assert results["live"].diagnostic != "LB_VERSION_COLLISION"
+
+    def test_catalogue_artist_override_can_use_album_artist(self):
+        from services.popularity.rating_v2.engine import catalogue_artist
+
+        row = _row("1", artist="Track Artist", album_artist="Album Artist")
+        assert catalogue_artist(row, _cfg()) == "Track Artist"
+        cfg = _cfg(compilations={"actual_track_artist_catalogue": False})
+        assert catalogue_artist(row, cfg) == "Album Artist"
+
     def test_upper_tier_cap_demotes_extra_fours(self):
         # 5-track album: cap is 2, but three tracks clear the 4★ percentiles.
         rows = [

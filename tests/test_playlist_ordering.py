@@ -801,8 +801,9 @@ class TestTheBuildersUseTheOrderingPipeline:
             "ListenBrainz), not the album-relative score"
         )
         assert "winners = sorted(" in src
-        assert "winners = [row for row in winners if int(row.get(\"stars\") or 0) >= 4]" in src, (
-            "the final Essential membership must be 4★/5★ only"
+        assert 'winners = [row for row in winners if int(row.get("stars") or 0) >= min_stars]' in src, (
+            "the final Essential membership must honour the configured star floor "
+            "(4★/5★ by default)"
         )
         assert "_ordered_by_percentile_then_prominence" not in strip_py_comments(src), (
             "the percentile-first orderer must be gone; keeping it would leave a "

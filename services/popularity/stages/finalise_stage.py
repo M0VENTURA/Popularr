@@ -3297,6 +3297,17 @@ def _refresh_all_essential_collections() -> int:
     except Exception:
         pass
     artists: list[str] = []
+    _essential_min_stars = 4
+    try:
+        from helpers.config_helpers import get_rating_v2_config
+
+        _v2_ess = get_rating_v2_config()
+        if _v2_ess.get("enabled"):
+            _essential_min_stars = max(
+                1, min(5, int((_v2_ess.get("essential") or {}).get("min_stars") or 4))
+            )
+    except Exception:
+        _essential_min_stars = 4
     # ⭐ An artist who only ever appears as the TRACK artist still earns a
     # collection. The track-artist branch carries the builder's own 12-track
     # minimum, so a one-off guest credit cannot spawn a playlist.
@@ -3306,19 +3317,22 @@ def _refresh_all_essential_collections() -> int:
                 text("""
                     SELECT DISTINCT TRIM(COALESCE(NULLIF(album_artist, ''), artist)) AS artist
                     FROM tracks
-                    WHERE COALESCE(stars, star_rating) >= 4
+                    WHERE COALESCE(stars, star_rating) >= :min_stars
                       AND TRIM(COALESCE(NULLIF(album_artist, ''), artist)) <> ''
 
                     UNION
 
                     SELECT TRIM(artist) AS artist
                     FROM tracks
-                    WHERE COALESCE(stars, star_rating) >= 4
+                    WHERE COALESCE(stars, star_rating) >= :min_stars
                       AND TRIM(artist) <> ''
                     GROUP BY TRIM(artist)
                     HAVING COUNT(*) >= :min_tracks
                 """),
-                {"min_tracks": _ESSENTIAL_MIN_TRACKS},
+                {
+                    "min_tracks": _ESSENTIAL_MIN_TRACKS,
+                    "min_stars": _essential_min_stars,
+                },
             )
             artists = [str(r[0]) for r in result.fetchall() or [] if r and r[0]]
     except Exception as exc:
@@ -3739,12 +3753,26 @@ def _sync_essential_playlist(
 
     playlist_name = _essential_playlist_name(artist)
 
+    _v2_cfg: dict[str, Any] = {}
+    _v2_enabled = False
     try:
-        from helpers.config_helpers import get_config
+        from helpers.config_helpers import get_config, get_rating_v2_config
+
         cfg = (get_config() or {}).get("playlists") or {}
         max_tracks = max(1, int(cfg.get("essential_max_tracks", 50) or 50))
+        _v2_cfg = get_rating_v2_config()
+        _v2_enabled = bool(_v2_cfg.get("enabled"))
+        if _v2_enabled:
+            _v2_essential = _v2_cfg.get("essential") or {}
+            max_tracks = max(
+                1, int(_v2_essential.get("max_tracks") or max_tracks)
+            )
+            min_stars = max(1, min(5, int(_v2_essential.get("min_stars") or 4)))
+        else:
+            min_stars = 4
     except Exception:
         max_tracks = 50
+        min_stars = 4
 
     # ⭐ Ordering is LISTENER REACH for this playlist (see STEP 5 below), not the
     # library-wide ``playlists.playlist_order_mode`` — that switch belongs to the
@@ -3798,7 +3826,7 @@ def _sync_essential_playlist(
                            COALESCE(exclude_from_stats, FALSE) AS exclude_from_stats,
                            year, release_year, artist, album_artist, genres
                     FROM tracks
-                    WHERE COALESCE(stars, star_rating) >= 4
+                    WHERE COALESCE(stars, star_rating) >= :min_stars
                       AND COALESCE(exclude_from_stats, FALSE) = FALSE
                       AND tracks.final_score IS NOT NULL
                       AND (
@@ -3811,6 +3839,7 @@ def _sync_essential_playlist(
                 {
                     "artist": artist,
                     "artist_prefix": _escape_like(str(artist).strip().lower()) + " %",
+                    "min_stars": min_stars,
                 },
             )
             rows = [dict(r._mapping) for r in result.fetchall() or []]
@@ -4011,29 +4040,44 @@ def _sync_essential_playlist(
     # held out of 5★ by an album slot cap; it still belongs above a 5★ album
     # standout at catalogue 0.72. The old order is kept whenever V2 diagnostics
     # are absent, so a V1 rollback and a not-yet-rated library are unchanged.
-    _v2_ranking = False
-    try:
-        from helpers.config_helpers import get_rating_v2_config
-
-        _v2_ranking = bool(get_rating_v2_config().get("enabled")) and any(
-            row.get("v2_catalogue_percentile") is not None for row in winners
-        )
-    except Exception:
-        _v2_ranking = False
+    _v2_ranking = _v2_enabled and any(
+        row.get("v2_catalogue_percentile") is not None for row in winners
+    )
 
     if _v2_ranking:
-        winners = sorted(
-            winners,
-            key=lambda r: (
-                -float(r.get("v2_catalogue_percentile") or 0.0),
-                -int(r.get("stars") or 0),
-                -float(r.get("v2_album_percentile") or 0.0),
-                -float(r.get("v2_adjusted_score") or 0.0),
-                -int(r.get("listenbrainz_users") or 0),
-                str(r.get("title") or "").casefold(),
-                str(r.get("id") or ""),
-            ),
+        _v2_sort_tokens = list(
+            ((_v2_cfg.get("essential") or {}).get("sort") or [])
         )
+        if not _v2_sort_tokens:
+            _v2_sort_tokens = [
+                "catalogue_percentile_desc",
+                "stars_desc",
+                "album_percentile_desc",
+                "adjusted_score_desc",
+                "listenbrainz_users_desc",
+            ]
+
+        def _v2_sort_key(row: dict[str, Any]) -> tuple:
+            values: list[Any] = []
+            for token in _v2_sort_tokens:
+                key = str(token).strip().lower()
+                if key == "catalogue_percentile_desc":
+                    values.append(-float(row.get("v2_catalogue_percentile") or 0.0))
+                elif key == "stars_desc":
+                    values.append(-int(row.get("stars") or 0))
+                elif key == "album_percentile_desc":
+                    values.append(-float(row.get("v2_album_percentile") or 0.0))
+                elif key == "adjusted_score_desc":
+                    values.append(-float(row.get("v2_adjusted_score") or 0.0))
+                elif key == "listenbrainz_users_desc":
+                    values.append(-int(row.get("listenbrainz_users") or 0))
+            values.extend([
+                str(row.get("title") or "").casefold(),
+                str(row.get("id") or ""),
+            ])
+            return tuple(values)
+
+        winners = sorted(winners, key=_v2_sort_key)
     else:
         winners = sorted(
             winners,
@@ -4044,7 +4088,7 @@ def _sync_essential_playlist(
                 str(r.get("id") or ""),
             ),
         )
-    winners = [row for row in winners if int(row.get("stars") or 0) >= 4]
+    winners = [row for row in winners if int(row.get("stars") or 0) >= min_stars]
     winners = winners[:max_tracks]
 
     # ⭐ NO ROTATION BY DEFAULT — the order IS this playlist's information.

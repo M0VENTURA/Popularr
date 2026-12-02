@@ -163,10 +163,12 @@ class TestTheSpecIsRecordedInTheSource:
 
     def test_step5_leads_with_catalogue_percentile_when_v2_is_active(self, body):
         idx = body.index("if _v2_ranking:")
-        window = body[idx: idx + 300]
-        assert window.index("v2_catalogue_percentile") < window.index("stars"), (
-            "V2: eligibility is stars, ordering leads with the age-adjusted "
-            "catalogue percentile"
+        window = body[idx: idx + 1600]
+        assert "catalogue_percentile_desc" in window
+        assert "v2_catalogue_percentile" in window
+        assert "stars_desc" in window, (
+            "V2 default ordering must use catalogue percentile then stars; the "
+            "configured sort list may reorder these"
         )
 
     def test_step5_v1_still_leads_with_the_star_tier_then_reach(self, body):

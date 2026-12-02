@@ -237,6 +237,19 @@ def is_protected_version(row: Mapping[str, Any]) -> bool:
     return version_kind(row) is not None
 
 
+def catalogue_artist(row: Mapping[str, Any], cfg: dict[str, Any]) -> str:
+    """The artist whose catalogue ranks this row.
+
+    Compilations use the REAL track artist by default. The config override is
+    for users who deliberately want the album credit (e.g. a curated imprint)
+    to supply the catalogue instead.
+    """
+    if cfg["compilations"].get("actual_track_artist_catalogue", True):
+        return track_artist(row)
+    album_artist = str(_get(row, "album_artist") or "").strip()
+    return album_artist or track_artist(row)
+
+
 def canonical_key(row: Mapping[str, Any]) -> tuple[str, str]:
     artist = re.sub(r"\s+", " ", track_artist(row).strip().casefold())
     return artist, canonical_title(str(_get(row, "title") or ""))
@@ -449,6 +462,8 @@ def rate_library(
             str(_get(row, "recording_mbid") or ""),
         ))
     for row in prepared:
+        if not cfg["live"].get("version_sensitive_matching", True):
+            break
         if version_kind(row) != "live":
             continue
         recording = str(_get(row, "recording_mbid") or "").strip()
@@ -470,7 +485,7 @@ def rate_library(
     # ── Canonical artist catalogue ───────────────────────────────────────
     artist_groups: dict[str, dict[tuple[str, str], list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     for row in prepared:
-        artist_groups[track_artist(row).casefold()][canonical_key(row)].append(row)
+        artist_groups[catalogue_artist(row, cfg).casefold()][canonical_key(row)].append(row)
     canonical_rows: dict[tuple[str, str], dict[str, Any]] = {}
     for artist, keys in artist_groups.items():
         for key, candidates in keys.items():
@@ -542,7 +557,9 @@ def rate_library(
                 catalogue_pct[rid] = pcts[rid]
     # Every copy of a canonical recording shares the catalogue position.
     for row in prepared:
-        canonical = canonical_rows.get((track_artist(row).casefold(), canonical_key(row)[1]))
+        canonical = canonical_rows.get(
+            (catalogue_artist(row, cfg).casefold(), canonical_key(row)[1])
+        )
         cid = track_id(canonical) if canonical else ""
         if cid in catalogue_pct:
             row["_v2_catalogue_pct"] = catalogue_pct[cid]
@@ -575,7 +592,9 @@ def rate_library(
         if not is_comp:
             strength = album_strength(core, signals)
             if strength is not None:
-                raw_strengths[track_artist(group[0]).casefold()].append(strength)
+                raw_strengths[
+                    catalogue_artist(group[0], cfg).casefold()
+                ].append(strength)
         album_meta[key] = {
             "core_count": len(core),
             "is_compilation": is_comp,
@@ -589,7 +608,7 @@ def rate_library(
     }
     for key, meta in album_meta.items():
         group = album_groups[key]
-        artist = track_artist(group[0]).casefold()
+        artist = catalogue_artist(group[0], cfg).casefold()
         meta["tier"] = album_tier(meta["strength"], artist_best.get(artist), cfg)
 
     # ── Coverage + base results ─────────────────────────────────────────
@@ -598,7 +617,7 @@ def rate_library(
     album_totals: dict[tuple[str, str], int] = defaultdict(int)
     album_valid: dict[tuple[str, str], int] = defaultdict(int)
     for row in prepared:
-        artist = track_artist(row).casefold()
+        artist = catalogue_artist(row, cfg).casefold()
         key = album_key(row)
         artist_totals[artist] += 1
         album_totals[key] += 1
@@ -689,7 +708,11 @@ def rate_library(
                 and cat >= cfg["five_star"]["high_single_catalogue_min"]
             ):
                 routes.append("HIGH_SINGLE")
-            if not meta["is_compilation"] and album >= cfg["five_star"]["album_standout_album_min"]:
+            _comp_album_standout = (
+                not meta["is_compilation"]
+                or cfg["compilations"].get("generic_may_promote", False)
+            )
+            if _comp_album_standout and album >= cfg["five_star"]["album_standout_album_min"]:
                 catalogue_min = (
                     cfg["five_star"]["weak_album_catalogue_min"]
                     if tier == "weak"
@@ -707,11 +730,49 @@ def rate_library(
             )
             candidates.append((rank_key, row, result, routes))
         candidates.sort(key=lambda item: item[0], reverse=True)
+        assigned_ids: set[str] = set()
         for rank, (_rank_key, _row, result, routes) in enumerate(candidates[:slots], start=1):
             result.stars = 5
             result.five_star_route = "+".join(routes)
             result.five_star_slot_rank = rank
             result.tokens = routes + ["FIVE_STAR_SLOT"]
+            assigned_ids.add(result.track_id)
+
+        # Optional explicit opt-in: fill unused 5★ slots with the strongest
+        # remaining 4★-quality tracks. Slots stay CEILINGS by default; this is
+        # deliberately off. Generic compilations are never filled because they
+        # must not promote beyond their canonical copy.
+        if cfg["five_star"].get("fill_slots") and len(assigned_ids) < slots:
+            if not (meta["is_compilation"] and not meta["ranked"]):
+                fill_pool: list[tuple[tuple[float, ...], RatingV2Result]] = []
+                for row in group:
+                    result = results.get(track_id(row))
+                    if result is None or result.preserved or not result.coverage_ok:
+                        continue
+                    if result.track_id in assigned_ids:
+                        continue
+                    if result.base_star < 4:
+                        continue
+                    if result.catalogue_percentile is None or result.album_percentile is None:
+                        continue
+                    fill_pool.append((
+                        (
+                            1.0 if result.single_confidence == "high" else 0.0,
+                            float(result.catalogue_percentile),
+                            float(result.album_percentile),
+                            float(result.adjusted_score or 0.0),
+                        ),
+                        result,
+                    ))
+                fill_pool.sort(key=lambda item: item[0], reverse=True)
+                for fill_rank, (_key, result) in enumerate(
+                    fill_pool[: max(0, slots - len(assigned_ids))],
+                    start=len(assigned_ids) + 1,
+                ):
+                    result.stars = 5
+                    result.five_star_route = "SLOT_FILL"
+                    result.five_star_slot_rank = fill_rank
+                    result.tokens = ["FIVE_STAR_FILL"]
 
     # ── 4★ / base fallback ──────────────────────────────────────────────
     for row in prepared:
