@@ -846,6 +846,8 @@ def plan_cover_playlists(
 ) -> list[PlaylistPlan]:
     """Plan one ``<Family> - Great Covers`` playlist per family (§4.2)."""
     cfg = dict(cover_cfg or {})
+    if not cfg.get("enabled", True):
+        return []
     merged = merge_duplicates(rows, dedupe=dedupe)
     template = str(cfg.get("name_template") or "{genre} - Great Covers")
     wanted = (
@@ -863,6 +865,18 @@ def plan_cover_playlists(
             - {FAMILY_UNCLASSIFIED}
         )
     )
+
+    # The existing config has always carried an explicit family list for
+    # cover playlists. Honour it; an empty list keeps "every family".
+    selection = {
+        str(value).strip().casefold()
+        for value in (cfg.get("selection") or [])
+        if str(value).strip()
+    }
+    if selection:
+        wanted = [
+            family for family in wanted if str(family).strip().casefold() in selection
+        ]
 
     plans: list[PlaylistPlan] = []
     for family in wanted:

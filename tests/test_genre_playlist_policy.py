@@ -561,3 +561,28 @@ class TestPlanningAndReport:
             [row("x", genres="Pop; Christmas")], christmas_cfg={"enabled": False}
         )
         assert plans == []
+
+    def test_cover_playlists_can_be_switched_off(self):
+        plans = plan_cover_playlists(
+            [row("x", genres="Rock; Cover")], cover_cfg={"enabled": False}
+        )
+        assert plans == []
+
+    def test_cover_family_selection_is_honoured(self):
+        rows = [
+            row("metal", genres="Heavy Metal; Cover", title="Metal Song", artist="Metal Artist"),
+            row("rock", genres="Rock; Cover", title="Rock Song", artist="Rock Artist"),
+            row("pop", genres="Pop; Cover", title="Pop Song", artist="Pop Artist"),
+        ]
+        plans = plan_cover_playlists(
+            rows,
+            cover_cfg={
+                "enabled": True,
+                "selection": ["metal", "rock"],
+                "min_tracks": 1,
+            },
+        )
+        assert [p.name for p in plans] == [
+            "Metal - Great Covers",
+            "Rock - Great Covers",
+        ]
