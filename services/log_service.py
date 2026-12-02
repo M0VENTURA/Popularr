@@ -434,6 +434,7 @@ def _scan_activity_filter() -> re.Pattern:
     """
     return re.compile(
         r'\[POPULARITY\]|\[POPULARITY_PIPELINE\]|\[SCAN\]|\[PLAYLIST\]|'
+        r'\[PLAYLISTS\]|\[RATING_V2\]|Rating V2|'
         r'\[TRACK_STAGE\]|\[TRACK\]|\[TRACK_RESULT\]|'
         r'\[ALBUM_STAGE\]|\[FINALISE_STAGE\]|\[LOAD_STAGE\]|'
         r'\[FULL_SCAN\]|\[SCAN_PIPELINE\]|'

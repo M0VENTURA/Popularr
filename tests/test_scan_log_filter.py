@@ -63,6 +63,31 @@ class TestScanResultLinesVisible:
         assert _kept(line)
 
 
+class TestRatingV2AndPlaylistJobsVisible:
+    """V2 and playlist rebuild jobs are scan work, not filter noise."""
+
+    def test_v2_preview_stage_line(self):
+        line = (
+            "2026-12-03 09:00:00 [INFO] [popularr.unified] "
+            "[RATING_V2] Writing V2 diagnostics for 66,768 track(s)…"
+        )
+        assert _kept(line)
+
+    def test_v2_apply_stage_line(self):
+        line = (
+            "2026-12-03 09:00:00 [INFO] [popularr.unified] "
+            "[RATING_V2] Apply complete — changed=1200, tracks=66768"
+        )
+        assert _kept(line)
+
+    def test_plurals_playlist_job_line(self):
+        line = (
+            "2026-12-03 09:00:00 [INFO] [popularr.unified] "
+            "[PLAYLISTS] Genre/Playlist resync complete — 42 track genre set(s), 8 playlist(s) synced"
+        )
+        assert _kept(line)
+
+
 class TestFullScanSessionLinesVisible:
     """The dashboard 'All' (full-scan) worker's progress must be visible.
 
