@@ -157,15 +157,33 @@ class TestRateLibrary:
         # The bottom track cannot be 4★ without both dimensions.
         assert results["6"].stars <= 3
 
-    def test_live_penalty(self):
+    def test_live_penalty_applies_to_a_rendition_with_a_studio_counterpart(self):
         rows = [
-            _row("1", listens=100_000, users=10_000, is_live=1, recording_mbid="live-1"),
+            _row("studio", title="Song", listens=100_000, users=10_000),
+            _row(
+                "1", title="Song (Live)", listens=100_000, users=10_000,
+                is_live=1, recording_mbid="live-1",
+            ),
             _row("2", listens=5_000, users=500),
             _row("3", listens=100, users=10),
         ]
         results = rate_library(rows, _cfg())
         assert results["1"].stars <= 4
         assert "LIVE_PENALTY" in results["1"].reason
+
+    def test_live_only_original_is_not_capped_as_a_rendition(self):
+        rows = [
+            _row(
+                "original", title="No Leaf Clover (Live)", is_live=1,
+                listens=551_817, users=30_000, recording_mbid="live-original",
+                stars=1,
+            ),
+            _row("other", title="Other", listens=1000, users=100),
+        ]
+        result = rate_library(rows, _cfg())["original"]
+        assert result.stars == 5
+        assert "LIVE_CANONICAL" in result.reason
+        assert "LIVE_PENALTY" not in result.reason
 
     def test_live_collision_without_mbid_is_not_used(self):
         rows = [

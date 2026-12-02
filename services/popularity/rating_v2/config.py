@@ -74,6 +74,15 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
         "version_sensitive_matching": True,
         "max_stars": 4,
         "star_penalty": 1,
+        # A live-only original (No Leaf Clover, Human) has no studio counterpart
+        # to protect; it must not be capped like a live rendition.
+        "canonical_live_allows_unlimited": True,
+        # A live rendition may escape the cap only when the LB evidence belongs
+        # to that recording (not leaked from the studio version) and it ranks
+        # strongly in the artist catalogue.
+        "override_five_catalogue_min": 0.70,
+        "override_four_catalogue_min": 0.60,
+        "override_four_album_min": 0.50,
     },
     "single_artist_compilations": {
         "enabled": True,
@@ -316,6 +325,15 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     live["version_sensitive_matching"] = _flag(live.get("version_sensitive_matching"), True)
     live["max_stars"] = _int(live.get("max_stars"), 4, lo=1)
     live["star_penalty"] = _int(live.get("star_penalty"), 1, lo=0)
+    live["canonical_live_allows_unlimited"] = _flag(
+        live.get("canonical_live_allows_unlimited"), True
+    )
+    for key, default in (
+        ("override_five_catalogue_min", 0.70),
+        ("override_four_catalogue_min", 0.60),
+        ("override_four_album_min", 0.50),
+    ):
+        live[key] = _float(live.get(key), default, lo=0.0, hi=1.0)
     cfg["live"] = live
 
     sac = (

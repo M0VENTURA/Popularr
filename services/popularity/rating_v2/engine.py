@@ -219,6 +219,23 @@ def canonical_title(title: str) -> str:
     return text
 
 
+def live_base_title(title: str) -> str:
+    """The underlying song title for a live rendition.
+
+    ``canonical_title`` intentionally keeps performance identity, so
+    "Song (Live)" and "Song" are different recordings. For deciding whether a
+    studio counterpart EXISTS, we need the base song.
+    """
+    text = str(title or "")
+    text = re.sub(
+        r"\s*(?:[\(\[]\s*live\b[^)\]]*[\)\]]|\s*[-–—]\s*live\b.*$)",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return canonical_title(text)
+
+
 def version_kind(row: Mapping[str, Any]) -> str | None:
     title = str(_get(row, "title") or "")
     album = str(_get(row, "album") or "")
@@ -487,10 +504,12 @@ def rate_library(
     # A live recording without its own MBID, or one carrying EXACTLY the studio
     # listens/users pair, is not independent evidence.
     studio_pairs: dict[tuple[str, str], set[tuple[int, int, str]]] = defaultdict(set)
+    studio_titles: set[tuple[str, str]] = set()
     for row in prepared:
         if is_protected_version(row):
             continue
         key = canonical_key(row)
+        studio_titles.add(key)
         studio_pairs[key].add((
             _as_int(_get(row, "listenbrainz_listens"), 0),
             _as_int(_get(row, "listenbrainz_users"), 0),
@@ -1070,11 +1089,48 @@ def rate_library(
         if version_kind(row) != "live":
             continue
         live_cfg = cfg["live"]
+
+        # ⭐ A live-only ORIGINAL is not a rendition of a studio track. No Leaf
+        # Clover and Human have no competing studio recording, so capping them
+        # like Enter Sandman (Live) throws away their real, recording-specific
+        # popularity. Only apply the ceiling when a studio counterpart exists.
+        has_studio_counterpart = (
+            track_artist(row).casefold(),
+            live_base_title(str(_get(row, "title") or "")),
+        ) in studio_titles
+        if (
+            not has_studio_counterpart
+            and live_cfg.get("canonical_live_allows_unlimited", True)
+        ):
+            result.tokens.append("LIVE_CANONICAL")
+            continue
+
+        cap = int(live_cfg["max_stars"])
+        cat = result.catalogue_percentile
+        album = result.album_percentile
+        recording = str(_get(row, "recording_mbid") or "").strip()
+        specific_evidence = bool(
+            recording
+            and not row.get("_v2_collision")
+            and row.get("_v2_signal") is not None
+        )
+        if specific_evidence and cat is not None:
+            if float(cat) >= float(live_cfg["override_five_catalogue_min"]):
+                cap = 5
+                result.tokens.append("LIVE_RECORDING_OVERRIDE_5")
+            elif (
+                float(cat) >= float(live_cfg["override_four_catalogue_min"])
+                and album is not None
+                and float(album) >= float(live_cfg["override_four_album_min"])
+            ):
+                cap = max(cap, 4)
+                result.tokens.append("LIVE_RECORDING_OVERRIDE_4")
+
         adjusted = max(1, result.stars - live_cfg["star_penalty"])
-        adjusted = min(live_cfg["max_stars"], adjusted)
+        adjusted = min(cap, adjusted)
         if adjusted != result.stars:
             result.stars = adjusted
-            result.tokens = ["LIVE_PENALTY"]
+            result.tokens.append("LIVE_PENALTY")
 
     # ── Compilations ────────────────────────────────────────────────────
     canonical_results: dict[tuple[str, str], RatingV2Result] = {}
