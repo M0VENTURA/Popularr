@@ -236,10 +236,21 @@
    * @returns {Promise<boolean>} true = go ahead and start; false = do nothing
    */
   async function confirmIfRunning(opts = {}) {
-    const running = await fetchRunningScans();
+    let running = await fetchRunningScans();
 
     // Could not tell, or nothing running -> proceed (fail open).
     if (running === null || running.length === 0) return true;
+
+    // A Navidrome import is independent of a popularity/metadata scan. Asking
+    // to cancel the latter (or refusing after the prompt) blocked the album and
+    // artist pages from starting a Navidrome scan while another scan ran. Only
+    // an existing NAVIDROME job is a genuine duplicate here.
+    if (opts.scanType === 'navidrome') {
+      running = running.filter((scan) =>
+        String(scan.scan_type || '').startsWith('navidrome')
+      );
+      if (running.length === 0) return true;
+    }
 
     const items = running.map(describe);
     const accepted = await askToCancel(items);

@@ -86,6 +86,46 @@ def _launch_guarded(runner, *args) -> bool:
     return True
 
 
+def _launch_navidrome_guarded(runner, *args) -> bool:
+    """Start a targeted Navidrome import without the global scan-start lock.
+
+    A Navidrome album/artist import is independent of a popularity/metadata
+    scan. The global lock is held for the whole lifetime of ANY scan, so using
+    it here made "Navidrome Scan" on an album page fail with
+    "A scan is already running" while an unrelated scan was in progress.
+
+    Duplicate NAVIDROME imports are still prevented, via the Navidrome runtime
+    entry, and the worker clears it in ``finally``.
+    """
+    from services.scanning.runtime_state import (
+        clear_runtime,
+        is_runtime_running,
+        set_runtime,
+    )
+
+    if is_runtime_running("navidrome"):
+        return False
+
+    def _worker() -> None:
+        import threading as _threading
+
+        set_runtime(
+            "navidrome",
+            {"thread": _threading.current_thread(), "type": "navidrome-targeted"},
+        )
+        try:
+            runner(*args)
+        finally:
+            clear_runtime("navidrome")
+
+    try:
+        run_async(_worker)
+    except Exception:
+        clear_runtime("navidrome")
+        raise
+    return True
+
+
 @scans_bp.route("/scan/artist-custom", methods=["POST"])
 async def scan_artist_custom():
     """Run a specific scan type for an artist."""
@@ -115,7 +155,7 @@ async def scan_artist_custom():
             return redirect_for_artist(artist)
 
     elif scan_type == "navidrome":
-        if not _launch_guarded(run_navidrome_artist_pipeline, artist, force):
+        if not _launch_navidrome_guarded(run_navidrome_artist_pipeline, artist, force):
             await flash("A scan is already running — skipped duplicate trigger", "warning")
             return redirect_for_artist(artist)
 
@@ -184,7 +224,7 @@ async def scan_album_custom():
             return redirect_for_album(artist, album)
 
     elif scan_type == "navidrome":
-        if not _launch_guarded(run_navidrome_album_pipeline, artist, album, force):
+        if not _launch_navidrome_guarded(run_navidrome_album_pipeline, artist, album, force):
             await flash("A scan is already running — skipped duplicate trigger", "warning")
             return redirect_for_album(artist, album)
 

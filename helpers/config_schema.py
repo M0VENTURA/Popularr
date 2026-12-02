@@ -3265,7 +3265,13 @@ def validate_schema_config(config: dict[str, Any] | None) -> str | None:
             if value is _MISSING:
                 continue
             if field.kind == "bool":
-                if not isinstance(value, bool):
+                # Older page collectors emitted 1/0 for switch fields. They are
+                # unambiguous booleans and existing config files contain them,
+                # so accepting them here prevents an unrelated save (e.g.
+                # turning Last.fm off) from being refused by a legacy value.
+                if not isinstance(value, bool) and not (
+                    isinstance(value, int) and value in (0, 1)
+                ):
                     return f"{section}.{field.key} must be true or false"
                 continue
             if field.kind == "number":

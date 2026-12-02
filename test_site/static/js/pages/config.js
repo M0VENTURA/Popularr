@@ -859,8 +859,8 @@
           ),
           star_resync: {
             enabled: getChecked('star_resync_enabled', true),
-            write_file_tags: getChecked('star_resync_write_file_tags', true) ? 1 : 0,
-            sync_navidrome: getChecked('star_resync_sync_navidrome', true) ? 1 : 0,
+            write_file_tags: getChecked('star_resync_write_file_tags', true),
+            sync_navidrome: getChecked('star_resync_sync_navidrome', true),
             albums_per_batch: (function () { var v = parseInt(getValue('star_resync_albums_per_batch', '25'), 10); return isFinite(v) && v > 0 ? v : 25; })()
           },
           // ⚠️ Read by ``get_compilation_ladder_config`` (helpers/config_helpers.py).

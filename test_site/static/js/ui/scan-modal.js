@@ -472,6 +472,7 @@
       // page would already be gone.
       if (global.ScanPreflight && !await global.ScanPreflight.confirmIfRunning({
         scanName: type.label,
+        scanType: type.id,
       })) return;
 
       submitTargetedScan(type, force, stages);
@@ -493,6 +494,7 @@
           scanName: global.ScanPreflight.label
             ? global.ScanPreflight.label(type.mode || type.id)
             : type.label,
+          scanType: type.id,
         })) return;
 
         if (type.family === 'essentia') {
