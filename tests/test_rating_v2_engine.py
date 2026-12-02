@@ -230,6 +230,17 @@ class TestRateLibrary:
         cfg = _cfg(compilations={"actual_track_artist_catalogue": False})
         assert catalogue_artist(row, cfg) == "Album Artist"
 
+    def test_a_va_album_never_uses_various_artists_as_the_catalogue(self):
+        from services.popularity.rating_v2.engine import catalogue_artist
+
+        row = _row(
+            "1",
+            artist="Michael Franti & Spearhead",
+            album_artist="Various Artists",
+        )
+        cfg = _cfg(compilations={"actual_track_artist_catalogue": False})
+        assert catalogue_artist(row, cfg) == "Michael Franti & Spearhead"
+
     def test_upper_tier_cap_demotes_extra_fours(self):
         # 5-track album: cap is 2, but three tracks clear the 4★ percentiles.
         rows = [

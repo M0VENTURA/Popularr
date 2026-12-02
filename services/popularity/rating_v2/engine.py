@@ -243,10 +243,16 @@ def catalogue_artist(row: Mapping[str, Any], cfg: dict[str, Any]) -> str:
     Compilations use the REAL track artist by default. The config override is
     for users who deliberately want the album credit (e.g. a curated imprint)
     to supply the catalogue instead.
+
+    ⚠️ A Various Artists container is NEVER a catalogue, even when that
+    override is off. Ranking "Bomb the World" against the entire
+    Various-Artists pool makes every compilation track's percentile meaningless.
     """
+    album_artist = str(_get(row, "album_artist") or "").strip()
+    if album_artist.casefold() in _VARIOUS_ARTISTS:
+        return track_artist(row)
     if cfg["compilations"].get("actual_track_artist_catalogue", True):
         return track_artist(row)
-    album_artist = str(_get(row, "album_artist") or "").strip()
     return album_artist or track_artist(row)
 
 
