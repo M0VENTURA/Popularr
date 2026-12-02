@@ -63,6 +63,10 @@
     combined_scan: 'Combined Scan',
     missing_releases_scan: 'Missing Releases Scan',
     mp3_import: 'MP3 Import',
+    star_resync: 'Star Rating Resync',
+    genre_resync: 'Genre Resync',
+    genre_playlist_resync: 'Genre → Playlist Resync',
+    genre_playlist_resync_preview: 'Genre → Playlist Resync Preview',
   };
 
   function label(type) {
@@ -139,7 +143,15 @@
    * The dashboard card already excludes these (``IMPORT_ONLY_TYPES``); this gate
    * was never given the same list.
    */
-  const NON_BLOCKING_SCANS = new Set(['navidrome_scan']);
+  const NON_BLOCKING_SCANS = new Set([
+    'navidrome_scan',
+    // Library maintenance jobs, not scans. They publish progress to the same
+    // rows and must never make a scan ask to cancel them.
+    'star_resync',
+    'genre_resync',
+    'genre_playlist_resync',
+    'genre_playlist_resync_preview',
+  ]);
 
   /** The scans currently running, newest-first order as the server sends them. */
   async function fetchRunningScans() {

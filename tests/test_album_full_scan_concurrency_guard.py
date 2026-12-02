@@ -124,7 +124,9 @@ class TestTheGuardHasASingleDefinition:
         # the shared guard (they used the private helper before).
         assert ROUTES_SOURCE.count(
             "guard_and_launch_popularity_scan("
-        ) == 4, "artist full + album full + 2 targeted branches"
+        ) == 5, (
+            "artist full + album full + 2 targeted branches + single-track rescan"
+        )
 
 
 # ---------------------------------------------------------------------------

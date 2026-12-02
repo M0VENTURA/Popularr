@@ -449,6 +449,27 @@ def read_config_from_disk() -> dict[str, Any]:
         return {}
 
 
+#: The documented built-in intro/interlude pattern.
+_DEFAULT_EXCLUDE_TITLE_REGEX = r"(?i)(^intro$|\bintro$|interlude|\[intro\]|\(intro\))"
+
+
+def _repair_legacy_title_regex(pattern: str) -> str | None:
+    """Return the safe default for the known corrupted legacy value.
+
+    An old default was round-tripped with a literal backspace in place of
+    ``\\b`` and with an unbalanced ``[untitled]`` tail. It is unusable, but
+    refusing every save meant an unrelated change (e.g. turning Last.fm off)
+    could never be saved until the user found and edited a field they had not
+    touched. Repairing the known-bad value keeps the save usable and leaves the
+    classifier on the correct default; arbitrary invalid patterns are still
+    refused.
+    """
+    lowered = pattern.casefold()
+    if "\x08" in pattern or "\\x08" in lowered or "[untitled]" in lowered:
+        return _DEFAULT_EXCLUDE_TITLE_REGEX
+    return None
+
+
 def _reject_invalid_regexes(config_data: dict) -> str | None:
     """Validate the config's regex fields before they are written.
 
@@ -484,6 +505,19 @@ def _reject_invalid_regexes(config_data: dict) -> str | None:
     try:
         re.compile(pattern)
     except re.error as exc:
+        repaired = _repair_legacy_title_regex(pattern)
+        if repaired:
+            filters["exclude_title_regex"] = repaired
+            try:
+                from helpers.logging_config import log_unified
+
+                log_unified(
+                    "[CONFIG] Repaired the legacy corrupted "
+                    "filters.exclude_title_regex to the built-in default"
+                )
+            except Exception:
+                pass
+            return None
         return (
             f"filters.exclude_title_regex is not a valid regular expression "
             f"({exc}). Fix or clear the pattern — an invalid value would silently "

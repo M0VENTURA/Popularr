@@ -81,10 +81,22 @@ def is_popularity_scan_active() -> bool:
     whichever finishes first marks the shared state complete while the other
     is still running, which makes a full scan look like it halted mid-letter.
     """
-    from services.scanning.runtime_state import is_runtime_running
+    from services.scanning.runtime_state import get_runtime, is_runtime_running
 
     if is_runtime_running("popularity"):
-        return True
+        _runtime = get_runtime("popularity")
+        _kind = (
+            str(_runtime.get("type") or "").strip().casefold()
+            if isinstance(_runtime, dict)
+            else ""
+        )
+        if _kind not in {
+            "star_resync",
+            "genre_resync",
+            "genre_playlist_resync",
+            "genre_playlist_resync_preview",
+        }:
+            return True
 
     try:
         from services.scanning.scan_state import read_progress_file
@@ -94,8 +106,20 @@ def is_popularity_scan_active() -> bool:
         # scan running in another hypercorn worker is never double-started.
         for _scan_type in ("popularity_scan", "full_scan"):
             state = read_progress_file(get_scan_progress_path(_scan_type))
-            if state.get("is_running"):
-                return True
+            if not state.get("is_running"):
+                continue
+            # Defensive: a resync that publishes to a shared scan row marks
+            # itself in ``mode``. It does not consume the popularity scan's
+            # provider budget or its progress row, so it must never block a
+            # real scan as "popularity already running".
+            if str(state.get("mode") or "").strip().casefold() in {
+                "star_resync",
+                "genre_resync",
+                "genre_playlist_resync",
+                "genre_playlist_resync_preview",
+            }:
+                continue
+            return True
     except Exception:
         return False
     return False

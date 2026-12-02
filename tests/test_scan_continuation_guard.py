@@ -131,6 +131,41 @@ class TestIsPopularityScanActive:
 
         assert is_popularity_scan_active() is True
 
+    def test_a_star_resync_row_does_not_block_a_scan(self):
+        _fresh_db()
+        _set_scan_running("star_resync", running=True)
+
+        from services.scanning.pipelines.popularity_pipeline import is_popularity_scan_active
+
+        assert is_popularity_scan_active() is False
+
+    def test_a_popularity_row_tagged_star_resync_does_not_block_a_scan(self):
+        _fresh_db()
+        with db_engine_mod.db_session() as session:
+            session.execute(text("""
+                INSERT INTO scan_states (scan_type, is_running, status, extra_data)
+                VALUES ('popularity_scan', TRUE, 'running', :extra)
+            """), {"extra": '{"mode": "star_resync"}'})
+
+        from services.scanning.pipelines.popularity_pipeline import is_popularity_scan_active
+
+        assert is_popularity_scan_active() is False, (
+            "the star resync must not be mistaken for a popularity scan"
+        )
+
+    def test_a_runtime_typed_star_resync_does_not_block_a_scan(self):
+        _fresh_db()
+        from services.scanning.runtime_state import set_runtime
+
+        set_runtime("popularity", {
+            "thread": threading.current_thread(),
+            "type": "star_resync",
+        })
+
+        from services.scanning.pipelines.popularity_pipeline import is_popularity_scan_active
+
+        assert is_popularity_scan_active() is False
+
 
 class TestScheduledPopularityScanGuard:
     def test_skips_when_scan_active(self):

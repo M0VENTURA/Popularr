@@ -36,33 +36,62 @@ from helpers.config_helpers import (
 #: Exactly the pattern from the reported log, un-doubled.
 CORRUPTED = r"(?i)(^intro$|\x08intro$|interlude|\[intro\]|\(intro\|[untitled]))"
 
+#: An arbitrary invalid pattern: NOT the known legacy corruption, so it must
+#: still be refused rather than silently repaired.
+INVALID = r"(?i)(^intro$|unclosed"
+
 #: The documented default.
 GOOD = r"(?i)(^intro$|\bintro$|interlude|\[intro\]|\(intro\))"
 
 
-class TestTheCorruptedValueIsRefused:
+class TestTheCorruptedValueIsRepaired:
+    def test_it_is_repaired_instead_of_blocking_the_save(self) -> None:
+        data = {"filters": {"exclude_title_regex": CORRUPTED}}
+        assert validate_config_before_save(data) is None
+        assert data["filters"]["exclude_title_regex"] == GOOD, (
+            "the legacy corrupt default must become the usable built-in pattern"
+        )
+
+    def test_an_unrelated_change_can_still_be_saved(self, tmp_path, monkeypatch) -> None:
+        import helpers.config_helpers as ch
+
+        target = tmp_path / "config.yaml"
+        monkeypatch.setattr(ch, "_CONFIG_PATH", str(target))
+        monkeypatch.setattr(ch, "clear_config_cache", lambda: None)
+
+        data = {
+            "api_integrations": {"lastfm": {"enabled": False}},
+            "filters": {"exclude_title_regex": CORRUPTED},
+        }
+        assert ch.save_config(data) is True
+        text = target.read_text(encoding="utf-8")
+        assert "enabled: false" in text.lower()
+        assert "untitled" not in text
+
+
+class TestArbitraryInvalidValuesAreRefused:
     def test_it_is_rejected(self) -> None:
         message = validate_config_before_save(
-            {"filters": {"exclude_title_regex": CORRUPTED}}
+            {"filters": {"exclude_title_regex": INVALID}}
         )
         assert message, "an unbalanced pattern must not be saveable"
 
     def test_the_message_names_the_field(self) -> None:
         message = validate_config_before_save(
-            {"filters": {"exclude_title_regex": CORRUPTED}}
+            {"filters": {"exclude_title_regex": INVALID}}
         )
         assert "filters.exclude_title_regex" in message
 
     def test_the_message_says_where_the_error_is(self) -> None:
         """⚠️ No position means the user is hunting through a regex by eye."""
         message = validate_config_before_save(
-            {"filters": {"exclude_title_regex": CORRUPTED}}
+            {"filters": {"exclude_title_regex": INVALID}}
         )
         assert "position" in message.lower() or "parenthesis" in message.lower()
 
     def test_it_says_what_to_do(self) -> None:
         message = validate_config_before_save(
-            {"filters": {"exclude_title_regex": CORRUPTED}}
+            {"filters": {"exclude_title_regex": INVALID}}
         )
         lowered = message.lower()
         assert "fix" in lowered or "clear" in lowered
@@ -99,7 +128,7 @@ class TestSaveConfigRefuses:
         monkeypatch.setattr(ch, "_CONFIG_PATH", str(target))
         monkeypatch.setattr(ch, "clear_config_cache", lambda: None)
 
-        ok = save_config({"filters": {"exclude_title_regex": CORRUPTED}})
+        ok = save_config({"filters": {"exclude_title_regex": INVALID}})
 
         assert ok is False
         assert not target.exists(), "a refused save must not create the file"
