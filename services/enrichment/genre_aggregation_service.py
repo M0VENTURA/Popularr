@@ -432,7 +432,9 @@ def is_playlist_pool_genre(value: Any) -> bool:
 MAX_POOL_GENRES = 8
 
 
-def playlist_pool_genres(values: Any, limit: int | None = None) -> list[str]:
+def playlist_pool_genres(
+    values: Any, limit: int | None = None, *, scores: dict[str, Any] | None = None
+) -> list[str]:
     """The genres a track POOLS BY for genre playlists.
 
     ⭐⭐ THIS IS THE FIX FOR "IT WAS REMOVED FROM THE TRACK BUT IT IS STILL ON
@@ -449,6 +451,11 @@ def playlist_pool_genres(values: Any, limit: int | None = None) -> list[str]:
     same reason and placed by the seasonal branch instead.
 
     ``limit=None`` keeps every musical genre, up to :data:`MAX_POOL_GENRES`.
+
+    ``scores`` (optional) maps a genre to its evidence score. When the stored
+    list exceeds the ceiling, the survivors are chosen by SCORE, not by input
+    order — a stale album-level blend is then trimmed to the best-supported
+    genres rather than whichever happened to be written first.
     """
     out: list[str] = []
     seen: set[str] = set()
@@ -484,13 +491,29 @@ def playlist_pool_genres(values: Any, limit: int | None = None) -> list[str]:
     # aggregated compilation blend, and honouring it there is how one track
     # ends up in eight unrelated playlists.
     if len(out) > MAX_POOL_GENRES:
+        dropped = out[MAX_POOL_GENRES:]
+        if isinstance(scores, dict) and scores:
+            def _score(name: str) -> float:
+                try:
+                    value = scores.get(name)
+                    if value is None:
+                        value = scores.get(str(name).casefold(), 0.0)
+                    return float(value or 0.0)
+                except (TypeError, ValueError):
+                    return 0.0
+
+            ranked = sorted(out, key=_score, reverse=True)
+            out = ranked[:MAX_POOL_GENRES]
+            dropped = ranked[MAX_POOL_GENRES:]
+        else:
+            out = out[:MAX_POOL_GENRES]
         logger.warning(
             "Track genre pool is implausibly large — clamping",
-            found=len(out), kept=MAX_POOL_GENRES,
-            dropped=out[MAX_POOL_GENRES:],
+            found=len(out) + len(dropped), kept=MAX_POOL_GENRES,
+            dropped=dropped,
+            by="score" if scores else "order",
             hint="likely a stale album-level genre blend written before 968c10d1",
         )
-        out = out[:MAX_POOL_GENRES]
     return out
 
 

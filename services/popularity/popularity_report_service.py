@@ -70,7 +70,16 @@ POPULARITY_REPORT_COLUMNS: tuple[str, ...] = (
     "musicbrainz_genres",
     "lastfm_tags",
     "discogs_genres",
+    "wikidata_genres",
+    "audiodb_genres",
     "genres",
+    # Genre provenance + the pipeline's own output, so a rebuild can be audited
+    # from the file: who supplied evidence, which values became CORE genres, and
+    # which were appended as performance markers (never genre slots).
+    "genre_source",
+    "genre_source_groups",
+    "genre_output_core",
+    "genre_output_markers",
     "raw_score",
     "final_score",
     # A one-word flag for the two score/popularity shapes the audit asked to
@@ -147,7 +156,8 @@ _POPULARITY_REPORT_SELECT = """
            musicbrainz_artistid, musicbrainz_albumartistid,
            disc_number, track_number, year,
            listenbrainz_genres, musicbrainz_genres, lastfm_tags,
-           discogs_genres, genres,
+           discogs_genres, wikidata_genres, audiodb_genres, genres,
+           genre_source,
            raw_score, final_score, popularity, stars, duration,
            lastfm_listeners, lastfm_playcount, lastfm_playcount_available,
            lastfm_score,
@@ -184,9 +194,62 @@ _GENRE_COLUMNS: frozenset[str] = frozenset(
         "musicbrainz_genres",
         "lastfm_tags",
         "discogs_genres",
+        "wikidata_genres",
+        "audiodb_genres",
         "genres",
     }
 )
+
+#: Performance/edition attributes appended beside a track's core genres. These
+#: are attributes, never genre slots, and the export separates them so the core
+#: genre list can be judged on its own.
+_GENRE_MARKERS: frozenset[str] = frozenset({
+    "cover", "live", "acoustic", "unplugged", "remix", "remixed",
+    "remaster", "remastered", "instrumental",
+})
+
+
+def _genre_source_groups_cell(row: Any) -> str:
+    """The independent provider groups that supplied genre evidence.
+
+    MusicBrainz + ListenBrainz collapse to one ``metabrainz`` group; Discogs /
+    Wikidata / AudioDB each count once. Matches the family-change gate.
+    """
+    present: list[str] = []
+    for source, column in (
+        ("musicbrainz", "musicbrainz_genres"),
+        ("listenbrainz", "listenbrainz_genres"),
+        ("discogs", "discogs_genres"),
+        ("wikidata", "wikidata_genres"),
+        ("audiodb", "audiodb_genres"),
+    ):
+        if parse_genre_value(_row_value(row, column)):
+            present.append(source)
+    if not present:
+        return ""
+    try:
+        from services.enrichment.genre_gates import independent_source_groups
+
+        return "; ".join(sorted(independent_source_groups(present)))
+    except Exception:
+        return "; ".join(sorted(present))
+
+
+def _genre_output_core_cell(row: Any) -> str:
+    try:
+        from services.enrichment.genre_aggregation_service import playlist_pool_genres
+
+        return "; ".join(playlist_pool_genres(_row_value(row, "genres")))
+    except Exception:
+        return ""
+
+
+def _genre_output_markers_cell(row: Any) -> str:
+    tokens = parse_genre_value(_row_value(row, "genres"))
+    return "; ".join(
+        token for token in tokens
+        if str(token or "").strip().casefold() in _GENRE_MARKERS
+    )
 
 
 def _scope(*, artist: str | None, album: str | None) -> tuple[str, dict[str, Any]]:
@@ -643,6 +706,12 @@ def build_popularity_report(*, artist: str | None = None, album: str | None = No
                 )
             elif column == "playlists_included_in":
                 values.append(playlists_by_track.get(str(row.get("id") or ""), ""))
+            elif column == "genre_source_groups":
+                values.append(_genre_source_groups_cell(row))
+            elif column == "genre_output_core":
+                values.append(_genre_output_core_cell(row))
+            elif column == "genre_output_markers":
+                values.append(_genre_output_markers_cell(row))
             elif column in _GENRE_COLUMNS:
                 values.append(_genre_cell(row.get(column)))
             elif column in _SOURCE_LIST_COLUMNS:

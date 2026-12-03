@@ -316,6 +316,16 @@ class SelectionSettings:
     #: this fraction of the ancestor's score. A weaker ``synthpop`` must not
     #: delete the better-supported ``pop`` tag.
     ancestor_replace_min_ratio: float = 0.80
+    #: Prefer a more specific DESCENDANT over its ancestor only when the child is
+    #: genuinely supported. A weakly supported child (below
+    #: :attr:`minimum_child_score_ratio` of the parent's score) must not delete a
+    #: better-supported parent — e.g. a stray "Power Metal" tag must not erase a
+    #: strong "Heavy Metal" result. At 0.86 of the parent's support the child
+    #: survives (the reported Power Metal vs Heavy Metal case).
+    prefer_specific_descendant: bool = True
+    #: The child's minimum share of the parent's score for the ancestor rule to
+    #: apply.
+    minimum_child_score_ratio: float = 0.70
     #: How much support a narrower metal genre needs before it may absorb the
     #: ``heavy_metal`` umbrella. The rule exists so "Heavy Metal is the Same as
     #: Metal" keeps working beside Thrash/Death/Power Metal, but it must not let
@@ -714,6 +724,8 @@ def _settings_from_config(settings: SelectionSettings | None) -> SelectionSettin
             "position3_new_family", "position3_new_family", True
         ),
         ancestor_replace_min_ratio=_num("ancestor_replace_min_ratio", 0.80),
+        prefer_specific_descendant=_bool("prefer_specific_descendant", True),
+        minimum_child_score_ratio=_num("minimum_child_score_ratio", 0.70),
         umbrella_absorb_min_ratio=_num("umbrella_absorb_min_ratio", 0.60),
         essentia_fallback=_bool("essentia_fallback", True),
         fallback_source=str(raw.get("fallback_source") or "essentia").strip(),
@@ -2110,6 +2122,19 @@ def remove_redundant_ancestors(
             )
             if _cross_family and not _names_parent(candidate, other, vocab):
                 continue
+            # ⭐ PREFER THE SPECIFIC DESCENDANT ONLY WHEN IT IS SUPPORTED. A
+            # weakly supported child (e.g. a stray "Power Metal" tag) must not
+            # delete a stronger parent ("Heavy Metal"). At/above the ratio the
+            # child absorbs the parent as before (Power Metal at 0.86 survives).
+            if settings.prefer_specific_descendant:
+                _parent_score = float(candidate.score or 0.0)
+                _child_score = float(other.score or 0.0)
+                if (
+                    _parent_score > 0
+                    and _child_score
+                    < settings.minimum_child_score_ratio * _parent_score
+                ):
+                    continue
             # ⚠️ THE RATIO DOES NOT APPLY TO A TRUE ANCESTOR/DESCENDANT PAIR.
             #
             # ``ancestor_replace_min_ratio`` asks "is the narrower genre at least
