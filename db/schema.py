@@ -7,6 +7,19 @@ from __future__ import annotations
 # =============================================================================
 
 TABLES_TO_ENSURE: dict[str, str] = {
+    # Resume state for a long Rating V2 write. A DB restart mid-run no longer
+    # forces the diagnostics to be rewritten from the first batch; the cursor is
+    # the last track id committed and `computed_at` is the run's own timestamp.
+    "rating_v2_progress": """
+        CREATE TABLE IF NOT EXISTS rating_v2_progress (
+            state_key TEXT PRIMARY KEY,
+            computed_at TIMESTAMP,
+            cursor_id TEXT,
+            total INTEGER,
+            status TEXT,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
     "artists": """CREATE TABLE IF NOT EXISTS artists (id TEXT PRIMARY KEY, name TEXT NOT NULL)""",
     "tracks": """CREATE TABLE IF NOT EXISTS tracks (id TEXT PRIMARY KEY)""",
     "artist_stats": """

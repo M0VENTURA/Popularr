@@ -1449,6 +1449,15 @@ _ALBUM_SAVE_FIELDS: tuple[ConfigField, ...] = (
              "Smaller albums stay fully synchronous, so the response confirms the file "
              "tags. Use 0 to background every save.",
     ),
+    ConfigField(
+        key="reconcile_pending_file_writes",
+        id="album_save_reconcile_pending",
+        label="Repair Pending File Writes at Startup", kind="bool", default=True,
+        group="album_save", section="album_save", layout="row-switch",
+        help="After a crash, an album save's background file-tagging can be lost, "
+             "leaving rows dirty with the pending badge showing. When on, the "
+             "leader rewrites those files once at boot and clears the flag.",
+    ),
 )
 
 _MAINTENANCE_FIELDS: tuple[ConfigField, ...] = (

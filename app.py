@@ -147,6 +147,20 @@ def _elect_leader_and_start_services(app_instance: Quart) -> None:
             
             # Start the background tasks only on this specific worker
             initialize_app_services(app_instance)
+
+            # Finish file-tag writes whose in-process background phase was lost
+            # to a crash (dirty rows left behind by an interrupted album save).
+            try:
+                from services.albums.pending_file_write_reconciler import (
+                    start_pending_file_write_reconciliation,
+                )
+
+                start_pending_file_write_reconciliation()
+            except Exception as reconcile_exc:
+                logging.getLogger(__name__).warning(
+                    "Pending file-write reconciliation could not start: %s",
+                    reconcile_exc,
+                )
             
             # Keep the connection alive in a daemon thread so the lock never drops
             threading.Thread(

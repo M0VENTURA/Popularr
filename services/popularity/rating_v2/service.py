@@ -229,6 +229,9 @@ def _is_retryable_write_error(exc: BaseException) -> bool:
 #: committed. Each committed batch is idempotent, so waiting is always safe.
 _V2_WRITE_RETRY_BUDGET_SECONDS = 900.0
 _V2_WRITE_BACKOFF_CAP_SECONDS = 30.0
+#: How long a half-written diagnostics run stays resumable. A new full run is
+#: cheap enough that an older checkpoint should not silently suppress a rewrite.
+_V2_PROGRESS_TTL_SECONDS = 6 * 3600.0
 
 
 def _execute_batched_update(
@@ -236,6 +239,7 @@ def _execute_batched_update(
     params: list[dict[str, Any]],
     *,
     label: str,
+    on_batch: Callable[[int, str], None] | None = None,
 ) -> int:
     """Commit ``stmt`` in bounded batches, riding through DB restarts.
 
@@ -255,6 +259,14 @@ def _execute_batched_update(
                     session.execute(stmt, chunk)
                     session.commit()
                 total += len(chunk)
+                if on_batch is not None:
+                    try:
+                        on_batch(total, str(chunk[-1].get("b_id") or ""))
+                    except Exception as exc:
+                        logger.debug(
+                            "Rating V2 batch progress callback failed",
+                            label=label, error=str(exc),
+                        )
                 break
             except Exception as exc:
                 if (
@@ -290,6 +302,133 @@ def _execute_batched_update(
     return total
 
 
+def _progress_ts_key(value: Any) -> str:
+    """Normalise a DB timestamp (datetime or string) to one comparable key."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(
+                value.replace("Z", "").replace(" ", "T")
+            )
+        except Exception:
+            return value[:19].replace("T", " ")
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.replace(tzinfo=None)
+        return value.replace(microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
+    return str(value)[:19]
+
+
+def _progress_is_fresh(updated_at: Any) -> bool:
+    try:
+        if isinstance(updated_at, str):
+            updated_at = datetime.fromisoformat(updated_at.replace("Z", ""))
+        if isinstance(updated_at, datetime):
+            if updated_at.tzinfo is not None:
+                updated_at = updated_at.replace(tzinfo=None)
+            return (
+                datetime.now() - updated_at
+            ).total_seconds() <= _V2_PROGRESS_TTL_SECONDS
+    except Exception:
+        return False
+    return False
+
+
+def _load_progress(state_key: str) -> dict[str, Any] | None:
+    try:
+        with db_session() as session:
+            row = session.execute(
+                text(
+                    "SELECT computed_at, cursor_id, total, status, updated_at "
+                    "FROM rating_v2_progress WHERE state_key = :k"
+                ),
+                {"k": state_key},
+            ).fetchone()
+    except Exception as exc:
+        logger.debug("Rating V2 progress read failed", error=str(exc))
+        return None
+    if row is None:
+        return None
+    mapping = getattr(row, "_mapping", None) or row
+    try:
+        return dict(mapping)
+    except Exception:
+        return {
+            "computed_at": row[0], "cursor_id": row[1], "total": row[2],
+            "status": row[3], "updated_at": row[4],
+        }
+
+
+def _save_progress(
+    state_key: str,
+    *,
+    computed_at: datetime,
+    cursor_id: str | None,
+    total: int,
+    status: str,
+) -> None:
+    params = {
+        "k": state_key, "c": computed_at, "cur": cursor_id,
+        "t": total, "st": status, "u": datetime.now(),
+    }
+    try:
+        with db_session() as session:
+            result = session.execute(
+                text(
+                    "UPDATE rating_v2_progress SET computed_at = :c, "
+                    "cursor_id = :cur, total = :t, status = :st, "
+                    "updated_at = :u WHERE state_key = :k"
+                ),
+                params,
+            )
+            if not getattr(result, "rowcount", 0):
+                session.execute(
+                    text(
+                        "INSERT INTO rating_v2_progress "
+                        "(state_key, computed_at, cursor_id, total, status, updated_at) "
+                        "VALUES (:k, :c, :cur, :t, :st, :u)"
+                    ),
+                    params,
+                )
+            session.commit()
+    except Exception as exc:
+        logger.debug("Rating V2 progress write failed", error=str(exc))
+
+
+def _clear_progress(state_key: str) -> None:
+    try:
+        with db_session() as session:
+            session.execute(
+                text("DELETE FROM rating_v2_progress WHERE state_key = :k"),
+                {"k": state_key},
+            )
+            session.commit()
+    except Exception as exc:
+        logger.debug("Rating V2 progress clear failed", error=str(exc))
+
+
+def _resume_computed_at(state_key: str) -> datetime | None:
+    progress = _load_progress(state_key)
+    if not progress or progress.get("status") != "running":
+        return None
+    if not _progress_is_fresh(progress.get("updated_at")):
+        return None
+    value = progress.get("computed_at")
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(
+                value.replace("Z", "").replace(" ", "T")
+            )
+        except Exception:
+            return None
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.replace(tzinfo=None)
+        return value.replace(microsecond=0)
+    return None
+
+
 def _diagnostic_values(result: RatingV2Result, computed_at: datetime) -> dict[str, Any]:
     values = result.as_dict()
     values["v2_computed_at"] = computed_at
@@ -300,15 +439,66 @@ def persist_v2_diagnostics(
     results: dict[str, RatingV2Result],
     *,
     computed_at: datetime | None = None,
+    state_key: str | None = None,
 ) -> int:
-    """Write only the V2 diagnostic columns. Never touches ``stars``."""
+    """Write only the V2 diagnostic columns. Never touches ``stars``.
+
+    ``state_key`` opts into crash resume: the run's ``computed_at`` and the last
+    committed track id are persisted, so a restarted job skips the batches it
+    already wrote with the SAME computed_at instead of rewriting the catalogue.
+    """
     if not results:
         return 0
-    computed_at = computed_at or datetime.now()
+    computed_at = (computed_at or datetime.now()).replace(microsecond=0)
     params = []
     for rid, result in results.items():
         values = _diagnostic_values(result, computed_at)
         params.append({"b_id": rid, **values})
+
+    skipped = 0
+    resume_now = False
+    if state_key:
+        progress = _load_progress(state_key)
+        if progress and progress.get("status") == "running":
+            same_run = _progress_ts_key(progress.get("computed_at")) == _progress_ts_key(
+                computed_at
+            )
+            if same_run and _progress_is_fresh(progress.get("updated_at")):
+                resume_now = True
+                cursor = str(progress.get("cursor_id") or "")
+                if cursor:
+                    ids = [str(p["b_id"]) for p in params]
+                    try:
+                        skipped = ids.index(cursor) + 1
+                    except ValueError:
+                        skipped = 0
+        if not resume_now:
+            _save_progress(
+                state_key,
+                computed_at=computed_at,
+                cursor_id=None,
+                total=len(params),
+                status="running",
+            )
+    if skipped:
+        logger.info(
+            "Rating V2 diagnostics resuming after a crash",
+            skipped=skipped, total=len(params),
+        )
+        params = params[skipped:]
+    if not params:
+        return 0
+
+    def _on_batch(_written: int, last_id: str) -> None:
+        if state_key:
+            _save_progress(
+                state_key,
+                computed_at=computed_at,
+                cursor_id=last_id,
+                total=len(results),
+                status="running",
+            )
+
     # Core UPDATE, not ORM bulk update: the latter treats ``b_id`` as a mapped
     # primary key and rejects the statement before SQL reaches the database.
     stmt = (
@@ -316,7 +506,9 @@ def persist_v2_diagnostics(
         .where(Track.__table__.c.id == bindparam("b_id"))
         .values({key: bindparam(key) for key in _DIAGNOSTIC_KEYS})
     )
-    return _execute_batched_update(stmt, params, label="diagnostics")
+    return _execute_batched_update(
+        stmt, params, label="diagnostics", on_batch=_on_batch
+    )
 
 
 def _changed_rows(
@@ -502,6 +694,9 @@ def run_rating_v2(
     elif artist:
         scope = artist
     mode = "apply" if apply else "preview"
+    # One checkpoint per write scope. A restarted job reuses the same
+    # ``computed_at`` and skips diagnostics already committed in this run.
+    diagnostics_state_key = f"v2:diagnostics:{artist or '*'}:{album or '*'}"
 
     def _stage(percent: float, detail: str) -> None:
         try:
@@ -538,7 +733,10 @@ def run_rating_v2(
         and (not album or str(row.get("album") or "") == album)
     ]
     target_ids = {track_id(row) for row in rows}
-    computed_at = datetime.now()
+    computed_at = (
+        _resume_computed_at(diagnostics_state_key)
+        or datetime.now().replace(microsecond=0)
+    )
     # The whole library is computed for cohort/catalogue context, but only the
     # requested scope is written. A single-album scan must not rewrite 66k
     # diagnostic rows or apply 66k file/Navidrome changes.
@@ -551,7 +749,11 @@ def run_rating_v2(
         60.0,
         f"Writing V2 diagnostics for {len(scoped_results):,} track(s)…",
     )
-    persisted = persist_v2_diagnostics(scoped_results, computed_at=computed_at)
+    persisted = persist_v2_diagnostics(
+        scoped_results,
+        computed_at=computed_at,
+        state_key=diagnostics_state_key,
+    )
     changed = _changed_rows(rows, results)
     _stage(
         80.0,
@@ -589,6 +791,9 @@ def run_rating_v2(
     diagnostics = Counter(
         str(result.diagnostic or "OK") for result in scoped_results.values()
     )
+    # Diagnostics and (when applying) stars are complete — retire the checkpoint
+    # so the NEXT run starts a fresh one instead of resuming this answer.
+    _clear_progress(diagnostics_state_key)
     albums = len({
         (str(row.get("album_artist") or row.get("artist") or ""), str(row.get("album") or ""))
         for row in rows

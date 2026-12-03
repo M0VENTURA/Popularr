@@ -165,7 +165,9 @@ def _recreate_test_schema():
                       "playlists", "playlist_entries", "playlist_song_rejections",
                       # The dashboard scan-history panel. ``record_scan`` is
                       # exercised by tests/test_scan_history_completion.py.
-                      "scan_history"):
+                      "scan_history",
+                      # Rating V2 crash-resume checkpoint (migration 046).
+                      "rating_v2_progress"):
             _ddl = _sqlite_ddl_overrides.get(_name) or TABLES_TO_ENSURE.get(_name)
             if _ddl:
                 conn.execute(_text(_ddl))
