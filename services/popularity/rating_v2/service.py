@@ -197,6 +197,10 @@ _V2_WRITE_BATCH = 500
 
 
 def _is_retryable_write_error(exc: BaseException) -> bool:
+    # The process-wide outage breaker raises its own exception type; match it
+    # explicitly so a DB restart is retried even if the wording changes.
+    if type(exc).__name__ == "DatabaseUnavailable":
+        return True
     text = str(exc).lower()
     return any(
         marker in text
@@ -208,9 +212,23 @@ def _is_retryable_write_error(exc: BaseException) -> bool:
             "connection",
             "server closed the connection",
             "in recovery mode",
+            "recovery",
+            "recovering",
+            "database unavailable",
+            "not yet accepting",
+            "could not translate host name",
+            "could not connect",
             "could not serialize",
         )
     )
+
+
+#: How long ONE batch may keep retrying while the database restarts. A Postgres
+#: crash recovery can take minutes; the old 4 attempts (~15s) gave up and killed
+#: the whole job, discarding the in-memory plan but NOT the batches already
+#: committed. Each committed batch is idempotent, so waiting is always safe.
+_V2_WRITE_RETRY_BUDGET_SECONDS = 900.0
+_V2_WRITE_BACKOFF_CAP_SECONDS = 30.0
 
 
 def _execute_batched_update(
@@ -219,11 +237,19 @@ def _execute_batched_update(
     *,
     label: str,
 ) -> int:
-    """Commit ``stmt`` in bounded batches, retrying transient DB failures."""
+    """Commit ``stmt`` in bounded batches, riding through DB restarts.
+
+    ⚠️ A batch that has COMMITTED stays committed; only the in-flight batch is
+    retried. If the whole process dies, the job restarts from the beginning
+    (idempotent UPDATEs), not from the last batch — but no committed work is
+    lost.
+    """
     total = 0
     for start in range(0, len(params), _V2_WRITE_BATCH):
         chunk = params[start:start + _V2_WRITE_BATCH]
-        for attempt in range(4):
+        deadline = _time.monotonic() + _V2_WRITE_RETRY_BUDGET_SECONDS
+        attempt = 0
+        while True:
             try:
                 with db_session() as session:
                     session.execute(stmt, chunk)
@@ -231,19 +257,36 @@ def _execute_batched_update(
                 total += len(chunk)
                 break
             except Exception as exc:
-                if attempt >= 3 or not _is_retryable_write_error(exc):
+                if (
+                    not _is_retryable_write_error(exc)
+                    or _time.monotonic() >= deadline
+                ):
                     raise
-                delay = 2 ** attempt
+                attempt += 1
+                # Honour the breaker's own advertised pause when it has one, so
+                # we do not hammer a database that is still recovering.
+                try:
+                    from db.engine import db_outage_retry_after
+
+                    retry_after = float(db_outage_retry_after() or 0.0)
+                except Exception:
+                    retry_after = 0.0
+                delay = min(
+                    _V2_WRITE_BACKOFF_CAP_SECONDS,
+                    max(retry_after, 2 ** min(attempt, 5)),
+                )
+                remaining = max(0.0, deadline - _time.monotonic())
                 logger.warning(
-                    "Rating V2 write batch retrying after DB contention",
+                    "Rating V2 write batch waiting for the database",
                     label=label,
                     batch_start=start,
                     batch_size=len(chunk),
-                    attempt=attempt + 1,
-                    retry_in_s=delay,
-                    error=str(exc),
+                    attempt=attempt,
+                    retry_in_s=round(delay, 1),
+                    remaining_s=round(remaining, 0),
+                    error=str(exc).splitlines()[0],
                 )
-                _time.sleep(delay)
+                _time.sleep(min(delay, remaining) if remaining else delay)
     return total
 
 
