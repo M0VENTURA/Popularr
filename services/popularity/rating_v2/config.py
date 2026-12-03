@@ -59,15 +59,26 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
     },
     "upper_tier_limits": {
         "track_bands": [
-            {"min_tracks": 3, "max_tracks": 5, "max_4plus": 2},
-            {"min_tracks": 6, "max_tracks": 8, "max_4plus": 3},
-            {"min_tracks": 9, "max_tracks": 12, "max_4plus": 5},
-            {"min_tracks": 13, "max_tracks": 16, "max_4plus": 6},
-            {"min_tracks": 17, "max_tracks": 20, "max_4plus": 8},
+            {"min_tracks": 1, "max_tracks": 2, "max_4plus": 1,
+             "max_5_normal": 1, "max_5_peak": 1, "single_exceptions": 0},
+            {"min_tracks": 3, "max_tracks": 5, "max_4plus": 2,
+             "max_5_normal": 1, "max_5_peak": 2, "single_exceptions": 0},
+            {"min_tracks": 6, "max_tracks": 8, "max_4plus": 3,
+             "max_5_normal": 2, "max_5_peak": 3, "single_exceptions": 1},
+            {"min_tracks": 9, "max_tracks": 12, "max_4plus": 5,
+             "max_5_normal": 3, "max_5_peak": 4, "single_exceptions": 1},
+            {"min_tracks": 13, "max_tracks": 16, "max_4plus": 6,
+             "max_5_normal": 3, "max_5_peak": 4, "single_exceptions": 1},
+            {"min_tracks": 17, "max_tracks": 20, "max_4plus": 8,
+             "max_5_normal": 3, "max_5_peak": 4, "single_exceptions": 2},
         ],
         "large_album_min_tracks": 21,
         "large_album_ratio": 0.40,
         "large_album_maximum": 10,
+        # Large albums (21+) keep 3/4 five-star slots and at most two single
+        # exceptions; only the 4★+ ceiling scales with the track count.
+        "max_5_normal": 3,
+        "max_5_peak": 4,
         "single_exceptions": 2,
         "single_exceptions_enabled": True,
     },
@@ -191,6 +202,25 @@ def _flag(value: Any, default: bool = False) -> bool:
     return bool(value)
 
 
+def _merge_band_defaults(bands: list[dict[str, int]]) -> list[dict[str, int]]:
+    """Fill a band's 5★/exception limits from the shipped default for its range.
+
+    A compact override (``"9-12:5"``) sets only the combined ceiling; without
+    this, an EP would silently fall back to the GLOBAL 3/4 five-star slots.
+    """
+    defaults = DEFAULT_RATING_V2_CONFIG["upper_tier_limits"]["track_bands"]
+    for band in bands:
+        for default in defaults:
+            if (
+                default["min_tracks"] == band.get("min_tracks")
+                and default["max_tracks"] == band.get("max_tracks")
+            ):
+                for key, value in default.items():
+                    band.setdefault(key, value)
+                break
+    return bands
+
+
 def _parse_bands(value: Any) -> list[dict[str, int]]:
     """Accept the compact config form, JSON-ish lists, or dicts.
 
@@ -201,11 +231,15 @@ def _parse_bands(value: Any) -> list[dict[str, int]]:
         out: list[dict[str, int]] = []
         for entry in value:
             if isinstance(entry, dict):
-                out.append({
+                band = {
                     "min_tracks": _int(entry.get("min_tracks"), 0, lo=0),
                     "max_tracks": _int(entry.get("max_tracks"), 0, lo=0),
                     "max_4plus": _int(entry.get("max_4plus"), 0, lo=0),
-                })
+                }
+                for _key in ("max_5_normal", "max_5_peak", "single_exceptions"):
+                    if _key in entry:
+                        band[_key] = _int(entry.get(_key), 0, lo=0)
+                out.append(band)
             elif isinstance(entry, (list, tuple)) and len(entry) >= 3:
                 out.append({
                     "min_tracks": _int(entry[0], 0, lo=0),
@@ -213,7 +247,7 @@ def _parse_bands(value: Any) -> list[dict[str, int]]:
                     "max_4plus": _int(entry[2], 0, lo=0),
                 })
         if out:
-            return out
+            return _merge_band_defaults(out)
         value = ""
 
     if isinstance(value, str):
@@ -232,7 +266,7 @@ def _parse_bands(value: Any) -> list[dict[str, int]]:
                 "max_4plus": _int(limit, 0, lo=0),
             })
         if out:
-            return out
+            return _merge_band_defaults(out)
 
     return deepcopy(DEFAULT_RATING_V2_CONFIG["upper_tier_limits"]["track_bands"])
 
@@ -334,6 +368,8 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     caps["large_album_maximum"] = _int(caps.get("large_album_maximum"), 10, lo=0)
     caps["single_exceptions"] = _int(caps.get("single_exceptions"), 2, lo=0)
     caps["single_exceptions_enabled"] = _flag(caps.get("single_exceptions_enabled"), True)
+    caps["max_5_normal"] = _int(caps.get("max_5_normal"), 3, lo=0)
+    caps["max_5_peak"] = _int(caps.get("max_5_peak"), 4, lo=0)
     cfg["upper_tier_limits"] = caps
 
     live = cfg.get("live") if isinstance(cfg.get("live"), dict) else {}

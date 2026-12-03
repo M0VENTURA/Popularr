@@ -3029,7 +3029,8 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
         label="Upper-Tier Bands", kind="textarea",
         default="3-5:2,6-8:3,9-12:5,13-16:6,17-20:8",
         group="caps", section="rating_v2",
-        help="Core-track range:max ordinary 4★+5★ tracks. "
+        help="Core-track range:max ordinary 4★+5★ tracks. A JSON list may also "
+             "set max_5_normal, max_5_peak and single_exceptions per band. "
              "Default: <strong>3-5:2,6-8:3,9-12:5,13-16:6,17-20:8</strong>.",
     ),
     ConfigField(
@@ -3050,6 +3051,18 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
         label="Large Album Absolute Max", kind="number", default=10,
         min=0, step=1, group="caps", section="rating_v2", layout="row",
         help="Default: <strong>10</strong>.",
+    ),
+    ConfigField(
+        key="upper_tier_limits.max_5_normal", id="rating_v2_large_max_5_normal",
+        label="Large Album 5★ (Normal)", kind="number", default=3,
+        min=0, step=1, group="caps", section="rating_v2", layout="row",
+        help="5★ ceiling for a 21+ track album that is not peak. Default: <strong>3</strong>.",
+    ),
+    ConfigField(
+        key="upper_tier_limits.max_5_peak", id="rating_v2_large_max_5_peak",
+        label="Large Album 5★ (Peak)", kind="number", default=4,
+        min=0, step=1, group="caps", section="rating_v2", layout="row",
+        help="5★ ceiling for a peak 21+ track album. Default: <strong>4</strong>.",
     ),
     ConfigField(
         key="upper_tier_limits.single_exceptions",

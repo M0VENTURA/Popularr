@@ -529,6 +529,51 @@ def upper_tier_max(core_count: int, cfg: dict[str, Any]) -> int:
     return max(0, core_count)
 
 
+def _track_band(core_count: int, cfg: dict[str, Any]) -> dict[str, Any] | None:
+    for band in cfg["upper_tier_limits"]["track_bands"]:
+        if band["min_tracks"] <= core_count <= band["max_tracks"]:
+            return band
+    return None
+
+
+def five_star_slots(core_count: int, tier: str, cfg: dict[str, Any]) -> int:
+    """5★ positions for this album size and strength tier.
+
+    The ceiling is a SCARCE album resource: a 4-track EP gets ONE ordinary 5★
+    (two only when the album is peak), not the same three a 10-track album has.
+    """
+    band = _track_band(core_count, cfg)
+    key = "max_5_peak" if tier == "peak" else "max_5_normal"
+    if band is not None and key in band:
+        return max(0, int(band[key]))
+    limits = cfg["upper_tier_limits"]
+    if key in limits:
+        return max(0, int(limits[key]))
+    five = cfg["five_star"]
+    return int(five["slots_peak"] if tier == "peak" else five["slots_normal"])
+
+
+def single_exception_limit(core_count: int, cfg: dict[str, Any]) -> int:
+    """Extra upper-tier slots confirmed/high singles may occupy (+0..+2)."""
+    limits = cfg["upper_tier_limits"]
+    if not limits.get("single_exceptions_enabled", True):
+        return 0
+    band = _track_band(core_count, cfg)
+    if band is not None and "single_exceptions" in band:
+        return max(0, int(band["single_exceptions"]))
+    return max(0, int(limits.get("single_exceptions", 0)))
+
+
+def _is_strong_single(value: Any) -> bool:
+    """Confirmed or high-confidence single — may use the upper-tier exception."""
+    return str(value or "").strip().casefold() in ("confirmed", "high", "user")
+
+
+def _is_confirmed_single(value: Any) -> bool:
+    """Exact MusicBrainz Single relationship (or a manual user verdict)."""
+    return str(value or "").strip().casefold() in ("confirmed", "user")
+
+
 def _preserved(row: Mapping[str, Any], reason: str, diagnostic: str, signal: float | None) -> RatingV2Result:
     return RatingV2Result(
         track_id=track_id(row),
@@ -862,7 +907,7 @@ def rate_library(
             single = str(_get(row, "single_confidence") or "low").strip().casefold()
             stars = base
             tokens = [f"VA_ABSOLUTE={absolute:.1f}"]
-            if single in ("high", "user"):
+            if _is_strong_single(single):
                 # ⚠️ DATA SANITY GATE. A "high" single alone must not manufacture
                 # 5★ from an almost non-existent absolute score (reported: a 3.7
                 # absolute VA track held 5★ purely on single detection). Below
@@ -948,7 +993,7 @@ def rate_library(
                 tokens = ["SINGLE_ARTIST_COMPILATION_CANONICAL_5"]
             elif (
                 not catalogue_too_small
-                and single in ("high", "user")
+                and _is_strong_single(single)
                 and float(cat) >= 0.60
             ):
                 stars = 5
@@ -1069,11 +1114,7 @@ def rate_library(
     for key, group in album_groups.items():
         meta = album_meta[key]
         tier = meta["tier"] or "weak"
-        slots = (
-            cfg["five_star"]["slots_peak"]
-            if tier == "peak"
-            else cfg["five_star"]["slots_normal"]
-        )
+        slots = five_star_slots(meta["core_count"], tier, cfg)
         candidates: list[tuple[tuple[float, ...], dict[str, Any], RatingV2Result, list[str]]] = []
         for row in group:
             rid = track_id(row)
@@ -1095,10 +1136,12 @@ def rate_library(
             if cat >= cfg["five_star"]["catalogue_standout_min"]:
                 routes.append("CATALOGUE_STANDOUT")
             if (
-                result.single_confidence == "high"
+                _is_strong_single(result.single_confidence)
                 and cat >= cfg["five_star"]["high_single_catalogue_min"]
             ):
                 routes.append("HIGH_SINGLE")
+                if _is_confirmed_single(result.single_confidence):
+                    routes.append("CONFIRMED_SINGLE")
             _comp_album_standout = (
                 not meta["is_compilation"]
                 or cfg["compilations"].get("generic_may_promote", False)
@@ -1155,7 +1198,7 @@ def rate_library(
                         continue
                     fill_pool.append((
                         (
-                            1.0 if result.single_confidence == "high" else 0.0,
+                            1.0 if _is_strong_single(result.single_confidence) else 0.0,
                             float(result.catalogue_percentile),
                             float(result.album_percentile),
                             float(result.adjusted_score or 0.0),
@@ -1190,8 +1233,11 @@ def rate_library(
             continue
         four = cfg["four_star"]
         normal = cat >= four["catalogue_min"] and album >= four["album_min"]
+        _conf = str(result.single_confidence or "").strip().casefold()
+        _strong_single = _is_strong_single(_conf)
+        _medium_single = _conf == "medium"
         single = False
-        if result.single_confidence in ("high", "medium", "user"):
+        if _strong_single or _medium_single:
             single = (
                 cat >= four["single_catalogue_min"]
                 or (
@@ -1201,7 +1247,11 @@ def rate_library(
             )
         if normal or single:
             result.stars = 4
-            result.single_exception = bool(single and not normal)
+            # ⭐ ONLY confirmed/high singles get the EXTRA slot. A MEDIUM single
+            # is a 4★ candidate that competes inside the album's ordinary
+            # upper-tier budget — it must never bypass the cap (the "Wheel"
+            # problem where dozens of MEDIUM results became upper-tier).
+            result.single_exception = bool(_strong_single and single and not normal)
             result.tokens = ["FOUR_STAR_CATALOGUE_AND_ALBUM" if normal else "FOUR_STAR_SINGLE_EXCEPTION"]
         else:
             result.stars = result.base_star if result.base_star < 4 else 3
@@ -1211,6 +1261,35 @@ def rate_library(
                 result.tokens = ["BASE_CURVE", "FIVE_STAR_ROUTE_FAILED"]
             else:
                 result.tokens = ["BASE_CURVE"]
+
+    # ── HIGH/confirmed single floor (BEFORE the album caps) ─────────────
+    # A strong single may fail the 5★ route, but it is still a 4★ CANDIDATE.
+    # The album cap is then allowed to demote it — that is the whole point of a
+    # scarce upper tier: a 4-track EP with four singles still keeps only two
+    # 4★+ tracks, not four.
+    for row in prepared:
+        result = results.get(track_id(row))
+        if result is None or result.preserved or not result.coverage_ok:
+            continue
+        if result.va_mode or result.single_artist_compilation:
+            continue
+        if not _is_strong_single(result.single_confidence):
+            continue
+        if result.stars < 4:
+            result.stars = 4
+            _four = cfg["four_star"]
+            _cat = result.catalogue_percentile
+            _album = result.album_percentile
+            _meets_normal = (
+                _cat is not None
+                and _album is not None
+                and float(_cat) >= _four["catalogue_min"]
+                and float(_album) >= _four["album_min"]
+            )
+            if not _meets_normal:
+                # The single-only path: eligible for the +0..+2 exception.
+                result.single_exception = True
+            result.tokens.append("HIGH_SINGLE_FLOOR")
 
     # ── Album-size upper-tier caps ──────────────────────────────────────
     for key, group in album_groups.items():
@@ -1229,11 +1308,7 @@ def rate_library(
         ]
         five = [result for result in rated if result.stars == 5]
         fours = [result for result in rated if result.stars == 4]
-        max_exceptions = (
-            cfg["upper_tier_limits"]["single_exceptions"]
-            if cfg["upper_tier_limits"]["single_exceptions_enabled"]
-            else 0
-        )
+        max_exceptions = single_exception_limit(meta["core_count"], cfg)
         ordinary_budget = max(cap, len(five))
         # Ordinary 4★ tracks compete for the normal cap first. Single
         # exceptions are EXTRA slots on top (up to the configured maximum), so
@@ -1267,20 +1342,6 @@ def rate_library(
             result.upper_tier_max = cap + min(
                 sum(1 for r in fours if r.single_exception), max_exceptions
             )
-
-    # ── HIGH single floor ───────────────────────────────────────────────
-    # A HIGH-confidence single may fail the 5★ catalogue route, but caps may
-    # only demote it to 4★; they must not collapse it to 1–3★. Unresolved or
-    # preserved rows are excluded because they have no trustworthy identity.
-    for row in prepared:
-        result = results.get(track_id(row))
-        if result is None or result.preserved or not result.coverage_ok:
-            continue
-        if result.single_confidence not in ("high", "user"):
-            continue
-        if result.stars < 4:
-            result.stars = 4
-            result.tokens.append("HIGH_SINGLE_FLOOR")
 
     # ── Live penalty ────────────────────────────────────────────────────
     for row in prepared:
@@ -1430,7 +1491,7 @@ def rate_library(
         if result.stars < before_live:
             result.demotion_reason = "LIVE_CAP"
         if (
-            result.single_confidence in ("high", "user")
+            _is_strong_single(result.single_confidence)
             and specific_evidence
             and result.stars < 4
         ):

@@ -9,8 +9,10 @@ def test_defaults_are_v2_on_and_parse_the_bands():
     cfg = get_rating_v2_config({"rating_v2": {}})
     assert cfg["enabled"] is True
     assert cfg["signal"]["listens_weight"] == 0.70
-    assert cfg["upper_tier_limits"]["track_bands"][0] == {
-        "min_tracks": 3, "max_tracks": 5, "max_4plus": 2
+    bands = cfg["upper_tier_limits"]["track_bands"]
+    assert next(b for b in bands if b["min_tracks"] == 3) == {
+        "min_tracks": 3, "max_tracks": 5, "max_4plus": 2,
+        "max_5_normal": 1, "max_5_peak": 2, "single_exceptions": 0,
     }
 
 
@@ -22,10 +24,13 @@ def test_rollback_switch_and_compact_band_override():
         }
     })
     assert cfg["enabled"] is False
-    assert cfg["upper_tier_limits"]["track_bands"] == [
-        {"min_tracks": 3, "max_tracks": 5, "max_4plus": 1},
-        {"min_tracks": 6, "max_tracks": 8, "max_4plus": 2},
-    ]
+    bands = cfg["upper_tier_limits"]["track_bands"]
+    assert [
+        (b["min_tracks"], b["max_tracks"], b["max_4plus"]) for b in bands
+    ] == [(3, 5, 1), (6, 8, 2)]
+    # Per-band 5★/exception limits are filled from the shipped defaults so a
+    # compact override cannot fall back to the GLOBAL slot counts.
+    assert bands[0]["max_5_normal"] == 1 and bands[0]["single_exceptions"] == 0
 
 
 def test_schema_registers_every_group():
