@@ -557,6 +557,31 @@ def index() -> Any:
     return redirect(url_for("ui.dashboard"))
 
 
+def consistent_album_value(tracks: list[dict[str, Any]], *keys: str) -> Any:
+    """An album-wide value only when EVERY track agrees on one non-empty value.
+
+    ``first_value`` returns the first non-empty value across the album, so a
+    per-DISC tag present on a SUBSET of files leaked onto the whole album
+    (reported: "Prospekt's March EP" shown as Disc Subtitle on the Viva la Vida
+    tracks). Disc Subtitle is a MEDIUM title; when the album's media carry
+    different subtitles there is no single album-level value, so return None
+    rather than one disc's title.
+    """
+    seen: set[str] = set()
+    for row in tracks:
+        value = ""
+        for key in keys:
+            candidate = row.get(key)
+            if candidate not in (None, ""):
+                value = str(candidate).strip()
+                break
+        seen.add(value)
+    if len(seen) == 1:
+        only = next(iter(seen))
+        return only or None
+    return None
+
+
 def _fetch_recent_albums(*, days: int = 14, limit: int = 12) -> list[dict[str, Any]]:
     """Albums ADDED to the library in the last ``days``, newest first.
 
@@ -2438,7 +2463,10 @@ async def album_detail(album_path: str) -> Any:
         "originaldate": first_value("originaldate"),
         "tracktotal": first_value("tracktotal"),
         "disctotal": first_value("disctotal"),
-        "discsubtitle": first_value("discsubtitle"),
+        # A per-DISC medium title is only an album-level value when every track
+        # agrees; otherwise one disc's subtitle would label the whole release
+        # (reported: "Prospekt's March EP" on the Viva la Vida tracks).
+        "discsubtitle": consistent_album_value(tracks, "discsubtitle"),
         "albumversion": first_value("albumversion"),
         "script": first_value("script"),
         # Album-level years/names. Declared explicitly (rather than relying on

@@ -94,9 +94,15 @@ class TestTheImportParsesAnArray:
             "Tyler Spencer", "Ben Began",
         ]
 
-    def test_malformed_json_falls_back_to_text_splitting(self):
-        """Garbage must not raise — it degrades to the old behaviour."""
-        assert _normalize_people('["Tyler Spencer"') == ['["Tyler Spencer"']
+    def test_malformed_json_is_dropped_not_stored_as_debris(self):
+        """A truncated list repr cannot be recovered as a name.
+
+        The old contract stored the raw fragment (``'["Tyler Spencer"'``), which
+        is exactly the debris that snowballed on the next scan. The reader now
+        recognises it as serialisation debris and drops it instead. A WELL-FORMED
+        array (the real case) is still parsed in full — see the tests above.
+        """
+        assert _normalize_people('["Tyler Spencer"') == []
 
     def test_the_reported_tag_round_trips_cleanly(self):
         """The exact value an earlier write put on disk."""

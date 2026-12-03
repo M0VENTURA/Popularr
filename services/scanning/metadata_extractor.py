@@ -67,55 +67,79 @@ def _safe_float(value: Any) -> float | None:
 
 
 def _normalize_people(value: Any) -> list[str]:
-    """Normalise a person/credit field into a list of display names."""
+    """Normalise a person/credit field into a list of display names.
+
+    ⚠️ THIS IS THE ENTRY POINT THAT BROKE THE WRITER ROUND TRIP.
+
+    A tag holding a JSON array is a LIST of names, not one string with
+    separators. Splitting it on commas cut through the JSON syntax and produced
+    malformed names like ``["A"`` / ``"B"]``, which were stored, written back to
+    the file, and re-split one level deeper on the next import. ``json.loads``
+    also cannot read a PYTHON list repr (``['A', 'B']``) — the form a past
+    ``str(list)`` write left on disk — so that repr was split into ``"['A'"`` /
+    ``"'B']"`` and the debris snowballed (reported: a ``writer`` column that had
+    grown dozens of escaped copies of itself).
+
+    Now: parse JSON **or** a Python repr, flatten nested lists, and DROP any
+    fragment that is serialisation debris (``_is_credit_debris_name``). A genuine
+    name — including ``AC/DC``, ``Petters & Peters`` and ``[traditional]`` — is
+    left intact; only fragments with unbalanced brackets/quotes are removed.
+    """
+
+    def _clean(item: Any) -> list[str]:
+        if isinstance(item, dict):
+            item = item.get("name", "")
+        if isinstance(item, (list, tuple, set)):
+            out: list[str] = []
+            for sub in item:
+                out.extend(_clean(sub))
+            return out
+        candidate = re.sub(r"\s+", " ", str(item or "").strip())
+        if candidate and not _is_credit_debris_name(candidate):
+            return [candidate]
+        return []
+
     if not value:
         return []
 
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple, set)):
         names: list[str] = []
         for item in value:
-            if isinstance(item, dict):
-                candidate = str(item.get("name", "")).strip()
-            else:
-                candidate = str(item).strip()
-            if candidate:
-                names.append(candidate)
+            names.extend(_clean(item))
         return names
 
     if isinstance(value, str):
         raw = value.strip()
         if not raw:
             return []
-        # ⚠️ A tag holding a JSON ARRAY is a LIST of names, not one string with
-        # separators. Splitting it on commas cut through the JSON syntax and
-        # produced the malformed names ``["A"`` and ``"B"]`` — which then got
-        # stored, written back to the file, and re-split on the next import, so
-        # every scan reported a writer change the user had to re-save. Parsing
-        # first is what breaks that cycle at the entry point.
         if raw.startswith("[") or raw.startswith("{"):
+            parsed: Any = None
             try:
                 parsed = json.loads(raw)
             except (TypeError, ValueError):
-                parsed = None
+                # A Python list repr is not valid JSON; literal_eval is the only
+                # parser that reads it. Parsing here is what breaks the cycle.
+                try:
+                    import ast as _ast
+
+                    parsed = _ast.literal_eval(raw)
+                except Exception:
+                    parsed = None
             if isinstance(parsed, dict):
                 parsed = list(parsed.values())
-            if isinstance(parsed, list):
+            if isinstance(parsed, (list, tuple)):
                 names = []
                 for item in parsed:
-                    if isinstance(item, dict):
-                        candidate = str(item.get("name", "")).strip()
-                    else:
-                        candidate = str(item).strip()
-                    # A list nested inside the array is flattened, not stringified.
-                    if isinstance(item, (list, tuple)):
-                        names.extend(_normalize_people(list(item)))
-                    elif candidate:
-                        names.append(candidate)
+                    names.extend(_clean(item))
                 return names
-        if "\\" in raw or ";" in raw or "," in raw:
-            normalised = raw.replace("\\", ",").replace(";", ",")
-            return [part.strip() for part in normalised.split(",") if part.strip()]
-        return [raw]
+        # A legacy plain string. Split ONLY on the separators a file tag uses;
+        # ``/`` and ``&`` are legal inside names and must not split them.
+        normalised = raw.replace("\\", ",").replace(";", ",")
+        parts = normalised.split(",") if "," in normalised else [raw]
+        out: list[str] = []
+        for part in parts:
+            out.extend(_clean(part))
+        return out
 
     return []
 
@@ -236,7 +260,10 @@ def _is_credit_debris_name(name: str) -> bool:
         return True
     if "\\'" in value or '\\"' in value:
         return True
-    if value[0] in "'\"" and value[-1] in "'\"":
+    # A dangling quote on EITHER edge is a split fragment ("'Johnson",
+    # "'Hasek", "\"Vodinh"). A genuine name has balanced quotes (``Tyler
+    # "T-Bone" Spencer``) or none, so its edge is not a quote.
+    if value[0] in "'\"" or value[-1] in "'\"":
         return True
     if "[" in value or "]" in value:
         bracketed = (
