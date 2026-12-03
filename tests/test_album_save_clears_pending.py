@@ -112,3 +112,84 @@ def test_the_import_still_rescans_after_a_recent_local_write():
         "the dirty flag is no longer the only reason to scan; recent local "
         "writes must force the same freshness check"
     )
+
+
+def test_an_abandoned_database_phase_still_queues_the_file_writes(monkeypatch):
+    """A save that gives up waiting for the DB must still finish its disk half.
+
+    The database phase marks every saved row ``metadata_dirty_for_navidrome``.
+    When it exceeded its budget the coordinator returned BEFORE the disk phase,
+    so ``confirm_local_writes`` never ran and the album page showed every track
+    as "pending" forever (reported for a 99-track album). The disk half must run
+    once the worker commits, which writes the tags AND clears the badge.
+    """
+    import asyncio
+    import threading
+
+    from services.albums import album_save_coordinator as co
+    from services.albums.album_save_contract import AlbumSaveResult
+    from services.albums.album_save_service import AlbumSaveContext
+    import services.metadata.album_file_sync_service as afs
+
+    enqueued: dict = {}
+
+    def _fake_enqueue(*, artist, album, payload, reason="album save"):
+        enqueued.update(artist=artist, album=album, payload=payload, reason=reason)
+        return {"queued": True}
+
+    monkeypatch.setattr(afs, "enqueue_album_file_sync", _fake_enqueue)
+    # Collapse both budgets so the await times out immediately.
+    monkeypatch.setattr(co, "DB_PHASE_MIN_SECONDS", 0.05)
+    monkeypatch.setattr(co, "SAVE_TOTAL_BUDGET_SECONDS", 0.05)
+
+    release = threading.Event()
+
+    def _slow_db(_context, _hooks):
+        release.wait(5.0)
+        result = AlbumSaveResult()
+        result.updated_count = 1
+        result.file_jobs = [("t1", {"id": "t1"}, {"id": "t1"}, False)]
+        return result
+
+    context = AlbumSaveContext(
+        artist_name="Various Artists",
+        album_name="Triple J's Hottest 100 (1995)",
+        tracks=[{"id": "t1"}],
+    )
+    coordinator = co.AlbumSaveCoordinator(
+        co.AlbumSaveCoordinatorHooks(run_db_phase=_slow_db)
+    )
+
+    async def _run():
+        outcome = await coordinator.save(context)
+        assert outcome.db_abandoned is True
+        release.set()  # let the worker "commit"
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if enqueued:
+                break
+        return outcome
+
+    asyncio.run(_run())
+
+    assert enqueued["artist"] == "Various Artists"
+    assert enqueued["album"] == "Triple J's Hottest 100 (1995)"
+    assert enqueued["payload"]["file_jobs"][0][0] == "t1"
+    assert enqueued["payload"]["should_rescan"] is True
+    assert enqueued["reason"] == "abandoned album save"
+
+
+def test_the_abandoned_helper_is_wired_into_the_timeout_branch():
+    """The timeout branch must await a SHIELDED task and register the callback.
+
+    ``asyncio.wait_for(asyncio.to_thread(...))`` threw the worker's result away
+    on timeout, so a fix that only changed the log could never queue the disk
+    phase. This pins the shape that makes the result recoverable.
+    """
+    from services.albums import album_save_coordinator as co
+
+    source = inspect.getsource(co.AlbumSaveCoordinator.save)
+    assert "asyncio.shield(_db_task)" in source
+    assert "add_done_callback(_finish_abandoned)" in source
+    assert "_enqueue_file_sync_after_abandon(" in source
+

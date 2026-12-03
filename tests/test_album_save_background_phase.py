@@ -435,7 +435,10 @@ class TestTheSaveDecidesInlineOrBackground:
         # The phase itself lives in services/albums/album_save_service.py and the
         # deadline with the orchestration in the coordinator; the flash that
         # tells the user stays in the handler.
-        assert "asyncio.to_thread( hooks.run_db_phase, db_context, hooks.db_hooks, )" in flat
+        assert "asyncio.to_thread(hooks.run_db_phase, db_context, hooks.db_hooks)" in flat
+        # The worker must be SHIELDED so its result survives a budget timeout
+        # (otherwise the disk half can never be queued on the abandoned path).
+        assert "asyncio.shield(_db_task)" in flat
         assert "DB_PHASE_MIN_SECONDS" in flat, (
             "the database half needs a deadline derived from the total save budget"
         )

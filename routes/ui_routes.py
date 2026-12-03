@@ -558,11 +558,21 @@ def index() -> Any:
 
 
 def _fetch_recent_albums(*, days: int = 14, limit: int = 12) -> list[dict[str, Any]]:
-    """Albums with tracks updated in the last ``days``, newest first.
+    """Albums ADDED to the library in the last ``days``, newest first.
 
     ⭐ ONE QUERY, TWO SURFACES. The dashboard's Recently Added card and the
     Activity page show the same list at different lengths; a second copy of this
     SQL is how the two start disagreeing about what "recently added" means.
+
+    ⚠️ "ADDED" IS ``navidrome_added_at``, NOT ``updated_at``. The import upserts
+    every track row and the upsert bumps ``updated_at`` on each write, so an
+    album that is merely RE-IMPORTED (metadata reconciled, no new files) got a
+    fresh ``updated_at`` and resurfaced in the Recently Added feed — reported as
+    *"The Sound of the Life of the Mind repeatedly appears as newly added"*.
+    ``navidrome_added_at`` is the album's own ``created`` timestamp from
+    Navidrome and never moves when a row is re-written, so it is the stable
+    "added" signal. The finalise stage already keys its discovery playlist off
+    the same COALESCE (see ``finalise_stage``), so the two surfaces agree.
 
     ⚠️ THE CUTOFF IS COMPUTED IN PYTHON, NOT IN SQL. It used to read
     ``CURRENT_TIMESTAMP - INTERVAL '14 days'``, which is PostgreSQL-only — on
@@ -585,7 +595,7 @@ def _fetch_recent_albums(*, days: int = 14, limit: int = 12) -> list[dict[str, A
                     SELECT
                         COALESCE(NULLIF(album_artist, ''), artist) AS artist,
                         album,
-                        MAX(updated_at) AS added_at,
+                        MAX(COALESCE(navidrome_added_at, updated_at)) AS added_at,
                         COUNT(*) AS track_count,
                         MAX(COALESCE(NULLIF(musicbrainz_albumtype, ''),
                                      NULLIF(spotify_album_type, ''),
@@ -595,7 +605,7 @@ def _fetch_recent_albums(*, days: int = 14, limit: int = 12) -> list[dict[str, A
                             NULLIF(CAST(release_year AS TEXT), '')
                         )) AS album_year
                     FROM tracks
-                    WHERE updated_at >= :cutoff
+                    WHERE COALESCE(navidrome_added_at, updated_at) >= :cutoff
                       AND album IS NOT NULL AND TRIM(album) <> ''
                       AND file_path IS NOT NULL AND TRIM(file_path) <> ''
                     GROUP BY

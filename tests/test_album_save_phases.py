@@ -102,7 +102,7 @@ class TestThePhasesRunInAnOrderThatPreservesTheReview:
         # sequential disk passes outlived the origin timeout), and a LARGE album
         # can also be handed to the background service from inside it. What must
         # not change is the ORDER of the phases relative to the database.
-        db_phase = COORDINATOR_SOURCE.index("asyncio.to_thread(\n                    hooks.run_db_phase")
+        db_phase = COORDINATOR_SOURCE.index("asyncio.to_thread(hooks.run_db_phase")
         file_phase = COORDINATOR_SOURCE.index("await hooks.run_file_phase(")
 
         assert genres < persist, (
@@ -603,7 +603,7 @@ class TestTheSaveCannotOutliveTheOriginTimeout:
             "the file writes must be QUEUED, not performed inside the DB loop"
         )
         db_phase_at = COORDINATOR_SOURCE.index(
-            "asyncio.to_thread(\n                    hooks.run_db_phase"
+            "asyncio.to_thread(hooks.run_db_phase"
         )
         run_at = COORDINATOR_SOURCE.index("await hooks.run_file_phase(")
 

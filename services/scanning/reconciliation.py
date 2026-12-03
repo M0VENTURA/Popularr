@@ -61,10 +61,24 @@ LOCAL_AUTHORITY_FIELDS: frozenset[str] = frozenset({
 #: ORIGINAL year in ``year``. Comparing only ``year`` therefore compared the
 #: incoming EDITION year against the stored ORIGINAL year: permanently unequal
 #: for every remaster/reissue, so nothing ever skipped.
+#:
+#: ⚠️⚠️ ONLY SOURCE-OWNED FIELDS BELONG HERE. ``navidrome_genres`` used to be a
+#: fingerprint field, but Popularr WRITES genre tags back to the files and
+#: Navidrome then reports them — so the import detected its own write as an
+#: external change and re-imported the album. "Managed" columns are reconciled
+#: separately (``MANAGED_FINGERPRINT_FIELDS``); a difference there is
+#: self-generated and must never force a re-import on its own.
 FINGERPRINT_FIELDS: tuple[str, ...] = (
     "id", "file_path", "title", "artist", "album_artist", "album",
     "year", "release_year", "track_number", "disc_number", "duration",
-    "musicbrainz_trackid", "navidrome_genres",
+    "musicbrainz_trackid",
+)
+
+#: Fields Popularr itself writes. They may legitimately differ between the
+#: stored row and the incoming Navidrome view WITHOUT meaning the album changed,
+#: so they are compared only for diagnostics, never for the skip decision.
+MANAGED_FINGERPRINT_FIELDS: tuple[str, ...] = (
+    "navidrome_genres",
 )
 
 
@@ -338,6 +352,57 @@ def navidrome_album_fingerprint(
 
 def db_album_fingerprint(rows: list[dict[str, Any]]) -> str:
     return album_fingerprint(db_row_record(row) for row in rows)
+
+
+def album_fingerprint_diff(
+    tracks: list[dict[str, Any]],
+    rows: list[dict[str, Any]],
+    *,
+    album_name: str,
+    album_artist: str = "",
+) -> dict[str, list[str]]:
+    """Name the fields that make two album views differ, split by ownership.
+
+    A bare ``fingerprint_equal=False`` told the operator nothing about WHY the
+    album was re-imported. This splits the difference into:
+
+    * ``source``  — fields the fingerprint uses; a difference here is a genuine
+      change that justifies the re-import.
+    * ``managed`` — fields Popularr itself writes; a difference here is
+      self-generated and must be reconciled, never treated as an external edit.
+    * ``track_ids`` — the song-id sets themselves differ (added/removed tracks).
+    """
+    from services.metadata.disc_number import canonical_disc_number
+
+    def _index(records: Iterable[dict[str, str]]) -> dict[str, dict[str, str]]:
+        return {rec.get("id", ""): rec for rec in records if rec.get("id")}
+
+    nav = _index(
+        navidrome_row_record(t, album_name=album_name, album_artist=album_artist)
+        for t in tracks
+    )
+    db = _index(db_row_record(row) for row in rows)
+
+    source: set[str] = set()
+    managed: set[str] = set()
+    for rid in nav.keys() & db.keys():
+        for field in FINGERPRINT_FIELDS:
+            nav_value = nav[rid].get(field, "")
+            db_value = db[rid].get(field, "")
+            if field == "disc_number":
+                nav_value = canonical_disc_number(nav_value)
+                db_value = canonical_disc_number(db_value)
+            if nav_value != db_value:
+                source.add(field)
+        for field in MANAGED_FINGERPRINT_FIELDS:
+            if nav[rid].get(field, "") != db[rid].get(field, ""):
+                managed.add(field)
+
+    result = {"source": sorted(source), "managed": sorted(managed)}
+    if set(nav) != set(db):
+        result.setdefault("track_ids", [])
+        result["track_ids"] = sorted(set(nav) ^ set(db))
+    return result
 
 
 def album_metadata_dirty(rows: list[dict[str, Any]]) -> bool:

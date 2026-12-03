@@ -436,6 +436,11 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         "bpm": "DOUBLE PRECISION", "essentia_last_updated": "TIMESTAMP", 
         "essentia_model_version": "TEXT", "essentia_scan_version": "TEXT",
         "stars": "INTEGER", "star_rating": "INTEGER",
+        # A GENUINE user rating (Navidrome userRating, or a manual star edit in
+        # the app), as opposed to a rating the engine computed — and as opposed
+        # to a legacy/automatic ``popularity_frozen`` row. V2 exempts ONLY these
+        # rows; legacy freezes stay migrate-eligible.
+        "rating_manual": "BOOLEAN DEFAULT FALSE",
         "popularity": "DOUBLE PRECISION", "final_score": "DOUBLE PRECISION",
         # The PRE-album-relative-remap blend. ``final_score``/``popularity`` hold
         # the remapped value, and the remap is a saturating sigmoid — applying it

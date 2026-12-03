@@ -56,6 +56,7 @@ from services.scanning.metadata_extractor import extract_album_metadata, extract
 from services.scanning.reconciliation import (
     LOCAL_AUTHORITY_FIELDS,
     adopt_navidrome_track_id,
+    album_fingerprint_diff,
     build_existing_indexes,
     db_album_fingerprint,
     find_adoptable_track_id,
@@ -1208,6 +1209,10 @@ def scan_artist_to_db(
         #: end-of-artist line can explain an index that has no "Importing album"
         #: line without flooding the log with one line per unchanged album.
         _cached_skip_count = 0
+        #: Albums this artist actually re-imported (passed every skip gate).
+        #: Read with ``_cached_skip_count`` / ``_fast_skip_album_ids`` by the
+        #: pipeline to report how much of a "delta" run was real work.
+        _albums_reimported = 0
         # Set False if a stop request breaks the loop: the live-id set below
         # would then be INCOMPLETE (albums never fetched), and running the
         # removed-album cleanup off it would delete tracks that are still in
@@ -1465,6 +1470,33 @@ def scan_artist_to_db(
                 and _incoming_fingerprint
                 and _cached_fingerprint == _incoming_fingerprint
             )
+            # A bare fingerprint_equal=False told nobody WHY the album was
+            # re-imported. Name the differing fields, split by ownership, so a
+            # self-generated managed-field change is distinguishable from a real
+            # source edit at a glance.
+            if not _fingerprint_equal and existing_album_rows.get(album_name):
+                try:
+                    _diff = album_fingerprint_diff(
+                        tracks,
+                        existing_album_rows.get(album_name, []),
+                        album_name=album_name,
+                        album_artist=album_artist_value,
+                    )
+                    logger.info(
+                        "Album fingerprint mismatch",
+                        artist=album_artist_value,
+                        album=album_name,
+                        source_fields=_diff.get("source", []),
+                        managed_fields=_diff.get("managed", []),
+                        track_ids_changed=len(_diff.get("track_ids", [])),
+                        dirty=bool(existing_album_dirty.get(album_name, False)),
+                    )
+                except Exception as _diff_exc:
+                    logger.debug(
+                        "Album fingerprint diff failed",
+                        album=album_name,
+                        error=str(_diff_exc),
+                    )
 
             # ⭐ THE RELEASE ID LIVES ON THE ALBUM OBJECT, NOT ON ITS SONGS.
             # The per-song fingerprint therefore cannot see a re-grouped album:
@@ -1514,6 +1546,7 @@ def scan_artist_to_db(
                 _cached_skip_count += 1
                 continue
 
+            _albums_reimported += 1
             album_mbids_seen: set[str] = set()
             _album_payloads: list[dict[str, Any]] = []
             _confirmed_ids: list[str] = []
@@ -1882,12 +1915,16 @@ def scan_artist_to_db(
                 "changed": True,
                 "changed_albums": len(changed_album_names),
                 "metadata_conflicts": _metadata_conflict_count,
+                "albums_skipped": _cached_skip_count + len(_fast_skip_album_ids),
+                "albums_reimported": _albums_reimported,
             }
 
         return {
             "changed": True,
             "changed_albums": len(changed_album_names or []),
             "metadata_conflicts": _metadata_conflict_count,
+            "albums_skipped": _cached_skip_count + len(_fast_skip_album_ids),
+            "albums_reimported": _albums_reimported,
         }
 
     except Exception:

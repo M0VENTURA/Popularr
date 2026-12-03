@@ -810,6 +810,11 @@ async def api_track_update_metadata() -> Any:
             if not updates:
                 return jsonify({"error": "No fields to update"}), 400
 
+            # A user who edits the stars directly is making a GENUINE manual
+            # rating; V2 must preserve it rather than recompute over it.
+            if "stars" in updates:
+                updates["rating_manual"] = True
+
             updates = _normalize_track_updates(updates, _get_track_column_types(session))
 
             if "genres" in updates and updates["genres"] is not None:
@@ -1019,6 +1024,10 @@ async def api_track_bulk_update() -> Any:
     }
     if not updates:
         return jsonify({"success": False, "error": "No fields to update"}), 400
+
+    # A bulk star edit is a genuine user rating; keep it exempt from V2.
+    if "stars" in updates:
+        updates["rating_manual"] = True
 
     # ⭐ ONE RECORDING ID, FOUR COLUMNS. A bulk MBID correction must land in the
     # canonical ``recording_mbid`` AND the legacy spellings, or the file tag and

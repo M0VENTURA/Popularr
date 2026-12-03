@@ -267,7 +267,15 @@ def version_kind(row: Mapping[str, Any]) -> str | None:
     title = str(_get(row, "title") or "")
     album = str(_get(row, "album") or "")
     haystack = f"{title} {album}"
-    if _flag(row, "is_live") or re.search(r"\blive\b", haystack, re.IGNORECASE):
+    # ⚠️ LIVE IS IDENTITY-EVIDENCED, NOT A BARE WORD. Matching "\blive\b"
+    # anywhere classified studio songs like "Live and Learn", "Live for the
+    # Kill" and "Let Live" as live VERSIONS, so the collision guard preserved
+    # them and the canonical selection treated them as non-studio. A live version
+    # now requires the same evidence the cap uses: the ``is_live`` /
+    # ``album_context_live`` flag, or an explicit "(Live)"/"- Live" title marker.
+    # The existing album classifier supplies ``album_context_live`` for a genuine
+    # live ALBUM, so no album-name regex is needed here.
+    if has_explicit_live_marker(row):
         return "live"
     if _flag(row, "is_remix") or re.search(r"\bremix(?:ed)?\b", haystack, re.IGNORECASE):
         return "remix"
@@ -282,6 +290,27 @@ def version_kind(row: Mapping[str, Any]) -> str | None:
 
 def is_protected_version(row: Mapping[str, Any]) -> bool:
     return version_kind(row) is not None
+
+
+def has_explicit_live_marker(row: Mapping[str, Any]) -> bool:
+    """True when a live RECORDING is positively evidenced, not merely a title word.
+
+    ``version_kind`` matches the bare word "live" anywhere in title or album, so
+    "Live and Learn", "Live for the Kill" and "Let Live" are classified as live
+    even though they are studio songs. Those false positives must NOT be
+    hard-capped. A genuine rendition is evidenced by:
+
+    * the ``is_live`` / ``album_context_live`` flag, or
+    * an explicit live qualifier in the TITLE — ``(Live)``, ``[Live …]`` or
+      ``- Live`` — which is how every "Song (Live)" release is tagged.
+    """
+    if _flag(row, "is_live") or _flag(row, "album_context_live"):
+        return True
+    title = str(_get(row, "title") or "")
+    return bool(
+        re.search(r"[\(\[]\s*live\b", title, re.IGNORECASE)
+        or re.search(r"\s[-–—]\s*live\b", title, re.IGNORECASE)
+    )
 
 
 def is_various_artists_album(row: Mapping[str, Any], cfg: dict[str, Any]) -> bool:
@@ -516,6 +545,54 @@ def _preserved(row: Mapping[str, Any], reason: str, diagnostic: str, signal: flo
 
 def _result_tokens(result: RatingV2Result) -> str:
     return " + ".join(dict.fromkeys(token for token in result.tokens if token))
+
+
+#: Tokens that are themselves a complete 5★ justification.
+_FIVE_STAR_ROUTE_TOKENS: tuple[str, ...] = (
+    "CATALOGUE_STANDOUT",
+    "HIGH_SINGLE",
+    "ALBUM_STANDOUT",
+    "FIVE_STAR_SLOT",
+    "SLOT_FILL",
+    "FIVE_STAR_FILL",
+    "COMPILATION_INHERIT",
+    "RANKED_COMPILATION_PROMOTION",
+    "SINGLE_ARTIST_COMPILATION_CANONICAL_5",
+    "SINGLE_ARTIST_COMPILATION_HIGH_SINGLE_5",
+    "VA_HIGH_SINGLE",
+)
+
+
+def _five_star_route(result: RatingV2Result) -> str:
+    """A name for WHY this result is 5★. Never returns a blank string.
+
+    A blank route made 5★ unexplainable in the comparison export (reported:
+    4,319 5★ rows with an empty route). Every branch below names its source, so
+    the reason is always readable straight from the route column.
+    """
+    tokens = set(result.tokens)
+    if result.preserved:
+        return f"PRESERVED_{result.diagnostic or result.reason or 'UNKNOWN'}"
+    if result.va_mode:
+        if "VA_HIGH_SINGLE" in tokens:
+            return "VA_HIGH_SINGLE"
+        if result.absolute_popularity is not None and float(
+            result.absolute_popularity
+        ) >= 90.0:
+            return "VA_ABSOLUTE_90_PLUS"
+        return "VA_ABSOLUTE"
+    if result.single_artist_compilation:
+        for name in (
+            "SINGLE_ARTIST_COMPILATION_CANONICAL_5",
+            "SINGLE_ARTIST_COMPILATION_HIGH_SINGLE_5",
+        ):
+            if name in tokens:
+                return name
+        return "SINGLE_ARTIST_COMPILATION_5"
+    for name in _FIVE_STAR_ROUTE_TOKENS:
+        if name in tokens:
+            return name
+    return "BASE_5"
 
 
 def rate_library(
@@ -786,8 +863,20 @@ def rate_library(
             stars = base
             tokens = [f"VA_ABSOLUTE={absolute:.1f}"]
             if single in ("high", "user"):
-                stars = int(va_cfg["singles"]["high_stars"])
-                tokens.append("VA_HIGH_SINGLE")
+                # ⚠️ DATA SANITY GATE. A "high" single alone must not manufacture
+                # 5★ from an almost non-existent absolute score (reported: a 3.7
+                # absolute VA track held 5★ purely on single detection). Below
+                # the configured floor the single is UNVERIFIED: hold at 4★ for
+                # review instead of promoting.
+                minimum = float(
+                    va_cfg["singles"].get("minimum_high_single_absolute", 0.0) or 0.0
+                )
+                if absolute >= minimum:
+                    stars = int(va_cfg["singles"]["high_stars"])
+                    tokens.append("VA_HIGH_SINGLE")
+                else:
+                    stars = 4
+                    tokens.append("HIGH_SINGLE_UNVERIFIED")
             elif single == "medium":
                 stars = int(va_cfg["singles"]["medium_stars"])
                 tokens.append("VA_MEDIUM_SINGLE")
@@ -848,14 +937,22 @@ def rate_library(
             # Catalogue leads. Album percentile is deliberately NOT a gate:
             # Garage Inc's tracklist spans years/sessions, so its internal rank
             # must support, not veto, a catalogue-strong track.
-            if not catalogue_too_small and (
-                float(cat) >= sac["five_star_catalogue_min"] or (
-                    single in ("high", "user")
-                    and float(cat) >= 0.60
-                )
+            #
+            # ⚠️ NAME THE ROUTE. A single "SINGLE_ARTIST_COMPILATION_5" token
+            # could not say WHY a track reached 5★: a top-catalogue track (the
+            # canonical artist rating) and a verified HIGH single are different
+            # justifications. A MEDIUM single must never be the sole reason for
+            # 5★ — it only ever earns 4★ below.
+            if not catalogue_too_small and float(cat) >= sac["five_star_catalogue_min"]:
+                stars = 5
+                tokens = ["SINGLE_ARTIST_COMPILATION_CANONICAL_5"]
+            elif (
+                not catalogue_too_small
+                and single in ("high", "user")
+                and float(cat) >= 0.60
             ):
                 stars = 5
-                tokens = ["SINGLE_ARTIST_COMPILATION_5"]
+                tokens = ["SINGLE_ARTIST_COMPILATION_HIGH_SINGLE_5"]
             elif float(cat) >= sac["four_star_catalogue_min"] or (
                 float(cat) >= sac["four_star_alternate_catalogue_min"]
                 and float(album) >= sac["four_star_alternate_album_min"]
@@ -904,9 +1001,29 @@ def rate_library(
             results[rid] = _preserved(row, "LOW_LB_COVERAGE", "LOW_LB_COVERAGE", float(signal))
             continue
         if _flag(row, "popularity_frozen") and _as_int(_get(row, "stars"), 0) > 0:
-            results[rid] = _preserved(row, "OVERRIDE_MANUAL", "", float(signal))
-            results[rid].coverage_ok = True
-            continue
+            # ⚠️ A FROZEN ROW IS NOT NECESSARILY A USER CHOICE. The flag is also
+            # set automatically for mature/dormant tracks (and by legacy V1
+            # behaviour), so preserving every frozen row hid ~21,700 ratings from
+            # V2. Split them:
+            #   * ``rating_manual`` (a genuine Navidrome userRating or a manual
+            #     star edit) is a USER_MANUAL_RATING and stays permanently exempt.
+            #     ``single_confidence == "user"`` is kept as a legacy alias.
+            #   * any other frozen row is a LEGACY_OVERRIDE — preserved by
+            #     default for safety, but eligible for the one-time V2 migration
+            #     when ``legacy_frozen.migrate`` is on (it then falls through and
+            #     is recalculated like any other track).
+            _user_manual = _flag(row, "rating_manual") or (
+                str(_get(row, "single_confidence") or "").strip().casefold() == "user"
+            )
+            if _user_manual:
+                results[rid] = _preserved(row, "USER_MANUAL_RATING", "", float(signal))
+                results[rid].coverage_ok = True
+                continue
+            if not bool(cfg["legacy_frozen"].get("migrate")):
+                results[rid] = _preserved(row, "LEGACY_OVERRIDE", "", float(signal))
+                results[rid].coverage_ok = True
+                continue
+            row["_v2_legacy_frozen"] = True
 
         cat = row.get("_v2_catalogue_pct")
         album = row.get("_v2_album_pct")
@@ -943,6 +1060,8 @@ def rate_library(
         result.tokens.append("BASE_CURVE")
         if catalogue_too_small:
             result.tokens.append("INSUFFICIENT_CATALOGUE")
+        if row.get("_v2_legacy_frozen"):
+            result.tokens.append("LEGACY_FROZEN_MIGRATED")
         results[rid] = result
 
     # ── 5★ candidates and album slots ───────────────────────────────────
@@ -1179,6 +1298,11 @@ def rate_library(
             track_artist(row).casefold(),
             live_base_title(str(_get(row, "title") or "")),
         ) in studio_titles
+        # A bare "live" word ("Live and Learn", "Live for the Kill") is not a
+        # rendition. Only penalise a live recording that is positively evidenced
+        # or has a studio counterpart to protect.
+        if not has_studio_counterpart and not has_explicit_live_marker(row):
+            continue
         if (
             not has_studio_counterpart
             and live_cfg.get("canonical_live_allows_unlimited", True)
@@ -1285,29 +1409,21 @@ def rate_library(
             primary_artist(row).casefold(),
             live_base_title(str(_get(row, "title") or "")),
         ) in studio_titles
-        if (
-            not has_studio_counterpart
-            and live_cfg.get("canonical_live_allows_unlimited", True)
-        ):
+        # Same false-positive guard as the penalty loop: a bare "live" word in a
+        # studio title is not a rendition and must not be hard-capped.
+        if not has_studio_counterpart and not has_explicit_live_marker(row):
             continue
+        # ⚠️ HARD CEILING, NOT A PENALTY. Every promotion/inheritance above has
+        # already run, so this is the final authority. LIVE_CANONICAL is
+        # explicitly NOT an escape hatch: a genuine live recording maxes out at
+        # ``live.max_stars`` (4). A catalogue-based override may not lift the
+        # final cap — that is what left confirmed live tracks at 5★.
         cap = int(live_cfg["max_stars"])
-        cat = result.catalogue_percentile
-        album = result.album_percentile
-        recording = str(_get(row, "recording_mbid") or "").strip()
         specific_evidence = bool(
-            recording
+            str(_get(row, "recording_mbid") or "").strip()
             and not row.get("_v2_collision")
             and row.get("_v2_signal") is not None
         )
-        if specific_evidence and cat is not None:
-            if float(cat) >= float(live_cfg["override_five_catalogue_min"]):
-                cap = 5
-            elif (
-                float(cat) >= float(live_cfg["override_four_catalogue_min"])
-                and album is not None
-                and float(album) >= float(live_cfg["override_four_album_min"])
-            ):
-                cap = max(cap, 4)
         before_live = int(result.stars or 0)
         result.stars = max(1, min(before_live, cap))
         if result.stars < before_live:
@@ -1323,9 +1439,28 @@ def rate_library(
             result.tokens.append("HIGH_SINGLE_FLOOR")
         result.tokens.append("LIVE_CAP_FINAL")
 
+    # Re-attach migration provenance AFTER every rule. The 4★/cap phases REPLACE
+    # ``tokens`` rather than appending, so a token added when the row was first
+    # recalculated would be lost. The flag lives on the row, so it survives.
+    for row in prepared:
+        result = results.get(track_id(row))
+        if (
+            result is not None
+            and row.get("_v2_legacy_frozen")
+            and not result.preserved
+        ):
+            result.tokens.append("LEGACY_FROZEN_MIGRATED")
+            # Also surface it in the diagnostic summary so a PREVIEW run reports
+            # "N rows would be migrated" before anything is applied.
+            if not result.diagnostic:
+                result.diagnostic = "LEGACY_FROZEN_MIGRATED"
+
     for result in results.values():
         result.reason = _result_tokens(result)
         if result.preserved and not result.reason:
             result.reason = result.diagnostic or "PRESERVED"
+        # Every 5★ must be explainable from its route, not a blank cell.
+        if result.stars == 5 and not result.five_star_route:
+            result.five_star_route = _five_star_route(result)
 
     return results

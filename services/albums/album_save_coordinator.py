@@ -118,6 +118,80 @@ MB_BACKFILL_DEADLINE_SECONDS = 15.0
 DB_PHASE_MIN_SECONDS = 10.0
 
 
+def _enqueue_file_sync_after_abandon(
+    db_result: AlbumSaveResult,
+    context: AlbumSaveContext,
+    hooks: AlbumSaveCoordinatorHooks,
+) -> None:
+    """Finish an ABANDONED save's disk half in the background.
+
+    ⚠️ WHY THIS EXISTS. The database phase marks each saved row
+    ``metadata_dirty_for_navidrome`` (so a stale Navidrome import cannot revert
+    the correction). The pending badge is cleared only by the DISK phase, which
+    calls ``confirm_local_writes`` for every file it actually writes. When the
+    database phase exceeds its budget the coordinator returns BEFORE the disk
+    phase, so nothing ever clears those flags: every track stayed "pending"
+    forever after a completed save (reported for a 99-track album). The response
+    could not wait for the database, but the disk half can still run once it
+    commits — this queues it so the tags land AND the badge clears.
+    """
+    jobs = list(getattr(db_result, "file_jobs", None) or [])
+    if not jobs:
+        # Nothing was queued for a file write, so there is no pending file work
+        # to complete. (The database rows themselves are already committed.)
+        return
+    # ⚠️ A FAILED database write never marked anything dirty (the bulk writer is
+    # all-or-nothing), so writing its file payloads now would put tags on disk
+    # that the database does not hold. Leave the files alone.
+    if int(getattr(db_result, "db_failures", 0) or 0) > 0:
+        logger.warning(
+            "Abandoned album save: database phase reported failures — "
+            "not writing file tags",
+            artist=context.artist_name, album=context.album_name,
+            db_failures=int(getattr(db_result, "db_failures", 0) or 0),
+        )
+        return
+    try:
+        from services.metadata.album_file_sync_service import (
+            enqueue_album_file_sync,
+        )
+        from services.albums.album_save_file_phase import _runner_carrying
+
+        file_hooks = hooks.file_hooks or AlbumFilePhaseHooks()
+        artist = context.new_artist or context.artist_name
+        album = context.new_title or context.album_name
+        payload = {
+            "runner": _runner_carrying(file_hooks),
+            "file_jobs": jobs,
+            # Target names: the album may be mid-rename.
+            "album_artist": artist,
+            "album": album,
+            # The cover phase never ran on this path; the cover is additive and
+            # a later save/scan fills it. The tags are what the badge waits on.
+            "cover_bytes": None,
+            "cover_mime": "image/jpeg",
+            "should_rescan": bool(
+                getattr(db_result, "updated_count", 0)
+                or getattr(db_result, "reverted_live_count", 0)
+            ),
+        }
+        enqueue_album_file_sync(
+            artist=artist,
+            album=album,
+            payload=payload,
+            reason="abandoned album save",
+        )
+        log_unified(
+            f"⏱ Album save: database phase finished late for {album} — queued "
+            f"{len(jobs)} file write(s) in the background so the pending badge clears"
+        )
+    except Exception as exc:
+        logger.warning(
+            "Abandoned album save: background file sync could not be queued",
+            artist=context.artist_name, album=context.album_name, error=str(exc),
+        )
+
+
 def fetch_album_mb_backfill(
     album_mbid: str,
     album_type: str,
@@ -417,12 +491,19 @@ class AlbumSaveCoordinator:
             DB_PHASE_MIN_SECONDS,
             SAVE_TOTAL_BUDGET_SECONDS - (time.monotonic() - _save_started),
         )
+        # ⚠️ SHIELDED, SO THE WORKER KEEPS RUNNING AFTER THE AWAIT GIVES UP.
+        # ``asyncio.wait_for(asyncio.to_thread(...))`` cancelled the wrapper on
+        # timeout and threw away the worker's RESULT — so the coordinator could
+        # never learn which files still needed writing. With an explicit task
+        # plus ``shield``, the worker finishes on its own and its result is
+        # handed to a done-callback, which queues the disk half (and therefore
+        # clears the pending badge).
+        _db_task = asyncio.create_task(
+            asyncio.to_thread(hooks.run_db_phase, db_context, hooks.db_hooks)
+        )
         try:
             db_result = await asyncio.wait_for(
-                asyncio.to_thread(
-                    hooks.run_db_phase, db_context, hooks.db_hooks,
-                ),
-                timeout=_db_budget,
+                asyncio.shield(_db_task), timeout=_db_budget,
             )
         except (asyncio.TimeoutError, TimeoutError):
             logger.warning(
@@ -436,9 +517,26 @@ class AlbumSaveCoordinator:
             log_unified(
                 f"⏱ Album save: database phase for {len(context.tracks)} track(s) is "
                 f"still running after {_db_budget:.0f}s — responding now so the "
-                "request does not hit the proxy timeout; file tags are NOT "
-                "written by this request"
+                "request does not hit the proxy timeout; the file writes are queued "
+                "to run as soon as the commit finishes"
             )
+
+            def _finish_abandoned(_task: asyncio.Future[AlbumSaveResult]) -> None:
+                if _task.cancelled():
+                    return
+                _exc = _task.exception()
+                if _exc is not None:
+                    logger.warning(
+                        "Abandoned album save: database phase failed in the worker",
+                        artist=context.artist_name, album=context.album_name,
+                        error=str(_exc),
+                    )
+                    return
+                _enqueue_file_sync_after_abandon(
+                    _task.result(), context, hooks,
+                )
+
+            _db_task.add_done_callback(_finish_abandoned)
             outcome.db = AlbumSaveResult()
             outcome.db_abandoned = True
             outcome.write_loop_ms = (

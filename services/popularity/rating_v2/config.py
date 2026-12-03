@@ -107,6 +107,10 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
             "medium_stars": 4,
             "low_use_score": True,
             "none_use_score": True,
+            # A "high" single alone cannot promote a VA track to 5★ unless its
+            # absolute popularity (0–100) clears this sanity floor. Below it the
+            # single is UNVERIFIED and the track holds at 4★ for review.
+            "minimum_high_single_absolute": 15.0,
         },
         "missing_data": {
             "treat_as_zero": False,
@@ -125,6 +129,12 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
             r"\btriple\s*j\b.*\bhottest\s*100\b",
             r"\bhottest\s*100\b",
         ],
+    },
+    # Legacy/automatic freezes are NOT genuine user choices. They are preserved
+    # by default for safety but can be migrated once: ``migrate`` lets V2
+    # recalculate those rows instead of exempting them permanently.
+    "legacy_frozen": {
+        "migrate": False,
     },
     "essential": {
         "min_stars": 4,
@@ -372,6 +382,9 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     singles["medium_stars"] = min(5, _int(singles.get("medium_stars"), 4, lo=1))
     singles["low_use_score"] = _flag(singles.get("low_use_score"), True)
     singles["none_use_score"] = _flag(singles.get("none_use_score"), True)
+    singles["minimum_high_single_absolute"] = _float(
+        singles.get("minimum_high_single_absolute"), 15.0, lo=0.0, hi=100.0
+    )
     va["singles"] = singles
     missing = va.get("missing_data") if isinstance(va.get("missing_data"), dict) else {}
     missing["treat_as_zero"] = _flag(missing.get("treat_as_zero"), False)
@@ -397,6 +410,10 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
         patterns = [patterns]
     comp["ranked_title_patterns"] = [str(p) for p in patterns if str(p).strip()]
     cfg["compilations"] = comp
+
+    legacy = cfg.get("legacy_frozen") if isinstance(cfg.get("legacy_frozen"), dict) else {}
+    legacy["migrate"] = _flag(legacy.get("migrate"), False)
+    cfg["legacy_frozen"] = legacy
 
     essential = cfg.get("essential") if isinstance(cfg.get("essential"), dict) else {}
     essential["min_stars"] = _int(essential.get("min_stars"), 4, lo=1)

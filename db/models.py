@@ -183,6 +183,10 @@ class Track(Base):
     # Scoring, Popularity & Playcounts
     stars: Mapped[int | None] = mapped_column(Integer)
     star_rating: Mapped[int | None] = mapped_column(Integer)
+    #: A genuine USER rating (Navidrome userRating or a manual star edit), as
+    #: opposed to an engine-computed value or a legacy/automatic freeze. V2
+    #: preserves only these rows; see ``rating_v2.engine``.
+    rating_manual: Mapped[bool | None] = mapped_column(server_default=text("FALSE"))
     popularity: Mapped[float | None] = mapped_column(Double)
     final_score: Mapped[float | None] = mapped_column(Double)
     # PRE-album-relative-remap blend; see db/schema.py for why it cannot be

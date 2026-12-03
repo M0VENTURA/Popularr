@@ -599,6 +599,11 @@ def run_navidrome_import_scan(
         _processed_count = [0]  # mutable for closure
         _stop_requested = [False]
         _import_success = [True]
+        #: Read-only counters for the delta run. The delta source
+        #: (``getIndexes(ifModifiedSince)``) returns the FULL artist index after
+        #: any scan, so a run can "consider" the whole library; these counters
+        #: show how much of that was real re-import work versus a cheap skip.
+        _run_stats = {"albums_skipped": 0, "albums_reimported": 0, "metadata_conflicts": 0}
 
         def _process_one(artist_name: str, info: dict[str, Any]) -> bool:
             """Import one artist. Returns True on success."""
@@ -623,13 +628,32 @@ def run_navidrome_import_scan(
             )
             if isinstance(_artist_result, dict):
                 if _artist_result.get("success") is False:
-                    _import_success[0] = False
-                    logger.warning(
-                        "Artist import did not complete — successful-import "
-                        "checkpoint will not advance",
-                        artist=artist_name,
-                        reason=_artist_result.get("reason"),
-                    )
+                    _reason = _artist_result.get("reason")
+                    # ⚠️ "NO ALBUMS FOR A KNOWN ARTIST" IS A PER-ARTIST DATA
+                    # CONDITION, NOT A FAILED IMPORT. ``scan_artist_to_db``
+                    # returns this when Navidrome's album fetch comes back empty
+                    # for an artist the DB already holds (a rename, a transient
+                    # API miss, a de-duplicated VA view). Treating it as a
+                    # whole-run failure froze the successful-import checkpoint,
+                    # so the delta baseline never advanced and every run restarted
+                    # the same large artist set. The existing rows are preserved;
+                    # a later scan simply reconsiders the artist. Only a genuine
+                    # exception-driven failure blocks the watermark.
+                    if _reason == "no_albums_for_known_artist":
+                        logger.warning(
+                            "Artist returned no Navidrome albums — rows preserved; "
+                            "not blocking the successful-import checkpoint",
+                            artist=artist_name,
+                            reason=_reason,
+                        )
+                    else:
+                        _import_success[0] = False
+                        logger.warning(
+                            "Artist import did not complete — successful-import "
+                            "checkpoint will not advance",
+                            artist=artist_name,
+                            reason=_reason,
+                        )
                 if int(_artist_result.get("metadata_conflicts") or 0) > 0:
                     # A preserved local correction is NOT a failed import: the
                     # verified Navidrome state was read and the dirty rows stay
@@ -647,6 +671,16 @@ def run_navidrome_import_scan(
                 _processed_count[0] += 1
                 idx = _processed_count[0]
                 pct = int((idx / total) * 100) if total else 0
+                if isinstance(_artist_result, dict):
+                    _run_stats["albums_skipped"] += int(
+                        _artist_result.get("albums_skipped") or 0
+                    )
+                    _run_stats["albums_reimported"] += int(
+                        _artist_result.get("albums_reimported") or 0
+                    )
+                    _run_stats["metadata_conflicts"] += int(
+                        _artist_result.get("metadata_conflicts") or 0
+                    )
 
                 write_progress_with_current_artist(
                     progress_file,
@@ -694,6 +728,24 @@ def run_navidrome_import_scan(
                     _import_success[0] = False
                     break
                 _process_one(artist_name, info)
+
+        # Read-only delta summary. A large "considered" count is NOT the same as
+        # a large amount of work: most albums are skipped unchanged once the
+        # fingerprint is stable. This line makes the difference measurable before
+        # anyone changes the delta source.
+        log_unified(
+            f"[NAVIDROME_IMPORT] Delta run: {total} artist(s) considered · "
+            f"{_run_stats['albums_reimported']} album(s) re-imported · "
+            f"{_run_stats['albums_skipped']} album(s) skipped unchanged · "
+            f"{_run_stats['metadata_conflicts']} preserved conflict(s)"
+        )
+        logger.info(
+            "Navidrome import run summary",
+            artists_considered=total,
+            albums_reimported=_run_stats["albums_reimported"],
+            albums_skipped=_run_stats["albums_skipped"],
+            metadata_conflicts=_run_stats["metadata_conflicts"],
+        )
 
         if not _import_success[0]:
             write_progress_with_current_artist(

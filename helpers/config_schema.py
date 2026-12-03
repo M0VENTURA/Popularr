@@ -3067,7 +3067,16 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
         key="live.max_stars", id="rating_v2_live_max_stars",
         label="Live Maximum Stars", kind="number", default=4,
         min=1, max=5, step=1, group="live", section="rating_v2", layout="row",
-        help="Default: <strong>4</strong>.",
+        help="Hard ceiling for a genuine live recording, applied after every "
+             "promotion/inheritance. Default: <strong>4</strong>.",
+    ),
+    ConfigField(
+        key="legacy_frozen.migrate", id="rating_v2_legacy_frozen_migrate",
+        label="Migrate Legacy Frozen Ratings", kind="bool", default=False,
+        group="engine", section="rating_v2", layout="row-switch",
+        help="Legacy/automatic freezes are not user choices. When on, V2 "
+             "recalculates them once instead of preserving them. Genuine "
+             "user ratings (USER_MANUAL_RATING) stay exempt. Default: <strong>Off</strong>.",
     ),
     ConfigField(
         key="live.star_penalty", id="rating_v2_live_penalty",
@@ -3146,17 +3155,18 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
     ConfigField(
         key="live.canonical_live_allows_unlimited",
         id="rating_v2_live_canonical_unlimited",
-        label="Live-Only Originals Unlimited", kind="bool", default=True,
+        label="Live-Only Originals Skip Penalty", kind="bool", default=True,
         group="live", section="rating_v2", layout="row-switch",
-        help="A live-only original (No Leaf Clover) has no studio counterpart and "
-             "is not capped as a rendition. Default: <strong>On</strong>.",
+        help="A live-only original (No Leaf Clover) skips the live star penalty, "
+             "but is still held to the Live Maximum Stars. Default: <strong>On</strong>.",
     ),
     ConfigField(
         key="live.override_five_catalogue_min",
         id="rating_v2_live_override_five",
         label="Live Override 5★ Catalogue", kind="number", default=0.70,
         min=0, max=1, step=0.01, group="live", section="rating_v2", layout="row",
-        help="Recording-specific live evidence may reach 5★ at this catalogue percentile. "
+        help="Recording-specific live evidence may relax the live penalty at this "
+             "catalogue percentile, but never above the Live Maximum Stars. "
              "Default: <strong>0.70</strong>.",
     ),
     ConfigField(
@@ -3221,6 +3231,16 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
         id="rating_v2_va_medium_single", label="VA MEDIUM Single Stars", kind="number", default=4,
         min=1, max=5, step=1, group="various_artists", section="rating_v2", layout="row",
         help="Hard maximum from medium single evidence. Default: <strong>4</strong>.",
+    ),
+    ConfigField(
+        key="various_artists.singles.minimum_high_single_absolute",
+        id="rating_v2_va_min_high_single_absolute",
+        label="VA HIGH Single Minimum Absolute",
+        kind="number", default=15.0, min=0, max=100, step=0.1,
+        group="various_artists", section="rating_v2", layout="row",
+        help="A high single cannot promote a VA track to 5★ below this absolute "
+             "0–100 score; it holds at 4★ (HIGH_SINGLE_UNVERIFIED) instead. "
+             "Default: <strong>15</strong>.",
     ),
     ConfigField(
         key="various_artists.missing_data.use_canonical_copy",

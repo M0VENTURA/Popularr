@@ -307,6 +307,17 @@ def build_track_payload(
     for field in EXTRACTED_DIRECT_FIELDS:
         payload[field] = extracted.get(field)
 
+    # ⭐ A NON-ZERO Navidrome ``userRating`` IS A GENUINE USER CHOICE. Record it
+    # so Rating V2 preserves the rating instead of recomputing over it. Only set
+    # TRUE here — a payload with no user rating must NOT clear the flag, because
+    # a manual star edit made in the app has no Navidrome counterpart yet and
+    # would otherwise be demoted back to "computed" on the next import.
+    try:
+        if int(extracted.get("stars") or 0) > 0:
+            payload["rating_manual"] = True
+    except (TypeError, ValueError):
+        pass
+
     # ── Single-disc releases have no meaningful disc position ───────────
     # Storing "1" makes Navidrome split/mislabel the album, and it made the
     # scan's "offer whatever I could not apply" pass stash a Disc # change for

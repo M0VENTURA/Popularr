@@ -269,7 +269,15 @@ def perform_library_sync() -> dict[str, Any]:
     if all_tracks_to_upsert:
         tracks_attempted += run_bulk_commit(all_tracks_to_upsert)
 
-    if artists_failed or metadata_conflicts:
+    # ⚠️ PRESERVED LOCAL CORRECTIONS ARE NOT A FAILED IMPORT. A dirty row the
+    # import deliberately protects contributes ``metadata_conflicts``; treating
+    # that as "partial" withheld the successful-import checkpoint, so the delta
+    # baseline never advanced and every later run re-read the same artists (the
+    # reported "Delta mode: N changed artists since <old date>" forever). The
+    # verified Navidrome state WAS read; the rows stay dirty until Navidrome
+    # confirms the correction, exactly as in the Navidrome import pipeline.
+    # Only a genuinely failed artist blocks the watermark.
+    if artists_failed:
         return {
             "success": False,
             "partial": True,

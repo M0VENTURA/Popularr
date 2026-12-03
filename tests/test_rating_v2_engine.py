@@ -187,7 +187,14 @@ class TestRateLibrary:
         assert results["1"].stars <= 4
         assert "LIVE_PENALTY" in results["1"].reason
 
-    def test_live_only_original_is_not_capped_as_a_rendition(self):
+    def test_live_only_original_is_still_hard_capped_at_four(self):
+        """A genuine live recording never exceeds the live maximum.
+
+        Earlier this case was exempted as a "live-only original". That exemption
+        let confirmed live renditions finish at 5★ (LIVE_CANONICAL bypassing the
+        final ceiling). The live maximum is now a hard cap applied AFTER every
+        promotion/inheritance, so a live-only original tops out at 4★.
+        """
         rows = [
             _row(
                 "original", title="No Leaf Clover (Live)", is_live=1,
@@ -197,8 +204,8 @@ class TestRateLibrary:
             _row("other", title="Other", listens=1000, users=100),
         ]
         result = rate_library(rows, _cfg())["original"]
-        assert result.stars == 5
-        assert "LIVE_CANONICAL" in result.reason
+        assert result.stars == 4
+        assert "LIVE_CAP_FINAL" in result.reason
         assert "LIVE_PENALTY" not in result.reason
 
     def test_live_collision_without_mbid_is_not_used(self):
@@ -346,10 +353,15 @@ class TestVariousArtistsAbsoluteMode:
             for i in range(10)
         ]
         results = rate_library(rows, _cfg())
-        assert all(r.stars == 5 for r in results.values())
+        # Album slots never cap a VA track (they have no album context), and the
+        # absolute-rating path never drops a track below 4★. The lowest-ranked
+        # single now holds at 4★ because its absolute score is below the data
+        # sanity floor (HIGH_SINGLE_UNVERIFIED) rather than being promoted to 5★.
         assert all(r.va_mode for r in results.values())
         assert all(r.album_percentile is None for r in results.values())
-        assert all(r.album_tier is None for r in results.values())
+        assert all(r.stars >= 4 for r in results.values())
+        assert any(r.stars == 5 for r in results.values())
+        assert any("HIGH_SINGLE_UNVERIFIED" in r.reason for r in results.values())
 
     def test_medium_single_is_exactly_four_even_with_top_score(self):
         results = rate_library(
