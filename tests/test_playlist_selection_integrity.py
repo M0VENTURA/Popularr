@@ -524,6 +524,56 @@ class TestTheSelfChecksFlagEachReportedFault:
         )
         assert any(p.startswith("LOWER_STAR_USED") for p in problems)
 
+    def test_a_cap_blocked_better_tier_is_not_flagged(self) -> None:
+        """A 5★ left out because its artist is AT the cap is not a tier fault.
+
+        The cap forces it out; a lower-tier track from another act must fill the
+        slot. Counting that as "a better tier was left unselected" flagged a
+        correctly capped playlist (reported for Electronic / Alternative Rock).
+        """
+        problems = fs._verify_genre_playlist(
+            genre="Electronic",
+            playlist_name="Electronic",
+            winners=[
+                self._row(id="a1", stars=4, album_artist="A"),
+                self._row(id="a2", stars=4, album_artist="A"),
+                self._row(id="b1", stars=4, album_artist="B"),
+            ],
+            max_tracks=3,
+            max_per_artist=2,
+            eligible_pool_size=4,
+            capped_pool_size=4,
+            pool=[
+                self._row(id="a1", stars=4, album_artist="A"),
+                self._row(id="a2", stars=4, album_artist="A"),
+                self._row(id="a3", stars=5, album_artist="A"),  # artist at cap
+                self._row(id="b1", stars=4, album_artist="B"),
+            ],
+        )
+        assert not any(p.startswith("LOWER_STAR_USED") for p in problems)
+
+    def test_a_rollup_accepts_any_leaf_that_maps_to_it(self) -> None:
+        """A Grunge+Sludge track legitimately joins Rock via its Grunge leaf.
+
+        Re-classifying the whole genre set decides Metal and used to flag the
+        Rock membership (reported for 'Would?', 'Dance, Dance', 'Electric Eye').
+        """
+        row = {
+            "id": "t1", "title": "Would?", "stars": 5,
+            "genres": ["Grunge", "Sludge Metal"], "album_artist": "Alice in Chains",
+        }
+        problems = fs._verify_genre_playlist(
+            genre="Rock",
+            playlist_name="Rock",
+            winners=[row],
+            max_tracks=1,
+            max_per_artist=0,
+            eligible_pool_size=1,
+            capped_pool_size=1,
+            pool=[row],
+        )
+        assert not any(p.startswith("GENRE_MISMATCH") for p in problems)
+
     def test_a_cover_entry_without_a_verdict_is_flagged(self) -> None:
         problems = fs._verify_cover_playlist(
             "Covers", [{"title": "Song", "is_cover": 0}]

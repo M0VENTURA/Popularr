@@ -80,9 +80,28 @@ COMMA_SPLIT_RE = re.compile(r"\s*,\s*")
 _TRIM_CHARS = " \t\r\n[]{}'\"“”‘’"
 
 
+def repair_mojibake(text: str) -> str:
+    """Undo a UTF-8 → Latin-1 mis-decode (``HÃ¤rte`` → ``Härte``).
+
+    Reported in the playlist log as a genre ``Neue Deutsche HÃ¤rte`` (and
+    ``PÃ¤r``-style duplicates): a provider or tag carried text that was decoded
+    as Latin-1. Re-encoding to Latin-1 and decoding as UTF-8 recovers the
+    original when the bytes round-trip; anything that cannot is left untouched
+    (a genuine accented name must not be mangled).
+    """
+    value = str(text or "")
+    if "Ã" not in value and "Â" not in value:
+        return value
+    try:
+        repaired = value.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return value
+    return repaired or value
+
+
 def _clean_token(token: Any) -> str:
     """Trim one token and drop the fragments a bad split leaves behind."""
-    text = str(token or "").strip().strip(_TRIM_CHARS).strip()
+    text = repair_mojibake(str(token or "")).strip().strip(_TRIM_CHARS).strip()
     if not text:
         return ""
     # A fragment beginning with '&' is the tail of an "X & Y" that was split

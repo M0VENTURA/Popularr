@@ -140,7 +140,20 @@ def run_artist_scan_pipeline(
     if not _try_claim_artist(artist_name):
         log_unified(f"⏭️ Artist scan already running for: {artist_name} — skipping duplicate trigger")
         return
+    # ⭐ ONE RESCAN PER ARTIST, NOT PER ALBUM/PLAYLIST. Metadata writes and
+    # playlist syncs during this artist's pass mark a rescan as required; the
+    # batch holds them until the artist finishes, then sends at most one. A full
+    # library scan calls this per artist, so it flushes after each artist; a
+    # single-artist scan flushes once at the end.
     try:
+        from services.scanning.navidrome_rescan_service import defer_rescan
+
+        _rescan_batch = defer_rescan(f"artist scan: {artist_name}")
+    except Exception:
+        _rescan_batch = None
+    try:
+        if _rescan_batch is not None:
+            _rescan_batch.__enter__()
         _run_artist_scan_pipeline_inner(
             artist_name,
             force,
@@ -149,7 +162,11 @@ def run_artist_scan_pipeline(
             scan_options=scan_options,
         )
     finally:
-        _release_artist(artist_name)
+        try:
+            if _rescan_batch is not None:
+                _rescan_batch.__exit__(None, None, None)
+        finally:
+            _release_artist(artist_name)
 
 
 def _run_artist_scan_pipeline_inner(

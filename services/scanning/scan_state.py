@@ -7,6 +7,8 @@ fetching for WebUI display, and graceful stop/cancel state tracking.
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import datetime
 from typing import Any
 
@@ -16,6 +18,12 @@ from db.engine import db_session
 from db.models import ScanState
 
 logger = structlog.get_logger(__name__)
+
+#: Throttle for the "scan stop state unreadable" warning (see
+#: ``is_stop_requested``). Keyed by scan type, compared on ``time.monotonic``.
+_STOP_CHECK_LOG_INTERVAL = 60.0
+_stop_check_logged_at: dict[str, float] = {}
+_stop_check_log_lock = threading.Lock()
 
 # -------------------------------------------------------------------------
 # Internal helpers
@@ -222,11 +230,31 @@ def is_stop_requested(path: str) -> bool:
         # the stop flag is not a reason to fail the scan — the next DB write
         # will surface a genuine outage, where it can be retried/deferred
         # properly.
-        logger.warning(
-            "Could not read scan stop state — assuming not stopped",
-            scan_type=db_scan_type,
-            error=str(exc),
-        )
+        #
+        # ⚠️ THE WARNING IS THROTTLED. This check runs many times per second
+        # while a scan is going, so during a DB outage (e.g. the Postgres
+        # container restarting) it produced a continuous wall of identical
+        # "Could not read scan stop state" lines — the reported log flood that
+        # buried everything else. Log at most once per interval per scan type;
+        # the behaviour (fail open) is unchanged.
+        _now = time.monotonic()
+        _should_log = False
+        with _stop_check_log_lock:
+            if _now - _stop_check_logged_at.get(db_scan_type, 0.0) >= _STOP_CHECK_LOG_INTERVAL:
+                _stop_check_logged_at[db_scan_type] = _now
+                _should_log = True
+        if _should_log:
+            logger.warning(
+                "Could not read scan stop state — assuming not stopped "
+                "(further identical warnings suppressed for a while)",
+                scan_type=db_scan_type,
+                error=str(exc),
+            )
+        else:
+            logger.debug(
+                "Scan stop state unreadable — assuming not stopped",
+                scan_type=db_scan_type,
+            )
         return False
 
 def clear_stop_request(path: str) -> None:

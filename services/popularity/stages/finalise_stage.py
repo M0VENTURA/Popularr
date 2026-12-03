@@ -3584,6 +3584,12 @@ def _create_new_music_playlist() -> int:
         ]
 
     rows = _filter_christmas_rows(rows, _NEW_MUSIC_PLAYLIST_NAME)
+    # A ``dlimport-<uuid>`` row has no Navidrome song id yet; pushing it would be
+    # dropped by Navidrome. Exclude it until a Navidrome import adopts it.
+    rows = [
+        r for r in rows
+        if not str(r.get("id") or "").startswith("dlimport-")
+    ]
 
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for row in rows:
@@ -5513,6 +5519,13 @@ def _track_is_playlist_eligible(row: dict[str, Any]) -> bool:
     ``version_penalty`` still exists for the builder that ranks rather than
     selects (the Essential collection), so the demotion is available there.
     """
+    if str(row.get("id") or "").startswith("dlimport-"):
+        # A download-import row carries a temporary ``dlimport-<uuid>`` id until
+        # a Navidrome import ADOPTS it to a real song id. Navidrome cannot store
+        # a placeholder, so including it in a playlist silently drops it (the
+        # reported "New Music stored 94 of 95"). Leave it out until it has a
+        # pushable id.
+        return False
     if bool(row.get("is_live")):
         return False
     if bool(row.get("exclude_from_stats")):
@@ -6798,7 +6811,10 @@ def _create_genre_top_track_playlists(
         # reorders survivors, so it cannot change the count.
         _final_count = len(winners)
         if not playlist_exists and _final_count < create_threshold:
-            logger.info(
+            # DEBUG, not INFO: one line PER GENRE. A library has hundreds of
+            # tiny genres, so this flooded the log with hundreds of "not
+            # created" lines on every rebuild and buried the real scan output.
+            logger.debug(
                 "Genre playlist not created — it would be shorter than the "
                 "creation threshold",
                 genre=genre,
@@ -8979,22 +8995,32 @@ def _verify_genre_playlist(
             if _wanted_parts and any(p in _own for p in _wanted_parts):
                 continue
             if _is_rollup and _target_main:
-                # Membership of a ROLLUP is "this track's main genre is the
-                # rollup" — Metalcore legitimately belongs in Metal, and a
-                # seasonal Metalcore track in Christmas Metal.
+                # Membership of a ROLLUP is "SOME leaf genre maps to the rollup".
+                # The rollup is built per LEAF (a Grunge track joins Rock via
+                # "Grunge"), so re-classifying the track's WHOLE genre set can
+                # decide a DIFFERENT root — a Grunge+Sludge-Metal track decides
+                # Metal — and then wrongly reports its Rock membership as a
+                # mismatch (reported for 'Would?', 'Dance, Dance', 'Electric Eye',
+                # 'Poker Face', 'Casual'). Check each token the way the rollup was
+                # built.
+                _matches_rollup = False
                 try:
                     from services.playlists.main_genres import (
                         classify_main_genre,
                         normalize_main_genre_key,
                     )
 
-                    _row_main = classify_main_genre(list(_own))
-                    if _row_main and normalize_main_genre_key(
-                        _row_main.get("id")
-                    ) == _target_main:
-                        continue
+                    for _token in _own:
+                        _leaf_main = classify_main_genre([_token])
+                        if _leaf_main and normalize_main_genre_key(
+                            _leaf_main.get("id")
+                        ) == _target_main:
+                            _matches_rollup = True
+                            break
                 except Exception:
-                    pass
+                    _matches_rollup = False
+                if _matches_rollup:
+                    continue
             problems.append(
                 f"GENRE_MISMATCH: {row.get('title')!r} lacks {genre!r}"
             )
@@ -9006,14 +9032,31 @@ def _verify_genre_playlist(
     # selected tiers with each other says nothing: a playlist holding both 5★
     # and 4★ tracks is normal once every 5★ row has been taken.
     #
-    # The artist cap is deliberately NOT a licence here: it limits how many
-    # tracks one act may contribute, not which star tier is preferred, so an
-    # unselected track of a better tier is still a fault.
+    # ⚠️ THE ARTIST CAP *IS* A LICENCE, opposite to what an earlier version
+    # assumed. When one act has already contributed ``max_per_artist`` tracks, a
+    # 5★ track of theirs that is left out is NOT a tier fault — the cap forced
+    # it out and a lower-tier track from ANOTHER act must fill the slot. Counting
+    # those cap-blocked rows as "a better tier was left unselected" flagged a
+    # correctly capped playlist (reported repeatedly for Electronic / Alternative
+    # Rock after a rebuild). Exclude rows whose artist is already at the cap;
+    # a genuinely skippable better-tier track (artist not capped) still fires.
     if pool and winners:
         _selected_ids = set(ids)
+        _cap_counts: dict[str, int] = {}
+        if max_per_artist and max_per_artist > 0:
+            for _row in winners:
+                _artist_key = _cap_artist_key(_row)
+                _cap_counts[_artist_key] = _cap_counts.get(_artist_key, 0) + 1
+
+        def _cap_blocked(_row: dict[str, Any]) -> bool:
+            if not (max_per_artist and max_per_artist > 0):
+                return False
+            return _cap_counts.get(_cap_artist_key(_row), 0) >= max_per_artist
+
         _leftover = [
             r for r in pool
             if str(r.get("id") or "") and str(r.get("id") or "") not in _selected_ids
+            and not _cap_blocked(r)
         ]
         if _leftover:
             _selected_floor = min(

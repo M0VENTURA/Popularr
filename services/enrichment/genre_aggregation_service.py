@@ -394,6 +394,16 @@ def is_playlist_pool_genre(value: Any) -> bool:
     cleaned = _strip_admin_genre_markers(str(value or "").strip().lower())
     if not cleaned:
         return False
+    # Chart positions, languages/countries, decade markers and debug flags are
+    # NOT genres — never let one name a playlist. (The canonicalizer already
+    # drops these, but callers can reach this predicate directly.)
+    try:
+        from services.enrichment.genre_normalization import is_noise_genre
+
+        if is_noise_genre(cleaned):
+            return False
+    except Exception:
+        pass
     if cleaned in _PLAYLIST_POOL_EXCLUDED:
         return False
     return not is_holiday_family_token(cleaned)
@@ -435,10 +445,22 @@ def playlist_pool_genres(values: Any, limit: int | None = None) -> list[str]:
     """
     out: list[str] = []
     seen: set[str] = set()
+    # ONE canonical authority. The pool name must match what the rest of the app
+    # considers the genre: canonical spelling (``Pîwer Metal`` → ``Power Metal``),
+    # mojibake repaired, and noise (charts/languages/decades) dropped. Without
+    # this, junk tags like "offizielle charts" and "deutsch" named playlists and
+    # "Neue Deutsche HÃ¤rte" survived as its own bucket.
+    try:
+        from services.enrichment.genre_normalization import canonicalize_genre
+    except Exception:  # pragma: no cover - defensive
+        canonicalize_genre = None  # type: ignore[assignment]
     for raw in _parse_genre_input(values) or []:
         if isinstance(raw, dict):
             raw = raw.get("name") or ""
-        name = str(raw or "").strip()
+        text = str(raw or "").strip()
+        if canonicalize_genre is not None:
+            text = canonicalize_genre(text)
+        name = str(text or "").strip()
         if not name or not is_playlist_pool_genre(name):
             continue
         key = name.casefold()

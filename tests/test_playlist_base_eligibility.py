@@ -33,6 +33,30 @@ class TestTheTrackEligibilityGate:
         """Hand-built rows / older callers keep working."""
         assert fs._track_is_playlist_eligible({"title": "Song"})
 
+    def test_a_dlimport_placeholder_is_not_a_candidate(self):
+        """A download-import row has no Navidrome song id yet; pushing it drops it."""
+        assert not fs._track_is_playlist_eligible(
+            {"id": "dlimport-abc123", "title": "Song", "raw_final_score": 74.0}
+        )
+
+
+class TestPoolGenresAreCanonicalAndClean:
+    def _pool(self, values):
+        from services.enrichment.genre_aggregation_service import playlist_pool_genres
+
+        return playlist_pool_genres(values)
+
+    def test_chart_language_and_debug_genres_never_name_a_playlist(self):
+        assert self._pool(
+            ["Rock", "Offizielle Charts", "Deutsch", "1–4 Wochen", "Laut.De"]
+        ) == ["Rock"]
+
+    def test_mojibake_is_repaired(self):
+        assert self._pool(["Neue Deutsche HÃ¤rte"]) == ["Neue Deutsche Härte"]
+
+    def test_a_styled_spelling_collapses_to_the_canonical_genre(self):
+        assert self._pool(["Pîwer Metal"]) == ["Power Metal"]
+
 
 class TestTheCuratedPoolUsesTheSameFloor:
     def test_the_shared_query_runs(self, db_session):

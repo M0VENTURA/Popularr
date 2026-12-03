@@ -746,6 +746,18 @@ def run_navidrome_import_scan(
             albums_skipped=_run_stats["albums_skipped"],
             metadata_conflicts=_run_stats["metadata_conflicts"],
         )
+        # Read-only: where the CALLS went. This is the number that decides
+        # whether a native-API/bulk-read migration is worth it — a full-index
+        # "delta" shows up here as thousands of getAlbum calls, not as slow code.
+        try:
+            _api_summary = (
+                nav_client.format_api_call_stats() if nav_client is not None else ""
+            )
+            if _api_summary:
+                log_unified(f"[NAVIDROME_IMPORT] Navidrome API: {_api_summary}")
+                logger.info("Navidrome API call summary", summary=_api_summary)
+        except Exception as _stats_exc:
+            logger.debug("Navidrome API summary failed", error=str(_stats_exc))
 
         if not _import_success[0]:
             write_progress_with_current_artist(

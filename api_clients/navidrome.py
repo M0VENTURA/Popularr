@@ -31,12 +31,17 @@ import hashlib
 import json
 import random
 import re
+import threading
 import time
 from typing import Any
 
 import structlog
 
 from api_clients.http_utils import create_retry_client
+
+#: A single Navidrome call slower than this is logged at DEBUG, so a slow
+#: endpoint is visible in context without a full stats dump.
+_SLOW_CALL_SECONDS = 5.0
 
 logger = structlog.get_logger(__name__)
 
@@ -342,9 +347,84 @@ class NavidromeClient:
         # Session token for Navidrome's NATIVE API (playlist artwork upload,
         # ``/auth/login``).  Cached per client and dropped on a 401.
         self._native_token: str = ""
+        #: Per-endpoint call count + timing. Read-only instrumentation used to
+        #: decide whether the DELTA source / native API is worth changing; it
+        #: never alters a request. Guarded because album-prefetch threads share
+        #: one client.
+        self._api_stats: dict[str, dict[str, float]] = {}
+        self._api_stats_lock = threading.Lock()
 
     def _music_folder_params(self) -> dict[str, Any]:
         return {"musicFolderId": self.music_folder_id} if self.music_folder_id else {}
+
+    # ------------------------------------------------------------------
+    # Read-only call instrumentation
+    # ------------------------------------------------------------------
+    def _record_api_call(
+        self, method: str, endpoint: str, elapsed_s: float, ok: bool
+    ) -> None:
+        """Accumulate one call's count/timing. Never changes behaviour."""
+        key = f"{method} {endpoint}"
+        with self._api_stats_lock:
+            row = self._api_stats.get(key)
+            if row is None:
+                row = {
+                    "calls": 0.0, "ok": 0.0, "failed": 0.0,
+                    "total_s": 0.0, "max_s": 0.0,
+                }
+                self._api_stats[key] = row
+            row["calls"] += 1.0
+            row["total_s"] += elapsed_s
+            if elapsed_s > row["max_s"]:
+                row["max_s"] = elapsed_s
+            if ok:
+                row["ok"] += 1.0
+            else:
+                row["failed"] += 1.0
+        if elapsed_s >= _SLOW_CALL_SECONDS:
+            logger.debug(
+                "Slow Navidrome call",
+                method=method,
+                endpoint=endpoint,
+                elapsed_s=round(elapsed_s, 2),
+            )
+
+    def get_api_call_stats(self) -> dict[str, dict[str, float]]:
+        """A snapshot of per-endpoint ``{calls, ok, failed, total_s, max_s}``."""
+        with self._api_stats_lock:
+            return {key: dict(row) for key, row in self._api_stats.items()}
+
+    def reset_api_call_stats(self) -> None:
+        with self._api_stats_lock:
+            self._api_stats.clear()
+
+    def format_api_call_stats(self, *, top: int = 6) -> str:
+        """One-line summary, busiest endpoints first. Empty when no calls."""
+        stats = self.get_api_call_stats()
+        if not stats:
+            return ""
+        total_calls = sum(row.get("calls", 0.0) for row in stats.values())
+        total_s = sum(row.get("total_s", 0.0) for row in stats.values())
+        failed = sum(row.get("failed", 0.0) for row in stats.values())
+        ordered = sorted(
+            stats.items(),
+            key=lambda item: item[1].get("total_s", 0.0),
+            reverse=True,
+        )
+        parts: list[str] = []
+        for key, row in ordered[: max(1, top)]:
+            calls = int(row.get("calls", 0) or 0)
+            spent = float(row.get("total_s", 0.0) or 0.0)
+            avg = spent / calls if calls else 0.0
+            parts.append(
+                f"{key} {calls}x {spent:.1f}s "
+                f"(avg {avg:.3f}s, max {row.get('max_s', 0.0):.1f}s, "
+                f"{int(row.get('failed', 0) or 0)} failed)"
+            )
+        return (
+            f"{int(total_calls)} call(s), {total_s:.1f}s total, "
+            f"{int(failed)} failed — " + "; ".join(parts)
+        )
 
     def _defer_for_import(self, endpoint: str) -> bool:
         """True when this request should be skipped because an import is running.
@@ -415,7 +495,20 @@ class NavidromeClient:
         self.use_token_auth = False
         return True
 
-    def _get_subsonic_response(self, endpoint: str, *, timeout: int = 30, retries: int = _DEFAULT_RETRIES, **params: Any) -> dict[str, Any]:
+    def _get_subsonic_response(self, endpoint: str, **kwargs: Any) -> dict[str, Any]:
+        """Timed wrapper: counts and times the call, behaviour unchanged."""
+        if self._defer_for_import(endpoint):
+            return {}
+        started = time.monotonic()
+        ok = False
+        try:
+            result = self._get_subsonic_response_raw(endpoint, **kwargs)
+            ok = not (isinstance(result, dict) and result.get("status") == "failed")
+            return result
+        finally:
+            self._record_api_call("GET", endpoint, time.monotonic() - started, ok)
+
+    def _get_subsonic_response_raw(self, endpoint: str, *, timeout: int = 30, retries: int = _DEFAULT_RETRIES, **params: Any) -> dict[str, Any]:
         if self._defer_for_import(endpoint):
             return {}
         if not self.base_url:
@@ -504,7 +597,23 @@ class NavidromeClient:
                 _log_throttled_error(endpoint, last_error, prefix=f"Navidrome {endpoint} failed after {retries + 1} attempts")
         return {}
 
-    def _post_subsonic_response(self, endpoint: str, *, timeout: int = 60, **params: Any) -> dict[str, Any]:
+    def _post_subsonic_response(self, endpoint: str, **kwargs: Any) -> dict[str, Any]:
+        """Timed wrapper: counts and times the call, behaviour unchanged."""
+        if self._defer_for_import(endpoint):
+            # An empty success body, which is exactly what an update returns on
+            # success — so a deferred write is indistinguishable from a no-op
+            # and callers need no special case.
+            return {"status": "ok"}
+        started = time.monotonic()
+        ok = False
+        try:
+            result = self._post_subsonic_response_raw(endpoint, **kwargs)
+            ok = not (isinstance(result, dict) and result.get("status") == "failed")
+            return result
+        finally:
+            self._record_api_call("POST", endpoint, time.monotonic() - started, ok)
+
+    def _post_subsonic_response_raw(self, endpoint: str, *, timeout: int = 60, **params: Any) -> dict[str, Any]:
         if self._defer_for_import(endpoint):
             # An empty success body, which is exactly what an update returns on
             # success — so a deferred write is indistinguishable from a no-op
@@ -863,7 +972,14 @@ class NavidromeClient:
     # ``server/nativeapi/playlists.go`` + ``server/nativeapi/image_upload.go``.
     # ------------------------------------------------------------------
     def native_login(self) -> str:
-        """A Navidrome native-API session token, cached per client instance.
+        """A Navidrome **legacy Web-UI API** session token, cached per client.
+
+        ⚠️ NOT API v1. This posts to ``/auth/login`` and reads a ``token`` used
+        with ``X-ND-Authorization`` — the surface Navidrome's own web UI uses.
+        The documented API v1 lives under ``/api/v1`` with a Bearer grant
+        ``secret`` (see ``api_clients/navidrome_v1.py``) and is the surface to
+        build new integrations on. This legacy path is kept only for the
+        playlist-artwork upload below, which v1 does not expose.
 
         Returns "" when the login fails, so callers can report a real reason
         instead of assuming the upload worked.

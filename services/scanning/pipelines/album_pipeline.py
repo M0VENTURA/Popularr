@@ -110,6 +110,18 @@ def run_album_pipeline(
         log_unified(f"⏭️ Album scan already running for: {album_display} — skipping duplicate trigger")
         return
 
+    # ⭐ ONE RESCAN PER ALBUM. Tag writes, rating pushes and playlist updates
+    # during this album's pass mark a rescan as required; hold them all until
+    # the album finishes, then send at most one. (An artist/full-library scan
+    # uses the artist-pipeline batch instead; this covers the album-only scan.)
+    try:
+        from services.scanning.navidrome_rescan_service import defer_rescan
+
+        _album_rescan_batch = defer_rescan(f"album scan: {album_display}")
+        _album_rescan_batch.__enter__()
+    except Exception:
+        _album_rescan_batch = None
+
     try:
         log_unified(f"💿 Album scan pipeline started for: {album_display}")
 
@@ -217,4 +229,8 @@ def run_album_pipeline(
         )
         raise
     finally:
-        _release(artist_name, album_name)
+        try:
+            if _album_rescan_batch is not None:
+                _album_rescan_batch.__exit__(None, None, None)
+        finally:
+            _release(artist_name, album_name)
