@@ -51,6 +51,18 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
         "single_alternate_catalogue_min": 0.50,
         "single_alternate_album_min": 0.80,
     },
+    # ── Apply performance ────────────────────────────────────────────────
+    # The expensive half of an apply is the 66k-row diagnostics rewrite and the
+    # per-track file/Navidrome writes. These knobs make that cost explicit:
+    # turning file tags / Navidrome / diagnostics off gives a fast DATABASE-only
+    # apply (the rescan or a later star resync can push the files).
+    "apply": {
+        "write_file_tags": True,
+        "sync_navidrome": True,
+        "persist_diagnostics": True,
+        "workers": 4,
+        "write_batch_size": 2000,
+    },
     "base_curve": {
         "star_5_candidate": 0.80,
         "star_4_candidate": 0.65,
@@ -350,6 +362,18 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     ):
         four[key] = _float(four.get(key), default, lo=0.0, hi=1.0)
     cfg["four_star"] = four
+
+    apply_cfg = cfg.get("apply") if isinstance(cfg.get("apply"), dict) else {}
+    apply_cfg["write_file_tags"] = _flag(apply_cfg.get("write_file_tags"), True)
+    apply_cfg["sync_navidrome"] = _flag(apply_cfg.get("sync_navidrome"), True)
+    apply_cfg["persist_diagnostics"] = _flag(
+        apply_cfg.get("persist_diagnostics"), True
+    )
+    apply_cfg["workers"] = _int(apply_cfg.get("workers"), 4, lo=1)
+    apply_cfg["write_batch_size"] = _int(
+        apply_cfg.get("write_batch_size"), 2000, lo=100
+    )
+    cfg["apply"] = apply_cfg
 
     curve = cfg.get("base_curve") if isinstance(cfg.get("base_curve"), dict) else {}
     for key, default in (

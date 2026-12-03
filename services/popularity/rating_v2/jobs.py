@@ -194,6 +194,7 @@ def start_rating_v2(
                 from helpers.config_helpers import get_star_resync_config
 
                 sr = get_star_resync_config()
+                _apply_cfg = cfg.get("apply") or {}
                 from services.scanning.navidrome_rescan_service import defer_rescan
 
                 with defer_rescan("rating v2 apply"):
@@ -201,10 +202,17 @@ def start_rating_v2(
                         artist=artist,
                         album=album,
                         apply=True,
-                        write_file_tags=bool(sr.get("write_file_tags")),
-                        sync_navidrome=bool(sr.get("sync_navidrome")),
+                        write_file_tags=bool(
+                            _apply_cfg.get("write_file_tags", sr.get("write_file_tags"))
+                        ),
+                        sync_navidrome=bool(
+                            _apply_cfg.get("sync_navidrome", sr.get("sync_navidrome"))
+                        ),
                         config=cfg,
                         progress=_progress,
+                        persist_diagnostics=bool(
+                            _apply_cfg.get("persist_diagnostics", True)
+                        ),
                     )
                 # Ratings are committed by run_rating_v2. Rebuild the generated
                 # playlists from the new DB state before reporting complete:

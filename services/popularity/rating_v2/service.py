@@ -196,6 +196,34 @@ def load_rating_v2_rows(
 _V2_WRITE_BATCH = 500
 
 
+def _apply_settings() -> dict[str, Any]:
+    """The normalised ``rating_v2.apply`` block (never raises)."""
+    try:
+        from services.popularity.rating_v2.config import get_rating_v2_config
+
+        block = get_rating_v2_config().get("apply")
+        return block if isinstance(block, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_batch_size() -> int:
+    """Rows per write statement. Larger = fewer round trips, more lock time."""
+    try:
+        value = int(_apply_settings().get("write_batch_size") or _V2_WRITE_BATCH)
+    except (TypeError, ValueError):
+        value = _V2_WRITE_BATCH
+    return max(100, min(value, 5000))
+
+
+def _apply_workers() -> int:
+    try:
+        value = int(_apply_settings().get("workers") or 4)
+    except (TypeError, ValueError):
+        value = 4
+    return max(1, min(value, 32))
+
+
 def _is_retryable_write_error(exc: BaseException) -> bool:
     # The process-wide outage breaker raises its own exception type; match it
     # explicitly so a DB restart is retried even if the wording changes.
@@ -249,8 +277,9 @@ def _execute_batched_update(
     lost.
     """
     total = 0
-    for start in range(0, len(params), _V2_WRITE_BATCH):
-        chunk = params[start:start + _V2_WRITE_BATCH]
+    batch_size = _write_batch_size()
+    for start in range(0, len(params), batch_size):
+        chunk = params[start:start + batch_size]
         deadline = _time.monotonic() + _V2_WRITE_RETRY_BUDGET_SECONDS
         attempt = 0
         while True:
@@ -628,7 +657,9 @@ def apply_v2_stars(
                 logger.debug("V2 rating file write failed", track_id=rid, error=str(exc))
                 return rid, False
 
-        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="rating-v2-tags") as pool:
+        with ThreadPoolExecutor(
+            max_workers=_apply_workers(), thread_name_prefix="rating-v2-tags"
+        ) as pool:
             for rid, ok in pool.map(_write, to_write):
                 if ok:
                     file_ok.append(rid)
@@ -678,6 +709,7 @@ def run_rating_v2(
     sync_navidrome: bool = False,
     config: dict[str, Any] | None = None,
     progress: Callable[[float, str], None] | None = None,
+    persist_diagnostics: bool | None = None,
 ) -> dict[str, Any]:
     """Load, rate, persist diagnostics, and optionally apply stars.
 
@@ -688,6 +720,10 @@ def run_rating_v2(
     and apply run long enough that a silent background job looks hung.
     """
     cfg = config or get_rating_v2_config()
+    if persist_diagnostics is None:
+        persist_diagnostics = bool(
+            (cfg.get("apply") or {}).get("persist_diagnostics", True)
+        )
     scope = "library"
     if artist and album:
         scope = f"{artist} — {album}"
@@ -747,12 +783,21 @@ def run_rating_v2(
     }
     _stage(
         60.0,
-        f"Writing V2 diagnostics for {len(scoped_results):,} track(s)…",
+        (
+            f"Writing V2 diagnostics for {len(scoped_results):,} track(s)…"
+            if persist_diagnostics
+            else f"Skipping the {len(scoped_results):,}-row diagnostics rewrite "
+                 "(fast apply)"
+        ),
     )
-    persisted = persist_v2_diagnostics(
-        scoped_results,
-        computed_at=computed_at,
-        state_key=diagnostics_state_key,
+    persisted = (
+        persist_v2_diagnostics(
+            scoped_results,
+            computed_at=computed_at,
+            state_key=diagnostics_state_key,
+        )
+        if persist_diagnostics
+        else 0
     )
     changed = _changed_rows(rows, results)
     _stage(

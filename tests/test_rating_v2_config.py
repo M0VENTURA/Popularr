@@ -33,12 +33,36 @@ def test_rollback_switch_and_compact_band_override():
     assert bands[0]["max_5_normal"] == 1 and bands[0]["single_exceptions"] == 0
 
 
+def test_apply_performance_defaults_and_overrides():
+    cfg = get_rating_v2_config({"rating_v2": {}})
+    apply_cfg = cfg["apply"]
+    assert apply_cfg["write_file_tags"] is True
+    assert apply_cfg["sync_navidrome"] is True
+    assert apply_cfg["persist_diagnostics"] is True
+    assert apply_cfg["workers"] == 4
+    assert apply_cfg["write_batch_size"] == 2000
+
+    fast = get_rating_v2_config({
+        "rating_v2": {
+            "apply": {
+                "write_file_tags": False,
+                "sync_navidrome": False,
+                "persist_diagnostics": False,
+                "write_batch_size": 5000,
+            }
+        }
+    })["apply"]
+    assert fast["write_file_tags"] is False
+    assert fast["persist_diagnostics"] is False
+    assert fast["write_batch_size"] == 5000
+
+
 def test_schema_registers_every_group():
     from helpers.config_schema import groups
 
     assert set(groups("rating_v2")) == {
         "engine", "signal", "coverage", "age", "scoring", "five_star",
-        "four_star", "curve", "caps", "live", "compilations",
+        "four_star", "curve", "caps", "apply", "live", "compilations",
         "single_artist_compilations", "various_artists", "essential",
     }
 

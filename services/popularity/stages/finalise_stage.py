@@ -10470,13 +10470,21 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                     "Rating V2 still owns the final stars"
                 )
             _sr_cfg = get_star_resync_config()
+            _apply_cfg = _v2_cfg.get("apply") or {}
             _v2_result = run_rating_v2(
                 artist=_v2_scope_artist,
                 album=_v2_scope_album,
                 apply=True,
-                write_file_tags=bool(_sr_cfg.get("write_file_tags")),
-                sync_navidrome=bool(_sr_cfg.get("sync_navidrome")),
+                write_file_tags=bool(
+                    _apply_cfg.get("write_file_tags", _sr_cfg.get("write_file_tags"))
+                ),
+                sync_navidrome=bool(
+                    _apply_cfg.get("sync_navidrome", _sr_cfg.get("sync_navidrome"))
+                ),
                 config=_v2_cfg,
+                persist_diagnostics=bool(
+                    _apply_cfg.get("persist_diagnostics", True)
+                ),
             )
             log_unified(
                 "[FINALISE_STAGE] Rating V2: "

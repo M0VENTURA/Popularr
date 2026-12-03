@@ -3101,6 +3101,40 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
              "(rating_source = user) stay exempt. Default: <strong>On</strong>.",
     ),
     ConfigField(
+        key="apply.persist_diagnostics", id="rating_v2_apply_diagnostics",
+        label="Rewrite Diagnostics on Apply", kind="bool", default=True,
+        group="apply", section="rating_v2", layout="row-switch",
+        help="Off skips the whole-catalogue diagnostics update — the biggest "
+             "single speed-up. Stored diagnostics then remain from the last "
+             "preview. Default: <strong>On</strong>.",
+    ),
+    ConfigField(
+        key="apply.write_file_tags", id="rating_v2_apply_file_tags",
+        label="Write File Tags on Apply", kind="bool", default=True,
+        group="apply", section="rating_v2", layout="row-switch",
+        help="One read-modify-write per changed file. Off gives a database-only "
+             "apply; the tags can be pushed by a later rescan/resync.",
+    ),
+    ConfigField(
+        key="apply.sync_navidrome", id="rating_v2_apply_navidrome",
+        label="Push Ratings to Navidrome on Apply", kind="bool", default=True,
+        group="apply", section="rating_v2", layout="row-switch",
+        help="One API call per changed track. Off keeps the apply DB-only.",
+    ),
+    ConfigField(
+        key="apply.workers", id="rating_v2_apply_workers",
+        label="File-Write Workers", kind="number", default=4,
+        min=1, max=32, step=1, group="apply", section="rating_v2", layout="row",
+        help="Parallel audio-file writers. Default: <strong>4</strong>.",
+    ),
+    ConfigField(
+        key="apply.write_batch_size", id="rating_v2_apply_batch",
+        label="Write Batch Size", kind="number", default=2000,
+        min=100, max=5000, step=100, group="apply", section="rating_v2", layout="row",
+        help="Rows per UPDATE. Larger is fewer round trips but holds locks longer. "
+             "Default: <strong>2000</strong>.",
+    ),
+    ConfigField(
         key="live.star_penalty", id="rating_v2_live_penalty",
         label="Live Star Penalty", kind="number", default=1,
         min=0, max=4, step=1, group="live", section="rating_v2", layout="row",

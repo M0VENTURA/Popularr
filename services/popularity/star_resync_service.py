@@ -625,16 +625,25 @@ def resync_star_ratings(
         from services.popularity.rating_v2.service import run_rating_v2
 
         _sr_cfg = get_star_resync_config()
+        _v2_cfg = get_rating_v2_config()
+        _apply_cfg = _v2_cfg.get("apply") or {}
         if write_file_tags is None:
-            write_file_tags = bool(_sr_cfg.get("write_file_tags"))
+            write_file_tags = bool(
+                _apply_cfg.get("write_file_tags", _sr_cfg.get("write_file_tags"))
+            )
         if sync_navidrome is None:
-            sync_navidrome = bool(_sr_cfg.get("sync_navidrome"))
+            sync_navidrome = bool(
+                _apply_cfg.get("sync_navidrome", _sr_cfg.get("sync_navidrome"))
+            )
         result = run_rating_v2(
             artist=artist,
             album=album,
             apply=not dry_run,
             write_file_tags=bool(write_file_tags),
             sync_navidrome=bool(sync_navidrome),
+            persist_diagnostics=bool(
+                _apply_cfg.get("persist_diagnostics", True)
+            ),
         )
         result.setdefault("dry_run", bool(dry_run))
         result.setdefault("write_file_tags", bool(write_file_tags))

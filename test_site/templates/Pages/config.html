@@ -1520,6 +1520,7 @@
         {% for field in schema_rating_v2.four_star %}{{ render_config_field(field) }}{% endfor %}
         {% for field in schema_rating_v2.curve %}{{ render_config_field(field) }}{% endfor %}
         {% for field in schema_rating_v2.caps %}{{ render_config_field(field) }}{% endfor %}
+{% for field in schema_rating_v2.apply %}{{ render_config_field(field) }}{% endfor %}
         {% for field in schema_rating_v2.live %}{{ render_config_field(field) }}{% endfor %}
         {% for field in schema_rating_v2.compilations %}{{ render_config_field(field) }}{% endfor %}
         {% for field in schema_rating_v2.single_artist_compilations %}{{ render_config_field(field) }}{% endfor %}
