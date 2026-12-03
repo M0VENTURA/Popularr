@@ -1458,6 +1458,11 @@
       existing_tie_break_epsilon: (function () {
         const value = parseFloat(getValue('genre_existing_epsilon', '0.03'));
         return Number.isFinite(value) ? value : 0.03;
+      })(),
+      parent_support_enabled: getChecked('genre_parent_support', true),
+      parent_support_compatibility: (function () {
+        const value = parseFloat(getValue('genre_parent_compat', '0.35'));
+        return Number.isFinite(value) ? value : 0.35;
       })()
     });
     // Omitted when the box is cleared, so clearing actually takes effect.

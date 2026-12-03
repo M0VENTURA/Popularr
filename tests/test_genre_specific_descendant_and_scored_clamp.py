@@ -243,6 +243,86 @@ class TestSpecificEvidenceRescue:
             vocab=get_vocabulary(), settings=self._settings(),
         )
         assert {c.genre_id for c in out} == {"doom_metal"}
+
+
+class TestParentSupportsChild:
+    def _pair(self):
+        from services.enrichment.genre_selection import Candidate, Contribution
+
+        parent = Candidate(
+            "metalcore", "Metalcore", "metal", 2, score=0.75,
+            sources={"discogs"}, entities={"album"},
+            contributions=[Contribution("discogs", "album", 0.75, "Metalcore")],
+        )
+        child = Candidate(
+            "melodic_metalcore", "Melodic Metalcore", "metal", 3, score=1.85,
+            sources={"musicbrainz", "listenbrainz"}, entities={"track"},
+            contributions=[
+                Contribution("musicbrainz", "track", 1.00, "Melodic Metalcore"),
+                Contribution("listenbrainz", "track", 0.85, "Melodic Metalcore"),
+            ],
+        )
+        return parent, child
+
+    def test_parent_evidence_partially_supports_the_child(self):
+        from services.enrichment.genre_selection import (
+            SelectionSettings,
+            apply_parent_support,
+        )
+
+        parent, child = self._pair()
+        apply_parent_support([parent, child], settings=SelectionSettings())
+        assert abs(child.score - (1.85 + 0.75 * 0.35)) < 1e-9
+
+    def test_the_child_does_not_support_the_parent(self):
+        from services.enrichment.genre_selection import (
+            SelectionSettings,
+            apply_parent_support,
+        )
+
+        parent, child = self._pair()
+        apply_parent_support([parent, child], settings=SelectionSettings())
+        assert parent.score == 0.75, "support is asymmetric"
+
+    def test_a_direct_same_source_contribution_is_not_double_counted(self):
+        from services.enrichment.genre_selection import (
+            Candidate,
+            Contribution,
+            SelectionSettings,
+            apply_parent_support,
+        )
+
+        parent = Candidate(
+            "metalcore", "Metalcore", "metal", 2, score=0.75,
+            sources={"discogs"}, entities={"album"},
+            contributions=[Contribution("discogs", "album", 0.75, "Metalcore")],
+        )
+        child = Candidate(
+            "melodic_metalcore", "Melodic Metalcore", "metal", 3, score=2.5,
+            sources={"musicbrainz", "discogs"}, entities={"track"},
+            contributions=[
+                Contribution("musicbrainz", "track", 1.0, "Melodic Metalcore"),
+                Contribution("discogs", "album", 0.75, "Melodic Metalcore"),
+            ],
+        )
+        apply_parent_support([parent, child], settings=SelectionSettings())
+        assert child.score == 2.5
+
+    def test_the_support_can_be_disabled(self):
+        from services.enrichment.genre_selection import (
+            SelectionSettings,
+            apply_parent_support,
+        )
+
+        parent, child = self._pair()
+        apply_parent_support(
+            [parent, child],
+            settings=SelectionSettings(parent_support_enabled=False),
+        )
+        assert child.score == 1.85
+
+
+class TestCandidateClampConfig:
     def test_settings_read_the_nested_clamp_block(self, monkeypatch):
         import helpers.config_helpers as config_helpers
         from services.enrichment.genre_selection import _settings_from_config

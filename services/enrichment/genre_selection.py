@@ -346,6 +346,14 @@ class SelectionSettings:
     #: The existing Final Genres are never evidence; they may only break a tie
     #: within this score epsilon, to avoid pointless churn.
     existing_tie_break_epsilon: float = 0.03
+    #: A directly evidenced specific genre is helped by its generic parent's
+    #: evidence: the parent supports the child, but the child never supports the
+    #: parent. This is asymmetric on purpose — a broad provider tag must not beat
+    #: the specific genre it merely subsumes.
+    parent_support_enabled: bool = True
+    #: How much of a parent contribution is credited to a specific child
+    #: (Discogs Metalcore 0.75 × 0.35 = 0.2625 added to Melodic Metalcore).
+    parent_support_compatibility: float = 0.35
     #: How much support a narrower metal genre needs before it may absorb the
     #: ``heavy_metal`` umbrella. The rule exists so "Heavy Metal is the Same as
     #: Metal" keeps working beside Thrash/Death/Power Metal, but it must not let
@@ -776,6 +784,8 @@ def _settings_from_config(settings: SelectionSettings | None) -> SelectionSettin
         minimum_child_score_ratio=_num("minimum_child_score_ratio", 0.70),
         prefer_specific_evidence=_bool("prefer_specific_evidence", True),
         existing_tie_break_epsilon=_num("existing_tie_break_epsilon", 0.03),
+        parent_support_enabled=_bool("parent_support_enabled", True),
+        parent_support_compatibility=_num("parent_support_compatibility", 0.35),
         umbrella_absorb_min_ratio=_num("umbrella_absorb_min_ratio", 0.60),
         essentia_fallback=_bool("essentia_fallback", True),
         fallback_source=str(raw.get("fallback_source") or "essentia").strip(),
@@ -1002,6 +1012,76 @@ def score_candidates(
 
         candidate.score = max(0.0, candidate.score)
         candidate.confidence = min(1.0, candidate.score / reference)
+
+
+def apply_parent_support(
+    candidates: list[Candidate],
+    *,
+    vocab: Vocabulary | None = None,
+    settings: SelectionSettings | None = None,
+) -> None:
+    """Credit a specific child with part of its generic parent's evidence.
+
+    ASYMMETRIC BY DESIGN. If Discogs says ``Metalcore`` and MusicBrainz says
+    ``Melodic Metalcore``, the parent (0.75) supports the child at
+    ``0.75 × compatibility`` (0.35), while the child's evidence does NOT flow
+    back to the parent. That keeps a broad tag from defeating the specific genre
+    it subsumes.
+
+    Only candidates that ALREADY have direct evidence are helped — this never
+    invents a genre no provider named — and a contribution from a source the
+    child already cites directly is not double-counted. In place.
+    """
+    settings = settings or _settings_from_config(None)
+    if not settings.parent_support_enabled:
+        return
+    compatibility = max(0.0, float(settings.parent_support_compatibility))
+    if compatibility <= 0:
+        return
+    vocab = vocab or get_vocabulary()
+
+    # Snapshot DIRECT contributions: a child must not inherit support that was
+    # itself inherited (no chaining up the hierarchy).
+    direct = {c.genre_id: list(c.contributions) for c in candidates}
+    reference = (
+        settings.source_weights.get("musicbrainz", 1.0)
+        * settings.entity_weights.get(ENTITY_TRACK, 1.0)
+    ) or 1.0
+
+    for child in candidates:
+        if child.specificity <= 0:
+            continue
+        cited = {(c.source, c.entity) for c in child.contributions}
+        added = False
+        for parent in candidates:
+            if parent is child or parent.specificity >= child.specificity:
+                continue
+            if not _is_ancestor(parent.genre_id, child.genre_id, vocab):
+                continue
+            for contribution in direct.get(parent.genre_id, ()):
+                pair = (contribution.source, contribution.entity)
+                if pair in cited:
+                    continue  # the provider already named the child directly
+                bonus = float(contribution.weight) * compatibility
+                if bonus <= 0:
+                    continue
+                child.score += bonus
+                # ⚠️ The inherited contribution must NOT look like an
+                # independent provider assertion: a source of "listenbrainz"
+                # here would let ``_named_by_metabrainz_at_track`` treat the
+                # child as a MetaBrainz pair and bypass the corroboration gate.
+                child.contributions.append(
+                    Contribution(
+                        source=f"parent:{parent.genre_id}",
+                        entity=contribution.entity,
+                        weight=bonus,
+                        raw=f"parent:{parent.display} via {contribution.source}",
+                    )
+                )
+                cited.add(pair)
+                added = True
+        if added:
+            child.confidence = min(1.0, child.score / reference)
 
 
 # ---------------------------------------------------------------------------
@@ -2779,7 +2859,8 @@ def rescue_specific_evidence(
         # ⚠️ DO NOT BYPASS CORROBORATION. A lone provider tag must not delete a
         # corroborated parent (the reported "pop punk from one source removes
         # punk from two"). A single-group child is rescued only when it is at
-        # least as well supported as the parent it would replace.
+        # least AS STRONG as the parent it would replace — a lower bar let the
+        # parent's own support push the child over the cut and delete the parent.
         try:
             from services.enrichment.genre_gates import independent_source_groups
 
@@ -2788,9 +2869,7 @@ def rescue_specific_evidence(
             _groups = set(candidate.sources or ())
         if len(_groups) < max(1, int(settings.min_independent_sources)):
             _parent_max = max(float(c.score or 0.0) for c in covered)
-            if float(candidate.score or 0.0) < (
-                settings.minimum_child_score_ratio * _parent_max
-            ):
+            if float(candidate.score or 0.0) < _parent_max:
                 continue
         # Replace EVERY generic component (Progressive Death Metal stands in for
         # Progressive Metal + Death Metal), keeping the list no longer than before.
@@ -2888,6 +2967,10 @@ def select_album_or_track_genres(
         release_types=release_types,
     )
     score_candidates(candidates, settings=settings)
+    # ⭐ PARENT EVIDENCE SUPPORTS THE CHILD (asymmetric). Applied BEFORE the
+    # canonical clamp so compatible support can carry a specific child past the
+    # cut; the child never boosts its parent.
+    apply_parent_support(candidates, vocab=vocab, settings=settings)
     # ⭐ CLAMP AFTER CLASSIFICATION, RETAIN BY SCORE. A polluted pool (an
     # aggregated compilation blend, a chart list) is trimmed to the best-scoring
     # canonical genres NOW, so nothing below the cut can win a slot later.
