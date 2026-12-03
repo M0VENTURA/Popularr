@@ -67,3 +67,130 @@ class TestMarkerSeparation:
         assert "live" not in ids and "cover" not in ids
         attribute_values = {str(v).casefold() for v in moved.get("attribute", [])}
         assert {"live", "cover"} <= attribute_values
+
+
+class TestCandidateClamp:
+    def test_raw_values_per_source_is_capped_before_classification(self):
+        from services.enrichment.genre_selection import (
+            SelectionSettings,
+            collect_candidates,
+        )
+
+        values = [f"Genre {i}" for i in range(25)]
+        candidates, moved = collect_candidates(
+            {"musicbrainz_genres": values},
+            settings=SelectionSettings(raw_values_per_source=5),
+        )
+        assert len(moved.get("clamped_raw", [])) == 20
+
+    def test_canonical_total_is_retained_by_score(self):
+        from services.enrichment.genre_selection import (
+            SelectionSettings,
+            select_album_or_track_genres,
+        )
+
+        # 20 distinct genres, each from its own source so they all survive
+        # corroboration; the clamp must still cut the pool to the top few.
+        genres = [
+            "Rock", "Pop", "Jazz", "Blues", "Soul", "Funk", "Country", "Folk",
+            "Reggae", "Metal", "Punk", "Disco", "House", "Techno", "Ambient",
+            "Gospel", "Ska", "Dub", "Trance", "Grime",
+        ]
+        source_map = {
+            f"source{i}": [genre] for i, genre in enumerate(genres)
+        }
+        result = select_album_or_track_genres(
+            source_map,
+            settings=SelectionSettings(
+                canonical_genres_total=4, final_core_genres=3
+            ),
+        )
+        assert len(result["candidates"]) <= 4
+
+    def test_final_core_genres_is_a_hard_ceiling(self):
+        from services.enrichment.genre_selection import (
+            SelectionSettings,
+            select_album_or_track_genres,
+        )
+
+        source_map = {
+            "musicbrainz_genres": ["Rock", "Pop", "Jazz", "Blues", "Soul"],
+            "discogs_genres": ["Rock", "Pop", "Jazz", "Blues", "Soul"],
+        }
+        result = select_album_or_track_genres(
+            source_map,
+            max_genres=4,
+            settings=SelectionSettings(final_core_genres=2),
+        )
+        core = [g for g in result["genres"] if g not in set(result.get("markers") or [])]
+        assert len(core) <= 2
+
+    def test_marker_appending_is_capped(self):
+        from services.enrichment.genre_aggregation_service import _append_extra_genres
+
+        out = _append_extra_genres(
+            ["Rock"], title="Song", album="Album",
+            intercepted_filters={"Live", "Cover", "Acoustic"},
+            row={"is_live": 1, "is_cover": 1, "is_acoustic": 1},
+        )
+        markers = [g for g in out if g != "Rock"]
+        assert len(markers) <= 2
+
+
+class TestCandidateClampConfig:
+    def test_settings_read_the_nested_clamp_block(self, monkeypatch):
+        import helpers.config_helpers as config_helpers
+        from services.enrichment.genre_selection import _settings_from_config
+
+        monkeypatch.setattr(
+            config_helpers,
+            "get_config",
+            lambda: {
+                "genres": {
+                    "selection": {
+                        "candidate_clamp": {
+                            "raw_values_per_source": 7,
+                            "canonical_genres_total": 9,
+                            "final_core_genres": 2,
+                            "markers": 1,
+                        },
+                        "dominant_family_change": {
+                            "minimum_track_source_groups": 3,
+                        },
+                    }
+                }
+            },
+        )
+        settings = _settings_from_config(None)
+        assert settings.raw_values_per_source == 7
+        assert settings.canonical_genres_total == 9
+        assert settings.final_core_genres == 2
+        assert settings.marker_limit == 1
+
+    def test_the_family_gate_reads_the_config_block(self, monkeypatch):
+        import helpers.config_helpers as config_helpers
+        from services.enrichment.genre_gates import (
+            REJECTED_FAMILY_CHANGE,
+            family_change_rejection,
+        )
+
+        monkeypatch.setattr(
+            config_helpers,
+            "get_config",
+            lambda: {
+                "genres": {
+                    "selection": {
+                        "dominant_family_change": {
+                            "minimum_track_source_groups": 3,
+                        }
+                    }
+                }
+            },
+        )
+        # Only two groups: rejected because the configured minimum is three.
+        assert family_change_rejection(
+            current_genres="Rock", proposed_genres="Reggae",
+            source_keys=["musicbrainz", "discogs"],
+            recording_mbid="rec-1",
+        ) == REJECTED_FAMILY_CHANGE
+

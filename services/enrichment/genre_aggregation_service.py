@@ -389,6 +389,27 @@ _PLAYLIST_POOL_EXCLUDED: tuple[str, ...] = (
 )
 
 
+def _marker_append_limit() -> int | None:
+    """How many performance/seasonal markers may be appended. ``None`` = no cap.
+
+    Reads ``genres.selection.candidate_clamp.markers`` (flat ``markers`` also
+    accepted) and defaults to 2, so a track cannot carry an endless marker tail.
+    """
+    try:
+        from helpers.config_helpers import get_genre_selection_config
+
+        raw = get_genre_selection_config() or {}
+        block = raw.get("candidate_clamp")
+        value = (
+            block.get("markers")
+            if isinstance(block, dict) and "markers" in block
+            else raw.get("markers", 2)
+        )
+        return None if value is None else max(0, int(value))
+    except Exception:
+        return 2
+
+
 def is_playlist_pool_genre(value: Any) -> bool:
     """May ``value`` name a genre PLAYLIST?
 
@@ -1092,7 +1113,16 @@ def _append_extra_genres(
     # above can be wrong — a title ending "(Live)" on a row whose is_live is 0 was
     # still given a Live genre — and the flag is the authoritative store.
     existing_lower = {g.lower() for g in genres}
+    _marker_cap = _marker_append_limit()
+    _appended = 0
     for f_tag in sorted(filters):
+        if _marker_cap is not None and _appended >= _marker_cap:
+            logger.debug(
+                "Genre marker cap reached — extra markers dropped",
+                cap=_marker_cap,
+                dropped=sorted(set(filters) - set(genres)),
+            )
+            break
         if f_tag.lower() in existing_lower:
             continue
         if not marker_flag_allows(f_tag, row):
@@ -1103,6 +1133,7 @@ def _append_extra_genres(
             continue
         genres.append(f_tag)
         existing_lower.add(f_tag.lower())
+        _appended += 1
 
     # ⭐ CANONICAL CASING. Provider tags arrive as "alternative rock" and
     # "melodic death metal"; the vocabulary's display name is the one the rest

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections import Counter
 from typing import Any, Callable
 
 import structlog
@@ -26,6 +27,12 @@ from services.enrichment.genre_aggregation_service import (
 )
 
 from services.enrichment.genre_sources import with_manual
+from services.enrichment.genre_approval import (
+    AUTO_APPLY,
+    AUTO_REJECT,
+    REVIEW_REQUIRED,
+    classify_genre_change,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -304,6 +311,25 @@ def _resync_tag_options() -> tuple[bool, bool]:
     return _flag("write_file_tags"), _flag("sync_navidrome")
 
 
+def _hold_review_required() -> bool:
+    """Whether ``review_required`` changes are held instead of applied.
+
+    Off by default: the class is reported on every change, but a full rebuild
+    still applies the ones that are merely risky. Turn it on to stage those for
+    review.
+    """
+    try:
+        from helpers.config_helpers import get_config
+
+        block = ((get_config() or {}).get("genres") or {}).get("resync") or {}
+    except Exception:
+        return False
+    value = block.get("hold_review_required", False)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 def _push_to_files(
     changed_rows: list[dict[str, Any]],
     *,
@@ -479,6 +505,7 @@ def resync_genres(
     rows = _load_rows(artist, album)
     if limit_tracks:
         rows = rows[: int(limit_tracks)]
+    hold_review_required = _hold_review_required()
 
     changes: list[tuple[str, str]] = []
     changed_rows: list[dict[str, Any]] = []
@@ -569,7 +596,13 @@ def resync_genres(
             if _same_genre_value(existing, proposed_str):
                 continue
 
-            changes.append((track_id, proposed_str))
+            # ⭐ APPROVAL CLASS. A generic-Alternative/mood/stale-blend proposal
+            # is never applied; a family change or wholesale rewrite is flagged
+            # for review. Everything still carries its class in the report.
+            approval = classify_genre_change(existing, proposed_str)
+            _apply = approval["class"] != AUTO_REJECT and not (
+                hold_review_required and approval["class"] == REVIEW_REQUIRED
+            )
             changed_rows.append(
                 {
                     "track_id": track_id,
@@ -582,6 +615,9 @@ def resync_genres(
                     "file_path": str(row.get("file_path") or ""),
                     "before": str(existing or ""),
                     "after": proposed_str,
+                    "approval": approval["class"],
+                    "approval_reasons": approval["reasons"],
+                    "applied": _apply,
                     # WHY each candidate lost its slot — the preview's
                     # explanation. ⚠️ ONLY THE PREVIEW READS THIS. Computing it
                     # re-runs the whole selector per changed track; doing that on
@@ -597,6 +633,8 @@ def resync_genres(
                     ),
                 }
             )
+            if _apply:
+                changes.append((track_id, proposed_str))
 
     # The walk is DONE. Publish it explicitly: the every-500 cadence can end on
     # e.g. 67000/67039, and without this frame the last visible state stays
@@ -624,7 +662,7 @@ def resync_genres(
         if on_progress is not None and write_file_tags:
             _report(total_rows, files_written=0, stage="files")
         pushed = _push_to_files(
-            changed_rows,
+            [r for r in changed_rows if r.get("applied", True)],
             write_file_tags=bool(write_file_tags),
             sync_navidrome=bool(sync_navidrome),
             on_progress=(
@@ -650,6 +688,10 @@ def resync_genres(
         "tracks": len(rows),
         "with_evidence": with_evidence,
         "changed": len(changes),
+        "held_back": len(changed_rows) - len(changes),
+        "approval_counts": dict(
+            Counter(str(r.get("approval") or AUTO_APPLY) for r in changed_rows)
+        ),
         "skipped_no_evidence": len(rows) - with_evidence,
         "changed_tracks": changed_rows,
         # What actually reached the library, not just the database.

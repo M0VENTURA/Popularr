@@ -160,6 +160,17 @@ class SelectionSettings:
     #: only the final count in hand, suppressing a rock genre leaves an empty
     #: slot that cannot be back-filled by the next-best candidate.
     selection_pool: int = 6
+    #: ── Candidate clamp (the "clamp AFTER classification" boundaries) ──────
+    #: Per-source raw values considered, before classification. A provider that
+    #: returns a whole chart list cannot flood the pool.
+    raw_values_per_source: int = 20
+    #: Distinct canonical GENRE candidates kept, by score, before selection.
+    canonical_genres_total: int = 12
+    #: Maximum final CORE genres (markers excluded); the hard cap on cardinality.
+    final_core_genres: int = 3
+    #: Maximum performance/seasonal markers appended beside the core genres.
+    #: ``None`` keeps every marker the vocabulary declares.
+    marker_limit: int | None = 2
     #: The collection policy: an accepted metal genre (other than Nu Metal)
     #: removes rock-family genres from the final set.
     metal_suppresses_rock: bool = True
@@ -543,6 +554,24 @@ def _settings_from_config(settings: SelectionSettings | None) -> SelectionSettin
         except (TypeError, ValueError):
             return default
 
+    #: The ``candidate_clamp`` block bounds a polluted candidate pool. Accepts
+    #: both the nested form (``candidate_clamp: {…}``) and a flat key so an
+    #: existing config keeps working.
+    _clamp_block = raw.get("candidate_clamp")
+    if not isinstance(_clamp_block, dict):
+        _clamp_block = {}
+
+    def _clamp_raw(key: str, default: Any) -> Any:
+        if key in _clamp_block:
+            return _clamp_block.get(key)
+        return raw.get(f"candidate_clamp_{key}", raw.get(key, default))
+
+    def _clamp_int(key: str, default: int) -> int:
+        try:
+            return int(_clamp_raw(key, default))
+        except (TypeError, ValueError):
+            return default
+
     def _ratio(key: str, default: float) -> float:
         """A 0..1 share, CLAMPED.
 
@@ -686,6 +715,13 @@ def _settings_from_config(settings: SelectionSettings | None) -> SelectionSettin
     return SelectionSettings(
         max_genres=max(1, _int("max_genres", 4)),
         selection_pool=max(1, _int("selection_pool", 6)),
+        raw_values_per_source=max(1, _clamp_int("raw_values_per_source", 20)),
+        canonical_genres_total=max(1, _clamp_int("canonical_genres_total", 12)),
+        final_core_genres=max(1, _clamp_int("final_core_genres", 3)),
+        marker_limit=(
+            None if _clamp_raw("markers", 2) is None
+            else max(0, _clamp_int("markers", 2))
+        ),
         metal_suppresses_rock=_bool("metal_suppresses_rock", True),
         nu_metal_exception=_bool("nu_metal_exception", True),
         nu_metal_rock_companions=_companions(),
@@ -805,6 +841,15 @@ def collect_candidates(
             [raw_values] if isinstance(raw_values, str)
             else list(raw_values or [])
         )
+        # ⭐ CLAMP THE RAW POOL PER SOURCE, BEFORE CLASSIFICATION. One provider
+        # returning a whole chart/genre list must not flood the candidate pool;
+        # the cap is on VALUES, so classification and scoring still see a clean,
+        # bounded set.
+        if len(raw_list) > settings.raw_values_per_source:
+            moved.setdefault("clamped_raw", []).extend(
+                str(value) for value in raw_list[settings.raw_values_per_source:]
+            )
+            raw_list = raw_list[: settings.raw_values_per_source]
         kept_raw: list[Any] = []
         for raw_item in raw_list:
             if vocab.is_noise_value(raw_item):
@@ -2682,6 +2727,16 @@ def select_album_or_track_genres(
         settings = SelectionSettings(
             **{**settings.__dict__, "max_genres": max(1, int(max_genres))}
         )
+    # ⭐ THE HARD CORE-GENRE CEILING. A caller may ask for more, but the
+    # candidate_clamp policy owns the maximum number of CORE genres; markers are
+    # appended separately and do not count.
+    if settings.final_core_genres:
+        settings = SelectionSettings(
+            **{
+                **settings.__dict__,
+                "max_genres": min(settings.max_genres, settings.final_core_genres),
+            }
+        )
 
     vocab = vocab or get_vocabulary()
     removed: list[dict[str, Any]] = []
@@ -2696,6 +2751,13 @@ def select_album_or_track_genres(
         release_types=release_types,
     )
     score_candidates(candidates, settings=settings)
+    # ⭐ CLAMP AFTER CLASSIFICATION, RETAIN BY SCORE. A polluted pool (an
+    # aggregated compilation blend, a chart list) is trimmed to the best-scoring
+    # canonical genres NOW, so nothing below the cut can win a slot later.
+    if len(candidates) > settings.canonical_genres_total:
+        candidates = sorted(
+            candidates, key=lambda c: (c.manual, c.score), reverse=True
+        )[: settings.canonical_genres_total]
     ranked = rank_and_condense(candidates, vocab=vocab, settings=settings)
     ranked = remove_family_outliers(
         ranked, settings=settings, reasons=removed, vocab=vocab
@@ -2751,7 +2813,12 @@ def select_album_or_track_genres(
     from services.enrichment.genre_scope import split_markers
 
     _pool_musical, _pool_markers = split_markers(
-        [c.display for c in pool], vocab, max_markers=_marker_limit()
+        [c.display for c in pool], vocab,
+        max_markers=(
+            settings.marker_limit
+            if settings.marker_limit is not None
+            else _marker_limit()
+        ),
     )
     _marker_displays = set(_pool_markers)
     if _pool_markers:

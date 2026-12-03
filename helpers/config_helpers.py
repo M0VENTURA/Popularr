@@ -2434,6 +2434,16 @@ def get_genre_selection_config() -> dict[str, Any]:
     return {
         "enabled": bool(selection.get("enabled", True)),
         "max_genres": max(1, _int("max_genres", 4)),
+        # Bounds for a polluted candidate pool and the family-change gate. Passed
+        # through as-is so the selection engine and the gate read the SAME block.
+        "candidate_clamp": (
+            selection.get("candidate_clamp")
+            if isinstance(selection.get("candidate_clamp"), dict) else {}
+        ),
+        "dominant_family_change": (
+            selection.get("dominant_family_change")
+            if isinstance(selection.get("dominant_family_change"), dict) else {}
+        ),
         "source_weights": _weights("source_weights"),
         "entity_weights": _weights("entity_weights"),
         "agreement_2": _num("agreement_2", 0.30),

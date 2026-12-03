@@ -46,6 +46,22 @@ class TestTheGate:
             recording_mbid="rec-1",
         ) is None
 
+    def test_a_barely_stronger_family_is_rejected_by_the_score_margin(self):
+        assert family_change_rejection(
+            current_genres="Rock", proposed_genres="Reggae",
+            source_keys=["musicbrainz", "discogs"],
+            recording_mbid="rec-1",
+            scores={"Rock": 1.0, "Reggae": 1.1},  # +10%, margin is 25%
+        ) == REJECTED_FAMILY_CHANGE
+
+    def test_a_clearly_stronger_family_passes_the_margin(self):
+        assert family_change_rejection(
+            current_genres="Rock", proposed_genres="Reggae",
+            source_keys=["musicbrainz", "discogs"],
+            recording_mbid="rec-1",
+            scores={"Rock": 1.0, "Reggae": 1.5},  # +50%
+        ) is None
+
 
 class TestTheVaWriterUsesIt:
     def _track(self, **overrides):

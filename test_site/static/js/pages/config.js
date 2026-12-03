@@ -1422,7 +1422,38 @@
         second: parseFloat(getValue('genre_threshold_second', '0.45')) || 0,
         third: parseFloat(getValue('genre_threshold_third', '0.35')) || 0
       }),
-      relative_floor: parseFloat(getValue('genre_selection_relative', '0.45')) || 0
+      relative_floor: parseFloat(getValue('genre_selection_relative', '0.45')) || 0,
+      // Candidate clamp: bounds the pool AFTER classification.
+      candidate_clamp: (function () {
+        const num = function (id, fallback) {
+          const value = parseInt(getValue(id, String(fallback)), 10);
+          return Number.isFinite(value) ? value : fallback;
+        };
+        return Object.assign({}, existing.candidate_clamp || {}, {
+          raw_values_per_source: num('genre_clamp_raw_per_source', 20),
+          canonical_genres_total: num('genre_clamp_total', 12),
+          final_core_genres: num('genre_clamp_final_core', 3),
+          markers: num('genre_clamp_markers', 2)
+        });
+      })(),
+      // Dominant-family-change gate.
+      dominant_family_change: (function () {
+        const groups = parseInt(getValue('genre_family_groups', '2'), 10);
+        const margin = parseFloat(getValue('genre_family_margin', '0.25'));
+        return Object.assign({}, existing.dominant_family_change || {}, {
+          enabled: getChecked('genre_family_enabled', true),
+          minimum_track_source_groups: Number.isFinite(groups) ? groups : 2,
+          minimum_score_margin: Number.isFinite(margin) ? margin : 0.25,
+          require_exact_recording_match: getChecked(
+            'genre_family_require_exact', true
+          )
+        });
+      })(),
+      prefer_specific_descendant: getChecked('genre_descendant_prefer', true),
+      minimum_child_score_ratio: (function () {
+        const value = parseFloat(getValue('genre_descendant_ratio', '0.70'));
+        return Number.isFinite(value) ? value : 0.70;
+      })()
     });
     // Omitted when the box is cleared, so clearing actually takes effect.
     if (companions.length) {
