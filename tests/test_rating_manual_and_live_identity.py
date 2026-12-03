@@ -79,15 +79,26 @@ class TestRatingManualSource:
             "an import with no user rating must not demote an app-side manual edit"
         )
 
-    def test_engine_preserves_a_rating_manual_row(self):
+    def test_engine_preserves_a_user_rated_row(self):
         rows = [
-            _row("u", popularity_frozen=True, rating_manual=True, stars=5,
+            _row("u", popularity_frozen=True, rating_source="user", stars=5,
                  listens=100_000, users=10_000),
             _row("n", listens=1_000, users=100),
         ]
         result = rate_library(rows, _cfg())["u"]
         assert result.preserved
         assert result.reason == "USER_MANUAL_RATING"
+
+    def test_a_bare_rating_manual_flag_is_not_enough(self):
+        """The old import inferred ``rating_manual`` from a file rating — which is
+        not provenance. Only ``rating_source='user'`` exempts a row."""
+        rows = [
+            _row("m", popularity_frozen=True, rating_manual=True, stars=5,
+                 listens=100_000, users=10_000),
+            _row("n", listens=1_000, users=100),
+        ]
+        result = rate_library(rows, _cfg())["m"]
+        assert not result.preserved
 
     def test_engine_treats_a_flagless_freeze_as_legacy(self):
         rows = [
