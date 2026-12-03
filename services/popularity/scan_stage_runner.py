@@ -2518,10 +2518,15 @@ def run_scan(
         try:
             from helpers.config_helpers import get_rating_v2_config
 
-            if get_rating_v2_config().get("enabled"):
-                return {}
+            _v2_enabled = bool(get_rating_v2_config().get("enabled"))
         except Exception:
-            pass
+            # ⚠️ FAIL CLOSED. During a crash/resume the config read can fail
+            # while the database is recovering. Interpreting that as "V2 is
+            # off" let V1 rate the whole resumed scan. V2 is the default, so an
+            # unreadable config must keep V1 OUT, not let it take over.
+            _v2_enabled = True
+        if _v2_enabled:
+            return {}
 
         try:
             # FIX: Ensure single-artist compilations bypass standard album stretching

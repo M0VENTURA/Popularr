@@ -7484,6 +7484,22 @@ def post_album_star_ratings(
     if not album_results:
         return {"star_ratings": 0, "navidrome_synced": 0}
 
+    # ⭐ V2 OWNS THE STARS. If its config cannot be read (DB recovering during a
+    # crash/resume), treat V2 as ENABLED rather than silently running V1 — the
+    # fallback direction used to be "V1", which is how a resumed scan produced
+    # V1 ratings.
+    try:
+        from helpers.config_helpers import get_rating_v2_config
+
+        _v2_owns_stars = bool(get_rating_v2_config().get("enabled"))
+    except Exception:
+        _v2_owns_stars = True
+    if _v2_owns_stars:
+        log_scan_detail(
+            f"[RATING] V2 owns ratings — skipping the V1 pass for '{artist} — {album}'"
+        )
+        return {"star_ratings": 0, "navidrome_synced": 0, "timings": dict(_timings)}
+
     if provisional:
         log_unified(
             f"[RATING_PASS_1] Provisional ratings for '{artist} — {album}' "
@@ -7741,7 +7757,8 @@ def post_album_star_ratings(
 
             _v2_engine_owns_ratings = bool(get_rating_v2_config().get("enabled"))
         except Exception:
-            _v2_engine_owns_ratings = False
+            # Fail closed: an unreadable config must not let V1 retag files.
+            _v2_engine_owns_ratings = True
         if _v2_engine_owns_ratings:
             _write_tags_enabled = False
 
@@ -10402,8 +10419,9 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
     # catalogue for age cohorts and artist percentiles, so a per-album call here
     # would be both wrong and expensive. V1 already staged intermediate DB stars
     # during the scan; V2 now owns the final stars, file tags and Navidrome sync.
-    _v2_active = False
+    _v2_active = True
     _v2_result: dict[str, Any] = {}
+    _v2_cfg: dict[str, Any] | None = None
     try:
         from helpers.config_helpers import get_rating_v2_config, get_star_resync_config
 
@@ -10413,24 +10431,44 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
             log_unified(
                 "[FINALISE_STAGE] Rating engine: V2 — V1 rating passes disabled"
             )
-        if _v2_active and results and not options.get("metadata_only"):
+        if _v2_active and not options.get("metadata_only"):
             from services.popularity.rating_v2.service import run_rating_v2
 
             # Scope the WRITE half to what this scan processed, while
             # ``run_rating_v2`` still loads the whole library for age cohorts
             # and artist percentiles. A single-album scan would otherwise
             # rewrite every diagnostic row and retag unrelated tracks.
-            _v2_pairs = {
-                (
-                    str(r.get("album_artist") or r.get("artist") or "").strip(),
-                    str(r.get("album") or "").strip(),
+            #
+            # ⚠️ A RESUMED scan can have ZERO new results (every artist before
+            # the resume point is skipped). V1 must not be the only engine that
+            # then writes stars, so V2 still runs — scoped from the scan options
+            # when there are no results, and library-wide when there is no
+            # explicit scope either.
+            _v2_scope_artist: str | None = None
+            _v2_scope_album: str | None = None
+            if results:
+                _v2_pairs = {
+                    (
+                        str(r.get("album_artist") or r.get("artist") or "").strip(),
+                        str(r.get("album") or "").strip(),
+                    )
+                    for r in results
+                }
+                _v2_artists = {artist for artist, _album in _v2_pairs if artist}
+                _v2_albums = {album for _artist, album in _v2_pairs if album}
+                _v2_scope_artist = (
+                    next(iter(_v2_artists)) if len(_v2_artists) == 1 else None
                 )
-                for r in results
-            }
-            _v2_artists = {artist for artist, _album in _v2_pairs if artist}
-            _v2_albums = {album for _artist, album in _v2_pairs if album}
-            _v2_scope_artist = next(iter(_v2_artists)) if len(_v2_artists) == 1 else None
-            _v2_scope_album = next(iter(_v2_albums)) if len(_v2_albums) == 1 else None
+                _v2_scope_album = (
+                    next(iter(_v2_albums)) if len(_v2_albums) == 1 else None
+                )
+            else:
+                _v2_scope_artist = str(options.get("artist_filter") or "").strip() or None
+                _v2_scope_album = str(options.get("album_filter") or "").strip() or None
+                log_unified(
+                    "[FINALISE_STAGE] No new tracks in this pass (resumed scan) — "
+                    "Rating V2 still owns the final stars"
+                )
             _sr_cfg = get_star_resync_config()
             _v2_result = run_rating_v2(
                 artist=_v2_scope_artist,
