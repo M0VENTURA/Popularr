@@ -1368,9 +1368,19 @@ class NavidromeClient:
             logger.error("Failed to start Navidrome scan", error=str(exc))
             return False
 
-    def get_scan_status(self) -> dict[str, Any]:
+    def get_scan_status(self, *, timeout: int = 30) -> dict[str, Any]:
+        """Read Navidrome's scan state.
+
+        ``timeout`` is 30s, not 10: while Navidrome is scanning, its own SQLite
+        is busy and ``getScanStatus`` can take far longer than a normal read. A
+        10s timeout made a *busy* server look *unreachable*, and the import then
+        deferred every artist. A timeout is reported separately so the caller
+        can treat it as "still busy", not "down".
+        """
         try:
-            data = self._get_subsonic_response("getScanStatus", timeout=10)
+            data = self._get_subsonic_response(
+                "getScanStatus", timeout=timeout, retries=0
+            )
             scan_status = data.get("scanStatus", {}) or {}
             return {
                 "success": True,
@@ -1380,13 +1390,23 @@ class NavidromeClient:
                 "folderCount": scan_status.get("folderCount"),
             }
         except Exception as exc:
-            logger.error("Failed to get Navidrome scan status", error=str(exc))
-            return {"success": False, "error": str(exc)}
+            _text = str(exc).lower()
+            _is_timeout = (
+                "timeout" in type(exc).__name__.lower()
+                or "timed out" in _text
+                or "readtimeout" in _text
+            )
+            logger.warning(
+                "Failed to get Navidrome scan status",
+                error=str(exc),
+                timeout=_is_timeout,
+            )
+            return {"success": False, "error": str(exc), "timeout": _is_timeout}
 
     def trigger_and_wait_for_scan(
         self,
         *,
-        poll_interval_seconds: float = 5.0,
+        poll_interval_seconds: float = 10.0,
         max_wait_seconds: float = 1800.0,
         full_scan: bool = False,
     ) -> bool:
@@ -1436,15 +1456,23 @@ class NavidromeClient:
                     if not status.get("scanning"):
                         break
                 else:
-                    # Navidrome unreachable — fail fast instead of polling a
-                    # dead server for the whole deadline (the old code got
-                    # this fast-fail for free from start_scan).
-                    consecutive_status_failures += 1
-                    if consecutive_status_failures >= 3:
-                        logger.warning(
-                            "Navidrome getScanStatus unreachable — remote sync not verified"
+                    # ⚠️ A TIMEOUT IS NOT A DEAD SERVER. While Navidrome scans,
+                    # its SQLite is busy and getScanStatus can exceed the read
+                    # timeout. Counting those as "unreachable" aborted the wait
+                    # after three polls (~under a minute) and deferred the whole
+                    # import. Only a real connection/API failure is fast-failed.
+                    if status.get("timeout"):
+                        logger.debug(
+                            "Navidrome getScanStatus timed out while draining "
+                            "— server busy, still waiting"
                         )
-                        return False
+                    else:
+                        consecutive_status_failures += 1
+                        if consecutive_status_failures >= 3:
+                            logger.warning(
+                                "Navidrome getScanStatus unreachable — remote sync not verified"
+                            )
+                            return False
                 if _time.time() >= deadline:
                     logger.warning(
                         "Navidrome still scanning when trying to trigger a rescan — giving up",
@@ -1512,12 +1540,18 @@ class NavidromeClient:
                         # a false success.
                         return True
                 else:
-                    consecutive_status_failures += 1
-                    if consecutive_status_failures >= 3:
-                        logger.warning(
-                            "Navidrome getScanStatus unreachable mid-scan — remote sync not verified"
+                    if status.get("timeout"):
+                        logger.debug(
+                            "Navidrome getScanStatus timed out mid-scan "
+                            "— server busy, still waiting"
                         )
-                        return False
+                    else:
+                        consecutive_status_failures += 1
+                        if consecutive_status_failures >= 3:
+                            logger.warning(
+                                "Navidrome getScanStatus unreachable mid-scan — remote sync not verified"
+                            )
+                            return False
                 _time.sleep(poll_interval_seconds)
 
             logger.warning(
