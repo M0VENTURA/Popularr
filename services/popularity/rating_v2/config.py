@@ -130,11 +130,12 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
             r"\bhottest\s*100\b",
         ],
     },
-    # Legacy/automatic freezes are NOT genuine user choices. They are preserved
-    # by default for safety but can be migrated once: ``migrate`` lets V2
-    # recalculate those rows instead of exempting them permanently.
+    # Legacy/automatic freezes are NOT genuine user choices (and neither is a
+    # rating that merely exists in a file/Navidrome). They are migrated by
+    # default; genuine user ratings (``rating_source == "user"``) are still
+    # preserved. Set False to restore "preserve every frozen row".
     "legacy_frozen": {
-        "migrate": False,
+        "migrate": True,
     },
     "essential": {
         "min_stars": 4,
@@ -412,7 +413,7 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     cfg["compilations"] = comp
 
     legacy = cfg.get("legacy_frozen") if isinstance(cfg.get("legacy_frozen"), dict) else {}
-    legacy["migrate"] = _flag(legacy.get("migrate"), False)
+    legacy["migrate"] = _flag(legacy.get("migrate"), True)
     cfg["legacy_frozen"] = legacy
 
     essential = cfg.get("essential") if isinstance(cfg.get("essential"), dict) else {}

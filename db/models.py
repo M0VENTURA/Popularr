@@ -194,6 +194,13 @@ class Track(Base):
     #: opposed to an engine-computed value or a legacy/automatic freeze. V2
     #: preserves only these rows; see ``rating_v2.engine``.
     rating_manual: Mapped[bool | None] = mapped_column(server_default=text("FALSE"))
+    #: Explicit provenance. Only ``user`` is permanently exempt from V2.
+    rating_source: Mapped[str | None] = mapped_column(String)
+    rating_engine_version: Mapped[int | None] = mapped_column(Integer)
+    rating_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
+    rating_migration_id: Mapped[str | None] = mapped_column(String)
+    #: The pre-V2 stars, written once so a migration is reversible.
+    previous_stars: Mapped[int | None] = mapped_column(Integer)
     popularity: Mapped[float | None] = mapped_column(Double)
     final_score: Mapped[float | None] = mapped_column(Double)
     # PRE-album-relative-remap blend; see db/schema.py for why it cannot be

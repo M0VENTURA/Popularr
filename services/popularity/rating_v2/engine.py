@@ -1005,15 +1005,17 @@ def rate_library(
             # set automatically for mature/dormant tracks (and by legacy V1
             # behaviour), so preserving every frozen row hid ~21,700 ratings from
             # V2. Split them:
-            #   * ``rating_manual`` (a genuine Navidrome userRating or a manual
-            #     star edit) is a USER_MANUAL_RATING and stays permanently exempt.
-            #     ``single_confidence == "user"`` is kept as a legacy alias.
-            #   * any other frozen row is a LEGACY_OVERRIDE — preserved by
-            #     default for safety, but eligible for the one-time V2 migration
-            #     when ``legacy_frozen.migrate`` is on (it then falls through and
-            #     is recalculated like any other track).
-            _user_manual = _flag(row, "rating_manual") or (
-                str(_get(row, "single_confidence") or "").strip().casefold() == "user"
+            #   * ``rating_source == "user"`` (a genuine user edit) — and the
+            #     legacy ``rating_manual`` / ``single_confidence == "user"``
+            #     markers — is a USER_MANUAL_RATING and stays permanently exempt.
+            #   * any other frozen row is a LEGACY_POPULARR_RATING — preserved by
+            #     default only for safety, and migrated when
+            #     ``legacy_frozen.migrate`` is on (the default now: file/Navidrome
+            #     ratings are NOT evidence of a user choice).
+            _user_manual = (
+                str(_get(row, "rating_source") or "").strip().casefold() == "user"
+                or _flag(row, "rating_manual")
+                or str(_get(row, "single_confidence") or "").strip().casefold() == "user"
             )
             if _user_manual:
                 results[rid] = _preserved(row, "USER_MANUAL_RATING", "", float(signal))

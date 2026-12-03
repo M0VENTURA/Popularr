@@ -3072,11 +3072,11 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
     ),
     ConfigField(
         key="legacy_frozen.migrate", id="rating_v2_legacy_frozen_migrate",
-        label="Migrate Legacy Frozen Ratings", kind="bool", default=False,
+        label="Migrate Legacy Frozen Ratings", kind="bool", default=True,
         group="engine", section="rating_v2", layout="row-switch",
-        help="Legacy/automatic freezes are not user choices. When on, V2 "
-             "recalculates them once instead of preserving them. Genuine "
-             "user ratings (USER_MANUAL_RATING) stay exempt. Default: <strong>Off</strong>.",
+        help="A file/Navidrome rating is not a user choice. When on, V2 "
+             "recalculates legacy/automatic frozen rows. Genuine user ratings "
+             "(rating_source = user) stay exempt. Default: <strong>On</strong>.",
     ),
     ConfigField(
         key="live.star_penalty", id="rating_v2_live_penalty",

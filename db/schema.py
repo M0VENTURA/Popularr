@@ -443,6 +443,14 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         # to a legacy/automatic ``popularity_frozen`` row. V2 exempts ONLY these
         # rows; legacy freezes stay migrate-eligible.
         "rating_manual": "BOOLEAN DEFAULT FALSE",
+        # Explicit rating provenance. ``rating_source`` is the authority a
+        # migration may trust: only ``user`` is permanently exempt.
+        "rating_source": "TEXT",
+        "rating_engine_version": "INTEGER",
+        "rating_updated_at": "TIMESTAMP",
+        "rating_migration_id": "TEXT",
+        # The pre-V2 value, written once (COALESCE) so a migration is reversible.
+        "previous_stars": "INTEGER",
         "popularity": "DOUBLE PRECISION", "final_score": "DOUBLE PRECISION",
         # The PRE-album-relative-remap blend. ``final_score``/``popularity`` hold
         # the remapped value, and the remap is a saturating sigmoid — applying it

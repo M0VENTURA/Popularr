@@ -51,7 +51,8 @@ def _cfg(**overrides):
 
 
 class TestRatingManualSource:
-    def test_payload_marks_manual_when_a_user_rating_is_present(self):
+    def test_payload_does_not_infer_manual_from_a_navidrome_rating(self):
+        """A rating that merely exists in the file/Navidrome is NOT provenance."""
         from services.scanning.payload_builder import build_track_payload
 
         payload = build_track_payload(
@@ -61,7 +62,8 @@ class TestRatingManualSource:
             canonical_artist_name="Artist",
             extracted={"stars": 4, "file_path": "/music/a.mp3"},
         )
-        assert payload.get("rating_manual") is True
+        assert "rating_manual" not in payload
+        assert "rating_source" not in payload
 
     def test_payload_does_not_clear_manual_without_a_user_rating(self):
         from services.scanning.payload_builder import build_track_payload
@@ -93,9 +95,20 @@ class TestRatingManualSource:
                  listens=100_000, users=10_000),
             _row("n", listens=1_000, users=100),
         ]
-        result = rate_library(rows, _cfg())["l"]
+        result = rate_library(rows, _cfg(legacy_frozen={"migrate": False}))["l"]
         assert result.preserved
         assert result.reason == "LEGACY_OVERRIDE"
+
+    def test_default_migrates_a_legacy_freeze(self):
+        """A file/Navidrome rating is not a user choice; V2 replaces it."""
+        rows = [
+            _row("l", popularity_frozen=True, stars=5,
+                 listens=100_000, users=10_000),
+            _row("n", listens=1_000, users=100),
+        ]
+        result = rate_library(rows, _cfg())["l"]
+        assert not result.preserved
+        assert "LEGACY_FROZEN_MIGRATED" in result.reason
 
     def test_schema_model_and_migration_declare_the_column(self):
         from db.models import Track

@@ -35,6 +35,7 @@ from services.enrichment.genre_sources import (
     GENRE_EVIDENCE_SOURCES,
     with_manual,
 )
+from services.enrichment.genre_gates import family_change_rejection
 
 logger = structlog.get_logger(__name__)
 
@@ -1928,6 +1929,7 @@ def various_artists_final_genres(
         if not track_id:
             continue
         source_map = va_track_source_map(track)
+        source_keys = list(source_map)
         if source_map:
             source_map = {f"{k}@track": v for k, v in source_map.items()}
             top_genres = aggregate_genres(
@@ -1944,6 +1946,23 @@ def various_artists_final_genres(
                 exclude_album=str(album or ""),
             )
         if top_genres:
+            # A family change needs exact recording identity + two independent
+            # source groups; a compilation blend alone is not enough.
+            _reject = family_change_rejection(
+                current_genres=track.get("genres"),
+                proposed_genres=top_genres,
+                source_keys=source_keys,
+                recording_mbid=track.get("recording_mbid"),
+                isrc=track.get("isrc"),
+            )
+            if _reject:
+                logger.debug(
+                    "VA genre family change rejected",
+                    track_id=str(track_id),
+                    reason=_reject,
+                    artist=str(track.get("artist") or ""),
+                )
+                continue
             out[str(track_id)] = list(top_genres)
     return out
 
@@ -1960,6 +1979,7 @@ def sync_various_artists_track_genres(
             continue
 
         source_map = va_track_source_map(track)
+        source_keys = list(source_map)
         if source_map:
             source_map = {f"{k}@track": v for k, v in source_map.items()}
             top_genres = aggregate_genres(
@@ -1981,6 +2001,26 @@ def sync_various_artists_track_genres(
         if not top_genres:
             continue
 
+        # A genuine user edit is preserved; a family change needs exact
+        # recording identity + two independent source groups.
+        if str(track.get("genre_source") or "").strip().casefold() == "user_manual":
+            continue
+        _reject = family_change_rejection(
+            current_genres=track.get("genres"),
+            proposed_genres=top_genres,
+            source_keys=source_keys,
+            recording_mbid=track.get("recording_mbid"),
+            isrc=track.get("isrc"),
+        )
+        if _reject:
+            logger.debug(
+                "VA genre family change rejected",
+                track_id=str(track_id),
+                reason=_reject,
+                artist=str(track.get("artist") or ""),
+            )
+            continue
+
         genres_str = ", ".join(top_genres)
         if _same_genre_value(track.get("genres"), genres_str):
             continue
@@ -1999,7 +2039,11 @@ def sync_various_artists_track_genres(
     try:
         with db_session() as session:
             session.execute(
-                text("UPDATE tracks SET genres = :genres WHERE id = :track_id"),
+                text(
+                    "UPDATE tracks SET genres = :genres, "
+                    "genre_source = 'popularr_generated' "
+                    "WHERE id = :track_id"
+                ),
                 batch_params,
             )
         for track, track_id, genres_str, origin in pending_updates:
@@ -2018,7 +2062,11 @@ def sync_various_artists_track_genres(
             try:
                 with db_session() as session:
                     session.execute(
-                        text("UPDATE tracks SET genres = :genres WHERE id = :track_id"),
+                        text(
+                            "UPDATE tracks SET genres = :genres, "
+                            "genre_source = 'popularr_generated' "
+                            "WHERE id = :track_id"
+                        ),
                         {"genres": genres_str, "track_id": track_id},
                     )
                 track["genres"] = genres_str

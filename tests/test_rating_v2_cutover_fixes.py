@@ -137,7 +137,9 @@ class TestManualVersusLegacy:
         assert result.five_star_route == "PRESERVED_USER_MANUAL_RATING"
 
     def test_a_legacy_freeze_is_labelled_legacy_not_manual(self):
-        result = rate_library(self._rows(), _cfg())["l"]
+        result = rate_library(
+            self._rows(), _cfg(legacy_frozen={"migrate": False})
+        )["l"]
         assert result.preserved
         assert result.reason == "LEGACY_OVERRIDE"
         assert result.five_star_route == "PRESERVED_LEGACY_OVERRIDE"

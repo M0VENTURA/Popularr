@@ -14,7 +14,7 @@ import time as _time
 from typing import Any, Callable, Iterable
 
 import structlog
-from sqlalchemy import bindparam, text, update
+from sqlalchemy import bindparam, func, text, update
 
 from db.engine import db_session
 from db.models import Track
@@ -38,6 +38,7 @@ _TRACK_COLUMNS = (
     "star_rating",
     "stars_reconciled",
     "rating_manual",
+    "rating_source",
     "is_single",
     "single_confidence",
     "single_confidence_score",
@@ -133,6 +134,7 @@ def _row_to_track(row: Any) -> dict[str, Any]:
         "stars": int(get("stars", 0) or get("star_rating", 0) or 0),
         "stars_reconciled": bool(get("stars_reconciled", False)),
         "rating_manual": bool(get("rating_manual", False)),
+        "rating_source": str(get("rating_source") or "").strip().casefold(),
         "is_single": bool(get("is_single", False)),
         "single_confidence": str(get("single_confidence") or "low").strip().casefold(),
         "single_confidence_score": get("single_confidence_score"),
@@ -324,6 +326,7 @@ def apply_v2_stars(
     *,
     write_file_tags: bool = False,
     sync_navidrome: bool = False,
+    migration_id: str | None = None,
 ) -> dict[str, Any]:
     """Write V2 stars, then optionally file tags and Navidrome ratings."""
     changed_ids = [
@@ -333,16 +336,38 @@ def apply_v2_stars(
         and int(row.get("stars") or 0) != results[track_id(row)].stars
     ]
     if not changed_ids:
-        return {"stars": 0, "files": 0, "file_failures": 0, "navidrome": 0}
+        return {"stars": 0, "files": 0, "file_failures": 0, "navidrome": 0,
+                "migration_id": migration_id or ""}
 
+    _now = datetime.now()
+    _migration_id = migration_id or f"v2-{_now.strftime('%Y%m%d%H%M%S')}"
+    _before_by_id = {track_id(row): int(row.get("stars") or 0) for row in rows}
     params = [
-        {"b_id": rid, "stars": int(results[rid].stars)}
+        {
+            "b_id": rid,
+            "stars": int(results[rid].stars),
+            "prev": _before_by_id.get(rid, 0),
+            "now": _now,
+            "mid": _migration_id,
+        }
         for rid in changed_ids
     ]
     stmt = (
         update(Track.__table__)
         .where(Track.__table__.c.id == bindparam("b_id"))
-        .values(stars=bindparam("stars"), stars_reconciled=True)
+        .values(
+            stars=bindparam("stars"),
+            stars_reconciled=True,
+            # Explicit provenance: an engine rating is never a user override.
+            rating_source="popularr_v2",
+            rating_engine_version=2,
+            rating_updated_at=bindparam("now"),
+            rating_migration_id=bindparam("mid"),
+            # Keep the ORIGINAL pre-V2 value for rollback (written once).
+            previous_stars=func.coalesce(
+                Track.__table__.c.previous_stars, bindparam("prev")
+            ),
+        )
     )
     _execute_batched_update(stmt, params, label="stars")
 
@@ -405,6 +430,7 @@ def apply_v2_stars(
         "files": len(file_ok),
         "file_failures": file_failures,
         "navidrome": nav_synced,
+        "migration_id": _migration_id,
     }
 
 
@@ -489,7 +515,9 @@ def run_rating_v2(
         f"{len(changed):,} rating(s) would change; "
         + ("applying stars/files/Navidrome…" if apply else "preview complete in memory"),
     )
-    stats = {"stars": 0, "files": 0, "file_failures": 0, "navidrome": 0}
+    _migration_id = f"v2-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    stats = {"stars": 0, "files": 0, "file_failures": 0, "navidrome": 0,
+             "migration_id": ""}
     if apply:
         from services.popularity.rating_write_lock import rating_write_lock
 
@@ -506,6 +534,7 @@ def run_rating_v2(
                 results,
                 write_file_tags=write_file_tags,
                 sync_navidrome=sync_navidrome,
+                migration_id=_migration_id,
             )
         _stage(
             95.0,
@@ -537,4 +566,7 @@ def run_rating_v2(
         },
         "diagnostic_counts": dict(diagnostics),
         "file_tags": stats,
+        "rating_migration_id": (
+            stats.get("migration_id") if apply else f"{_migration_id} (preview)"
+        ),
     }

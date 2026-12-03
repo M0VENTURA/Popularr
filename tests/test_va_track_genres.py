@@ -129,19 +129,19 @@ class TestWhatIsWritten:
         assert seen["kwargs"].get("context_title") == "Beds Are Burning"
 
     def test_the_write_is_per_track_not_album_wide(self, monkeypatch):
-        writes = _patch_writer(monkeypatch, aggregate=lambda *a, **k: ["Rock"])
+        writes = _patch_writer(monkeypatch, aggregate=lambda *a, **k: ["Hard Rock"])
         tracks = [
-            # genres differs from what the aggregator returns, so it must write
-            # (a matching value is skipped — see the test below).
-            _track(id="t1", discogs_genres="rock", genres="pop"),
-            _track(id="t2", discogs_genres="rock", genres="pop"),
+            # Same family (Rock), different value — so it writes without tripping
+            # the family-change gate (which this test is not about).
+            _track(id="t1", discogs_genres="rock", genres="Rock"),
+            _track(id="t2", discogs_genres="rock", genres="Rock"),
         ]
 
         gas.sync_various_artists_track_genres(tracks, album="X")
 
         assert writes == [
-            {"genres": "Rock", "track_id": "t1"},
-            {"genres": "Rock", "track_id": "t2"},
+            {"genres": "Hard Rock", "track_id": "t1"},
+            {"genres": "Hard Rock", "track_id": "t2"},
         ], (
             "each track must be written by its OWN id — the album-wide UPDATE "
             "is exactly what a compilation must not do"
@@ -178,10 +178,17 @@ class TestWhatIsWritten:
         assert writes == [], "a spelling variant of the same genre must not write"
 
     def test_a_genuinely_different_genre_still_writes(self, monkeypatch):
-        """CONTROL — the spelling tolerance must not hide a real change."""
+        """CONTROL — the spelling tolerance must not hide a real change.
+
+        A family change (Hip Hop → Jazz) is allowed here because the track has
+        EXACT recording identity and two independent source groups, which is
+        what the family-change gate requires.
+        """
         writes = _patch_writer(monkeypatch, aggregate=lambda *a, **k: ["Jazz"])
         gas.sync_various_artists_track_genres(
-            [_track(genres="Hip Hop", discogs_genres="hip-hop")], album="X"
+            [_track(genres="Hip Hop", discogs_genres="hip-hop",
+                    musicbrainz_genres='["hip-hop"]', recording_mbid="rec-1")],
+            album="X",
         )
         assert writes == [{"genres": "Jazz", "track_id": "t1"}], (
             "tolerating 'hip hop'/'hip-hop' must not make the sync refuse to "

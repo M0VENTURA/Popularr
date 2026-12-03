@@ -814,6 +814,7 @@ async def api_track_update_metadata() -> Any:
             # rating; V2 must preserve it rather than recompute over it.
             if "stars" in updates:
                 updates["rating_manual"] = True
+                updates["rating_source"] = "user"
             # A user editing the genre box is a GENUINE manual genre choice; a
             # rebuild must preserve it rather than overwrite from providers.
             if "genres" in updates:
