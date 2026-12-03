@@ -1131,7 +1131,7 @@
             essentia: parseFloat(getValue('genre_weight_essentia', '0.20')) || 0.20,
             lastfm: parseFloat(getValue('genre_weight_lastfm', '0.10')) || 0.10,
             listenbrainz: parseFloat(getValue('genre_weight_listenbrainz', '0.15')) || 0.15,
-            navidrome: parseFloat(getValue('genre_weight_navidrome', '0.30')) || 0.30,
+            navidrome: parseFloat(getValue('genre_weight_navidrome', '0.00')) || 0,
             manual: parseFloat(getValue('genre_weight_manual', '0.30')) || 0.30
           },
           synonyms: (() => {
@@ -1453,6 +1453,11 @@
       minimum_child_score_ratio: (function () {
         const value = parseFloat(getValue('genre_descendant_ratio', '0.70'));
         return Number.isFinite(value) ? value : 0.70;
+      })(),
+      prefer_specific_evidence: getChecked('genre_specific_evidence', true),
+      existing_tie_break_epsilon: (function () {
+        const value = parseFloat(getValue('genre_existing_epsilon', '0.03'));
+        return Number.isFinite(value) ? value : 0.03;
       })()
     });
     // Omitted when the box is cleared, so clearing actually takes effect.

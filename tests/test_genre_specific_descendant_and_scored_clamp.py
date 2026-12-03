@@ -137,7 +137,112 @@ class TestCandidateClamp:
         assert len(markers) <= 2
 
 
-class TestCandidateClampConfig:
+class TestNavidromeAndExistingOutput:
+    def test_navidrome_has_zero_evidence_weight(self):
+        from services.enrichment.genre_selection import DEFAULT_SOURCE_WEIGHTS
+
+        assert DEFAULT_SOURCE_WEIGHTS["navidrome"] == 0.0
+
+    def test_existing_genres_are_not_evidence(self):
+        from services.enrichment.genre_selection import select_album_or_track_genres
+
+        result = select_album_or_track_genres(
+            {"musicbrainz_genres": ["Rock"]},
+            existing_genres="Jazz",
+        )
+        assert "Jazz" not in result["genres"]
+
+    def test_existing_genre_only_breaks_a_near_tie(self):
+        from services.enrichment.genre_selection import (
+            Candidate,
+            _apply_existing_tie_break,
+        )
+
+        a = Candidate("rock", "Rock", "rock", 1, score=1.00)
+        b = Candidate("pop", "Pop", "pop", 1, score=0.98)
+        out = _apply_existing_tie_break([a, b], {"pop"}, 0.03)
+        assert [c.genre_id for c in out] == ["pop", "rock"], (
+            "within epsilon the existing answer wins"
+        )
+        far = Candidate("pop", "Pop", "pop", 1, score=0.50)
+        out = _apply_existing_tie_break([a, far], {"pop"}, 0.03)
+        assert [c.genre_id for c in out] == ["rock", "pop"], (
+            "a clearly weaker existing genre must not win"
+        )
+
+
+class TestSpecificEvidenceRescue:
+    def _settings(self):
+        from services.enrichment.genre_selection import _settings_from_config
+
+        return _settings_from_config(None)
+
+    def _cand(self, genre_id, display, specificity, score):
+        from services.enrichment.genre_selection import Candidate
+
+        return Candidate(
+            genre_id=genre_id, display=display, family="metal",
+            specificity=specificity, score=score, confidence=score,
+            # Two independent groups: a corroborated direct observation.
+            sources={"musicbrainz", "discogs"}, entities={"track"},
+        )
+
+    def test_a_specific_child_replaces_its_generic_parent(self):
+        from services.enrichment.genre_selection import (
+            get_vocabulary,
+            rescue_specific_evidence,
+        )
+
+        parent = self._cand("doom_metal", "Doom Metal", 2, 3.0)
+        child = self._cand(
+            "traditional_doom_metal", "Traditional Doom Metal", 3, 0.9
+        )
+        out = rescue_specific_evidence(
+            [parent], [parent, child],
+            vocab=get_vocabulary(), settings=self._settings(),
+        )
+        ids = {c.genre_id for c in out}
+        assert "traditional_doom_metal" in ids
+        assert "doom_metal" not in ids
+
+    def test_a_hybrid_replaces_both_components(self):
+        from services.enrichment.genre_selection import (
+            get_vocabulary,
+            rescue_specific_evidence,
+        )
+
+        prog = self._cand("progressive_metal", "Progressive Metal", 2, 2.5)
+        death = self._cand("death_metal", "Death Metal", 2, 2.4)
+        hybrid = self._cand(
+            "progressive_death_metal", "Progressive Death Metal", 3, 1.1
+        )
+        out = rescue_specific_evidence(
+            [prog, death], [prog, death, hybrid],
+            vocab=get_vocabulary(), settings=self._settings(),
+        )
+        ids = {c.genre_id for c in out}
+        assert "progressive_death_metal" in ids
+        assert "progressive_metal" not in ids
+        assert "death_metal" not in ids
+
+    def test_artist_only_evidence_does_not_rescue(self):
+        from services.enrichment.genre_selection import (
+            Candidate,
+            get_vocabulary,
+            rescue_specific_evidence,
+        )
+
+        parent = self._cand("doom_metal", "Doom Metal", 2, 3.0)
+        artist_only = Candidate(
+            genre_id="traditional_doom_metal", display="Traditional Doom Metal",
+            family="metal", specificity=3, score=1.0, confidence=1.0,
+            sources={"musicbrainz"}, entities={"artist"},
+        )
+        out = rescue_specific_evidence(
+            [parent], [parent, artist_only],
+            vocab=get_vocabulary(), settings=self._settings(),
+        )
+        assert {c.genre_id for c in out} == {"doom_metal"}
     def test_settings_read_the_nested_clamp_block(self, monkeypatch):
         import helpers.config_helpers as config_helpers
         from services.enrichment.genre_selection import _settings_from_config

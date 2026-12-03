@@ -1805,8 +1805,8 @@
         </div>
         <div class="col-6 col-md-2">
           <label class="form-label form-label-sm" for="genre_weight_navidrome">Navidrome</label>
-          <input type="number" step="0.05" min="0" max="1" class="form-control form-control-sm" id="genre_weight_navidrome" placeholder="0.30" value="{{ config.get('genres', {}).get('weights', {}).get('navidrome', 0.30) }}">
-          <small class="form-text text-muted">Local library tags, authoritative. Default: <strong>0.30</strong></small>
+          <input type="number" step="0.05" min="0" max="1" class="form-control form-control-sm" id="genre_weight_navidrome" placeholder="0.00" value="{{ config.get('genres', {}).get('weights', {}).get('navidrome', 0.00) }}">
+          <small class="form-text text-muted">Disabled: Popularr's own previous file-tag output is not independent evidence. Default: <strong>0.00</strong></small>
         </div>
         <div class="col-6 col-md-2">
           <label class="form-label form-label-sm" for="genre_weight_manual">Manual</label>
@@ -2001,6 +2001,18 @@
           <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="genre_descendant_ratio" value="{{ config.get('genres', {}).get('selection', {}).get('minimum_child_score_ratio', 0.70) }}">
           <small class="form-text text-muted">A weaker child (below this share of the parent's score) must not delete the parent. Default: <strong>0.70</strong></small>
         </div>
+        <div class="col-12 col-md-6">
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" id="genre_specific_evidence" {% if config.get('genres', {}).get('selection', {}).get('prefer_specific_evidence', True) %}checked{% endif %}>
+            <label class="form-check-label" for="genre_specific_evidence"><strong>Prefer directly evidenced specific genres</strong></label>
+            <small class="d-block text-muted">A track/album-evidenced child (Traditional Doom Metal, Melodic Metalcore, Progressive Death Metal) replaces its generic parent/components.</small>
+          </div>
+        </div>
+        <div class="col-12 col-md-6">
+          <label class="form-label form-label-sm" for="genre_existing_epsilon">Existing-Genre Tie-Break</label>
+          <input type="number" step="0.01" min="0" max="0.5" class="form-control form-control-sm" id="genre_existing_epsilon" value="{{ config.get('genres', {}).get('selection', {}).get('existing_tie_break_epsilon', 0.03) }}">
+          <small class="form-text text-muted">Existing Final Genres are <em>not</em> evidence; they only settle a tie within this score margin. Default: <strong>0.03</strong></small>
+        </div>
       </div>
 
       <h6 class="mb-2">Entity Weights</h6>
@@ -2072,7 +2084,7 @@
           ('audiodb', 'AudioDB', 0.55, 'Artist-level genres'),
           ('essentia', 'Essentia', 0.45, 'Local audio analysis'),
           ('spotify', 'Spotify', 0.40, 'Deprecated source'),
-          ('navidrome', 'Navidrome', 0.30, 'Local file tags — a tie-breaker'),
+          ('navidrome', 'Navidrome', 0.00, "Never evidence — Popularr's own previous output"),
           ('manual', 'Manual', 1.25, 'Explicit user edits — outranks everything')
         ] %}
         <div class="col-6 col-md-3">

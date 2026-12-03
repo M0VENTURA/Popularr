@@ -1258,6 +1258,8 @@ def _aggregate_genres_v2(
             album_title=context_album,
             track_title=context_title,
             release_types=release_types,
+            # Existing output is only a near-tie tie-breaker, never evidence.
+            existing_genres=(row or {}).get("genres"),
         )
         selected = list(result.get("genres") or [])
     except Exception as exc:
@@ -1992,6 +1994,7 @@ def various_artists_final_genres(
                 context_title=str(track.get("title") or ""),
                 context_album=str(album or ""),
                 nav_genres=None,
+                row=track,
             )
         else:
             top_genres = fallback_genres_for_artist(
@@ -2042,6 +2045,7 @@ def sync_various_artists_track_genres(
                 context_title=str(track.get("title") or ""),
                 context_album=str(album or ""),
                 nav_genres=None,
+                row=track,
             )
             origin = "own sources"
         else:

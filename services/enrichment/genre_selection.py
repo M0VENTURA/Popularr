@@ -46,6 +46,7 @@ every number is configurable.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
@@ -337,6 +338,14 @@ class SelectionSettings:
     #: The child's minimum share of the parent's score for the ancestor rule to
     #: apply.
     minimum_child_score_ratio: float = 0.70
+    #: Prefer a DIRECTLY EVIDENCED specific genre over the generic ancestor that
+    #: was selected instead. Track/album evidence for a specific child must not
+    #: lose to a broad parent (Traditional Doom Metal vs Doom Metal, Melodic
+    #: Metalcore vs Metalcore, Progressive Death Metal vs its two components).
+    prefer_specific_evidence: bool = True
+    #: The existing Final Genres are never evidence; they may only break a tie
+    #: within this score epsilon, to avoid pointless churn.
+    existing_tie_break_epsilon: float = 0.03
     #: How much support a narrower metal genre needs before it may absorb the
     #: ``heavy_metal`` umbrella. The rule exists so "Heavy Metal is the Same as
     #: Metal" keeps working beside Thrash/Death/Power Metal, but it must not let
@@ -404,7 +413,10 @@ DEFAULT_SOURCE_WEIGHTS: dict[str, float] = {
     "discogs": 0.75,
     "audiodb": 0.55,
     "essentia": 0.45,
-    "navidrome": 0.30,     # local file tags: a tie-breaker, never a sole source
+    "navidrome": 0.0,      # ⭐ NEVER EVIDENCE. Navidrome's genre is Popularr's
+                           # own previous file-tag write read back — using it
+                           # reinforces past output and suppresses specific
+                           # children. Provenance lives on the track, not here.
     "spotify": 0.40,
     "library": 0.55,
     "context": 0.50,
@@ -762,6 +774,8 @@ def _settings_from_config(settings: SelectionSettings | None) -> SelectionSettin
         ancestor_replace_min_ratio=_num("ancestor_replace_min_ratio", 0.80),
         prefer_specific_descendant=_bool("prefer_specific_descendant", True),
         minimum_child_score_ratio=_num("minimum_child_score_ratio", 0.70),
+        prefer_specific_evidence=_bool("prefer_specific_evidence", True),
+        existing_tie_break_epsilon=_num("existing_tie_break_epsilon", 0.03),
         umbrella_absorb_min_ratio=_num("umbrella_absorb_min_ratio", 0.60),
         essentia_fallback=_bool("essentia_fallback", True),
         fallback_source=str(raw.get("fallback_source") or "essentia").strip(),
@@ -2677,6 +2691,128 @@ def _vocabulary_version(vocab: Vocabulary) -> Any:
         return None
 
 
+def _existing_genre_ids(existing: Any, vocab: Vocabulary) -> set[str]:
+    """Canonical ids named by the existing Final Genres (tie-break only)."""
+    if isinstance(existing, str):
+        tokens = [p.strip() for p in re.split(r"[,;]", existing) if p.strip()]
+    elif isinstance(existing, (list, tuple, set)):
+        tokens = [str(p).strip() for p in existing if str(p or "").strip()]
+    else:
+        tokens = []
+    ids: set[str] = set()
+    for token in tokens:
+        try:
+            classification = vocab.classify(token)
+            if classification.kind == KIND_GENRE and classification.genre_id:
+                ids.add(classification.genre_id)
+        except Exception:
+            continue
+    return ids
+
+
+def _apply_existing_tie_break(
+    ranked: list[Candidate], existing_ids: set[str], epsilon: float
+) -> list[Candidate]:
+    """Prefer the existing answer ONLY on a near-tie (never as evidence).
+
+    A swap happens only when two adjacent candidates are within ``epsilon`` of
+    each other: it prevents pointless churn without letting last run's output
+    outrank fresh, better-supported evidence.
+    """
+    if not existing_ids or epsilon <= 0 or len(ranked) < 2:
+        return ranked
+    out = list(ranked)
+    changed = True
+    while changed:
+        changed = False
+        for index in range(len(out) - 1):
+            current, nxt = out[index], out[index + 1]
+            if (
+                nxt.genre_id in existing_ids
+                and current.genre_id not in existing_ids
+                and abs(float(current.score) - float(nxt.score)) <= epsilon
+            ):
+                out[index], out[index + 1] = nxt, current
+                changed = True
+    return out
+
+
+def rescue_specific_evidence(
+    selected: list[Candidate],
+    considered: list[Candidate],
+    *,
+    vocab: Vocabulary,
+    settings: SelectionSettings,
+    reasons: list[dict[str, Any]] | None = None,
+) -> list[Candidate]:
+    """Prefer a directly evidenced SPECIFIC genre over its generic ancestor.
+
+    This is the reported hybrid/child loss: Doom Metal survives while Traditional
+    Doom Metal is dropped, and Progressive Death Metal is split into Progressive
+    Metal + Death Metal. The rescue only fires for a candidate with TRACK or
+    ALBUM evidence (artist-only tags cannot introduce a genre), and it replaces
+    the generic ancestor(s) with the specific child rather than adding a slot.
+    """
+    if not settings.prefer_specific_evidence or not selected:
+        return selected
+
+    selected_ids = {c.genre_id for c in selected}
+    ordered = sorted(
+        considered, key=lambda c: (c.specificity, c.score), reverse=True
+    )
+    for candidate in ordered:
+        if candidate.genre_id in selected_ids:
+            continue
+        if candidate.specificity <= 0 or float(candidate.score or 0) <= 0:
+            continue
+        if not (
+            candidate.has_entity(ENTITY_TRACK) or candidate.has_entity(ENTITY_ALBUM)
+        ):
+            continue
+        covered = [
+            chosen for chosen in selected
+            if chosen.specificity < candidate.specificity
+            and _is_ancestor(chosen.genre_id, candidate.genre_id, vocab)
+        ]
+        if not covered:
+            continue
+        # ⚠️ DO NOT BYPASS CORROBORATION. A lone provider tag must not delete a
+        # corroborated parent (the reported "pop punk from one source removes
+        # punk from two"). A single-group child is rescued only when it is at
+        # least as well supported as the parent it would replace.
+        try:
+            from services.enrichment.genre_gates import independent_source_groups
+
+            _groups = independent_source_groups(candidate.sources)
+        except Exception:
+            _groups = set(candidate.sources or ())
+        if len(_groups) < max(1, int(settings.min_independent_sources)):
+            _parent_max = max(float(c.score or 0.0) for c in covered)
+            if float(candidate.score or 0.0) < (
+                settings.minimum_child_score_ratio * _parent_max
+            ):
+                continue
+        # Replace EVERY generic component (Progressive Death Metal stands in for
+        # Progressive Metal + Death Metal), keeping the list no longer than before.
+        covered_ids = {c.genre_id for c in covered}
+        selected = [c for c in selected if c.genre_id not in covered_ids]
+        selected.append(candidate)
+        selected_ids -= covered_ids
+        selected_ids.add(candidate.genre_id)
+        if reasons is not None:
+            reasons.append(
+                _removal(
+                    covered[0],
+                    "REPLACED_BY_SPECIFIC_EVIDENCE",
+                    candidate.display,
+                )
+            )
+    # Keep rank order (score, then specificity) so position 1 stays primary.
+    return sorted(
+        selected, key=lambda c: (c.score, c.specificity), reverse=True
+    )
+
+
 def select_album_or_track_genres(
     source_map: dict[str, Any],
     *,
@@ -2686,6 +2822,7 @@ def select_album_or_track_genres(
     album_title: str = "",
     track_title: str = "",
     release_types: Iterable[str] = (),
+    existing_genres: Any = None,
 ) -> dict[str, Any]:
     """The whole pipeline. Returns the selection plus what was set aside.
 
@@ -2762,6 +2899,13 @@ def select_album_or_track_genres(
     ranked = remove_family_outliers(
         ranked, settings=settings, reasons=removed, vocab=vocab
     )
+    # ⭐ EXISTING OUTPUT IS NOT EVIDENCE. It may only settle a near-tie, so a
+    # rebuild does not churn a genre every run without changing the answer.
+    if existing_genres:
+        existing_ids = _existing_genre_ids(existing_genres, vocab)
+        ranked = _apply_existing_tie_break(
+            ranked, existing_ids, settings.existing_tie_break_epsilon
+        )
 
     # The post-outlier set is what the result can EXPLAIN; the gate below narrows
     # what may be SELECTED but must not erase a candidate from the provenance.
@@ -2842,6 +2986,14 @@ def select_album_or_track_genres(
         logger.debug(
             "Declared redundancy shortened the final set",
             before=_before_redundancy, after=len(selected),
+        )
+
+    # ⭐ SPECIFIC-EVIDENCE RESCUE. A directly evidenced child must not lose to
+    # its generic parent (Traditional Doom Metal vs Doom Metal), and a hybrid
+    # must not be split into its components (Progressive Death Metal).
+    if settings.prefer_specific_evidence:
+        selected = rescue_specific_evidence(
+            selected, considered, vocab=vocab, settings=settings, reasons=trim_removed
         )
 
     # ⭐⭐ KEEP THE PARENT IF CONDENSING WOULD EMPTY THE SLOT.
