@@ -1057,16 +1057,9 @@ def _album_top_genres(
     )
 
     album_source_map: dict[str, list[str]] = {}
-    _source_cols = [
-        ("musicbrainz", "musicbrainz_genres"),
-        ("discogs", "discogs_genres"),
-        ("lastfm", "lastfm_tags"),
-        ("listenbrainz", "listenbrainz_genres"),
-        ("spotify", "spotify_genres"),
-        ("navidrome", "navidrome_genres"),
-        ("audiodb", "audiodb_genres"),
-        ("wikidata", "wikidata_genres"),
-    ]
+    from services.enrichment.genre_sources import GENRE_EVIDENCE_SOURCES
+
+    _source_cols = list(GENRE_EVIDENCE_SOURCES)
 
     for _at in album_tracks:
         if not isinstance(_at, dict):

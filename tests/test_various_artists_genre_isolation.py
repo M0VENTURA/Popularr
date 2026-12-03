@@ -297,7 +297,7 @@ class TestNormalAlbumsAreUnaffected:
         # context-manager factory the production code imports.
         db_session.execute(
             _text(
-                "UPDATE tracks SET lastfm_tags = :g "
+                "UPDATE tracks SET discogs_genres = :g "
                 "WHERE CAST(id AS TEXT) IN :ids"
             ).bindparams(bindparam("ids", expanding=True)),
             {"g": '["Progressive Metal"]', "ids": list(ids)},

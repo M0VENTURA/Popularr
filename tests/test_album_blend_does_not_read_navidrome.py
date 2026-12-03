@@ -190,32 +190,36 @@ class TestTheBlendIgnoresNavidrome:
         assert "navidrome_genres" not in select_block
 
     def test_column_indices_still_align_with_the_select(self, seeded):
-        """The mappings are positional, so a dropped column MUST renumber.
+        """The mapping is DERIVED from the same column tuple as the query.
 
-        A stale index would silently read ``audiodb_genres`` where
-        ``navidrome_genres`` used to be — a wrong answer with no error.
+        It used to be a hand-maintained list of indices; dropping a column left
+        a stale index that silently read the wrong column. It is now built from
+        ``_blend_columns`` / ``GENRE_EVIDENCE_SOURCES``, so the two cannot drift.
         """
         seeded(None)
         source = inspect.getsource(gas.get_track_recommendations)
-        select_block = source.split("SELECT", 1)[1].split("FROM", 1)[0]
-        selected = [c.strip() for c in select_block.replace("\n", " ").split(",")]
+        select_block = " ".join(
+            source.split("SELECT", 1)[1].split("FROM", 1)[0].split()
+        )
 
-        mapping_block = source.split("column_mapping = [", 1)[1].split("]\n", 1)[0]
-        pairs = re.findall(r'\("([^"]+)",\s*(\d+)\)', mapping_block)
-
-        assert pairs, "no (source, index) pairs parsed — the test is not measuring"
-
-        for name, raw_index in pairs:
-            index = int(raw_index)
-            assert index < len(selected), (
-                f"mapping {name!r} points at index {index} but only "
-                f"{len(selected)} columns are selected"
+        for column in (
+            "musicbrainz_genres", "discogs_genres", "listenbrainz_genres",
+            "wikidata_genres", "audiodb_genres", "manual_genres",
+        ):
+            assert column in select_block, f"{column} is not selected"
+        for banned in (
+            "navidrome_genres", "lastfm_tags", "spotify_genres", "essentia_genres",
+        ):
+            assert banned not in select_block, (
+                f"{banned} must not be genre evidence"
             )
-            assert selected[index] == f"{name}_genres" or selected[index].startswith(name), (
-                f"mapping {name!r} points at index {index}, which selects "
-                f"{selected[index]!r} — the column order changed without "
-                "renumbering the mapping"
-            )
+
+        assert "_blend_columns = GENRE_EVIDENCE_COLUMNS" in source
+        assert (
+            "_source_by_column = {column: source for source, column in GENRE_EVIDENCE_SOURCES}"
+            in source
+        ), "the positional mapping must be derived from the allowlist, not hand-maintained"
+        assert "enumerate(_blend_columns)" in source
 
     def test_holiday_vote_does_not_count_navidrome(self, seeded):
         """The vote and the blend must agree about what evidence is."""

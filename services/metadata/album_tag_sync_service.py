@@ -889,19 +889,12 @@ def _select_track_own_genres(
     can say which.
     """
     from services.enrichment.genre_aggregation_service import _genre_track_limit
+    from services.enrichment.genre_sources import with_manual
 
-    _SOURCE_COLUMNS = (
-        ("musicbrainz", "musicbrainz_genres"),
-        ("discogs", "discogs_genres"),
-        ("lastfm", "lastfm_tags"),
-        ("listenbrainz", "listenbrainz_genres"),
-        ("spotify", "spotify_genres"),
-        ("navidrome", "navidrome_genres"),
-        ("audiodb", "audiodb_genres"),
-        ("wikidata", "wikidata_genres"),
-        ("essentia", "essentia_genres"),
-        ("manual", "manual_genres"),
-    )
+    # ONLY MusicBrainz / Discogs / ListenBrainz / Wikidata / AudioDB feed
+    # evidence; manual is the user override. Navidrome and the final ``genres``
+    # are output (this pipeline writes them), never evidence.
+    _SOURCE_COLUMNS = with_manual()
 
     out: dict[str, list[str]] = {}
     max_genres = _genre_track_limit()

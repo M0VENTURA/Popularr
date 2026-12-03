@@ -137,14 +137,17 @@ def get_track_genre_sources(track_dict: dict[str, Any]) -> dict[str, list[dict[s
     """Extract all genre/tag sources from a single track dictionary."""
     sources: dict[str, list[dict[str, Any]]] = {}
 
-    for key in ("lastfm_tags", "listenbrainz_genres", "discogs_genres",
-                "musicbrainz_genres", "spotify_genres", "audiodb_genres", "wikidata_genres"):
+    # ONLY the allowed provider sources. ``genres`` (final output) and
+    # ``navidrome_genres`` (a reflection of our own file write) are never
+    # evidence; manual is the user override.
+    for key in ("musicbrainz_genres", "discogs_genres", "listenbrainz_genres",
+                "wikidata_genres", "audiodb_genres"):
         if track_dict.get(key):
             parsed = parse_json_tags(track_dict[key])
             if parsed:
                 sources[key] = parsed
 
-    for key in ("genres", "essentia_genres", "navidrome_genres", "manual_genres"):
+    for key in ("manual_genres",):
         if track_dict.get(key):
             parsed = parse_delimited_tags(track_dict[key])
             if parsed:

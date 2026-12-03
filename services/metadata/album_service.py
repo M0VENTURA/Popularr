@@ -1503,7 +1503,7 @@ def get_track_recommendations(artist: str, album: str) -> dict[str, Any]:
         with db_session() as session:
             rows = session.execute(
                 text(
-                    "SELECT lastfm_tags, musicbrainz_genres, discogs_genres "
+                    "SELECT musicbrainz_genres, discogs_genres, listenbrainz_genres "
                     "FROM tracks WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist AND album = :album"
                 ),
                 {"artist": artist, "album": album},
@@ -1515,8 +1515,8 @@ def get_track_recommendations(artist: str, album: str) -> dict[str, Any]:
     from collections import defaultdict
     source_map: dict[str, list[str]] = defaultdict(list)
     for row in rows:
-        cols = ["lastfm_tags", "musicbrainz_genres", "discogs_genres"]
-        for src_key, col in zip(["lastfm", "musicbrainz", "discogs"], cols):
+        cols = ["musicbrainz_genres", "discogs_genres", "listenbrainz_genres"]
+        for src_key, col in zip(["musicbrainz", "discogs", "listenbrainz"], cols):
             val = row.get(col)
             if val:
                 vals = val if isinstance(val, list) else [str(val)]

@@ -25,21 +25,14 @@ from services.enrichment.genre_aggregation_service import (
     aggregate_genres,
 )
 
+from services.enrichment.genre_sources import with_manual
+
 logger = structlog.get_logger(__name__)
 
-#: Source -> stored column. ``manual`` outranks everything in the selector.
-SOURCE_COLUMNS: tuple[tuple[str, str], ...] = (
-    ("musicbrainz", "musicbrainz_genres"),
-    ("listenbrainz", "listenbrainz_genres"),
-    ("lastfm", "lastfm_tags"),
-    ("discogs", "discogs_genres"),
-    ("spotify", "spotify_genres"),
-    ("navidrome", "navidrome_genres"),
-    ("audiodb", "audiodb_genres"),
-    ("essentia", "essentia_genres"),
-    ("wikidata", "wikidata_genres"),
-    ("manual", "manual_genres"),
-)
+#: Source -> stored column. ONLY the three allowed providers feed evidence;
+#: ``manual`` is the user override. Navidrome/genres/lastfm/spotify/essentia/
+#: audiodb/wikidata are deliberately absent (see genre_sources).
+SOURCE_COLUMNS: tuple[tuple[str, str], ...] = with_manual()
 
 _SELECT_COLUMNS = (
     "id", "title", "album", "artist", "album_artist", "genres", "file_path",

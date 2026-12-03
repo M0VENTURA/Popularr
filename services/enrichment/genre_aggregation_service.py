@@ -30,6 +30,12 @@ from sqlalchemy import text
 from db.engine import db_session
 from helpers.config_helpers import get_genre_synonyms, get_genre_weights
 
+from services.enrichment.genre_sources import (
+    GENRE_EVIDENCE_COLUMNS,
+    GENRE_EVIDENCE_SOURCES,
+    with_manual,
+)
+
 logger = structlog.get_logger(__name__)
 
 
@@ -1518,18 +1524,13 @@ def get_track_recommendations(
 
     ⭐ A TAG PIPELINE MUST NOT TREAT A REFLECTION OF ITS OWN WRITE AS EVIDENCE.
     """
-    _blend_columns = (
-        "lastfm_tags", "musicbrainz_genres", "discogs_genres",
-        "listenbrainz_genres", "spotify_genres", "essentia_genres",
-        "manual_genres", "audiodb_genres", "wikidata_genres",
-    )
+    _blend_columns = GENRE_EVIDENCE_COLUMNS + ("manual_genres",)
     if rows is None:
         with db_session() as session:
             result = session.execute(
                 text("""
-                    SELECT lastfm_tags, musicbrainz_genres, discogs_genres,
-                           listenbrainz_genres, spotify_genres, essentia_genres,
-                           manual_genres, audiodb_genres, wikidata_genres
+                    SELECT musicbrainz_genres, discogs_genres, listenbrainz_genres,
+                           wikidata_genres, audiodb_genres, manual_genres
                     FROM tracks
                     WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist
                       AND album = :album
@@ -1547,16 +1548,14 @@ def get_track_recommendations(
         ]
 
     source_map: dict[str, list[str]] = {}
+    # Derived from the SAME column tuple the query/rows use, so a future change
+    # to the allowlist cannot leave a stale positional index here (the bug that
+    # caused "tuple index out of range" when the list shrank).
+    _source_by_column = {column: source for source, column in GENRE_EVIDENCE_SOURCES}
+    _source_by_column["manual_genres"] = "manual"
     column_mapping = [
-        ("lastfm", 0),
-        ("musicbrainz", 1),
-        ("discogs", 2),
-        ("listenbrainz", 3),
-        ("spotify", 4),
-        ("essentia", 5),
-        ("manual", 6),
-        ("audiodb", 7),
-        ("wikidata", 8),
+        (_source_by_column[column], index)
+        for index, column in enumerate(_blend_columns)
     ]
     _genre_indices = [idx for _src, idx in column_mapping]
 
@@ -1614,17 +1613,8 @@ def get_track_recommendations(
 #: ``navidrome_genres`` is DELIBERATELY absent. On a compilation each track has
 #: a different performer, so the album-level write is skipped (it would hand
 #: one blended list to every performer).
-VA_GENRE_SOURCES: tuple[tuple[str, str], ...] = (
-    ("musicbrainz_genres", "musicbrainz"),
-    ("discogs_genres", "discogs"),
-    ("audiodb_genres", "audiodb"),
-    ("essentia_genres", "essentia"),
-    ("listenbrainz_genres", "listenbrainz"),
-    ("lastfm_tags", "lastfm"),
-    ("lastfm_genres", "lastfm"),  # Kept as alias fallback if caller passes pre-mapped dict
-    ("spotify_genres", "spotify"),
-    ("wikidata_genres", "wikidata"),
-    ("manual_genres", "manual"),
+VA_GENRE_SOURCES: tuple[tuple[str, str], ...] = tuple(
+    (column, source) for source, column in with_manual()
 )
 
 

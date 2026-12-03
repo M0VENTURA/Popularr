@@ -34,22 +34,16 @@ import structlog
 #: reference on every call and silently defeat ``monkeypatch.setattr``.
 from db.repositories.popularity_repository import upsert_tracks_bulk
 
+from services.enrichment.genre_sources import GENRE_EVIDENCE_COLUMNS
+
 logger = structlog.get_logger(__name__)
 
 #: Per-track genre-evidence columns. A track with ANY of these keeps its own
-#: genres; the album list is only ever a FILL.
+#: genres; the album list is only ever a FILL. ``genres`` is the track's own
+#: current value (kept so a fill never clobbers it); the provider columns are
+#: the allowed consensus sources only — no Navidrome/lastfm/spotify/essentia.
 TRACK_GENRE_EVIDENCE_FIELDS: tuple[str, ...] = (
-    "genres",
-    "musicbrainz_genres",
-    "lastfm_tags",
-    "listenbrainz_genres",
-    "discogs_genres",
-    "spotify_genres",
-    "navidrome_genres",
-    "manual_genres",
-    "essentia_genres",
-    "audiodb_genres",
-    "wikidata_genres",
+    ("genres",) + GENRE_EVIDENCE_COLUMNS + ("manual_genres",)
 )
 
 

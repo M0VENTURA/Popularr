@@ -40,15 +40,14 @@ from services.enrichment import genre_aggregation_service as gas
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TAG_SYNC = REPO_ROOT / "services" / "metadata" / "album_tag_sync_service.py"
 
-# Every source the aggregation service weighs, except the one we are removing.
+# The provider sources allowed to vote (MusicBrainz, Discogs, ListenBrainz,
+# Wikidata, AudioDB) plus the manual override. Navidrome / Last.fm / Spotify /
+# Essentia are deliberately NOT sources.
 ONLINE_SOURCES = {
     "musicbrainz_genres": "musicbrainz",
     "discogs_genres": "discogs",
     "audiodb_genres": "audiodb",
-    "essentia_genres": "essentia",
     "listenbrainz_genres": "listenbrainz",
-    "lastfm_genres": "lastfm",
-    "spotify_genres": "spotify",
     "wikidata_genres": "wikidata",
     "manual_genres": "manual",
 }
@@ -72,7 +71,7 @@ class TestTheSourceMap:
     def test_navidrome_is_excluded(self):
         """The whole point: Navidrome must not contribute."""
         source_map = gas.va_track_source_map(
-            _track(navidrome_genres="dance, pop", lastfm_genres="rock")
+            _track(navidrome_genres="dance, pop", discogs_genres="rock")
         )
         assert "navidrome" not in source_map, (
             "the request is explicitly for MusicBrainz/Last.fm 'rather than "
@@ -86,7 +85,7 @@ class TestTheSourceMap:
 
     def test_blank_columns_contribute_nothing(self):
         source_map = gas.va_track_source_map(
-            _track(lastfm_genres="", musicbrainz_genres=None, discogs_genres=[])
+            _track(musicbrainz_genres=None, discogs_genres=[])
         )
         assert source_map == {}
 
@@ -97,10 +96,10 @@ class TestTheSourceMap:
     def test_values_are_parsed_not_passed_raw(self):
         """JSONB columns arrive as strings and lists; both must parse."""
         source_map = gas.va_track_source_map(
-            _track(musicbrainz_genres='["Rock", "Metal"]', lastfm_genres="rock, metal")
+            _track(musicbrainz_genres='["Rock", "Metal"]', discogs_genres="rock, metal")
         )
         assert source_map["musicbrainz"] == ["Rock", "Metal"]
-        assert source_map["lastfm"] == ["rock", "metal"]
+        assert source_map["discogs"] == ["rock", "metal"]
 
 
 # ===========================================================================
@@ -117,7 +116,7 @@ class TestWhatIsWritten:
             return ["Rock", "Metal"]
 
         _patch_writer(monkeypatch, aggregate=_fake_aggregate)
-        tracks = [_track(id="t1", lastfm_genres="rock, metal")]
+        tracks = [_track(id="t1", discogs_genres="rock, metal")]
 
         gas.sync_various_artists_track_genres(tracks, album="The Power and the Passion")
 
@@ -134,8 +133,8 @@ class TestWhatIsWritten:
         tracks = [
             # genres differs from what the aggregator returns, so it must write
             # (a matching value is skipped — see the test below).
-            _track(id="t1", lastfm_genres="rock", genres="pop"),
-            _track(id="t2", lastfm_genres="rock", genres="pop"),
+            _track(id="t1", discogs_genres="rock", genres="pop"),
+            _track(id="t2", discogs_genres="rock", genres="pop"),
         ]
 
         gas.sync_various_artists_track_genres(tracks, album="X")
@@ -160,7 +159,7 @@ class TestWhatIsWritten:
     def test_a_track_that_already_matches_is_not_rewritten(self, monkeypatch):
         writes = _patch_writer(monkeypatch, aggregate=lambda *a, **k: ["Rock"])
         gas.sync_various_artists_track_genres(
-            [_track(genres="Rock", lastfm_genres="rock")], album="X"
+            [_track(genres="Rock", discogs_genres="rock")], album="X"
         )
         assert writes == [], "an unchanged row must not be written (file churn)"
 
@@ -174,7 +173,7 @@ class TestWhatIsWritten:
         """
         writes = _patch_writer(monkeypatch, aggregate=lambda *a, **k: ["hip-hop"])
         gas.sync_various_artists_track_genres(
-            [_track(genres="Hip Hop", lastfm_genres="hip-hop")], album="X"
+            [_track(genres="Hip Hop", discogs_genres="hip-hop")], album="X"
         )
         assert writes == [], "a spelling variant of the same genre must not write"
 
@@ -182,7 +181,7 @@ class TestWhatIsWritten:
         """CONTROL — the spelling tolerance must not hide a real change."""
         writes = _patch_writer(monkeypatch, aggregate=lambda *a, **k: ["Jazz"])
         gas.sync_various_artists_track_genres(
-            [_track(genres="Hip Hop", lastfm_genres="hip-hop")], album="X"
+            [_track(genres="Hip Hop", discogs_genres="hip-hop")], album="X"
         )
         assert writes == [{"genres": "Jazz", "track_id": "t1"}], (
             "tolerating 'hip hop'/'hip-hop' must not make the sync refuse to "
@@ -192,7 +191,7 @@ class TestWhatIsWritten:
     def test_the_aggregator_may_return_nothing_and_nothing_is_written(self, monkeypatch):
         writes = _patch_writer(monkeypatch, aggregate=lambda *a, **k: [])
         gas.sync_various_artists_track_genres(
-            [_track(lastfm_genres="rock")], album="X"
+            [_track(discogs_genres="rock")], album="X"
         )
         assert writes == []
 
