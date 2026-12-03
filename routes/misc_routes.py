@@ -2659,6 +2659,7 @@ async def api_resync_genres() -> Any:
         return bool(value)
 
     dry_run = _as_bool(payload.get("dry_run"), default=True)
+    purge_unsupported = _as_bool(payload.get("purge_unsupported"), default=False)
     artist = str(payload.get("artist") or "").strip() or None
     album = str(payload.get("album") or "").strip() or None
     limit_tracks: int | None = None
@@ -2675,6 +2676,7 @@ async def api_resync_genres() -> Any:
             album=album,
             limit_tracks=limit_tracks,
             dry_run=dry_run,
+            purge_unsupported=purge_unsupported,
         )
     except Exception as exc:
         logger.error("Genre resync request failed", error=str(exc))

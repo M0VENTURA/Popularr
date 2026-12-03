@@ -35,7 +35,8 @@ logger = structlog.get_logger(__name__)
 SOURCE_COLUMNS: tuple[tuple[str, str], ...] = with_manual()
 
 _SELECT_COLUMNS = (
-    "id", "title", "album", "artist", "album_artist", "genres", "file_path",
+    "id", "title", "album", "artist", "album_artist", "genres", "genre_source",
+    "file_path",
     # ⭐ A genre's ``scope.confirm_release_types`` is judged against the
     # release-group type, so the resync has to carry it or every confirmed genre
     # (Soundtrack, Film Score, Video Game Music) would be rejected on a re-run
@@ -148,7 +149,13 @@ def _persist(
 ) -> None:
     if not changes:
         return
-    stmt = text("UPDATE tracks SET genres = :genres WHERE CAST(id AS TEXT) = :id")
+    stmt = text(
+        "UPDATE tracks SET "
+        "genres_backup = COALESCE(genres_backup, genres), "
+        "genres = :genres, "
+        "genre_source = 'popularr_generated' "
+        "WHERE CAST(id AS TEXT) = :id"
+    )
     batch = [{"genres": after, "id": track_id} for track_id, after in changes]
     total = len(batch)
 
@@ -430,6 +437,7 @@ def resync_genres(
     dry_run: bool = False,
     write_file_tags: bool | None = None,
     sync_navidrome: bool | None = None,
+    purge_unsupported: bool = False,
     on_progress: Callable[[int, int, int], None] | None = None,
 ) -> dict[str, Any]:
     """Recompute final genres for stored tracks from their stored evidence.
@@ -525,16 +533,35 @@ def resync_genres(
             # to the progress file for no visible benefit.
             if index % 500 == 0:
                 _report(index)
-            source_map = _source_map(row)
-            if not source_map:
-                # No evidence of its own: the resync has never rewritten these
-                # (their stored value may be a manual edit). Leave them alone.
-                continue
-            with_evidence += 1
-
             track_id = str(row.get("id") or "").strip()
             if not track_id:
                 continue
+            # ⭐ A GENUINE USER EDIT IS NEVER OVERWRITTEN. ``genre_source`` is the
+            # only way to tell a real user choice from Popularr-generated output.
+            if str(row.get("genre_source") or "").strip().casefold() == "user_manual":
+                continue
+            source_map = _source_map(row)
+            if not source_map:
+                # No allowed provider evidence of its own. A rebuild may PURGE a
+                # stale generated/legacy value (the 40-67-value blends the export
+                # found); the default leaves it alone.
+                if purge_unsupported:
+                    existing_value = str(row.get("genres") or "").strip()
+                    if existing_value:
+                        changes.append((track_id, ""))
+                        changed_rows.append({
+                            "track_id": track_id,
+                            "title": str(row.get("title") or ""),
+                            "artist": str(row.get("artist") or ""),
+                            "album": str(row.get("album") or ""),
+                            "file_path": str(row.get("file_path") or ""),
+                            "before": existing_value,
+                            "after": "",
+                            "removed": ["NO_ALLOWED_EVIDENCE"],
+                        })
+                continue
+            with_evidence += 1
+
             proposed_str = final_by_id.get(track_id) or ""
             if not proposed_str:
                 continue

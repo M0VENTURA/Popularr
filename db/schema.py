@@ -427,7 +427,9 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         "metadata_dirty_for_navidrome": "BOOLEAN DEFAULT FALSE",
         "navidrome_imported_at": "TIMESTAMP",
         "metadata_source": "TEXT",
-        "genres": "TEXT", "genre": "TEXT", "manual_genres": "JSONB", "navidrome_genres": "JSONB", 
+        "genres": "TEXT", "genre": "TEXT", "manual_genres": "JSONB", "navidrome_genres": "JSONB",
+        # Provenance + a one-time pre-rebuild backup of ``genres``.
+        "genre_source": "TEXT", "genres_backup": "TEXT",
         "spotify_genres": "JSONB", "listenbrainz_genres": "JSONB", "discogs_genres": "JSONB", 
         "musicbrainz_genres": "JSONB", "essentia_genres": "JSONB", 
         "audiodb_genres": "JSONB", "wikidata_genres": "JSONB", # <-- Added Here

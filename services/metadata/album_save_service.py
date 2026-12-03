@@ -135,7 +135,8 @@ def apply_album_track_genres_batch(
         with _db_session() as session:
             result = session.execute(
                 text(
-                    "UPDATE tracks SET genres = :genres "
+                    "UPDATE tracks SET genres = :genres, "
+                    "genre_source = 'user_manual' "
                     f"WHERE CAST(id AS TEXT) IN ({placeholders})"
                 ),
                 params,

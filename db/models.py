@@ -145,6 +145,13 @@ class Track(Base):
 
     # Genres & Classifications
     genres: Mapped[str | None] = mapped_column(Text)
+    #: Provenance of ``genres``: ``user_manual`` (a genuine user edit, preserved
+    #: by a rebuild), ``popularr_generated`` (written by the scan/resync) or NULL
+    #: (legacy/imported). Distinguishes a real choice from generated output.
+    genre_source: Mapped[str | None] = mapped_column(String)
+    #: The pre-rebuild ``genres`` value. ``_persist`` fills it ONCE
+    #: (``COALESCE(genres_backup, genres)``), so a rebuild is reversible.
+    genres_backup: Mapped[str | None] = mapped_column(Text)
     genre: Mapped[str | None] = mapped_column(String)
     manual_genres: Mapped[str | None] = mapped_column(Text)
     navidrome_genres: Mapped[str | None] = mapped_column(Text)

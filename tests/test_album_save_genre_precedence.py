@@ -54,17 +54,12 @@ class TestTrackEvidenceOutranksTheAlbumList:
     @pytest.mark.parametrize(
         ("column", "value"),
         [
-            # The reported sources first: MusicBrainz and Last.fm.
+            # The allowed provider sources, plus the track's own final value.
             ("musicbrainz_genres", '["metalcore"]'),
-            ("lastfm_tags", '["melodic hardcore"]'),
             ("genres", "Hardcore"),
-            # …and the rest of the evidence set.
             ("manual_genres", '["punk"]'),
-            ("navidrome_genres", '["metal"]'),
             ("listenbrainz_genres", '["post-hardcore"]'),
             ("discogs_genres", '["metalcore"]'),
-            ("essentia_genres", '["rock"]'),
-            ("spotify_genres", '["metal"]'),
             ("audiodb_genres", '["metal"]'),
             ("wikidata_genres", '["metal"]'),
         ],
@@ -72,6 +67,19 @@ class TestTrackEvidenceOutranksTheAlbumList:
     def test_any_track_source_wins(self, column: str, value):
         track = {column: value}
         assert album_primitives.track_keeps_its_own_genres(track) is True, column
+
+    @pytest.mark.parametrize(
+        ("column", "value"),
+        [
+            ("lastfm_tags", '["melodic hardcore"]'),
+            ("navidrome_genres", '["metal"]'),
+            ("essentia_genres", '["rock"]'),
+            ("spotify_genres", '["metal"]'),
+        ],
+    )
+    def test_an_excluded_source_is_not_own_evidence(self, column: str, value):
+        """Navidrome / Last.fm / Essentia / Spotify are not genre sources."""
+        assert album_primitives.track_keeps_its_own_genres({column: value}) is False, column
 
     @pytest.mark.parametrize(
         ("column", "value"),
