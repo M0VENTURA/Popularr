@@ -487,6 +487,26 @@ Phase 2 not yet covered (deferred/limitations):
 - `test_locked_five_star_not_revoked` classified obsolete V1 and skipped with
   a pointer to the V2 cap/slot suites.
 
+## 8e. Phase 3 status (implemented)
+
+- `services/enrichment/genre_pipeline.py`: one documented entry point with the
+  exact SPEC stage order, deterministic candidate key, family-ambiguity check
+  (GENRE_AMBIGUOUS), input hash and diagnostic envelope. `_aggregate_genres_v2`
+  now calls it.
+- Provider policy: MB/LB/Wikidata/Discogs/AudioDB evidence; Navidrome 0.
+  Last.fm is excluded from `GENRE_EVIDENCE_SOURCES` (effective weight zero);
+  its default weight is kept non-zero only for legacy synthetic tests.
+- Soundtrack/Comedy remain vocabulary markers (never core slots); Film Score
+  and Comedy Rock remain genres.
+- Limits preserved: canonical clamp 12, scored pool 6, core 3.
+- Raw values are not clamped before classification; the clamp applies to the
+  canonical candidate set.
+- Genre diagnostics/hash persisted via migration 048.
+- Frozen fixtures for the eight named cases; invariant tests added.
+
+Phase 3 limitations: Spotify is not collected (weight defined only); file writes
+are not yet blocked on GENRE_AMBIGUOUS (pipeline returns `blocked=True`).
+
 ```text
 Phase: 0 — Repository gap analysis
 Status: Complete (plan only)

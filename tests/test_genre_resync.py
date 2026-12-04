@@ -142,10 +142,21 @@ def test_apply_writes_the_selected_genres(monkeypatch):
     result, updates = _run(monkeypatch, rows, dry_run=False)
 
     assert result["changed"] == 1
-    assert len(updates) == 1
-    _sql, params = updates[0]
+    # One genre write + one diagnostics write (SPEC §37.2 / §38).
+    assert len(updates) == 2
+    genre_updates = [
+        update for update in updates if "genre_input_hash" not in update[0]
+    ]
+    diag_updates = [
+        update for update in updates if "genre_input_hash" in update[0]
+    ]
+    assert len(genre_updates) == 1 and len(diag_updates) == 1
+    _sql, params = genre_updates[0]
     assert params[0]["id"] == "1"
     assert "Punk" in params[0]["genres"]
+    assert diag_updates[0][1][0]["id"] == "1"
+    assert diag_updates[0][1][0]["hash"]
+    assert diag_updates[0][1][0]["diag"]
 
 
 def test_manual_genres_are_used(monkeypatch):

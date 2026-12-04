@@ -70,18 +70,20 @@ class TestMarkerSeparation:
 
 
 class TestCandidateClamp:
-    def test_raw_values_per_source_is_capped_before_classification(self):
+    def test_raw_values_are_not_clamped_before_canonicalisation(self):
         from services.enrichment.genre_selection import (
             SelectionSettings,
             collect_candidates,
         )
 
         values = [f"Genre {i}" for i in range(25)]
-        candidates, moved = collect_candidates(
+        _candidates, moved = collect_candidates(
             {"musicbrainz_genres": values},
             settings=SelectionSettings(raw_values_per_source=5),
         )
-        assert len(moved.get("clamped_raw", [])) == 20
+        # SPEC §27: raw strings pass through classification first; only the
+        # canonical set is clamped (to 12), never the raw per-source list.
+        assert moved.get("clamped_raw", []) == []
 
     def test_canonical_total_is_retained_by_score(self):
         from services.enrichment.genre_selection import (

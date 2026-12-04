@@ -273,6 +273,8 @@ class Track(Base):
     rating_input_hash: Mapped[str | None] = mapped_column(String)
     provider_snapshot_at: Mapped[datetime | None] = mapped_column(DateTime)
     genre_input_hash: Mapped[str | None] = mapped_column(String)
+    genre_diagnostics: Mapped[str | None] = mapped_column(Text)
+    genre_pipeline_version: Mapped[str | None] = mapped_column(String)
 
     # External Provider IDs
     mbid: Mapped[str | None] = mapped_column(String)

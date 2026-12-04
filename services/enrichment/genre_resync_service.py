@@ -13,6 +13,7 @@ It is the genre twin of ``services.popularity.star_resync_service``:
 from __future__ import annotations
 
 import re
+import json
 import time
 from collections import Counter
 from typing import Any, Callable
@@ -232,6 +233,24 @@ def _persist(
                 on_progress(min(start + len(chunk), total), total)
             except Exception as exc:
                 logger.debug("Genre resync persist progress failed", error=str(exc))
+
+
+def _persist_genre_diagnostics(rows: list[dict[str, Any]]) -> None:
+    """Persist the genre pipeline envelope (SPEC §37.2 / §38)."""
+    if not rows:
+        return
+    stmt = text(
+        "UPDATE tracks SET genre_input_hash = :hash, "
+        "genre_diagnostics = :diag, genre_pipeline_version = '3' "
+        "WHERE CAST(id AS TEXT) = :id"
+    )
+    for start in range(0, len(rows), _PERSIST_CHUNK):
+        chunk = rows[start:start + _PERSIST_CHUNK]
+        try:
+            with db_session() as session:
+                session.execute(stmt, chunk)
+        except Exception as exc:
+            logger.debug("Genre diagnostics persist failed", error=str(exc))
 
 
 def _explain(
@@ -509,6 +528,7 @@ def resync_genres(
 
     changes: list[tuple[str, str]] = []
     changed_rows: list[dict[str, Any]] = []
+    diag_rows: list[dict[str, Any]] = []
     with_evidence = 0
 
     total_rows = len(rows)
@@ -635,6 +655,28 @@ def resync_genres(
             )
             if _apply:
                 changes.append((track_id, proposed_str))
+            try:
+                from services.popularity.rating_v2.identity import genre_input_hash
+
+                _tokens = [g.strip() for g in proposed_str.split(",") if g.strip()]
+                diag_rows.append(
+                    {
+                        "id": track_id,
+                        "hash": genre_input_hash(
+                            row, engine_version=3, config_fingerprint=""
+                        ),
+                        "diag": json.dumps(
+                            {
+                                "pipeline_version": "3",
+                                "final_core_genres": _tokens[:3],
+                                "final_markers": _tokens[3:],
+                            },
+                            sort_keys=True,
+                        ),
+                    }
+                )
+            except Exception as exc:
+                logger.debug("Genre diagnostic build failed", error=str(exc))
 
     # The walk is DONE. Publish it explicitly: the every-500 cadence can end on
     # e.g. 67000/67039, and without this frame the last visible state stays
@@ -653,6 +695,7 @@ def resync_genres(
                 lambda done, total: _report(done, stage="persist")
             ) if on_progress else None,
         )
+        _persist_genre_diagnostics(diag_rows)
         # ⭐ THE COLUMN ALONE IS NOT THE JOB. Navidrome reads the FILES, so a
         # pass that only updated the database left the library showing the old
         # genres forever ("Final Genres show this, but they haven't been pushed

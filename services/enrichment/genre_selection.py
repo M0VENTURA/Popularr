@@ -417,6 +417,9 @@ DEFAULT_SOURCE_WEIGHTS: dict[str, float] = {
     "musicbrainz_tags": 0.65,  # free-form folksonomy: must pass classification
     "wikidata": 0.80,
     "listenbrainz": 0.85,
+    # ⚠️ Last.fm is NOT in GENRE_EVIDENCE_SOURCES (SPEC §25): its weight is
+    # never consulted for production evidence. Kept non-zero only so legacy
+    # selection tests that construct a synthetic Last.fm map remain meaningful.
     "lastfm": 0.70,
     "discogs": 0.75,
     "audiodb": 0.55,
@@ -865,15 +868,6 @@ def collect_candidates(
             [raw_values] if isinstance(raw_values, str)
             else list(raw_values or [])
         )
-        # ⭐ CLAMP THE RAW POOL PER SOURCE, BEFORE CLASSIFICATION. One provider
-        # returning a whole chart/genre list must not flood the candidate pool;
-        # the cap is on VALUES, so classification and scoring still see a clean,
-        # bounded set.
-        if len(raw_list) > settings.raw_values_per_source:
-            moved.setdefault("clamped_raw", []).extend(
-                str(value) for value in raw_list[settings.raw_values_per_source:]
-            )
-            raw_list = raw_list[: settings.raw_values_per_source]
         kept_raw: list[Any] = []
         for raw_item in raw_list:
             if vocab.is_noise_value(raw_item):

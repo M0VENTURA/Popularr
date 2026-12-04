@@ -540,6 +540,8 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         "rating_input_hash": "TEXT",
         "provider_snapshot_at": "TIMESTAMP",
         "genre_input_hash": "TEXT",
+        "genre_diagnostics": "TEXT",
+        "genre_pipeline_version": "TEXT",
         "mbid": "TEXT", "suggested_mbid": "TEXT", "recording_mbid": "TEXT",
         "musicbrainz_id": "TEXT", "musicbrainz_trackid": "TEXT", "musicbrainz_albumid": "TEXT",
         "musicbrainz_album_mbid": "TEXT", "musicbrainz_artistid": "TEXT", "musicbrainz_albumartistid": "TEXT",

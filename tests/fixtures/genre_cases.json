@@ -1,0 +1,66 @@
+{
+  "killswitch": {
+    "expected": "Melodic Metalcore",
+    "source_map": {
+      "musicbrainz@track": ["Melodic Metalcore", "Metalcore"],
+      "listenbrainz@track": ["Melodic Metalcore", "Metalcore"],
+      "discogs@album": ["Metalcore"]
+    }
+  },
+  "gojira": {
+    "expected": "Progressive Death Metal",
+    "source_map": {
+      "musicbrainz@track": ["Progressive Death Metal", "Progressive Metal", "Death Metal"],
+      "listenbrainz@track": ["Progressive Death Metal", "Death Metal"],
+      "discogs@album": ["Death Metal"]
+    }
+  },
+  "opeth": {
+    "expected": "Progressive Death Metal",
+    "source_map": {
+      "musicbrainz@track": ["Progressive Death Metal", "Progressive Metal", "Death Metal"],
+      "listenbrainz@track": ["Progressive Death Metal"],
+      "discogs@album": ["Progressive Metal", "Death Metal"]
+    }
+  },
+  "candlemass": {
+    "expected": "Traditional Doom Metal",
+    "source_map": {
+      "musicbrainz@track": ["Traditional Doom Metal", "Doom Metal"],
+      "listenbrainz@track": ["Traditional Doom Metal"],
+      "discogs@album": ["Doom Metal"]
+    }
+  },
+  "cruachan": {
+    "expected": "Celtic Metal",
+    "source_map": {
+      "musicbrainz@track": ["Celtic Metal", "Folk Metal"],
+      "listenbrainz@track": ["Celtic Metal"],
+      "discogs@album": ["Folk Metal"]
+    }
+  },
+  "finntroll": {
+    "expected": "Folk Metal",
+    "source_map": {
+      "musicbrainz@track": ["Folk Metal", "Viking Metal", "Black Metal"],
+      "listenbrainz@track": ["Folk Metal", "Viking Metal"],
+      "discogs@album": ["Folk Metal", "Black Metal"]
+    }
+  },
+  "dropkick": {
+    "expected": "Celtic Punk",
+    "source_map": {
+      "musicbrainz@track": ["Celtic Punk", "Folk Punk", "Punk"],
+      "listenbrainz@track": ["Celtic Punk"],
+      "discogs@album": ["Punk"]
+    }
+  },
+  "monster_magnet": {
+    "expected": "Stoner Metal",
+    "source_map": {
+      "musicbrainz@track": ["Stoner Metal", "Stoner Rock"],
+      "listenbrainz@track": ["Stoner Metal"],
+      "discogs@album": ["Stoner Rock"]
+    }
+  }
+}

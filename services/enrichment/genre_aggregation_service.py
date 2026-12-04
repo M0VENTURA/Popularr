@@ -1245,14 +1245,14 @@ def _aggregate_genres_v2(
     are not genres and their absence would break playlist filtering.
     """
     try:
-        from services.enrichment.genre_selection import select_album_or_track_genres
+        from services.enrichment.genre_pipeline import run_genre_pipeline
 
         # ⚠️ The album title and release type MUST reach the selector: a genre's
         # ``scope`` judges ``confirm_album_title_patterns`` against the album and
         # ``confirm_release_types`` against the release-group type. Dropping them
         # here is why the vocabulary's confirmed genres (Soundtrack, Film Score,
         # Video Game Music) could be created from a track tag alone.
-        result = select_album_or_track_genres(
+        result = run_genre_pipeline(
             source_map,
             max_genres=max_genres,
             album_title=context_album,
