@@ -623,6 +623,31 @@ def resync_genres(
             _apply = approval["class"] != AUTO_REJECT and not (
                 hold_review_required and approval["class"] == REVIEW_REQUIRED
             )
+            # SPEC §32: a first-scan near-tied family is ambiguous. Do not make
+            # an irreversible automatic write; hold it for review.
+            if _apply:
+                try:
+                    from services.enrichment.genre_pipeline import run_genre_pipeline
+
+                    _ambiguity = run_genre_pipeline(
+                        source_map,
+                        max_genres=max_genres,
+                        existing_genres=existing,
+                        exact_recording=bool(
+                            str(row.get("recording_mbid") or "").strip()
+                        ),
+                    )
+                    if _ambiguity.get("blocked"):
+                        _apply = False
+                        approval = {
+                            "class": REVIEW_REQUIRED,
+                            "reasons": list(approval.get("reasons") or [])
+                            + ["GENRE_AMBIGUOUS"],
+                        }
+                except Exception as _amb_exc:
+                    logger.debug(
+                        "Genre ambiguity check failed", error=str(_amb_exc)
+                    )
             changed_rows.append(
                 {
                     "track_id": track_id,
