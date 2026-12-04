@@ -570,6 +570,23 @@ Phase 5 review additions:
 - `genre-dry-run` CLI command exports the genre preview without writes.
 - `migrate-provenance` refuses to run without `--confirm-write`; the first
   production pass is limited to snapshot, dry-run, report and genre dry-run.
+- `scripts/phase5_audit_comparison.py` builds read-only audits from a comparison
+  CSV: HIGH-below-4, large deltas, album caps, compilation fallbacks,
+  small-catalogue 5★ and machine-readable invariants. Missing comparison fields
+  are reported as NOT_EVALUABLE, never as passing.
+- Full dry-run export now adds first-observation, identity-correction,
+  single-upgrade, collision, canonical-match, fallback, cap-exception and
+  deep-cut fields.
+
+Comparison audit results (`rating-v2-comparison (2).csv`, 67,085 tracks):
+- LIVE calculated 5★: 0.
+- HIGH singles below 4★: 390 (236 upper-tier, 96 compilation fallback,
+  55 deep-cut, 2 collision, 1 hysteresis).
+- |delta| >= 2: 185 (116 promotions, 69 demotions); 0★→active: 55.
+- LEGACY_FROZEN_MIGRATED: 21,850. These remain provenance-labelled; the
+  comparison cannot separate full V2 recalculation from preservation.
+- Rashomon: 10 tracks, 3×5★ + 3×4★; exception consumption is NOT_EXPORTED.
+- No apply was performed.
 
 ## 8h. Phase 4B status (publish, verify, reverse membership, diagnostics)
 

@@ -378,6 +378,11 @@ _CSV_FIELDS = [
     "lb_listens", "lb_users", "lb_sample_confidence", "age_signal",
     "age_cohort_id", "age_cohort_version", "diagnostic_codes",
     "rating_input_hash", "automatic_apply_permitted", "preserve_or_review_reason",
+    "first_v2_observation", "identity_correction", "single_class_upgrade",
+    "collision_resolution", "lb_refresh_percentage",
+    "canonical_match_status", "canonical_match_confidence", "fallback_reason",
+    "cap_exception_consumed", "five_star_route_independent",
+    "deep_cut_displacement",
 ]
 
 
@@ -420,6 +425,31 @@ def export_dry_run(
             delta = int(result.stars) - current
             deltas[delta] += 1
             permitted, review = _apply_decision(result, delta)
+            tokens = set(result.tokens or [])
+            legacy_single = str(row.get("single_confidence") or "low").casefold()
+            current_single = str(result.single_confidence_class or "").casefold()
+            single_upgrade = bool(
+                legacy_single not in {"high", "confirmed"}
+                and current_single in {"high", "confirmed_album_cycle"}
+            )
+            old_canonical = str(row.get("canonical_song_id") or "")
+            new_canonical = str(result.canonical_song_id or "")
+            identity_correction = bool(
+                old_canonical and new_canonical and old_canonical != new_canonical
+            )
+            route = str(result.five_star_route or "")
+            five_independent = bool(
+                route and route not in {
+                    "BASE_5", "CATALOGUE_STANDOUT_ONLY", "MEDIUM_SINGLE",
+                }
+                and "CATALOGUE_STANDOUT_ONLY" not in tokens
+            )
+            compilation_fallback = "SINGLE_ARTIST_COMPILATION" in result.reason
+            canonical_status = (
+                "UNMATCHED_FALLBACK" if compilation_fallback
+                and "CANONICAL" not in result.reason
+                else "MATCHED_OR_NOT_APPLICABLE"
+            )
             output = {
                 "track_id": track_id,
                 "artist": row.get("artist"),
@@ -463,6 +493,31 @@ def export_dry_run(
                 "rating_input_hash": result.rating_input_hash,
                 "automatic_apply_permitted": "yes" if permitted else "no",
                 "preserve_or_review_reason": review,
+                "first_v2_observation": (
+                    "yes" if int(row.get("rating_engine_version") or 0) != 2
+                    or not row.get("rating_input_hash") else "no"
+                ),
+                "identity_correction": "yes" if identity_correction else "no",
+                "single_class_upgrade": "yes" if single_upgrade else "no",
+                "collision_resolution": (
+                    "yes" if result.version_collision else "no"
+                ),
+                "lb_refresh_percentage": "",
+                "canonical_match_status": canonical_status,
+                "canonical_match_confidence": "",
+                "fallback_reason": (
+                    "|".join(result.tokens)
+                    if compilation_fallback else ""
+                ),
+                "cap_exception_consumed": (
+                    "yes" if result.single_exception else "no"
+                ),
+                "five_star_route_independent": (
+                    "yes" if five_independent else "no"
+                ),
+                "deep_cut_displacement": (
+                    "yes" if "DEEP_CUT_DISPLACEMENT" in tokens else "no"
+                ),
             }
             writer.writerow(output)
             if abs(delta) >= 2:
