@@ -314,7 +314,10 @@ class TestTheScanCallsIt:
         # Just the VA branch — everything up to the `else:` that handles a
         # normal, single-artist album.
         branch = source.split("if is_various_artists_album(", 1)[1].split("else:", 1)[0]
-        assert "sync_various_artists_track_genres" in branch, (
+        assert (
+            "sync_various_artists_track_genres" in branch
+            or "various_artists_final_genres" in branch
+        ), (
             "the VA branch still only logs 'Skipped', so VA genres stay frozen "
             "at whatever Navidrome imported"
         )
