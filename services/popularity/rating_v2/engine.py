@@ -16,6 +16,29 @@ import statistics
 from typing import Any, Iterable, Mapping
 
 from services.popularity.rating_v2.config import get_rating_v2_config
+from services.popularity.rating_v2.evidence import (
+    LB_LOW,
+    catalogue_only_5star_allowed,
+    campaign_confidence,
+    choose_rating_mode,
+    deep_cut_displaces,
+    hysteresis_stars,
+    lb_reliability,
+    rating_confidence,
+    shrunk_catalogue_percentile,
+    single_class,
+    single_identity_confidence,
+    single_timing_class,
+)
+from services.popularity.rating_v2.identity import (
+    canonical_song_id,
+    config_version,
+    core_album_id,
+    is_core_track,
+    rating_input_hash,
+    recording_id,
+    version_class,
+)
 
 _NON_VERSION_QUALIFIER_RE = re.compile(
     r"\s*[\(\[]\s*(?:"
@@ -82,6 +105,31 @@ class RatingV2Result:
     va_mode: bool = False
     single_artist_compilation: bool = False
     absolute_popularity: float | None = None
+    # ── Phase 2 diagnostics (SPEC §22, §37) ─────────────────────────────
+    rating_mode: str | None = None
+    lb_sample_confidence: str | None = None
+    shrunk_catalogue_percentile: float | None = None
+    album_percentile_status: str | None = None
+    five_star_candidate: bool | None = None
+    upper_tier_rank: int | None = None
+    single_cap_exception: bool | None = None
+    version_collision: bool | None = None
+    rating_confidence: float | None = None
+    rating_input_hash: str | None = None
+    rating_config_version: str | None = None
+    age_cohort_id: str | None = None
+    age_cohort_version: str | None = None
+    single_identity_confidence: float | None = None
+    single_campaign_confidence: float | None = None
+    single_confidence_class: str | None = None
+    single_timing_class: str | None = None
+    single_match_type: str | None = None
+    single_release_date: str | None = None
+    canonical_song_id: str | None = None
+    recording_id: str | None = None
+    version_class: str | None = None
+    core_album_id: str | None = None
+    is_core_track: bool | None = None
     tokens: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -109,6 +157,30 @@ class RatingV2Result:
             "v2_upper_tier_max": self.upper_tier_max,
             "v2_coverage_ok": self.coverage_ok,
             "v2_diagnostic": self.diagnostic,
+            "rating_mode": self.rating_mode,
+            "lb_sample_confidence": self.lb_sample_confidence,
+            "shrunk_catalogue_percentile": self.shrunk_catalogue_percentile,
+            "album_percentile_status": self.album_percentile_status,
+            "five_star_candidate": self.five_star_candidate,
+            "upper_tier_rank": self.upper_tier_rank,
+            "single_cap_exception": self.single_cap_exception,
+            "version_collision": self.version_collision,
+            "rating_confidence": self.rating_confidence,
+            "rating_input_hash": self.rating_input_hash,
+            "rating_config_version": self.rating_config_version,
+            "age_cohort_id": self.age_cohort_id,
+            "age_cohort_version": self.age_cohort_version,
+            "single_identity_confidence": self.single_identity_confidence,
+            "single_campaign_confidence": self.single_campaign_confidence,
+            "single_confidence_class": self.single_confidence_class,
+            "single_timing_class": self.single_timing_class,
+            "single_match_type": self.single_match_type,
+            "single_release_date": self.single_release_date,
+            "canonical_song_id": self.canonical_song_id,
+            "recording_id": self.recording_id,
+            "version_class": self.version_class,
+            "core_album_id": self.core_album_id,
+            "is_core_track": self.is_core_track,
         }
 
 
@@ -657,6 +729,30 @@ def rate_library(
         row.setdefault("_v2_signal", lb_signal(row))
         row.setdefault("_v2_age", age_days(row, today))
 
+    # ── Phase 2 evidence annotations (SPEC §5, §8, §12) ─────────────────
+    _config_version = config_version(cfg)
+    for row in prepared:
+        row["_v2_lb_reliability"] = lb_reliability(
+            _get(row, "listenbrainz_listens"),
+            _get(row, "listenbrainz_users"),
+            cfg,
+        )
+        row["_v2_config_version"] = _config_version
+        _legacy_single = str(_get(row, "single_confidence") or "low")
+        _identity = single_identity_confidence(_legacy_single)
+        _timing = single_timing_class(
+            _get(row, "single_release_date"),
+            _get(row, "releasedate") or _get(row, "release_year"),
+            cfg,
+        )
+        _campaign = campaign_confidence(_timing)
+        row["_v2_single_identity"] = _identity
+        row["_v2_single_campaign"] = _campaign
+        row["_v2_single_timing"] = _timing.value
+        row["_v2_single_class"] = single_class(
+            _identity, _campaign, _timing, cfg, legacy_confidence=_legacy_single
+        ).value
+
     # ── LB version collisions ────────────────────────────────────────────
     # A live recording without its own MBID, or one carrying EXACTLY the studio
     # listens/users pair, is not independent evidence.
@@ -762,6 +858,8 @@ def rate_library(
 
     # ── Artist percentiles ───────────────────────────────────────────────
     catalogue_pct: dict[str, float] = {}
+    catalogue_pct_measured: dict[str, float] = {}
+    catalogue_size_by_artist: dict[str, int] = {}
     for artist, keys in artist_groups.items():
         canonical = [canonical_rows[(artist, key[1])] for key in keys]
         values = [
@@ -770,18 +868,27 @@ def rate_library(
             if row.get("_v2_age_signal") is not None
         ]
         pcts = _percentiles_for(values)
+        size = len(values)
+        catalogue_size_by_artist[artist] = size
         for row in canonical:
             rid = track_id(row)
             if rid in pcts:
-                catalogue_pct[rid] = pcts[rid]
+                catalogue_pct_measured[rid] = pcts[rid]
+                catalogue_pct[rid] = shrunk_catalogue_percentile(
+                    pcts[rid], size, cfg
+                )
     # Every copy of a canonical recording shares the catalogue position.
     for row in prepared:
-        canonical = canonical_rows.get(
-            (catalogue_artist(row, cfg).casefold(), canonical_key(row)[1])
-        )
+        _artist_key = catalogue_artist(row, cfg).casefold()
+        canonical = canonical_rows.get((_artist_key, canonical_key(row)[1]))
         cid = track_id(canonical) if canonical else ""
         if cid in catalogue_pct:
-            row["_v2_catalogue_pct"] = catalogue_pct[cid]
+            # Thresholds use the MEASURED percentile (the 0.90/0.60 cut points
+            # are defined on it). Shrinkage is persisted as a separate
+            # confidence/reliability signal, as SPEC §8 describes.
+            row["_v2_catalogue_pct"] = catalogue_pct_measured.get(cid)
+            row["_v2_catalogue_pct_shrunk"] = catalogue_pct[cid]
+            row["_v2_catalogue_size"] = catalogue_size_by_artist.get(_artist_key)
 
     # ── Album groups: core curve, strength, tier ────────────────────────
     album_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -841,6 +948,9 @@ def rate_library(
         group = album_groups[key]
         artist = catalogue_artist(group[0], cfg).casefold()
         meta["tier"] = album_tier(meta["strength"], artist_best.get(artist), cfg)
+        for row in group:
+            row["_v2_album_meta"] = meta
+            row["single_artist_compilation"] = meta["single_artist_compilation"]
 
     # ── Coverage + base results ─────────────────────────────────────────
     artist_totals: dict[str, int] = defaultdict(int)
@@ -949,7 +1059,7 @@ def rate_library(
 
         artist = catalogue_artist(row, cfg).casefold()
         key = album_key(row)
-        catalogue_size = artist_totals[artist]
+        catalogue_size = catalogue_size_by_artist.get(artist, artist_totals[artist])
         catalogue_too_small = (
             catalogue_size < int(cfg["coverage"]["minimum_catalogue_tracks"])
         )
@@ -1110,6 +1220,71 @@ def rate_library(
             result.tokens.append("LEGACY_FROZEN_MIGRATED")
         results[rid] = result
 
+    # ── Phase 2 diagnostics post-pass (SPEC §22, §37, §38) ──────────────
+    for row in prepared:
+        result = results.get(track_id(row))
+        if result is None:
+            continue
+        artist = catalogue_artist(row, cfg).casefold()
+        key = album_key(row)
+        _cat_cov = (
+            artist_valid[artist] / artist_totals[artist]
+            if artist_totals[artist] else 0.0
+        )
+        _alb_cov = (
+            album_valid[key] / album_totals[key]
+            if album_totals[key] else 0.0
+        )
+        _recording = str(_get(row, "recording_mbid") or "").strip()
+        result.rating_mode = (
+            "VA_ABSOLUTE" if result.va_mode else choose_rating_mode(row, cfg).value
+        )
+        result.lb_sample_confidence = row.get("_v2_lb_reliability")
+        result.shrunk_catalogue_percentile = row.get("_v2_catalogue_pct_shrunk")
+        result.album_percentile_status = (
+            "PARTIAL"
+            if _alb_cov < float(cfg["coverage"]["album_min"])
+            else "OK"
+        )
+        result.version_collision = bool(row.get("_v2_collision"))
+        result.rating_config_version = row.get("_v2_config_version")
+        result.age_cohort_id = str(row.get("_v2_cohort_label") or "") or None
+        result.age_cohort_version = "1"
+        result.single_identity_confidence = row.get("_v2_single_identity")
+        result.single_campaign_confidence = row.get("_v2_single_campaign")
+        result.single_confidence_class = row.get("_v2_single_class")
+        result.single_timing_class = row.get("_v2_single_timing")
+        result.single_match_type = str(_get(row, "single_status") or "") or None
+        result.single_release_date = (
+            str(_get(row, "single_release_date") or "") or None
+        )
+        result.canonical_song_id = canonical_song_id(row)
+        result.recording_id = recording_id(row)
+        result.version_class = version_class(row).value
+        result.core_album_id = core_album_id(row)
+        result.is_core_track = is_core_track(row)
+        result.rating_confidence = rating_confidence(
+            recording_identity=(
+                1.0 if _recording
+                else 0.6 if row.get("_v2_catalogue_pct") is not None
+                else 0.3
+            ),
+            lb_reliability_class=str(result.lb_sample_confidence or LB_LOW),
+            catalogue_coverage=_cat_cov,
+            album_coverage=_alb_cov,
+            single_evidence=float(row.get("_v2_single_identity") or 0.0),
+            cfg=cfg,
+        )
+        result.rating_input_hash = rating_input_hash(
+            row,
+            engine_version=2,
+            config_fingerprint=str(row.get("_v2_config_version") or ""),
+            context={
+                "album_tier": result.album_tier,
+                "album_percentile_status": result.album_percentile_status,
+            },
+        )
+
     # ── 5★ candidates and album slots ───────────────────────────────────
     for key, group in album_groups.items():
         meta = album_meta[key]
@@ -1133,7 +1308,10 @@ def rate_library(
             if cat is None or album is None:
                 continue
             routes: list[str] = []
-            if cat >= cfg["five_star"]["catalogue_standout_min"]:
+            if (
+                cat >= cfg["five_star"]["catalogue_standout_min"]
+                and catalogue_only_5star_allowed(result.catalogue_size, cfg)
+            ):
                 routes.append("CATALOGUE_STANDOUT")
             if (
                 _is_strong_single(result.single_confidence)
@@ -1169,6 +1347,8 @@ def rate_library(
             result.stars = 5
             result.five_star_route = "+".join(routes)
             result.five_star_slot_rank = rank
+            result.five_star_candidate = True
+            result.upper_tier_rank = rank
             result.tokens = routes + ["FIVE_STAR_SLOT"]
             assigned_ids.add(result.track_id)
 
@@ -1213,6 +1393,7 @@ def rate_library(
                     result.stars = 5
                     result.five_star_route = "SLOT_FILL"
                     result.five_star_slot_rank = fill_rank
+                    result.five_star_candidate = True
                     result.tokens = ["FIVE_STAR_FILL"]
 
     # ── 4★ / base fallback ──────────────────────────────────────────────
@@ -1330,18 +1511,64 @@ def rate_library(
             if result.single_exception and kept_single < max_exceptions:
                 kept.append(result)
                 kept_single += 1
+
+        # SPEC §17: a clearly stronger non-single may displace a weak 4★ single.
+        for _single in list(kept):
+            if not _single.single_exception:
+                continue
+            for _cand in fours:
+                if _cand in kept or _cand.single_exception:
+                    continue
+                if deep_cut_displaces(_cand, _single, cfg):
+                    kept.remove(_single)
+                    kept.append(_cand)
+                    _single.stars = 3
+                    _single.demotion_reason = "DEEP_CUT_DISPLACEMENT"
+                    _single.tokens = ["DEEP_CUT_DISPLACEMENT"]
+                    _cand.tokens.append("DEEP_CUT_DISPLACED")
+                    break
+
         for result in fours:
             if result in kept:
                 continue
-            result.stars = 3
-            result.demotion_reason = "UPPER_TIER_CAP"
-            result.tokens = ["UPPER_TIER_CAP"]
+            if result.stars >= 4:
+                result.stars = 3
+            result.demotion_reason = result.demotion_reason or "UPPER_TIER_CAP"
+            if "DEEP_CUT_DISPLACEMENT" not in result.tokens:
+                result.tokens = ["UPPER_TIER_CAP"]
+        for rank, result in enumerate(kept, start=1):
+            result.upper_tier_rank = rank
+            if result.single_exception:
+                result.single_cap_exception = True
         count = sum(1 for result in rated if result.stars >= 4)
         for result in rated:
             result.upper_tier_count = count
             result.upper_tier_max = cap + min(
                 sum(1 for r in fours if r.single_exception), max_exceptions
             )
+
+    # ── Hysteresis (SPEC §23): V2 → V2 recalculation only ───────────────
+    for row in prepared:
+        result = results.get(track_id(row))
+        if result is None or result.preserved or not result.coverage_ok:
+            continue
+        if result.va_mode or result.single_artist_compilation:
+            continue
+        previous = _as_int(_get(row, "stars"), 0)
+        previous_version = _as_int(_get(row, "rating_engine_version"), 0)
+        if previous < 1 or previous_version != 2:
+            continue
+        adjusted = hysteresis_stars(
+            previous,
+            int(result.stars),
+            result.catalogue_percentile,
+            cfg,
+            previous_engine_version=previous_version,
+        )
+        if adjusted != result.stars:
+            result.stars = adjusted
+            result.tokens.append("HYSTERESIS")
+            result.demotion_reason = result.demotion_reason or "HYSTERESIS"
 
     # ── Live penalty ────────────────────────────────────────────────────
     for row in prepared:

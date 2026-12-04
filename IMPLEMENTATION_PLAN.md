@@ -432,7 +432,40 @@ the canonical catalogue population, and UI exposure of the SPEC key names.
 
 ---
 
-## 9. Phase 0 report (SPEC §43 format)
+## 8c. Phase 2 status (implemented)
+
+- `services/popularity/rating_v2/evidence.py`: LB reliability classes, catalogue
+  shrinkage (`reliability_k`), catalogue-only-5★ minimum, single identity
+  confidence, timing windows, campaign strength, single classes, weighted
+  rating confidence, rating-mode selection, V2→V2 hysteresis, deep-cut
+  displacement.
+- Engine: LB reliability annotated per row; measured percentile drives the
+  0.90/0.60 thresholds while the shrunk percentile is persisted; catalogue-only
+  5★ requires the configured minimum; single identity/campaign/timing/class
+  computed; rating mode and confidence persisted; identity columns
+  (`canonical_song_id`, `recording_id`, `version_class`, `core_album_id`,
+  `is_core_track`) populated; 5★ candidate flags and upper-tier ranks; deep-cut
+  displacement; V2→V2 hysteresis before the version cap.
+- Service: all new diagnostics are written by `persist_v2_diagnostics`
+  (`rating_mode`, LB sample, shrunk percentile, album status, candidate/rank/
+  exception, collision, confidence, hashes, cohorts, single dimensions,
+  identity).
+- Tests: `tests/test_phase2_evidence_and_policy.py`,
+  `tests/test_phase2_diagnostics_persist.py`.
+
+Phase 2 not yet covered (deferred/limitations):
+- The detector still emits legacy `single_confidence`; identity/campaign
+  confidence and timing are derived from it (unknown timing preserves the
+  legacy class). Wiring the detector to emit two raw dimensions is next.
+- Discogs video evidence scoring is not yet integrated.
+- The rating-confidence gate is computed and persisted but not yet enforcing
+  the delta/auto-apply policy.
+- V1/V2 comparison export and the machine-readable invariant report await
+  Phase 5.
+- Canonical catalogue dedupe across albums (greatest-hits/remaster copies) is
+  still album-scoped.
+
+
 
 ```text
 Phase: 0 — Repository gap analysis
