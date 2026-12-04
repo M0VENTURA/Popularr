@@ -553,11 +553,23 @@ provenance and is not reclassified as generated output.
 
 Validation run status:
 - Tooling and rollback drill are covered by `tests/test_phase5_validation.py`
-  (6 passing).
+  (8 passing).
 - A real production-library execution could not be performed in this
-  environment: the PostgreSQL driver (`psycopg2`) is not installed and no
-  production database is reachable here. Run the CLI in the deployment
-  environment before tuning anything.
+  environment: the PostgreSQL driver is installed, but no PostgreSQL server is
+  listening on the configured localhost:5432, so no artifacts were produced.
+  Run the CLI in the deployment environment before tuning anything.
+
+Phase 5 review additions:
+- Rollback now restores/synchronises all cutover surfaces: DB stars, file rating
+  tags, DB genres, file genre tags, Navidrome ratings, generated playlists and the
+  reverse `playlists_included_in` index. Snapshot stores actual file rating/genre
+  values when readable.
+- `report` now includes playlist invariants: below-4★, duplicate canonical,
+  artist-cap, core-genre marker leakage and lower-star-selected while an eligible
+  higher star exists.
+- `genre-dry-run` CLI command exports the genre preview without writes.
+- `migrate-provenance` refuses to run without `--confirm-write`; the first
+  production pass is limited to snapshot, dry-run, report and genre dry-run.
 
 ## 8h. Phase 4B status (publish, verify, reverse membership, diagnostics)
 

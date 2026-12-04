@@ -42,7 +42,10 @@ class TestSnapshotRollback:
             " genres = 'Pop', genre_source = 'popularr_generated' WHERE id = 't1'"
         ))
         db_session.commit()
-        assert p5.rollback("run-test-1")["restored"] == 1
+        assert p5.rollback(
+            "run-test-1", restore_files=False, restore_navidrome=False,
+            rebuild_playlists=False,
+        )["restored"] == 1
         row = db_session.execute(text(
             "SELECT stars, rating_source, genres, genre_source, previous_stars"
             " FROM tracks WHERE id = 't1'"
@@ -80,6 +83,68 @@ class TestProvenance:
         assert p5.classify_provenance(
             "user_manual_override", "ARTIST_ALBUM"
         ) == "LEGACY_POPULARR_V1"
+
+
+class TestRollbackSurfaces:
+    def test_rollback_rewrites_file_tags_and_navidrome(self, db_session, monkeypatch):
+        db_session.execute(text("DELETE FROM tracks"))
+        _seed(db_session, "t-surface", stars=4, source=None, genre="Rock")
+        db_session.commit()
+        p5.create_snapshot("run-surface", read_file_tags=False)
+
+        calls = {"file_rating": [], "file_genres": [], "navidrome": []}
+        import services.metadata.tag_file_service as tags
+        import services.navidrome.rating_sync_service as nav
+
+        monkeypatch.setattr(
+            tags, "write_rating_to_file",
+            lambda path, stars: calls["file_rating"].append((path, stars)) or True,
+        )
+        monkeypatch.setattr(
+            tags, "write_tags_to_file",
+            lambda path, values, **kw: calls["file_genres"].append(values) or True,
+        )
+        monkeypatch.setattr(
+            nav, "sync_track_rating_to_navidrome",
+            lambda track_id, stars: calls["navidrome"].append((track_id, stars)) or True,
+        )
+        db_session.execute(text(
+            "UPDATE tracks SET stars = 5, genres = 'Pop' WHERE id = 't-surface'"
+        ))
+        db_session.commit()
+        result = p5.rollback(
+            "run-surface", rebuild_playlists=False,
+        )
+        assert result["files_restored"] == 1
+        assert result["navidrome_restored"] == 1
+        assert calls["file_rating"] == [("/m/x.flac", 4)]
+        assert calls["file_genres"][0]["genres"] == "Rock"
+        assert calls["navidrome"] == [("t-surface", 4)]
+
+
+class TestPlaylistInvariants:
+    def test_lower_star_and_marker_leakage_are_reported(self, db_session):
+        db_session.execute(text("DELETE FROM tracks"))
+        db_session.execute(text("DELETE FROM playlist_entries WHERE playlist_id = 'pl-inv'"))
+        db_session.execute(text("DELETE FROM playlists WHERE playlist_id = 'pl-inv'"))
+        _seed(db_session, "selected-4", stars=4, genre="Metal")
+        _seed(db_session, "omitted-5", stars=5, genre="Metal")
+        _seed(db_session, "marker", stars=5, genre="Metal, Live")
+        db_session.execute(text(
+            "INSERT INTO playlists (playlist_id, name, source, type, song_count,"
+            " managed_type) VALUES ('pl-inv', 'Metal - Top Tracks', 'navidrome',"
+            " 'playlist', 3, 'genre')"
+        ))
+        for position, track_id in enumerate(("selected-4", "marker"), start=1):
+            db_session.execute(text(
+                "INSERT INTO playlist_entries (playlist_id, track_id, position)"
+                " VALUES ('pl-inv', :id, :pos)"
+            ), {"id": track_id, "pos": position})
+        db_session.commit()
+        report = p5.validate_playlist_invariants()
+        assert report["lower_star_selected_while_eligible_higher_star_available"]
+        assert report["core_genre_marker_leakage"]
+        assert report["hard_violations"] > 0
 
 
 class TestDryRun:

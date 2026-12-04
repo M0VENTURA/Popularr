@@ -93,6 +93,7 @@ def create_snapshot(
     run_id: str | None = None,
     *,
     scope: dict[str, Any] | None = None,
+    read_file_tags: bool = True,
 ) -> dict[str, Any]:
     """Capture rollback state BEFORE any migration write. Never overwrites a run."""
     _ensure_tables()
@@ -121,10 +122,22 @@ def create_snapshot(
         )
         payload = []
         for state in states:
+            actual: dict[str, Any] = {}
+            if read_file_tags and state.get("file_path"):
+                try:
+                    from services.metadata.album_tag_sync_service import (
+                        _read_file_values,
+                    )
+
+                    actual = _read_file_values(str(state["file_path"]))
+                except Exception:
+                    actual = {}
             file_tag = {
                 "file_path": state.get("file_path"),
-                "stars": state.get("stars"),
-                "genres": state.get("genres"),
+                "db_stars": state.get("stars"),
+                "db_genres": state.get("genres"),
+                "file_rating": actual.get("rating"),
+                "file_genres": actual.get("genres"),
                 "rating_source": state.get("rating_source"),
             }
             payload.append({
@@ -158,14 +171,26 @@ def create_snapshot(
     return {"run_id": run_id, "tracks": len(states)}
 
 
-def rollback(run_id: str) -> dict[str, int]:
-    """Restore captured track/genre state. Executable and idempotent."""
+def rollback(
+    run_id: str,
+    *,
+    restore_files: bool = True,
+    restore_navidrome: bool = True,
+    rebuild_playlists: bool = True,
+) -> dict[str, Any]:
+    """Restore every cutover surface, not just the database.
+
+    Order: DB first, then file rating/genre tags, Navidrome stars, generated
+    playlists, and finally the reverse playlist index.
+    """
     with db_session() as session:
         rows = session.execute(
             text(f"SELECT * FROM {SNAPSHOT_ROWS} WHERE run_id = :run"),
             {"run": run_id},
         ).fetchall() or []
         restored = 0
+        file_ok = file_fail = nav_ok = nav_fail = 0
+        playlist_names: set[str] = set()
         for row in rows:
             data = dict(row._mapping)
             session.execute(
@@ -188,12 +213,109 @@ def rollback(run_id: str) -> dict[str, int]:
                 },
             )
             restored += 1
+            try:
+                playlists = json.loads(
+                    data.get("previous_playlists_included_in") or "[]"
+                )
+            except (TypeError, ValueError):
+                playlists = []
+            playlist_names.update(str(name) for name in playlists if str(name))
+        session.commit()
+
+    # File tags: rating and genre values returned to their captured DB state.
+    if restore_files:
+        for row in rows:
+            data = dict(row._mapping)
+            try:
+                file_tag = json.loads(data.get("previous_file_tag_json") or "{}")
+            except (TypeError, ValueError):
+                file_tag = {}
+            path = str(file_tag.get("file_path") or "")
+            if not path:
+                continue
+            try:
+                from services.metadata.tag_file_service import (
+                    write_rating_to_file,
+                    write_tags_to_file,
+                )
+
+                ok = True
+                if data.get("previous_stars") is not None:
+                    ok = write_rating_to_file(path, int(data["previous_stars"])) and ok
+                if data.get("previous_genres"):
+                    ok = write_tags_to_file(
+                        path, {"genres": data["previous_genres"]}
+                    ) and ok
+                if ok:
+                    file_ok += 1
+                else:
+                    file_fail += 1
+            except Exception:
+                file_fail += 1
+
+    # Navidrome rating state follows the restored DB stars.
+    if restore_navidrome:
+        try:
+            from services.navidrome.rating_sync_service import (
+                sync_track_rating_to_navidrome,
+            )
+
+            for row in rows:
+                data = dict(row._mapping)
+                if data.get("previous_stars") is None:
+                    continue
+                try:
+                    if sync_track_rating_to_navidrome(
+                        str(data.get("track_id")), int(data["previous_stars"])
+                    ):
+                        nav_ok += 1
+                    else:
+                        nav_fail += 1
+                except Exception:
+                    nav_fail += 1
+        except Exception:
+            nav_fail = len(rows)
+
+    # Generated playlists are rebuilt from the restored committed state, then
+    # the reverse index is rebuilt from verified actual membership.
+    playlists_ok = playlists_fail = 0
+    index: dict[str, Any] = {}
+    if rebuild_playlists and playlist_names:
+        try:
+            from services.popularity.stages.finalise_stage import (
+                regenerate_managed_playlist,
+                refresh_playlist_index,
+            )
+
+            for name in sorted(playlist_names):
+                try:
+                    result = regenerate_managed_playlist(name) or {}
+                    if result.get("ok"):
+                        playlists_ok += 1
+                    else:
+                        playlists_fail += 1
+                except Exception:
+                    playlists_fail += 1
+            index = refresh_playlist_index() or {}
+        except Exception:
+            playlists_fail = len(playlist_names)
+
+    with db_session() as session:
         session.execute(
             text(f"UPDATE {SNAPSHOT_RUNS} SET status = 'rolled_back' WHERE run_id = :run"),
             {"run": run_id},
         )
         session.commit()
-    return {"restored": restored}
+    return {
+        "restored": restored,
+        "files_restored": file_ok,
+        "files_failed": file_fail,
+        "navidrome_restored": nav_ok,
+        "navidrome_failed": nav_fail,
+        "playlists_rebuilt": playlists_ok,
+        "playlists_failed": playlists_fail,
+        "playlists_included_in": index,
+    }
 
 
 def classify_provenance(source: Any, rating_mode: Any = None) -> str:
@@ -381,6 +503,147 @@ def validate_generated_playlists() -> dict[str, Any]:
         "below_4star": below,
         "duplicate_canonical": duplicates,
         "hard_violations": len(below) + len(duplicates),
+    }
+
+
+_MARKER_TOKENS = {
+    "soundtrack", "comedy", "christmas", "holiday", "cover", "live",
+    "acoustic", "remix", "instrumental",
+}
+_ALLOWED_MARKER_GENRES = {"comedy rock", "film score"}
+
+
+def _genre_tokens(value: Any) -> set[str]:
+    if isinstance(value, (list, tuple, set)):
+        items = [str(item) for item in value]
+    else:
+        raw = str(value or "").strip()
+        try:
+            parsed = json.loads(raw)
+            items = [str(item) for item in parsed] if isinstance(parsed, list) else [raw]
+        except (TypeError, ValueError):
+            items = [raw]
+    tokens: set[str] = set()
+    for item in items:
+        for token in str(item).replace(";", ",").replace("|", ",").split(","):
+            cleaned = token.strip().strip('[]"').casefold()
+            if cleaned:
+                tokens.add(cleaned)
+    return tokens
+
+
+def validate_playlist_invariants() -> dict[str, Any]:
+    """SPEC Phase 4/4B hard invariants over generated playlist membership."""
+    from services.playlists.playlist_integration import select_top_tracks
+
+    try:
+        from helpers.config_helpers import get_playlists_config
+
+        cfg = get_playlists_config() or {}
+    except Exception:
+        cfg = {}
+    cap = int(cfg.get("genre_playlists_max_per_artist") or 0)
+    with db_session() as session:
+        rows = session.execute(text(
+            "SELECT p.name, pe.track_id, COALESCE(t.stars, t.star_rating, 0) AS stars,"
+            " t.canonical_song_id, t.genres, COALESCE(t.album_artist, t.artist) AS artist"
+            " FROM playlist_entries pe"
+            " JOIN playlists p ON p.playlist_id = pe.playlist_id"
+            " LEFT JOIN tracks t ON t.id = pe.track_id"
+            " WHERE p.name LIKE '%Essential Collection%'"
+            " OR p.name LIKE '% - Top Tracks'"
+            " ORDER BY p.name, pe.position"
+        )).fetchall() or []
+        candidates = session.execute(text(
+            "SELECT id, COALESCE(stars, star_rating, 0) AS stars, genres,"
+            " COALESCE(album_artist, artist) AS artist"
+            " FROM tracks WHERE COALESCE(stars, star_rating, 0) >= 4"
+        )).fetchall() or []
+
+    by_playlist: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for name, track_id, stars, canonical, genres, artist in rows:
+        by_playlist[str(name)].append({
+            "id": str(track_id), "stars": int(stars or 0),
+            "canonical_song_id": canonical, "genres": genres or "",
+            "artist": artist or "",
+        })
+    candidate_rows = [
+        {"id": str(r[0]), "stars": int(r[1] or 0), "genres": r[2] or "",
+         "artist": r[3] or ""}
+        for r in candidates
+    ]
+
+    below, duplicates, cap_violations, marker_leaks, lower_star = [], [], [], [], []
+    for name, members in by_playlist.items():
+        for member in members:
+            if member["stars"] < 4:
+                below.append({**member, "playlist": name})
+        seen: dict[str, list[str]] = defaultdict(list)
+        artist_counts: Counter[str] = Counter()
+        for member in members:
+            artist_counts[member["artist"]] += 1
+            if member["canonical_song_id"]:
+                seen[str(member["canonical_song_id"])].append(member["id"])
+            genre_tokens = _genre_tokens(member["genres"])
+            leaked = (genre_tokens & _MARKER_TOKENS) - _ALLOWED_MARKER_GENRES
+            if leaked:
+                marker_leaks.append({
+                    "playlist": name, "track_id": member["id"],
+                    "markers": sorted(leaked),
+                })
+        duplicates.extend(
+            {"playlist": name, "canonical_song_id": canonical, "track_ids": ids}
+            for canonical, ids in seen.items() if len(ids) > 1
+        )
+        if cap > 0 and name.endswith(" - Top Tracks"):
+            cap_violations.extend(
+                {"playlist": name, "artist": artist, "count": count, "cap": cap}
+                for artist, count in artist_counts.items() if count > cap
+            )
+        # Higher-star-first: simulate the same selection on the relevant pool.
+        member_ids = {member["id"] for member in members}
+        if any(member["stars"] == 4 for member in members):
+            if name.endswith(" - Top Tracks"):
+                scope = name[: -len(" - Top Tracks")].casefold()
+                scope_candidates = [
+                    candidate for candidate in candidate_rows
+                    if scope in str(candidate["genres"] or "").casefold()
+                ]
+            else:
+                artist_scope = name[: -len(" - Essential Collection")].casefold()
+                scope_candidates = [
+                    candidate for candidate in candidate_rows
+                    if str(candidate["artist"] or "").casefold() == artist_scope
+                ]
+            pool = list(members) + [
+                candidate for candidate in scope_candidates
+                if candidate["id"] not in member_ids
+            ]
+            selected = select_top_tracks(
+                pool, max_tracks=len(members), max_per_artist=cap or None,
+            )
+            omitted_five = [
+                row for row in selected["selected"]
+                if row["stars"] == 5 and row["id"] not in member_ids
+            ]
+            if omitted_five:
+                lower_star.append({
+                    "playlist": name,
+                    "selected_4star_ids": [
+                        member["id"] for member in members if member["stars"] == 4
+                    ],
+                    "eligible_5star_ids": [row["id"] for row in omitted_five],
+                })
+    return {
+        "below_4star": below,
+        "duplicate_canonical": duplicates,
+        "artist_cap_violations": cap_violations,
+        "core_genre_marker_leakage": marker_leaks,
+        "lower_star_selected_while_eligible_higher_star_available": lower_star,
+        "hard_violations": (
+            len(below) + len(duplicates) + len(cap_violations) + len(marker_leaks)
+            + len(lower_star)
+        ),
     }
 
 
