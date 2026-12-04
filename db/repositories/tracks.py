@@ -296,12 +296,16 @@ def update_track_single_status(
     track_id: str,
     is_single: bool,
     confidence: Any,
+    extra: dict[str, Any] | None = None,
 ) -> None:
     """[COMPLIANT] Persist single-detection results for a track.
 
     ``confidence`` is a string label (``'high'``/``'medium'``/``'low'``/
     ``'user'``) matching what the star-rating stage and templates compare
     against. Numeric confidence values are also accepted and mapped here.
+
+    ``extra`` carries the SPEC §12 dimensions (identity/campaign confidence,
+    timing/class, match type, release date). Only known columns are written.
     """
     if not track_id:
         return
@@ -312,14 +316,28 @@ def update_track_single_status(
             confidence = "medium"
         else:
             confidence = "low"
+    fields: dict[str, Any] = {
+        "is_single": is_single,
+        "single_confidence": confidence,
+    }
+    allowed = {
+        "single_identity_confidence",
+        "single_campaign_confidence",
+        "single_timing_class",
+        "single_confidence_class",
+        "single_match_type",
+        "single_release_date",
+    }
+    for key, value in (extra or {}).items():
+        if key in allowed:
+            fields[key] = value
+    assignments = ", ".join(f"{column} = :{column}" for column in fields)
+    params = dict(fields)
+    params["id"] = track_id
     with db_session() as session:
         session.execute(
-            text("""
-                UPDATE tracks
-                SET is_single = :is_single, single_confidence = :confidence
-                WHERE id = :id
-            """),
-            {"is_single": is_single, "confidence": confidence, "id": track_id},
+            text(f"UPDATE tracks SET {assignments} WHERE id = :id"),
+            params,
         )
 
 def clear_disc_number(artist, album, force_clear=False):

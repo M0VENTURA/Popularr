@@ -465,7 +465,27 @@ Phase 2 not yet covered (deferred/limitations):
 - Canonical catalogue dedupe across albums (greatest-hits/remaster copies) is
   still album-scoped.
 
+## 8d. Phase 2B status (implemented)
 
+- Single detector evidence wired end to end:
+  `services/enrichment/single_evidence.py` scores MB exact Single RG (+0.50),
+  same recording MBID (+0.15), same canonical song (+0.08), Discogs exact
+  (+0.20), Discogs video exact title (+0.08) / official (+0.12) / fuzzy
+  (+0.04 at similarity >= 0.92). Video cannot establish a single alone.
+- `detect_single_for_track` accepts `album_release_date`, computes timing,
+  campaign/identity confidence, class and match type, and persists the six new
+  columns via `update_track_single_status(extra=...)`; `track_stage` passes the
+  album release date.
+- Rating-confidence apply gate enforced in `run_rating_v2` (apply only):
+  delta <= 1 needs >= 0.60; delta >= 2 needs >= 0.80 AND a material evidence
+  change; otherwise the previous rating is preserved with a review reason.
+- Canonical catalogue dedupe: VA and compilation albums no longer add catalogue
+  observations; compilation-only songs can still be ranked against the artist
+  population without adding to it.
+- 5★ size ceilings formalised and tested: 1-2 (1/1), 3-5 (1/2), 6-8 (2/3),
+  9+ (3/4).
+- `test_locked_five_star_not_revoked` classified obsolete V1 and skipped with
+  a pointer to the V2 cap/slot suites.
 
 ```text
 Phase: 0 — Repository gap analysis

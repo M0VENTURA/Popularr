@@ -790,8 +790,22 @@ def rate_library(
             row["_v2_collision"] = True
 
     # ── Canonical artist catalogue ───────────────────────────────────────
+    # SPEC §7/§9: catalogue observations come only from canonical, non-
+    # compilation material. Greatest-hits/anthology/box-set/VA copies may
+    # reference a canonical song but must not add an observation.
+    _pre_album_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in prepared:
+        _pre_album_groups[album_key(row)].append(row)
+    _catalogue_excluded_albums = {
+        _key for _key, _rows in _pre_album_groups.items()
+        if _album_is_compilation(_rows)
+    }
     artist_groups: dict[str, dict[tuple[str, str], list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     for row in prepared:
+        if album_key(row) in _catalogue_excluded_albums:
+            continue
+        if is_various_artists_album(row, cfg):
+            continue
         artist_groups[catalogue_artist(row, cfg).casefold()][canonical_key(row)].append(row)
     canonical_rows: dict[tuple[str, str], dict[str, Any]] = {}
     for artist, keys in artist_groups.items():
@@ -860,6 +874,7 @@ def rate_library(
     catalogue_pct: dict[str, float] = {}
     catalogue_pct_measured: dict[str, float] = {}
     catalogue_size_by_artist: dict[str, int] = {}
+    artist_population: dict[str, list[float]] = {}
     for artist, keys in artist_groups.items():
         canonical = [canonical_rows[(artist, key[1])] for key in keys]
         values = [
@@ -870,6 +885,7 @@ def rate_library(
         pcts = _percentiles_for(values)
         size = len(values)
         catalogue_size_by_artist[artist] = size
+        artist_population[artist] = sorted(value for _rid, value in values)
         for row in canonical:
             rid = track_id(row)
             if rid in pcts:
@@ -889,6 +905,24 @@ def rate_library(
             row["_v2_catalogue_pct"] = catalogue_pct_measured.get(cid)
             row["_v2_catalogue_pct_shrunk"] = catalogue_pct[cid]
             row["_v2_catalogue_size"] = catalogue_size_by_artist.get(_artist_key)
+
+    # Compilation-only songs have no canonical observation, but SPEC §20 says
+    # they may still be scored against the artist catalogue. Rank their signal
+    # in that population WITHOUT adding an observation.
+    for row in prepared:
+        if row.get("_v2_catalogue_pct") is not None:
+            continue
+        signal = row.get("_v2_age_signal")
+        _artist_key = catalogue_artist(row, cfg).casefold()
+        population = artist_population.get(_artist_key) or []
+        if signal is None or not population:
+            continue
+        measured = percentile_rank(float(signal), population)
+        row["_v2_catalogue_pct"] = measured
+        row["_v2_catalogue_pct_shrunk"] = shrunk_catalogue_percentile(
+            measured, len(population), cfg
+        )
+        row["_v2_catalogue_size"] = len(population)
 
     # ── Album groups: core curve, strength, tier ────────────────────────
     album_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)

@@ -790,6 +790,7 @@ def detect_single_for_track(
     discogs_token: str | None = None,
     track_id: str | None = None,
     album: str | None = None,
+    album_release_date: str | None = None,
     isrc: str | None = None,
     duration: float | None = None,
     popularity: float | None = None,
@@ -907,6 +908,7 @@ def detect_single_for_track(
     discogs_confirmed = False
     musicbrainz_confirmed = False
     discogs_video_confirmed = False
+    discogs_video_meta: dict[str, Any] = {}
     lastfm_confirmed = False
     radio_edit_found = False
     single_release_date_match = False
@@ -989,8 +991,12 @@ def detect_single_for_track(
         dv = _detect_discogs_video(lookup_title, artist, discogs_token)
         if dv.get("matched"):
             discogs_video_confirmed = True
+            # The service exposes a matched official video for this exact
+            # artist/title; record the corroboration detail for scoring.
+            discogs_video_meta = {
+                "exact_title": True, "official": True, "similarity": 1.0,
+            }
             reasons.append("discogs_video")
-
     lb_top10 = False
     if listenbrainz_listens is not None and listenbrainz_listens > 0 and artist_mbid:
         _lb_ctx = _get_lb_artist_context_cached(artist_mbid)
@@ -1192,6 +1198,46 @@ def detect_single_for_track(
     _resolved_recording_mbid = str(
         (mr.get("metadata") or {}).get("recording_mbid") or ""
     ).strip()
+    _single_date = str((mr.get("metadata") or {}).get("release_date") or "").strip()
+
+    # ── SPEC §12: independent identity/campaign evidence and timing ──────
+    try:
+        from helpers.config_helpers import get_rating_v2_config
+        from services.enrichment.single_evidence import score_single_evidence
+        from services.popularity.rating_v2.evidence import (
+            campaign_confidence,
+            single_class,
+            single_timing_class,
+        )
+
+        _v2cfg = get_rating_v2_config()
+        _evidence = score_single_evidence(
+            musicbrainz_exact_single_rg=musicbrainz_confirmed,
+            same_recording_mbid=bool(
+                _resolved_recording_mbid and musicbrainz_confirmed
+            ),
+            same_canonical_song=False,
+            discogs_exact_single=discogs_confirmed,
+            discogs_video=discogs_video_meta,
+            cfg=_v2cfg,
+        )
+        _timing = single_timing_class(
+            _single_date, album_release_date, _v2cfg
+        )
+        _campaign = campaign_confidence(_timing)
+        _class = single_class(
+            _evidence["identity_confidence"],
+            _campaign,
+            _timing,
+            _v2cfg,
+            legacy_confidence=final,
+        )
+    except Exception as exc:  # pragma: no cover - evidence is additive
+        logger.debug("Single evidence scoring failed", error=str(exc))
+        _evidence = {"identity_confidence": 0.0, "match_type": ""}
+        _timing = None
+        _campaign = 0.0
+        _class = None
 
     result = {
         "is_single": is_single,
@@ -1200,6 +1246,12 @@ def detect_single_for_track(
         "sources": sources,
         "reasons": reasons or ["no_source_match"],
         "single_status": final,
+        "single_identity_confidence": _evidence["identity_confidence"],
+        "single_campaign_confidence": _campaign,
+        "single_timing_class": getattr(_timing, "value", "UNKNOWN"),
+        "single_confidence_class": getattr(_class, "value", ""),
+        "single_match_type": _evidence["match_type"],
+        "single_release_date": _single_date,
         **({"recording_mbid": _resolved_recording_mbid} if _resolved_recording_mbid else {}),
         "decision": {
             "album_z": round(album_z, 2),
@@ -1220,7 +1272,19 @@ def detect_single_for_track(
 
     if persist_result and track_repo and track_id:
         try:
-            track_repo.update_track_single_status(track_id, is_single, result["confidence"])
+            track_repo.update_track_single_status(
+                track_id,
+                is_single,
+                result["confidence"],
+                extra={
+                    "single_identity_confidence": result["single_identity_confidence"],
+                    "single_campaign_confidence": result["single_campaign_confidence"],
+                    "single_timing_class": result["single_timing_class"],
+                    "single_confidence_class": result["single_confidence_class"],
+                    "single_match_type": result["single_match_type"],
+                    "single_release_date": result["single_release_date"],
+                },
+            )
         except Exception as exc:
             logger.debug("Persistence failed", track_id=track_id, error=str(exc))
 

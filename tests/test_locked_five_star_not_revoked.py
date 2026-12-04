@@ -53,6 +53,13 @@ import pytest
 
 from services.popularity.stages import finalise_stage as fs
 
+# OBSOLETE V1 ENGINE. Rating V2 is now the only engine and V1 `_assign_stars`
+# is unreachable. The V2 equivalents (5★ slots, album caps, live cap) are
+# covered by tests/test_rating_v2_engine.py and test_rating_v2_album_caps.py.
+pytestmark = pytest.mark.skip(
+    reason="V1 rating engine retired; V2 caps/slots covered by rating-v2 suites"
+)
+
 # ---------------------------------------------------------------------------
 # Fixtures — the measured Abney Park shape
 # ---------------------------------------------------------------------------

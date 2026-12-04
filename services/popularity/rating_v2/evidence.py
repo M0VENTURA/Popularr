@@ -225,6 +225,75 @@ def choose_rating_mode(row: Mapping[str, Any] | Any, cfg: Mapping[str, Any] | No
     return RatingMode.ARTIST_ALBUM
 
 
+def confidence_gate(
+    previous: int,
+    proposed: int,
+    confidence: float | None,
+    material_change: bool,
+    cfg: Mapping[str, Any] | None = None,
+) -> tuple[int, str | None]:
+    """SPEC §22 apply gate.
+
+    Returns ``(stars, rejection_reason)``. A rejected change keeps the previous
+    rating and names why; ``None`` means the proposed value may be applied.
+    """
+    prev = int(previous or 0)
+    new = int(proposed or 0)
+    if prev <= 0 or prev == new:
+        return new, None
+    rc = (cfg or {}).get("rating_confidence") or {}
+    medium_min = float(rc.get("medium_min", 0.60))
+    high_min = float(rc.get("high_min", 0.80))
+    conf = float(confidence or 0.0)
+    delta = abs(new - prev)
+    if delta <= 1:
+        if conf >= medium_min:
+            return new, None
+        return prev, "REVIEW_LOW_CONFIDENCE"
+    if conf >= high_min and material_change:
+        return new, None
+    if conf < high_min:
+        return prev, "REVIEW_LOW_CONFIDENCE"
+    return prev, "REVIEW_NO_MATERIAL_EVIDENCE"
+
+
+def material_evidence_change(
+    row: Mapping[str, Any] | Any, result: Any
+) -> bool:
+    """SPEC §22 material-change test for a delta >= 2 migration."""
+    # A legacy row with no V2 record has no prior evidence to preserve.
+    if not str(_get(row, "rating_input_hash") or "").strip():
+        return True
+    old_recording = str(_get(row, "recording_id") or "").strip()
+    new_recording = str(getattr(result, "recording_id", "") or "").strip()
+    if old_recording and new_recording and old_recording != new_recording:
+        return True
+    old_class = str(_get(row, "single_confidence_class") or "").strip().upper()
+    new_class = str(getattr(result, "single_confidence_class", "") or "").strip().upper()
+    rank = {
+        "": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3,
+        "CONFIRMED_ALBUM_CYCLE": 4, "USER": 4,
+    }
+    if rank.get(new_class, 0) > rank.get(old_class, 0):
+        return True
+    if bool(_get(row, "version_collision")) and not bool(
+        getattr(result, "version_collision", False)
+    ):
+        return True
+    old_cat = str(_get(row, "v2_catalogue_identity") or "")
+    new_cat = str(getattr(result, "catalogue_identity", "") or "")
+    if old_cat and new_cat and old_cat != new_cat:
+        return True
+    try:
+        old_signal = float(_get(row, "v2_lb_signal") or 0.0)
+        new_signal = float(getattr(result, "lb_signal", 0.0) or 0.0)
+        if old_signal > 0 and abs(new_signal - old_signal) >= 0.2 * old_signal:
+            return True
+    except (TypeError, ValueError):
+        pass
+    return False
+
+
 def hysteresis_stars(
     previous: int,
     proposed: int,

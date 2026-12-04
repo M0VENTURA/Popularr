@@ -43,6 +43,11 @@ _TRACK_COLUMNS = (
     "single_release_date",
     "version_class",
     "is_core_track",
+    "recording_id",
+    "single_confidence_class",
+    "version_collision",
+    "v2_catalogue_identity",
+    "v2_lb_signal",
     "is_single",
     "single_confidence",
     "single_confidence_score",
@@ -167,6 +172,11 @@ def _row_to_track(row: Any) -> dict[str, Any]:
         "single_release_date": str(get("single_release_date") or ""),
         "version_class": str(get("version_class") or ""),
         "is_core_track": bool(get("is_core_track", False)),
+        "recording_id": str(get("recording_id") or ""),
+        "single_confidence_class": str(get("single_confidence_class") or ""),
+        "version_collision": bool(get("version_collision", False)),
+        "v2_catalogue_identity": str(get("v2_catalogue_identity") or ""),
+        "v2_lb_signal": get("v2_lb_signal"),
         "is_single": bool(get("is_single", False)),
         "single_confidence": str(get("single_confidence") or "low").strip().casefold(),
         "single_confidence_score": get("single_confidence_score"),
@@ -813,6 +823,43 @@ def run_rating_v2(
         for rid, result in results.items()
         if not target_ids or rid in target_ids
     }
+    # ── Rating-confidence apply gate (SPEC §22) ─────────────────────────
+    # Only an APPLY is gated; a preview must report the proposed value.
+    if apply and scoped_results:
+        try:
+            from services.popularity.rating_v2.evidence import (
+                confidence_gate,
+                material_evidence_change,
+            )
+
+            _rows_by_id = {track_id(row): row for row in rows}
+            for _rid, _result in scoped_results.items():
+                _row = _rows_by_id.get(_rid)
+                if _row is None or _result.preserved:
+                    continue
+                _previous = int(_row.get("stars") or 0)
+                if _previous <= 0:
+                    continue
+                _material = material_evidence_change(_row, _result)
+                _new, _reason = confidence_gate(
+                    _previous,
+                    int(_result.stars),
+                    _result.rating_confidence,
+                    _material,
+                    cfg,
+                )
+                if _reason:
+                    _result.stars = _new
+                    _result.demotion_reason = _reason
+                    if _reason not in _result.tokens:
+                        _result.tokens.append(_reason)
+                    if _new < 5:
+                        _result.five_star_route = None
+                        _result.five_star_slot_rank = None
+                        _result.five_star_candidate = False
+        except Exception as _gate_exc:  # pragma: no cover - defensive
+            logger.warning("Rating confidence gate failed", error=str(_gate_exc))
+
     _stage(
         60.0,
         (

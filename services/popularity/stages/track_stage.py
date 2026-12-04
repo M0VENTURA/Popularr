@@ -3297,6 +3297,10 @@ def process_track(
                     popularity=sd_popularity,
                     album_type=sd_album_type or None,
                     album=sd_album,
+                    album_release_date=(
+                        effective_track.get("releasedate")
+                        or effective_track.get("release_year")
+                    ) or None,
                     is_va_compilation=bool(album_context.get("is_va_compilation")),
                     isrc=effective_track.get("isrc") or None,
                     recording_mbid=(
