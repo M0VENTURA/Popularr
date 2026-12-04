@@ -221,6 +221,9 @@ class TestABadTitleRegexIsNotSilent:
     """The export now syncs the index itself instead of waiting for a full scan."""
 
     def test_the_column_renders_from_the_index(self, db_session):
+        db_session.execute(text("DELETE FROM playlist_entries"))
+        db_session.execute(text("DELETE FROM playlists"))
+        db_session.execute(text("DELETE FROM tracks"))
         db_session.execute(text(
             "CREATE TABLE IF NOT EXISTS tracks (id TEXT PRIMARY KEY, title TEXT, "
             "artist TEXT, album_artist TEXT, album TEXT, disc_number INTEGER, "

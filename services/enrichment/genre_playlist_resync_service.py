@@ -549,6 +549,15 @@ def preview_genre_playlist_resync(
     current, server_counts = _server_playlists(
         only={_playlist_name_key(n) for n in planned}
     )
+    # ⚠️ AN EMPTY LISTING IS NOT PROOF THAT NONE OF THE PLANNED PLAYLISTS EXIST.
+    # A Navidrome listing timeout/import gate returns no playlists; reporting
+    # every planned name as "NEW 0 -> N" would invite Apply to create duplicates.
+    server_listing_complete = bool(server_counts)
+    if not server_listing_complete:
+        logger.warning(
+            "Genre/playlist resync preview: server playlist listing was empty or "
+            "unavailable — create/remove counts suppressed"
+        )
 
     playlist_changes: list[dict[str, Any]] = []
     totals = {
@@ -560,6 +569,8 @@ def preview_genre_playlist_resync(
     }
 
     for name, after in sorted(planned.items()):
+        if not server_listing_complete:
+            break
         # ⚠️ "COULD NOT READ" IS NOT "EMPTY" AND NOT "MISSING".
         #
         # Only the planned playlists have their contents read, so absence from
@@ -680,6 +691,7 @@ def preview_genre_playlist_resync(
         "playlist_changes": playlist_changes,
         "shrinking_playlists": shrinking,
         "unmanaged_playlists": unmanaged,
+        "server_listing_complete": server_listing_complete,
         "summary": totals,
     }
 

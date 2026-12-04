@@ -502,6 +502,17 @@ class TestTheJobIsVisible:
 # Fixtures
 # ---------------------------------------------------------------------------
 
+def test_an_empty_server_listing_does_not_report_every_playlist_as_new(
+    monkeypatch, builder_spy
+):
+    """A Navidrome listing timeout must not look like 16 new playlists."""
+    monkeypatch.setattr(svc, "_server_playlists", lambda only=None: ({}, {}))
+    result = svc.preview_genre_playlist_resync()
+    assert result["server_listing_complete"] is False
+    assert result["playlist_changes"] == []
+    assert result["summary"]["playlists_created"] == 0
+
+
 @pytest.fixture
 def builder_spy(monkeypatch):
     """Record every call to the pool builder and make it a no-op."""

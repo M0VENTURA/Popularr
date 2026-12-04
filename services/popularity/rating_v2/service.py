@@ -729,12 +729,31 @@ def apply_v2_stars(
             )
 
             clients = list(get_rating_sync_clients() or [])
-            for rid in changed_ids:
+
+            # ⚠️ SEQUENTIAL PER-TRACK NAVidrome CALLS CAUSED HOUR-LONG APPLIES.
+            # Each rating can involve a login + one setRating per user, and a
+            # timed-out server costs the full HTTP timeout per call. 1,387
+            # changes × several seconds is hours; a serial loop made a database
+            # outage look like a rating bug. Bound concurrency and keep the
+            # per-track failure isolated.
+            def _sync_one(rid: str) -> bool:
                 try:
-                    if rating_status_for_track(clients, rid, results[rid].stars) == "ok":
-                        nav_synced += 1
+                    return rating_status_for_track(
+                        clients, rid, results[rid].stars
+                    ) == "ok"
                 except Exception as exc:
-                    logger.debug("V2 Navidrome rating failed", track_id=rid, error=str(exc))
+                    logger.debug(
+                        "V2 Navidrome rating failed", track_id=rid, error=str(exc)
+                    )
+                    return False
+
+            workers = max(1, min(int(_apply_workers() or 4), 16))
+            with ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix="rating-v2-nav"
+            ) as pool:
+                for ok in pool.map(_sync_one, changed_ids):
+                    if ok:
+                        nav_synced += 1
         except Exception as exc:
             logger.warning("V2 Navidrome rating clients unavailable", error=str(exc))
 

@@ -24,6 +24,22 @@ def test_v2_diagnostic_columns_are_written_not_just_headed():
     )
 
 
+def test_every_report_column_has_an_explicit_source_map():
+    assert set(svc.POPULARITY_REPORT_COLUMN_SOURCES) == set(
+        svc.POPULARITY_REPORT_COLUMNS
+    )
+    for column, entry in svc.POPULARITY_REPORT_COLUMN_SOURCES.items():
+        assert entry.get("sql"), column
+        assert entry.get("authoritative"), column
+
+
+def test_genres_column_is_documented_as_final_generated_output():
+    entry = svc.POPULARITY_REPORT_COLUMN_SOURCES["genres"]
+    assert "tracks.genres" in entry["sql"]
+    assert "FINAL genre output" in entry["authoritative"]
+    assert "genre_source" in entry["authoritative"]
+
+
 def test_built_report_writes_v2_values(db_session):
     from sqlalchemy import text
     import csv
@@ -43,6 +59,8 @@ def test_built_report_writes_v2_values(db_session):
     assert rows[0]["v2_stars"] == "5"
     assert rows[0]["v2_reason"] == "CATALOGUE_STANDOUT"
     assert rows[0]["v2_five_star_route"] == "CATALOGUE_STANDOUT"
+    db_session.execute(text("DELETE FROM tracks"))
+    db_session.commit()
 
 
 def test_report_exposes_raw_score_duration_and_exclusion_diagnostics():

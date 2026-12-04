@@ -567,6 +567,14 @@ Phase 5 review additions:
 - `report` now includes playlist invariants: below-4★, duplicate canonical,
   artist-cap, core-genre marker leakage and lower-star-selected while an eligible
   higher star exists.
+- `POPULARITY_REPORT_COLUMN_SOURCES` now maps every CSV column to its SQL
+  expression and authoritative source. `genres` is `tracks.genres` — the FINAL
+  generated output, qualified by `genre_source`; it is not a provider/file tag.
+- Navidrome rating application is bounded-parallel; the serial per-track loop
+  multiplied HTTP timeouts into hour-long applies.
+- Genre/playlist resync preview suppresses all create/remove counts when the
+  server playlist listing is empty/unavailable, so a listing timeout cannot
+  present 16 existing playlists as NEW.
 - `genre-dry-run` CLI command exports the genre preview without writes.
 - `migrate-provenance` refuses to run without `--confirm-write`; the first
   production pass is limited to snapshot, dry-run, report and genre dry-run.

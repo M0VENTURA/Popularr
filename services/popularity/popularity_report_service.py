@@ -137,7 +137,70 @@ POPULARITY_REPORT_COLUMNS: tuple[str, ...] = (
     "listenbrainz_last_updated",
 )
 
-#: Most popular first. ``raw_score`` is the PRE-REMAP blend (migration 016):
+#: Explicit CSV -> SQL -> authoritative-source map (SPEC Phase 5 C).
+#:
+#: ``sql`` is the query expression the writer reads. Computed/serialised columns
+#: name their helper instead. ``authoritative`` says which stored field owns the
+#: value; for ``genres`` that is the FINAL generated genre output, qualified by
+#: ``genre_source`` — it is not a provider/file tag column.
+POPULARITY_REPORT_COLUMN_SOURCES: dict[str, dict[str, str]] = {
+    column: {"sql": column, "authoritative": f"tracks.{column}"}
+    for column in POPULARITY_REPORT_COLUMNS
+}
+POPULARITY_REPORT_COLUMN_SOURCES.update({
+    "rank": {
+        "sql": "row position after report ORDER BY",
+        "authoritative": "report ordering (raw_score/final_score/popularity/stars)",
+    },
+    "mb_id_diagnostic": {
+        "sql": "_mb_id_diagnostic(row)",
+        "authoritative": "tracks.musicbrainz_* IDs",
+    },
+    "score_diagnostic": {
+        "sql": "_score_diagnostic(row)",
+        "authoritative": "tracks score/genre fields",
+    },
+    "genre_source_groups": {
+        "sql": "_genre_source_groups_cell(row)",
+        "authoritative": "provider genre columns + tracks.genres",
+    },
+    "genre_output_core": {
+        "sql": "_genre_output_core_cell(row)",
+        "authoritative": "tracks.genres (final generated genre output)",
+    },
+    "genre_output_markers": {
+        "sql": "_genre_output_markers_cell(row)",
+        "authoritative": "tracks.genres (markers split from core)",
+    },
+    "genres": {
+        "sql": "tracks.genres",
+        "authoritative": (
+            "tracks.genres = FINAL genre output; provenance in "
+            "tracks.genre_source. Stale if genre_source is not "
+            "popularr_generated/manual_user."
+        ),
+    },
+    "genre_source": {
+        "sql": "tracks.genre_source",
+        "authoritative": "genre provenance: original_file/manual_user/popularr_generated",
+    },
+    "playlists_included_in": {
+        "sql": "playlist_entries join by track id",
+        "authoritative": "playlist index (playlists + playlist_entries)",
+    },
+    "last_scanned": {
+        "sql": "max(tracks.lastfm_last_updated, tracks.listenbrainz_last_updated)",
+        "authoritative": "per-provider refresh timestamps",
+    },
+    "lastfm_last_updated": {
+        "sql": "tracks.lastfm_last_updated",
+        "authoritative": "tracks.lastfm_last_updated",
+    },
+    "listenbrainz_last_updated": {
+        "sql": "tracks.listenbrainz_last_updated",
+        "authoritative": "tracks.listenbrainz_last_updated",
+    },
+})
 #: the weighted Last.fm/ListenBrainz mixture BEFORE
 #: ``apply_album_relative_popularity`` normalised it to the album's own band.
 #: ``final_score`` is that normalised value, so it is only comparable WITHIN an
