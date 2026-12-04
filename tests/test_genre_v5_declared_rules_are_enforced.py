@@ -37,6 +37,14 @@ def vocab():
 
 
 def select(source_map: dict, **kwargs) -> list[str]:
+    if "settings" not in kwargs:
+        _base = gs._settings_from_config(None)
+        kwargs["settings"] = gs.SelectionSettings(
+            **{
+                **_base.__dict__,
+                "source_weights": {**_base.source_weights, "lastfm": 0.70},
+            }
+        )
     return gs.select_album_or_track_genres(source_map, **kwargs).get("genres") or []
 
 
@@ -143,6 +151,9 @@ class TestRootFallbackSameFamily:
             **{
                 **gs._settings_from_config(None).__dict__,
                 "root_fallback_same_family_only": False,
+                "source_weights": {
+                    **gs.DEFAULT_SOURCE_WEIGHTS, "lastfm": 0.70,
+                },
             }
         )
         result = select({

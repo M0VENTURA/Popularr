@@ -47,7 +47,8 @@ from services.enrichment import genre_selection as gs
 from services.enrichment.genre_vocabulary import get_vocabulary
 
 SETTINGS = gs.SelectionSettings(
-    source_weights=gs.DEFAULT_SOURCE_WEIGHTS,
+    # Test-only Last.fm weight; production is 0.00 and never collects it.
+    source_weights={**gs.DEFAULT_SOURCE_WEIGHTS, "lastfm": 0.70},
     entity_weights=gs.DEFAULT_ENTITY_WEIGHTS,
     keep_together=gs.DEFAULT_KEEP_TOGETHER,
     conditional_keep=gs.DEFAULT_CONDITIONAL_KEEP,

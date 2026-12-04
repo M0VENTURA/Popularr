@@ -244,21 +244,21 @@ class TestWhatIsWritten:
         """
         # One voice: stands.
         assert gas.aggregate_genres(
-            {"lastfm": ["rock"]}, max_genres=2, nav_genres=None
+            {"discogs": ["rock"]}, max_genres=2, nav_genres=None
         ) == ["Rock"]
         # Two voices, one naming it: rejected.
         assert gas.aggregate_genres(
-            {"lastfm": ["rock"], "musicbrainz": ["pop"]}, max_genres=2,
+            {"discogs": ["rock"], "musicbrainz": ["pop"]}, max_genres=2,
             nav_genres=None,
         ) == ["Pop"]
         # Two voices, both agreeing: accepted.
         assert gas.aggregate_genres(
-            {"lastfm": ["rock"], "musicbrainz": ["rock"]},
+            {"discogs": ["rock"], "musicbrainz": ["rock"]},
             max_genres=2, nav_genres=None,
         ) == ["Rock"]
         # Artist-level evidence still cannot define a track on its own.
         assert gas.aggregate_genres(
-            {"lastfm@artist": ["rock"]}, max_genres=2, nav_genres=None
+            {"discogs@artist": ["rock"]}, max_genres=2, nav_genres=None
         ) == []
 
 
@@ -285,9 +285,15 @@ def _patch_writer(monkeypatch, *, aggregate):
             # ``{"genres": "track_id"}`` row.
             if isinstance(params, list):
                 for one in params:
-                    recorded.append(dict(one))
+                    recorded.append({
+                        k: v for k, v in dict(one).items()
+                        if k in ("genres", "track_id")
+                    })
             else:
-                recorded.append(dict(params or {}))
+                recorded.append({
+                    k: v for k, v in dict(params or {}).items()
+                    if k in ("genres", "track_id")
+                })
             _SQL.append(str(statement))
             return _Result()
 

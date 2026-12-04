@@ -233,7 +233,7 @@ class TestAlbumBlendNeverSpreadsTrackAffiliation:
         is NOT what this test is about.
         """
         out = _album_recommendations_from_row(
-            [['["rock", "christmas"]', "[]", "[]", "[]", "[]", "[]", "[]", "[]", '["rock"]', "[]"]]
+            [['["christmas"]', '["rock"]', '["rock"]', "[]", "[]", "[]", "[]", "[]", '["rock"]', "[]"]]
         )
         assert "Holiday" in out, (
             "a seasonal album IS an album property; the genre-playlist "

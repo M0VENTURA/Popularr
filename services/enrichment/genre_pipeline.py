@@ -36,10 +36,15 @@ PIPELINE_STAGES: tuple[str, ...] = (
 
 
 def source_map_hash(source_map: Mapping[str, Any], config_fingerprint: str = "") -> str:
+    evidence: dict[str, Any] = {}
+    for key, value in (source_map or {}).items():
+        base = str(key).split("@", 1)[0].strip().casefold()
+        if base in {"spotify", "navidrome", "genres", "lastfm", "essentia"}:
+            continue
+        # Input ORDER must not affect the hash or the result.
+        evidence[str(key)] = sorted(value) if isinstance(value, list) else value
     payload = {
-        "evidence": {
-            str(key): value for key, value in (source_map or {}).items()
-        },
+        "evidence": evidence,
         "engine_version": 3,
         "config_version": str(config_fingerprint),
     }
@@ -130,8 +135,17 @@ def run_genre_pipeline(
     """Run the documented pipeline and return the result + diagnostics."""
     from services.enrichment.genre_selection import select_album_or_track_genres
 
+    # ⭐ ORDER-INDEPENDENT EVIDENCE. Provider key order and value order must not
+    # change the candidates, scores or hash (SPEC §33/§38).
+    stable_map: dict[str, Any] = {}
+    for key, value in sorted((source_map or {}).items(), key=lambda kv: str(kv[0])):
+        stable_map[str(key)] = (
+            sorted(value, key=lambda item: str(item).casefold())
+            if isinstance(value, list) else value
+        )
+
     result = select_album_or_track_genres(
-        dict(source_map or {}),
+        stable_map,
         settings=settings,
         vocab=vocab,
         album_title=album_title,
@@ -148,17 +162,25 @@ def run_genre_pipeline(
         if isinstance(entry, dict)
     }
     selected_ids = {str(c.get("id")) for c in candidates if c.get("selected")}
+    _selected_order = {
+        str(c.get("id")): i
+        for i, c in enumerate(
+            [c for c in candidates if c.get("selected")], start=1
+        )
+    }
+    _pre_sorted = sorted(
+        candidates, key=lambda c: deterministic_candidate_key(c)
+    )
+    _pre_rank = {str(c.get("id")): i for i, c in enumerate(_pre_sorted, start=1)}
+    _post_sorted = sorted(
+        candidates, key=lambda c: float(c.get("score") or 0.0), reverse=True
+    )
+    _post_rank = {str(c.get("id")): i for i, c in enumerate(_post_sorted, start=1)}
+    _pool_rank = {
+        str(c.get("id")): i for i, c in enumerate(_post_sorted[:6], start=1)
+    }
     diagnostics = []
-    for position, candidate in enumerate(
-        sorted(
-            candidates,
-            key=lambda c: (
-                0 if str(c.get("id")) in selected_ids else 1,
-                deterministic_candidate_key(c),
-            ),
-        ),
-        start=1,
-    ):
+    for position, candidate in enumerate(_pre_sorted, start=1):
         candidate_id = str(candidate.get("id") or "")
         diagnostics.append(
             {
@@ -168,7 +190,13 @@ def run_genre_pipeline(
                 "provider_evidence": candidate.get("sources"),
                 "source_groups": candidate.get("sources"),
                 "candidate_total_score": candidate.get("score"),
-                "selected_position": position if candidate_id in selected_ids else None,
+                "pre_clamp_rank": _pre_rank.get(candidate_id, position),
+                "post_clamp_rank": _post_rank.get(candidate_id),
+                "scored_pool_rank": _pool_rank.get(candidate_id),
+                "selected_position": _selected_order.get(candidate_id),
+                "parent_support_score": candidate.get("parent_support_score"),
+                "hybrid_rescue_route": candidate.get("rescue_route"),
+                "family_guard_outcome": None,
                 "rejection_reason": rejection_by_id.get(candidate_id),
             }
         )
@@ -180,7 +208,9 @@ def run_genre_pipeline(
         candidates,
         exact_recording=exact_recording,
     )
-    input_hash = source_map_hash(source_map, config_fingerprint)
+    for _diag in diagnostics:
+        _diag["family_guard_outcome"] = ambiguity or "OK"
+    input_hash = source_map_hash(stable_map, config_fingerprint)
     return {
         **result,
         "genres": core + [m for m in markers if m not in core],

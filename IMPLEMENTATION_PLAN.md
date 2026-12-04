@@ -507,6 +507,31 @@ Phase 2 not yet covered (deferred/limitations):
 Phase 3 limitations: Spotify is not collected (weight defined only); file writes
 are not yet blocked on GENRE_AMBIGUOUS (pipeline returns `blocked=True`).
 
+## 8f. Phase 3B status (implemented)
+
+- Last.fm default genre weight is literal 0.00; legacy synthetic selection
+  tests inject a test-only 0.70 weight explicitly.
+- Genre diagnostics (`genre_input_hash`, `genre_diagnostics`,
+  `genre_pipeline_version`) are written atomically with the final genres by:
+  album tag sync (scan finalise), the VA per-track writer, and genre resync.
+- Invariant test proves >12 raw values are classified (a specific genre after
+  position 12 survives).
+- Pipeline evidence is order-insensitive: provider keys and value lists are
+  sorted before scoring, and the hash sorts values; a permutation test proves
+  identical candidates, final genres, markers and hash.
+- Hybrid rescue persists `STRONG_SINGLE_GROUP` / `MULTI_GROUP`; direct
+  track/album evidence is required, single-group rescue requires the child to
+  match the strongest parent, artist-only evidence cannot rescue.
+- Spotify remains inactive: its values are skipped in collection and excluded
+  from the input hash/source groups until a collector exists.
+- Candidate diagnostics expose pre-clamp rank, post-clamp rank, scored-pool
+  rank, selected position, parent support, hybrid rescue route, family-guard
+  outcome and rejection reason.
+
+Phase 3B limitation: diagnostics are written on the three main generated-genre
+commit paths; the manual genre edit path intentionally records `user_manual`
+provenance and is not reclassified as generated output.
+
 ```text
 Phase: 0 — Repository gap analysis
 Status: Complete (plan only)

@@ -2089,18 +2089,26 @@ def sync_various_artists_track_genres(
         return 0
 
     updated = 0
-    batch_params = [
-        {"genres": genres_str, "track_id": track_id}
-        for _track, track_id, genres_str, _origin in pending_updates
-    ]
+    from services.enrichment.genre_diagnostics import (
+        DIAGNOSTIC_SQL_SET,
+        diagnostic_params,
+    )
+
+    batch_params = []
+    for _track, _track_id, _genres_str, _origin in pending_updates:
+        _param = diagnostic_params(_track, _genres_str)
+        _param["genres"] = _genres_str
+        _param["track_id"] = _track_id
+        batch_params.append(_param)
 
     try:
         with db_session() as session:
             session.execute(
                 text(
                     "UPDATE tracks SET genres = :genres, "
-                    "genre_source = 'popularr_generated' "
-                    "WHERE id = :track_id"
+                    "genre_source = 'popularr_generated', "
+                    + DIAGNOSTIC_SQL_SET
+                    + " WHERE id = :track_id"
                 ),
                 batch_params,
             )
@@ -2122,10 +2130,15 @@ def sync_various_artists_track_genres(
                     session.execute(
                         text(
                             "UPDATE tracks SET genres = :genres, "
-                            "genre_source = 'popularr_generated' "
-                            "WHERE id = :track_id"
+                            "genre_source = 'popularr_generated', "
+                            + DIAGNOSTIC_SQL_SET
+                            + " WHERE id = :track_id"
                         ),
-                        {"genres": genres_str, "track_id": track_id},
+                        {
+                            **diagnostic_params(track, genres_str),
+                            "genres": genres_str,
+                            "track_id": track_id,
+                        },
                     )
                 track["genres"] = genres_str
                 updated += 1

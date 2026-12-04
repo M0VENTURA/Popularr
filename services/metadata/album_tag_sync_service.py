@@ -1116,23 +1116,28 @@ def sync_album_file_tags(
                     )
 
                 with db_session() as session:
-                    # ONE statement per DISTINCT VALUE, not per track: an album
-                    # whose blend still applies to every track (the common case)
-                    # costs a single UPDATE, exactly as before.
-                    _by_value: dict[str, list[str]] = {}
+                    from services.enrichment.genre_diagnostics import (
+                        DIAGNOSTIC_SQL_SET,
+                        diagnostic_params,
+                    )
+
+                    _params: list[dict[str, Any]] = []
                     for _t in tracks:
                         if _t.get("id") is None:
                             continue
-                        _by_value.setdefault(_final_genres_for(_t), []).append(
-                            str(_t.get("id"))
-                        )
-                    for _value, _ids in _by_value.items():
+                        _value = _final_genres_for(_t)
+                        _param = diagnostic_params(_t, _value)
+                        _param["g"] = _value
+                        _param["id"] = str(_t.get("id"))
+                        _params.append(_param)
+                    if _params:
                         session.execute(
                             text(
-                                "UPDATE tracks SET genres = :g "
-                                "WHERE CAST(id AS TEXT) IN :ids"
-                            ).bindparams(bindparam("ids", expanding=True)),
-                            {"g": _value, "ids": sorted(_ids)},
+                                "UPDATE tracks SET genres = :g, "
+                                + DIAGNOSTIC_SQL_SET
+                                + " WHERE CAST(id AS TEXT) = :id"
+                            ),
+                            _params,
                         )
 
                 # Bind the STORED values onto the rows so the file pass writes

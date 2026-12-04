@@ -136,6 +136,10 @@ class Candidate:
             "specificity": self.specificity,
             "family": self.family,
             "manual": self.manual,
+            "parent_support_score": round(
+                float(getattr(self, "parent_support_score", 0.0) or 0.0), 3
+            ),
+            "rescue_route": getattr(self, "rescue_route", None),
             "rescued": self.rescued,
             "evidence": [
                 {
@@ -417,10 +421,7 @@ DEFAULT_SOURCE_WEIGHTS: dict[str, float] = {
     "musicbrainz_tags": 0.65,  # free-form folksonomy: must pass classification
     "wikidata": 0.80,
     "listenbrainz": 0.85,
-    # ⚠️ Last.fm is NOT in GENRE_EVIDENCE_SOURCES (SPEC §25): its weight is
-    # never consulted for production evidence. Kept non-zero only so legacy
-    # selection tests that construct a synthetic Last.fm map remain meaningful.
-    "lastfm": 0.70,
+    "lastfm": 0.00,          # SPEC §25: Last.fm is not genre evidence
     "discogs": 0.75,
     "audiodb": 0.55,
     "essentia": 0.45,
@@ -854,6 +855,10 @@ def collect_candidates(
         source, entity = parse_source_key(key)
         if not source:
             continue
+        # SPEC §25: configured-but-not-collected sources are inactive. Their
+        # presence must not add evidence, source groups or confidence.
+        if source == "spotify":
+            continue
 
         # Vocabulary-aware: the whole value is tried before any splitting, so
         # ``death/doom`` stays one genre and a pipe-delimited list is split
@@ -1060,6 +1065,9 @@ def apply_parent_support(
                 if bonus <= 0:
                     continue
                 child.score += bonus
+                child.parent_support_score = float(
+                    getattr(child, "parent_support_score", 0.0) or 0.0
+                ) + bonus
                 # ⚠️ The inherited contribution must NOT look like an
                 # independent provider assertion: a source of "listenbrainz"
                 # here would let ``_named_by_metabrainz_at_track`` treat the
@@ -2865,6 +2873,10 @@ def rescue_specific_evidence(
             _parent_max = max(float(c.score or 0.0) for c in covered)
             if float(candidate.score or 0.0) < _parent_max:
                 continue
+            _route = "STRONG_SINGLE_GROUP"
+        else:
+            _route = "MULTI_GROUP"
+        candidate.rescue_route = _route
         # Replace EVERY generic component (Progressive Death Metal stands in for
         # Progressive Metal + Death Metal), keeping the list no longer than before.
         covered_ids = {c.genre_id for c in covered}

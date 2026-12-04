@@ -43,7 +43,9 @@ from services.enrichment.genre_vocabulary import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 SETTINGS = gs.SelectionSettings(
-    source_weights=gs.DEFAULT_SOURCE_WEIGHTS,
+    # Test-only weight: production sets Last.fm to 0.00 (SPEC §25) and never
+    # collects it. These legacy synthetic cases still pin the ordering maths.
+    source_weights={**gs.DEFAULT_SOURCE_WEIGHTS, "lastfm": 0.70},
     entity_weights=gs.DEFAULT_ENTITY_WEIGHTS,
     keep_together=gs.DEFAULT_KEEP_TOGETHER,
     conditional_keep=gs.DEFAULT_CONDITIONAL_KEEP,

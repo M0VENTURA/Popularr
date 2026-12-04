@@ -95,3 +95,87 @@ class TestFamilyAmbiguity:
         assert family_ambiguity(
             self._candidates(0.50, 0.49), existing_family="rock"
         ) is None
+
+
+class TestPhase3B:
+    def test_raw_values_after_position_12_are_classified(self):
+        from services.enrichment.genre_selection import collect_candidates
+
+        values = [
+            "Rock", "Pop", "Jazz", "Blues", "Soul", "Funk",
+            "Country", "Folk", "Reggae", "Metal", "Punk", "Disco",
+            "House", "Techno", "Melodic Metalcore",
+        ]
+        candidates, _moved = collect_candidates(
+            {"musicbrainz@track": values}
+        )
+        assert "melodic_metalcore" in {c.genre_id for c in candidates}, (
+            "a specific value after position 12 was truncated before classification"
+        )
+
+    def test_provider_and_value_permutations_are_identical(self):
+        a = {
+            "musicbrainz@track": ["Melodic Metalcore", "Metalcore"],
+            "listenbrainz@track": ["Melodic Metalcore"],
+            "discogs@album": ["Metalcore"],
+        }
+        b = {
+            "discogs@album": ["Metalcore"],
+            "listenbrainz@track": ["Melodic Metalcore"],
+            "musicbrainz@track": ["Metalcore", "Melodic Metalcore"],
+        }
+        first = run_genre_pipeline(a)
+        second = run_genre_pipeline(b)
+        assert first["core_genres"] == second["core_genres"]
+        assert first["markers"] == second["markers"]
+        assert first["genre_input_hash"] == second["genre_input_hash"]
+
+    def test_hybrid_rescue_route_is_recorded(self):
+        from services.enrichment.genre_selection import (
+            Candidate,
+            _settings_from_config,
+            get_vocabulary,
+            rescue_specific_evidence,
+        )
+
+        def cand(gid, display, spec, score, srcs):
+            return Candidate(
+                genre_id=gid, display=display, family="metal",
+                specificity=spec, score=score, confidence=score,
+                sources=set(srcs), entities={"track"},
+            )
+
+        parent = cand("doom_metal", "Doom Metal", 2, 3.0, {"musicbrainz"})
+        strong = cand("traditional_doom_metal", "Traditional Doom Metal", 3, 3.2, {"musicbrainz"})
+        out = rescue_specific_evidence(
+            [parent], [parent, strong],
+            vocab=get_vocabulary(), settings=_settings_from_config(None),
+        )
+        assert getattr(out[0], "rescue_route", None) == "STRONG_SINGLE_GROUP"
+
+        parent2 = cand("doom_metal", "Doom Metal", 2, 3.0, {"musicbrainz"})
+        multi = cand(
+            "traditional_doom_metal", "Traditional Doom Metal", 3, 1.0,
+            {"musicbrainz", "discogs"},
+        )
+        out2 = rescue_specific_evidence(
+            [parent2], [parent2, multi],
+            vocab=get_vocabulary(), settings=_settings_from_config(None),
+        )
+        assert getattr(out2[0], "rescue_route", None) == "MULTI_GROUP"
+
+    def test_diagnostics_expose_the_required_ranks(self):
+        result = run_genre_pipeline(_cases()["killswitch"]["source_map"])
+        diag = result["candidate_diagnostics"][0]
+        for key in (
+            "pre_clamp_rank", "post_clamp_rank", "scored_pool_rank",
+            "selected_position", "parent_support_score", "hybrid_rescue_route",
+            "family_guard_outcome", "rejection_reason",
+        ):
+            assert key in diag, key
+
+    def test_spotify_is_inactive(self):
+        result = run_genre_pipeline({"spotify@track": ["Rock", "Pop"]})
+        assert result["core_genres"] == []
+        # Its values must not enter the input hash either.
+        assert result["genre_input_hash"] == run_genre_pipeline({})["genre_input_hash"]
