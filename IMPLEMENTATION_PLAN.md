@@ -583,6 +583,8 @@ Comparison audit results (`rating-v2-comparison (2).csv`, 67,085 tracks):
 - HIGH singles below 4★: 390 (236 upper-tier, 96 compilation fallback,
   55 deep-cut, 2 collision, 1 hysteresis).
 - |delta| >= 2: 185 (116 promotions, 69 demotions); 0★→active: 55.
+- Small-catalogue 5★: 228 total, 6 non-VA/non-preserved (album-standout or
+  high-single route; no catalogue-only route).
 - LEGACY_FROZEN_MIGRATED: 21,850. These remain provenance-labelled; the
   comparison cannot separate full V2 recalculation from preservation.
 - Rashomon: 10 tracks, 3×5★ + 3×4★; exception consumption is NOT_EXPORTED.

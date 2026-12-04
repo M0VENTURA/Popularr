@@ -224,12 +224,25 @@ def build(rows: list[dict[str, Any]], out: Path) -> dict[str, Any]:
     for row in rows:
         if (_v2(row) == 5 and not _preserved(row)
                 and _int(row.get("Catalogue Size"), 9999) < 8):
+            album = _norm(row.get("Album"))
+            route = _norm(row.get("5★ Route") or row.get("5* Route"))
+            is_va = bool(re.search(
+                r"100 greatest|now that'?s what i call|compilation|various artists|"
+                r"\bhits\b|triple j|spotify|mtv|soundtrack|music from|collection|"
+                r"tribute|hottest 100|alternative 90s|nu metal for|metal christmas|"
+                r"anger management|energy booster|women of|heavy workout|hard rock|"
+                r"metalcore classics|metal essentials|skatepark|the pit|"
+                r"northern spirits|epic and melodic|handpicked|alternative nation|"
+                r"hardest 100|power and the passion",
+                album, re.I,
+            )) or route.startswith("VA_")
             small.append({
                 "Artist": row.get("Artist"), "Album": row.get("Album"),
                 "Track": row.get("Track"),
                 "Catalogue Size": row.get("Catalogue Size"),
                 "5star Route": row.get("5★ Route") or row.get("5* Route"),
                 "Reason": row.get("Reason"),
+                "VA": "yes" if is_va else "no",
                 "Route independent of CATALOGUE_STANDOUT_ONLY": (
                     "NO" if "CATALOGUE_STANDOUT_ONLY" in _reason(row)
                     else "YES_OR_NOT_APPLICABLE"
@@ -238,7 +251,7 @@ def build(rows: list[dict[str, Any]], out: Path) -> dict[str, Any]:
     _write_csv(
         out / "small-catalogue-5star.csv", small,
         ["Artist", "Album", "Track", "Catalogue Size", "5star Route", "Reason",
-         "Route independent of CATALOGUE_STANDOUT_ONLY"],
+         "VA", "Route independent of CATALOGUE_STANDOUT_ONLY"],
     )
 
     live_five = [
@@ -270,6 +283,9 @@ def build(rows: list[dict[str, Any]], out: Path) -> dict[str, Any]:
             Counter("PROMOTION" if _delta(row) > 0 else "DEMOTION" for row in large)
         ),
         "small_catalogue_5star_count": len(small),
+        "small_catalogue_5star_non_va_count": sum(
+            1 for row in small if row["VA"] == "no"
+        ),
         "canonical_duplicate": "NOT_EVALUABLE_COMPARISON_LACKS_CANONICAL_IDS",
         "artist_cap_violations": "NOT_EVALUABLE_COMPARISON_LACKS_CAP_FIELDS",
         "core_genre_marker_leakage": "NOT_EVALUABLE_COMPARISON_LACKS_GENRES",
