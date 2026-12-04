@@ -51,6 +51,61 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
         "single_alternate_catalogue_min": 0.50,
         "single_alternate_album_min": 0.80,
     },
+    # ── SPEC §2 typed blocks ─────────────────────────────────────────────
+    # Stored now so Phase 2 reads typed values instead of inventing defaults.
+    "listenbrainz": {
+        "reliability": {
+            "full_min_listens": 100,
+            "full_min_users": 20,
+            "partial_min_listens": 25,
+            "partial_min_users": 5,
+        },
+    },
+    "catalogue": {
+        "reliability_k": 12,
+        "minimum_tracks_for_catalogue_only_5star": 8,
+    },
+    "deep_cut_displacement": {
+        "catalogue_advantage_min": 0.15,
+        "album_advantage_min": 0.15,
+    },
+    "single_timing": {
+        "pre_album_days": 180,
+        "album_cycle_after_days": 365,
+        "post_album_after_days": 730,
+    },
+    "single_evidence": {
+        "musicbrainz_exact_single_rg": 0.50,
+        "same_recording_mbid": 0.15,
+        "same_canonical_song": 0.08,
+        "discogs_exact_single": 0.20,
+        "discogs_video_exact_title": 0.08,
+        "discogs_video_official": 0.12,
+        "discogs_video_fuzzy": 0.04,
+        "discogs_video_fuzzy_min_similarity": 0.92,
+    },
+    "single_confidence": {
+        "identity_high_min": 0.70,
+        "identity_medium_min": 0.45,
+        "campaign_high_min": 0.75,
+        "campaign_medium_min": 0.50,
+    },
+    "rating_confidence": {
+        "recording_identity_weight": 0.30,
+        "lb_data_weight": 0.25,
+        "catalogue_coverage_weight": 0.20,
+        "album_coverage_weight": 0.15,
+        "single_evidence_weight": 0.10,
+        "high_min": 0.80,
+        "medium_min": 0.60,
+    },
+    "hysteresis": {
+        "enabled_for_v2_to_v2_only": True,
+        "four_star_promote_catalogue": 0.62,
+        "four_star_retain_catalogue": 0.58,
+        "five_star_promote_catalogue": 0.92,
+        "five_star_retain_catalogue": 0.88,
+    },
     # ── Apply performance ────────────────────────────────────────────────
     # The expensive half of an apply is the 66k-row diagnostics rewrite and the
     # per-track file/Navidrome writes. These knobs make that cost explicit:
@@ -71,7 +126,9 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
     },
     "upper_tier_limits": {
         "track_bands": [
-            {"min_tracks": 1, "max_tracks": 2, "max_4plus": 1,
+            {"min_tracks": 1, "max_tracks": 1, "max_4plus": 1,
+             "max_5_normal": 1, "max_5_peak": 1, "single_exceptions": 0},
+            {"min_tracks": 2, "max_tracks": 2, "max_4plus": 2,
              "max_5_normal": 1, "max_5_peak": 1, "single_exceptions": 0},
             {"min_tracks": 3, "max_tracks": 5, "max_4plus": 2,
              "max_5_normal": 1, "max_5_peak": 2, "single_exceptions": 0},
@@ -98,9 +155,10 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
         "version_sensitive_matching": True,
         "max_stars": 4,
         "star_penalty": 1,
-        # A live-only original (No Leaf Clover, Human) has no studio counterpart
-        # to protect; it must not be capped like a live rendition.
-        "canonical_live_allows_unlimited": True,
+        # DEPRECATED (decision 3): the LIVE hard maximum is universal. Kept as
+        # a key so an old config cannot re-enable the exception; normalisation
+        # forces it False.
+        "canonical_live_allows_unlimited": False,
         # A live rendition may escape the cap only when the LB evidence belongs
         # to that recording (not leaked from the studio version) and it ranks
         # strongly in the artist catalogue.
@@ -283,6 +341,121 @@ def _parse_bands(value: Any) -> list[dict[str, int]]:
     return deepcopy(DEFAULT_RATING_V2_CONFIG["upper_tier_limits"]["track_bands"])
 
 
+def _apply_spec_aliases(block: Any) -> tuple[dict[str, Any], list[str]]:
+    """Map SPEC §2 canonical keys onto the repo's internal keys.
+
+    Canonical keys WIN when both are supplied (decision 6). Returns the adjusted
+    block and the list of alias groups that were migrated, for deprecation
+    reporting. The internal names remain until the UI is renamed.
+    """
+    if not isinstance(block, dict):
+        return {}, []
+    import copy
+
+    b = copy.deepcopy(block)
+    used: list[str] = []
+
+    def _set_if(present: dict[str, Any], src: str, target: dict[str, Any], dst: str) -> None:
+        if src in present:
+            target[dst] = present[src]
+
+    # listenbrainz.* -> signal.*
+    lb = b.get("listenbrainz")
+    if isinstance(lb, dict):
+        sig = b.setdefault("signal", {})
+        if isinstance(sig, dict):
+            for src, dst in (
+                ("listens_weight", "listens_weight"),
+                ("users_weight", "users_weight"),
+                ("transform", "transform"),
+            ):
+                _set_if(lb, src, sig, dst)
+        if any(k in lb for k in ("listens_weight", "users_weight", "transform")):
+            used.append("listenbrainz -> signal")
+
+    # age_normalisation.minimum_cohort_tracks -> minimum_tracks
+    age = b.get("age_normalisation")
+    if isinstance(age, dict) and "minimum_cohort_tracks" in age:
+        age["minimum_tracks"] = age["minimum_cohort_tracks"]
+        used.append("age_normalisation.minimum_cohort_tracks -> minimum_tracks")
+
+    # five_star spec names
+    five = b.get("five_star")
+    if isinstance(five, dict):
+        for src, dst in (
+            ("single_catalogue_min", "high_single_catalogue_min"),
+            ("normal_album_slots", "slots_normal"),
+            ("peak_album_slots", "slots_peak"),
+            ("fill_unused_slots", "fill_slots"),
+        ):
+            _set_if(five, src, five, dst)
+        if any(k in five for k in ("single_catalogue_min", "normal_album_slots",
+                                   "peak_album_slots", "fill_unused_slots")):
+            used.append("five_star spec names")
+
+    # coverage spec names
+    cov = b.get("coverage")
+    if isinstance(cov, dict):
+        for src, dst in (
+            ("minimum_album_lb_coverage", "album_min"),
+            ("minimum_artist_lb_coverage", "artist_min"),
+            ("minimum_album_tracks", "album_tracks_min"),
+        ):
+            _set_if(cov, src, cov, dst)
+        if any(k in cov for k in ("minimum_album_lb_coverage",
+                                  "minimum_artist_lb_coverage",
+                                  "minimum_album_tracks")):
+            used.append("coverage spec names")
+
+    # album_upper_tier -> upper_tier_limits
+    aut = b.get("album_upper_tier")
+    if isinstance(aut, dict):
+        lim = b.setdefault("upper_tier_limits", {})
+        if isinstance(lim, dict):
+            bands = aut.get("bands")
+            if isinstance(bands, list) and bands:
+                mapped = []
+                for band in bands:
+                    if not isinstance(band, dict):
+                        continue
+                    entry = {
+                        "min_tracks": band.get("min_tracks"),
+                        "max_tracks": band.get("max_tracks"),
+                        "max_4plus": band.get("max_4plus"),
+                    }
+                    if "max_high_single_extra" in band:
+                        entry["single_exceptions"] = band["max_high_single_extra"]
+                    mapped.append(entry)
+                if mapped:
+                    lim["track_bands"] = mapped
+            for src, dst in (
+                ("large_album_ratio", "large_album_ratio"),
+                ("large_album_absolute_max", "large_album_maximum"),
+                ("large_album_high_single_extra", "single_exceptions"),
+            ):
+                _set_if(aut, src, lim, dst)
+        used.append("album_upper_tier -> upper_tier_limits")
+
+    # live.hard_max_stars -> live.max_stars
+    live = b.get("live")
+    if isinstance(live, dict) and "hard_max_stars" in live:
+        live["max_stars"] = live["hard_max_stars"]
+        used.append("live.hard_max_stars -> live.max_stars")
+
+    # various_artists.star_N_min_score -> star_thresholds.star_N
+    va = b.get("various_artists")
+    if isinstance(va, dict):
+        thresholds = va.setdefault("star_thresholds", {})
+        if isinstance(thresholds, dict):
+            for n in (5, 4, 3, 2):
+                src = f"star_{n}_min_score"
+                if src in va:
+                    thresholds[f"star_{n}"] = va[src]
+                    used.append(f"various_artists.{src} -> star_thresholds.star_{n}")
+
+    return b, used
+
+
 def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     """Return the normalised ``rating_v2`` settings."""
     if config is None:
@@ -290,11 +463,13 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
 
         config = get_config() or {}
     block = (config or {}).get("rating_v2") if isinstance(config, dict) else None
-    cfg = _deep_merge(DEFAULT_RATING_V2_CONFIG, block if isinstance(block, dict) else {})
+    block, _aliases_used = _apply_spec_aliases(block if isinstance(block, dict) else {})
+    cfg = _deep_merge(DEFAULT_RATING_V2_CONFIG, block)
 
     # ⭐ V2 IS THE ONLY RATING ENGINE. A stored ``enabled: false`` (from an old
     # config) is ignored — there is no V1 rollback any more.
     cfg["enabled"] = True
+    cfg["_deprecated_aliases"] = list(_aliases_used)
     provider = cfg.get("provider") if isinstance(cfg.get("provider"), dict) else {}
     provider["name"] = str(provider.get("name") or "listenbrainz").strip().casefold()
     cfg["provider"] = provider
@@ -402,9 +577,7 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     live["version_sensitive_matching"] = _flag(live.get("version_sensitive_matching"), True)
     live["max_stars"] = _int(live.get("max_stars"), 4, lo=1)
     live["star_penalty"] = _int(live.get("star_penalty"), 1, lo=0)
-    live["canonical_live_allows_unlimited"] = _flag(
-        live.get("canonical_live_allows_unlimited"), True
-    )
+    live["canonical_live_allows_unlimited"] = False
     for key, default in (
         ("override_five_catalogue_min", 0.70),
         ("override_four_catalogue_min", 0.60),

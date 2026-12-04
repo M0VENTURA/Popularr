@@ -2337,6 +2337,51 @@ def get_genre_selection_config() -> dict[str, Any]:
     selection = genres.get("selection") or {}
     if not isinstance(selection, dict):
         selection = {}
+    # SPEC §2 `genre_engine` is the canonical block; the repo's `genres.selection`
+    # remains the internal home. Canonical keys win when both are supplied.
+    _engine = genres.get("genre_engine")
+    if isinstance(_engine, dict) and _engine:
+        import copy as _copy
+
+        selection = _copy.deepcopy(selection)
+
+        def _block(key: str) -> dict:
+            value = selection.get(key)
+            if not isinstance(value, dict):
+                value = {}
+                selection[key] = value
+            return value
+
+        _providers = _engine.get("providers")
+        if isinstance(_providers, dict):
+            _block("source_weights").update(_providers)
+        _levels = _engine.get("evidence_level_weights")
+        if isinstance(_levels, dict):
+            _block("entity_weights").update(_levels)
+        _hierarchy = _engine.get("hierarchy")
+        if isinstance(_hierarchy, dict):
+            if "child_protection_ratio" in _hierarchy:
+                selection["minimum_child_score_ratio"] = _hierarchy["child_protection_ratio"]
+            if "parent_support_multiplier" in _hierarchy:
+                selection["parent_support_compatibility"] = _hierarchy["parent_support_multiplier"]
+        _family = _engine.get("family_change")
+        if isinstance(_family, dict):
+            _dfc = _block("dominant_family_change")
+            if "require_exact_recording_for_major_change" in _family:
+                _dfc["require_exact_recording_match"] = _family[
+                    "require_exact_recording_for_major_change"
+                ]
+            if "ambiguity_delta" in _family:
+                selection["genre_family_ambiguity_delta"] = _family["ambiguity_delta"]
+        _clamp = _engine.get("candidate_clamp")
+        if isinstance(_clamp, dict):
+            _cc = _block("candidate_clamp")
+            if "canonical_candidates_max" in _clamp:
+                _cc["canonical_genres_total"] = _clamp["canonical_candidates_max"]
+            if "scored_selection_pool_max" in _clamp:
+                selection["selection_pool"] = _clamp["scored_selection_pool_max"]
+        if "max_core_genres" in _engine:
+            _block("candidate_clamp")["final_core_genres"] = _engine["max_core_genres"]
 
     def _num(key: str, default: float) -> float:
         try:
@@ -2449,6 +2494,25 @@ def get_genre_selection_config() -> dict[str, Any]:
         "dominant_family_change": (
             selection.get("dominant_family_change")
             if isinstance(selection.get("dominant_family_change"), dict) else {}
+        ),
+        # These tuning keys are read by genre_selection._settings_from_config.
+        # They must be present here or a UI override is silently ignored.
+        "prefer_specific_descendant": bool(
+            selection.get("prefer_specific_descendant", True)
+        ),
+        "minimum_child_score_ratio": _ratio("minimum_child_score_ratio", 0.70),
+        "prefer_specific_evidence": bool(
+            selection.get("prefer_specific_evidence", True)
+        ),
+        "existing_tie_break_epsilon": _num("existing_tie_break_epsilon", 0.03),
+        "parent_support_enabled": bool(
+            selection.get("parent_support_enabled", True)
+        ),
+        "parent_support_compatibility": _ratio(
+            "parent_support_compatibility", 0.35
+        ),
+        "genre_family_ambiguity_delta": _num(
+            "genre_family_ambiguity_delta", 0.05
         ),
         "source_weights": _weights("source_weights"),
         "entity_weights": _weights("entity_weights"),

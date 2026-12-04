@@ -206,7 +206,9 @@ class TestRateLibrary:
         result = rate_library(rows, _cfg())["original"]
         assert result.stars == 4
         assert "LIVE_CAP_FINAL" in result.reason
-        assert "LIVE_PENALTY" not in result.reason
+        # Decision 3: the canonical-live exemption is disabled, so the penalty
+        # runs before the final hard cap.
+        assert "LIVE_PENALTY" in result.reason
 
     def test_live_collision_without_mbid_is_not_used(self):
         rows = [
