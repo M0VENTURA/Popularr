@@ -532,6 +532,37 @@ Phase 3B limitation: diagnostics are written on the three main generated-genre
 commit paths; the manual genre edit path intentionally records `user_manual`
 provenance and is not reclassified as generated output.
 
+## 8g. Phase 4 status (implemented)
+
+- Playlist eligibility continues to read COMMITTED DB rows only
+  (`stars/star_rating >= min_stars`, final `genres`); a demoted 4★→3★ row is no
+  longer eligible and a promoted 3★→4★ row becomes eligible (tests).
+- Canonical dedupe now groups by `canonical_song_id` first, with
+  artist+normalised-title as the transitional fallback; version preference is
+  STUDIO > RADIO_EDIT > ACOUSTIC > LIVE > REMIX > DEMO, applied in both the
+  Essential and genre Top Tracks dedupe.
+- Higher-star-first selection is retained/enforced in the genre ranking
+  (stars before reach); a pure `select_top_tracks` helper proves invariant C and
+  the artist-cap behaviour (6th A never displaces an eligible B).
+- `services/playlists/playlist_integration.py` adds deterministic
+  `playlist_input_hash` and `membership_status` (SUCCESS/PARTIAL/FAILED with
+  unresolved IDs) primitives.
+- Tests: demotion/promotion eligibility, canonical grouping/version preference,
+  five-star-first selection, artist caps, hash order-independence, verification
+  status.
+
+Phase 4 limitations:
+- The builders already rebuild from the committed DB and targeted genre
+  refreshes query the complete population for affected genres, but the new
+  input hash and membership_status primitives are not yet threaded into every
+  builder's Navidrome publish path; the existing sync already reports
+  partial/unresolved IDs.
+- `playlists_included_in` continues to be rebuilt by `refresh_playlist_index`
+  from the playlist index; wiring it explicitly to verified stored membership is
+  a follow-up.
+- Empty-pool rebuilds and cover/version-specific playlists retain their existing
+  version policies.
+
 ```text
 Phase: 0 — Repository gap analysis
 Status: Complete (plan only)

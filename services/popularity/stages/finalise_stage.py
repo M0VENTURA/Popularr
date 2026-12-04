@@ -3234,6 +3234,10 @@ def _group_duplicate_tracks(
         keys: list[tuple[str, str, str]] = []
         if track_id:
             keys.append(("id", track_id, ""))
+        canonical_song = str(row.get("canonical_song_id") or "").strip()
+        if canonical_song:
+            # SPEC §24: canonical-song identity is the primary dedupe key.
+            keys.append(("canonical", canonical_song, ""))
         if title:
             has_artist_key = False
             if track_artist:
@@ -3859,6 +3863,7 @@ def _sync_essential_playlist(
                            -- this; it was never selected, so a live/remix take
                            -- could not be distinguished from a studio one.
                            COALESCE(single_confidence, 'low') AS single_confidence,
+                           canonical_song_id, version_class,
                            COALESCE(exclude_from_stats, FALSE) AS exclude_from_stats,
                            year, release_year, artist, album_artist, genres
                     FROM tracks
@@ -4037,6 +4042,7 @@ def _sync_essential_playlist(
         # the row carries for that, so it sorts before the score tiebreak.
         group.sort(
             key=lambda r: (
+                _version_class_rank(r),
                 int(r.get("is_live") or 0),
                 int(r.get("is_compilation") or 0),
                 -int(r.get("stars") or 0),
@@ -5632,6 +5638,7 @@ _GENRE_ROWS_SQL = """
            -- carrying only the free-text year is still datable.
            release_year, year,
            genres,
+           canonical_song_id, version_class,
            lastfm_tags, musicbrainz_genres, discogs_genres,
            listenbrainz_genres, spotify_genres, essentia_genres,
            manual_genres, navidrome_genres, audiodb_genres, wikidata_genres
@@ -6599,6 +6606,7 @@ def _create_genre_top_track_playlists(
 
     def _tiebreak(item: dict[str, Any]) -> tuple:
         return (
+            _version_class_rank(item),
             item["is_live"],
             item["is_compilation"],
             -item["stars"],
@@ -8577,6 +8585,26 @@ def _fetch_curated_playlist_rows(min_stars: int = 4) -> list[dict[str, Any]] | N
     return filtered
 
 
+def _version_class_rank(row: dict[str, Any]) -> int:
+    """SPEC §24 version preference: studio first, then alternates."""
+    value = str(row.get("version_class") or "").strip().upper()
+    ranks = {
+        "STUDIO": 0, "RADIO_EDIT": 1, "ACOUSTIC": 2, "LIVE": 3,
+        "REMIX": 4, "DEMO": 5, "INSTRUMENTAL": 6, "BONUS": 7,
+        "ALTERNATE_LANGUAGE": 8,
+    }
+    if value in ranks:
+        return ranks[value]
+    # Legacy rows have no stored version_class; fall back to the flags.
+    if int(row.get("is_live") or 0):
+        return 3
+    if int(row.get("is_acoustic") or 0):
+        return 2
+    if int(row.get("is_remix") or 0):
+        return 4
+    return 0
+
+
 def _version_preference_key(row: dict[str, Any]) -> tuple:
     """Prefer the CANONICAL release of the same track. Sorts BEFORE the score.
 
@@ -8602,6 +8630,7 @@ def _version_preference_key(row: dict[str, Any]) -> tuple:
     edited = bool(_EDITED_VERSION_RE.search(title))
     return (
         1 if edited else 0,
+        _version_class_rank(row),
         int(row.get("is_compilation") or 0),
         0 if float(row.get("lastfm_listeners") or 0) > 0
         or float(row.get("listenbrainz_listens") or 0) > 0 else 1,
