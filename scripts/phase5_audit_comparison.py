@@ -254,6 +254,96 @@ def build(rows: list[dict[str, Any]], out: Path) -> dict[str, Any]:
          "VA", "Route independent of CATALOGUE_STANDOUT_ONLY"],
     )
 
+    medium_base5 = [
+        row for row in rows
+        if _norm(row.get("Single Confidence")).casefold() == "medium"
+        and _v2(row) == 5 and not _preserved(row)
+        and "BASE_5" in _norm(row.get("5★ Route") or row.get("5* Route"))
+    ]
+    _write_csv(
+        out / "medium-base5.csv",
+        [{
+            "Artist": row.get("Artist"), "Album": row.get("Album"),
+            "Track": row.get("Track"), "Current Stars": _current(row),
+            "V2 Stars": _v2(row), "Delta": _delta(row),
+            "Single Confidence": row.get("Single Confidence"),
+            "5star Route": row.get("5★ Route") or row.get("5* Route"),
+            "Reason": row.get("Reason"), "Diagnostic": row.get("Diagnostic"),
+        } for row in medium_base5],
+        ["Artist", "Album", "Track", "Current Stars", "V2 Stars", "Delta",
+         "Single Confidence", "5star Route", "Reason", "Diagnostic"],
+    )
+
+    rashomon = [
+        row for row in rows
+        if _norm(row.get("Album")).casefold() == "rashomon"
+        and "ibaraki" in _primary_artist(row.get("Artist")).casefold()
+    ]
+    _write_csv(
+        out / "rashomon-audit.csv",
+        [{
+            "Artist": row.get("Artist"), "Album": row.get("Album"),
+            "Track": row.get("Track"), "Current Stars": _current(row),
+            "V2 Stars": _v2(row), "Delta": _delta(row),
+            "5star Route": row.get("5★ Route") or row.get("5* Route"),
+            "Reason": row.get("Reason"), "Diagnostic": row.get("Diagnostic"),
+            "cap_exception_consumed": "NOT_EXPORTED",
+            "core_track": "NOT_EXPORTED",
+            "version_class": "NOT_EXPORTED",
+        } for row in rashomon],
+        ["Artist", "Album", "Track", "Current Stars", "V2 Stars", "Delta",
+         "5star Route", "Reason", "Diagnostic", "cap_exception_consumed",
+         "core_track", "version_class"],
+    )
+
+    canonical_duplicates = {
+        "status": "NOT_EVALUABLE",
+        "reason": "comparison CSV has no canonical_song_id",
+        "rows": [],
+    }
+    (out / "canonical-duplicates.json").write_text(
+        json.dumps(canonical_duplicates, indent=2), encoding="utf-8"
+    )
+    core_album = {
+        "status": "NOT_EVALUABLE",
+        "reason": (
+            "comparison CSV has no is_core_track, version_class, album tier, "
+            "cap ceiling or exception fields"
+        ),
+        "violations": [],
+    }
+    (out / "core-album-violations.json").write_text(
+        json.dumps(core_album, indent=2), encoding="utf-8"
+    )
+    suppressed = {
+        "status": "NOT_EVALUABLE",
+        "reason": (
+            "comparison CSV has no committed final genres, parent/child evidence "
+            "or genre suppression provenance"
+        ),
+        "rows": [],
+    }
+    (out / "suppressed-subgenre-retention.json").write_text(
+        json.dumps(suppressed, indent=2), encoding="utf-8"
+    )
+    shadow = {
+        "status": "BLOCKED",
+        "reason": (
+            "playlist shadow audit requires the production database and verified "
+            "playlist membership; comparison CSV has no playlist data"
+        ),
+        "invariants": {
+            "below_4star": None,
+            "lower_star_selected": None,
+            "canonical_duplicates": None,
+            "artist_cap_violations": None,
+            "marker_leakage": None,
+        },
+    }
+    (out / "playlist-shadow-audit.json").write_text(
+        json.dumps(shadow, indent=2), encoding="utf-8"
+    )
+
     live_five = [
         row for row in rows if _v2(row) == 5 and (
             "LIVE" in _reason(row) or "LIVE" in _diagnostic(row)
@@ -286,6 +376,13 @@ def build(rows: list[dict[str, Any]], out: Path) -> dict[str, Any]:
         "small_catalogue_5star_non_va_count": sum(
             1 for row in small if row["VA"] == "no"
         ),
+        "medium_base5_count": len(medium_base5),
+        "rashomon_tracks": len(rashomon),
+        "rashomon_cap_exception_consumed": "NOT_EXPORTED",
+        "canonical_duplicates": "NOT_EVALUABLE",
+        "core_album_violations": "NOT_EVALUABLE",
+        "suppressed_subgenre_retention": "NOT_EVALUABLE",
+        "shadow_playlist_invariants": "BLOCKED",
         "canonical_duplicate": "NOT_EVALUABLE_COMPARISON_LACKS_CANONICAL_IDS",
         "artist_cap_violations": "NOT_EVALUABLE_COMPARISON_LACKS_CAP_FIELDS",
         "core_genre_marker_leakage": "NOT_EVALUABLE_COMPARISON_LACKS_GENRES",
@@ -309,6 +406,13 @@ def build(rows: list[dict[str, Any]], out: Path) -> dict[str, Any]:
         "high_singles_below4": len(high_below),
         "compilation_base_cases": len(compilation),
         "large_delta_cases": len(large),
+        "medium_base5_count": len(medium_base5),
+        "rashomon_tracks": len(rashomon),
+        "rashomon_cap_exception_consumed": "NOT_EXPORTED",
+        "canonical_duplicates": "NOT_EVALUABLE",
+        "core_album_violations": "NOT_EVALUABLE",
+        "suppressed_subgenre_retention": "NOT_EVALUABLE",
+        "shadow_playlist_invariants": "BLOCKED",
         "zero_to_active": len([
             row for row in rows
             if _current(row) == 0 and _v2(row) > 0
@@ -322,6 +426,9 @@ def build(rows: list[dict[str, Any]], out: Path) -> dict[str, Any]:
             "high-singles-below-4.csv", "large-delta-audit.csv",
             "album-cap-audit.csv", "single-audit.csv",
             "small-catalogue-5star.csv", "invariant-report.json",
+            "medium-base5.csv", "rashomon-audit.csv",
+            "canonical-duplicates.json", "core-album-violations.json",
+            "suppressed-subgenre-retention.json", "playlist-shadow-audit.json",
         ],
     }
     (out / "phase5_report.json").write_text(

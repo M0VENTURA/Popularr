@@ -588,6 +588,17 @@ Comparison audit results (`rating-v2-comparison (2).csv`, 67,085 tracks):
 - LEGACY_FROZEN_MIGRATED: 21,850. These remain provenance-labelled; the
   comparison cannot separate full V2 recalculation from preservation.
 - Rashomon: 10 tracks, 3×5★ + 3×4★; exception consumption is NOT_EXPORTED.
+- MEDIUM/5★ `BASE_5`: 3 rows, all hysteresis-retained legacy rows.
+- Artifacts generated under the session scratchpad `phase5-audit/`:
+  high-singles-below-4.csv, large-delta-audit.csv, album-cap-audit.csv,
+  single-audit.csv, small-catalogue-5star.csv, medium-base5.csv,
+  rashomon-audit.csv, canonical-duplicates.json,
+  core-album-violations.json, suppressed-subgenre-retention.json,
+  playlist-shadow-audit.json, invariant-report.json, phase5_report.json.
+- Production non-destructive commands remain blocked: no PostgreSQL server is
+  available in this environment, so snapshot/full dry-run/full report/genre
+  dry-run/playlist shadow audit cannot be executed here. DB-only invariants are
+  marked NOT_EVALUABLE or BLOCKED, never passed.
 - No apply was performed.
 
 ## 8h. Phase 4B status (publish, verify, reverse membership, diagnostics)
