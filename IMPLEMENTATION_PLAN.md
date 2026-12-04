@@ -532,6 +532,33 @@ Phase 3B limitation: diagnostics are written on the three main generated-genre
 commit paths; the manual genre edit path intentionally records `user_manual`
 provenance and is not reclassified as generated output.
 
+## 8i. Phase 5 status (migration and production validation tooling)
+
+- `migrations/versions/049_phase5_rollback.py` adds:
+  - `rating_migration_runs`
+  - `rating_migration_snapshots` (per-track stars, provenance, genres,
+    playlists, file-tag values; unique run+track).
+- `services/popularity/rating_v2/phase5_validation.py`:
+  - `create_snapshot`: refuses to overwrite a run; captures rollback state.
+  - `rollback`: restores stars, provenance, genres and clears `previous_stars`.
+  - `classify_provenance` / `migrate_provenance`: explicit user provenance is
+    preserved; legacy/ambiguous ratings become `LEGACY_POPULARR_V1`; never
+    creates `USER_MANUAL_OVERRIDE`.
+  - `export_dry_run`: one CSV row per track with identity, current, V2,
+    population, single, LB and quality columns; no writes.
+  - `rating_distribution`, `validate_album_caps`, `validate_singles`,
+    `validate_generated_playlists`, `validate_genre_provenance`.
+- `scripts/phase5_validation.py` CLI: `snapshot`, `dry-run`,
+  `migrate-provenance`, `rollback`, `report`.
+
+Validation run status:
+- Tooling and rollback drill are covered by `tests/test_phase5_validation.py`
+  (6 passing).
+- A real production-library execution could not be performed in this
+  environment: the PostgreSQL driver (`psycopg2`) is not installed and no
+  production database is reachable here. Run the CLI in the deployment
+  environment before tuning anything.
+
 ## 8h. Phase 4B status (publish, verify, reverse membership, diagnostics)
 
 - `services/playlists/playlist_publish_service.py` is the single publish
