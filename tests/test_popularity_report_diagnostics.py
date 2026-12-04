@@ -5,6 +5,46 @@ from __future__ import annotations
 from services.popularity import popularity_report_service as svc
 
 
+def test_v2_diagnostic_columns_are_written_not_just_headed():
+    """Reported: the CSV had v2_* headers but every cell was blank."""
+    v2_columns = {
+        "v2_stars", "v2_reason", "v2_diagnostic", "v2_catalogue_percentile",
+        "v2_album_percentile", "v2_album_tier", "v2_adjusted_score",
+        "v2_single_confidence", "v2_five_star_route",
+    }
+    assert v2_columns <= set(svc.POPULARITY_REPORT_COLUMNS)
+    select_block = svc._POPULARITY_REPORT_SELECT.split("FROM tracks")[0]
+    selected = {
+        name.strip()
+        for name in select_block.replace("SELECT", "").split(",")
+        if name.strip()
+    }
+    assert v2_columns <= selected, (
+        "v2_* headers without SELECT columns export as empty cells"
+    )
+
+
+def test_built_report_writes_v2_values(db_session):
+    from sqlalchemy import text
+    import csv
+    import io
+
+    db_session.execute(text("DELETE FROM tracks"))
+    db_session.execute(
+        text(
+            "INSERT INTO tracks (id, title, artist, album, album_artist, stars,"
+            " v2_stars, v2_reason, v2_diagnostic, v2_five_star_route)"
+            " VALUES ('v2-row', 'Song', 'Artist', 'Album', 'Artist', 4, 5,"
+            " 'CATALOGUE_STANDOUT', 'OK', 'CATALOGUE_STANDOUT')"
+        )
+    )
+    db_session.commit()
+    rows = list(csv.DictReader(io.StringIO(svc.build_popularity_report())))
+    assert rows[0]["v2_stars"] == "5"
+    assert rows[0]["v2_reason"] == "CATALOGUE_STANDOUT"
+    assert rows[0]["v2_five_star_route"] == "CATALOGUE_STANDOUT"
+
+
 def test_report_exposes_raw_score_duration_and_exclusion_diagnostics():
     columns = set(svc.POPULARITY_REPORT_COLUMNS)
     assert {
