@@ -32,6 +32,7 @@ placeholders per dialect, so it cannot drift the same way.
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from sqlalchemy import bindparam, inspect, text
@@ -156,6 +157,54 @@ def managed_playlist_types() -> dict[str, str]:
             for row in rows
             if str(row.get("name") or "").strip()
         }
+
+
+def record_verified_playlist(
+    *,
+    playlist_id: str,
+    name: str,
+    track_ids: list[str],
+) -> dict[str, int]:
+    """Replace reverse membership with the VERIFIED stored order.
+
+    Used after a publish readback: only actual stored IDs are recorded, never the
+    requested list. Header metadata is preserved when it exists.
+    """
+    playlist_id = str(playlist_id or "").strip()
+    if not playlist_id:
+        return {"entries": 0}
+    with db_session() as session:
+        if not _tables_exist(session):
+            return {"entries": 0}
+        row = session.execute(
+            text(
+                "SELECT source, type, owner, is_public, comment, changed, "
+                "managed_type FROM playlists WHERE playlist_id = :playlist_id"
+            ),
+            {"playlist_id": playlist_id},
+        ).fetchone()
+    existing = dict(row._mapping) if row is not None else {}
+    from services.playlists.playlist_taxonomy import classify_managed_playlist
+
+    managed_type = existing.get("managed_type") or classify_managed_playlist(name)
+    changed = existing.get("changed") or (
+        "verified:" + hashlib.sha1(
+            "|".join(str(v) for v in track_ids).encode("utf-8")
+        ).hexdigest()
+    )
+    return replace_playlist(
+        playlist_id=playlist_id,
+        name=name,
+        source=str(existing.get("source") or "navidrome"),
+        playlist_type=existing.get("type"),
+        owner=existing.get("owner"),
+        is_public=existing.get("is_public"),
+        song_count=len(track_ids),
+        comment=existing.get("comment"),
+        changed=str(changed),
+        track_ids=track_ids,
+        managed_type=managed_type,
+    )
 
 
 def replace_playlist(

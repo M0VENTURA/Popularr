@@ -279,7 +279,12 @@ class TestFileStamp:
 # ---------------------------------------------------------------------------
 
 class TestPrune:
-    def test_a_playlist_gone_from_the_source_is_pruned(self):
+    def test_a_playlist_gone_from_the_source_is_pruned(self, monkeypatch):
+        # The gate is fail-closed when scan_states is absent (test DB); this test
+        # exercises pruning, not the gate, so declare the import idle.
+        import services.navidrome.import_gate as gate
+
+        monkeypatch.setattr(gate, "is_import_running", lambda: False)
         entry, detail = _remote("gone", "Gone", song_count=1, tracks=["t1"])
         svc.sync_playlist_index([FakeClient(playlists=[entry], details={"gone": detail})])
         assert repo.index_sizes()["playlists"] == 1

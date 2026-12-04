@@ -336,6 +336,7 @@ def sync_playlist_by_name(
         # ── Change detection ────────────────────────────────────────────
         if not force and existing is not None and existing == song_ids:
             result["unchanged"] = True
+            result["stored_song_ids"] = list(existing)
             result["success"] = not result["partial"]
             result["reconciliation_complete"] = not result["partial"]
             logger.info(

@@ -192,7 +192,7 @@ class TestTheCallerNamesTheTracks:
         import services.playlists.playlist_navidrome_service as svc
         monkeypatch.setattr(
             svc, "sync_playlist_by_name",
-            lambda client, name, ids: {
+            lambda client, name, ids, **kwargs: {
                 "updated": True, "success": True, "dropped_ids": ["t3", "t5"],
             },
         )
@@ -222,7 +222,7 @@ class TestTheCallerNamesTheTracks:
         import services.playlists.playlist_navidrome_service as svc
         monkeypatch.setattr(
             svc, "sync_playlist_by_name",
-            lambda client, name, ids: {
+            lambda client, name, ids, **kwargs: {
                 "updated": True, "success": True, "dropped_ids": ["nope"],
             },
         )
@@ -242,7 +242,7 @@ class TestTheCallerNamesTheTracks:
         import services.playlists.playlist_navidrome_service as svc
         monkeypatch.setattr(
             svc, "sync_playlist_by_name",
-            lambda client, name, ids: {"updated": True, "success": True},
+            lambda client, name, ids, **kwargs: {"updated": True, "success": True},
         )
 
         fs._sync_playlist_to_navidrome("X - Top Tracks", ["t1", "t2"], rows=self.ROWS)

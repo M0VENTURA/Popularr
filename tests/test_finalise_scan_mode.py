@@ -190,13 +190,15 @@ class TestTheRunnerProcessesEveryAlbumForFinalise:
             'if not _track_scoped and not options.get("popularity_only") '
             'and not options.get("singles_detection_only") and not _mode_finalise:'
         ) in RUNNER_SOURCE
-        idx = RUNNER_SOURCE.index('if not options.get("popularity_only") ')
-        gate_idx = RUNNER_SOURCE.index(
-            'if not options.get("popularity_only") '
-            'and not options.get("singles_detection_only") and not _mode_finalise:',
-            idx,
+        call_idx = RUNNER_SOURCE.index(
+            "get_missing_tracks(artist=artist, album=album)"
         )
-        window = RUNNER_SOURCE[gate_idx: gate_idx + 1400]
+        gate_idx = RUNNER_SOURCE.rfind(
+            'if not _track_scoped and not options.get("popularity_only")',
+            0, call_idx,
+        )
+        assert gate_idx >= 0
+        window = RUNNER_SOURCE[gate_idx: call_idx + 200]
         assert "get_missing_tracks(artist=artist, album=album)" in window, (
             "the snapshot recompute must still exist (a finalise pass is DB-only"
             " and non-finalise passes keep refreshing the snapshot)"
@@ -207,7 +209,7 @@ class TestTheRunnerProcessesEveryAlbumForFinalise:
         """CONTROL — the whole point of the pass is this sync; its gate must
         keep letting a singles-riding finalise mode through."""
         idx = RUNNER_SOURCE.index("--- FILE TAG SYNC ---")
-        window = RUNNER_SOURCE[idx: idx + 400]
+        window = RUNNER_SOURCE[idx: idx + 4000]
         assert 'if not options.get("popularity_only") and not options.get("singles_detection_only"):' in window
         assert "sync_album_file_tags(" in window
         assert "_mode_finalise" not in window.split("sync_album_file_tags(")[0], (
@@ -364,7 +366,7 @@ class TestTheArtistAndAlbumPagesOfferTheMode:
     def test_the_route_dispatches_finalise_for_artist_and_album(self):
         """One branch in scan_artist_custom, one in scan_album_custom."""
         assert ROUTES_SOURCE.count(
-            'elif scan_type in {"popularity", "metadata", "singles", "finalise"}:'
+            'elif scan_type in {"popularity", "metadata", "singles", "finalise", "genres"}:'
         ) == 2, "both the artist and album routes must accept finalise"
 
 

@@ -86,7 +86,11 @@ class TestRemovalsReachThePlaylist:
 
         assert fs._create_covers_playlist(CFG) is True
 
-        assert synced == [("Popular Covers", ["keep-1", "keep-2"])], (
+        # Membership is the contract here. FINAL ORDER is intentionally owned by
+        # the weekly rotation (both rows share a popularity band), so asserting
+        # the raw request order would make this test depend on the ISO week.
+        assert [call[0] for call in synced] == ["Popular Covers"]
+        assert sorted(synced[0][1]) == ["keep-1", "keep-2"], (
             "the cleared cover verdict stayed in the requested playlist"
         )
 

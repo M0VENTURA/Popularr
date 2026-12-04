@@ -111,7 +111,12 @@ except ImportError:  # pragma: no cover - POSIX
 import structlog
 from sqlalchemy import bindparam, text
 
-from db.engine import db_session
+from db import engine as _db_engine
+
+
+def db_session(*args, **kwargs):
+    """Indirection so tests can patch ``db.engine.db_session``."""
+    return _db_engine.db_session(*args, **kwargs)
 from db.utils import row_get
 from helpers.config_helpers import get_standout_config
 from helpers.logging_config import log_unified, log_scan_detail
@@ -5287,6 +5292,53 @@ def _log_dropped_playlist_tracks(
     )
 
 
+def _verify_playlist_membership(
+    playlist_name: str,
+    song_ids: list[str],
+    synced: dict[str, Any],
+    clients: list[Any],
+    *,
+    playlist_id: str | None = None,
+    stored_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Central readback/compare/reverse-membership step (Phase 4B)."""
+    try:
+        from services.playlists import playlist_publish_service as publish_service
+    except Exception:
+        return synced
+    if stored_ids is None:
+        stored_ids = publish_service.read_stored_membership(
+            clients, playlist_name,
+            playlist_id=playlist_id or synced.get("playlist_id"),
+        )
+    verification = publish_service.verify_membership(
+        song_ids,
+        stored_ids,
+        unresolved_ids=synced.get("unresolved_ids") or [],
+        publish_failed=not clients,
+    )
+    synced["stored_song_ids"] = verification.get("stored_ids")
+    synced["verification"] = verification
+    synced["publish_status"] = verification.get("status")
+    if verification.get("status") == "PARTIAL":
+        synced["partial"] = max(int(synced.get("partial") or 0), 1)
+        synced["needs_navidrome_import"] = True
+    elif verification.get("status") == "FAILED":
+        synced["failed"] = max(int(synced.get("failed") or 0), 1)
+    try:
+        publish_service.record_verified_membership(
+            playlist_name,
+            str(synced.get("playlist_id") or playlist_id or ""),
+            verification,
+        )
+        publish_service.log_verification(
+            playlist_name, verification, input_hash=str(synced.get("input_hash") or ""),
+        )
+    except Exception as exc:
+        logger.debug("Playlist verification bookkeeping failed", name=playlist_name, error=str(exc))
+    return synced
+
+
 def _sync_playlist_to_navidrome(
     playlist_name: str,
     song_ids: list[str],
@@ -5318,10 +5370,22 @@ def _sync_playlist_to_navidrome(
         "needs_navidrome_import": False,
         "unresolved_ids": [],
         "playlist_id": str(existing_playlist_id or ""),
+        "input_hash": "",
+        "stored_song_ids": None,
+        "verification": None,
+        "publish_status": "FAILED",
     }
 
     song_ids = list(song_ids or [])
     signature = _playlist_signature(song_ids)
+    try:
+        from services.playlists.playlist_publish_service import build_input_hash
+
+        synced["input_hash"] = build_input_hash(
+            playlist_name, song_ids, rows,
+        )
+    except Exception:
+        pass
 
     if server_confirmed_exists is False:
         # ⭐ The playlist is GONE from the server. A remembered push would
@@ -5330,6 +5394,11 @@ def _sync_playlist_to_navidrome(
         _forget_playlist_push(playlist_name)
     elif _playlist_already_pushed(playlist_name, signature):
         synced["skipped"] = 1
+        # SPEC Phase 4B: an unchanged desired hash does NOT prove the server
+        # still holds it. Re-read and reconcile.
+        _verify_playlist_membership(
+            playlist_name, song_ids, synced, _navidrome_clients(),
+        )
         try:
             from helpers import scan_log as _scan_log
 
@@ -5411,6 +5480,22 @@ def _sync_playlist_to_navidrome(
             if result.get("partial") or result.get("needs_navidrome_import"):
                 synced["partial"] += 1
                 synced["needs_navidrome_import"] = True
+            if result.get("stored_song_ids") is not None:
+                synced["stored_song_ids"] = [
+                    str(v) for v in result.get("stored_song_ids") or []
+                ]
+            elif result.get("dropped_ids"):
+                # A legacy/synthetic sync result may report drops without the
+                # full stored list. Reconstruct it from the requested order.
+                _dropped = {str(v) for v in result.get("dropped_ids") or []}
+                _unresolved = {
+                    str(v) for v in synced.get("unresolved_ids") or []
+                }
+                synced["stored_song_ids"] = [
+                    str(track_id) for track_id in song_ids
+                    if str(track_id) not in _dropped
+                    and str(track_id) not in _unresolved
+                ]
 
             if (
                 result.get("success")
@@ -5424,6 +5509,74 @@ def _sync_playlist_to_navidrome(
         except Exception as exc:
             logger.warning("Navidrome playlist push failed", name=playlist_name, error=str(exc))
             synced["failed"] += 1
+
+    # SPEC Phase 4B: verify ACTUAL storage after every publish, then rebuild
+    # reverse membership from the verified order only.
+    _verify_playlist_membership(
+        playlist_name, song_ids, synced, clients,
+        stored_ids=synced.get("stored_song_ids"),
+    )
+
+    # SPEC §7: one bounded identity reconciliation + one republish when stale or
+    # re-encoded IDs are found. Never loops.
+    _verification = synced.get("verification") or {}
+    _missing = list(_verification.get("missing_ids") or [])
+    if _verification.get("status") == "PARTIAL" and _missing and rows:
+        try:
+            from services.playlists.playlist_publish_service import (
+                read_stored_membership,
+                resolve_replacement_ids,
+                verify_membership,
+            )
+
+            _replacements = resolve_replacement_ids(clients, rows, _missing)
+            if _replacements:
+                _new_ids = [
+                    _replacements.get(str(track_id), str(track_id))
+                    for track_id in song_ids
+                ]
+                for _client in clients:
+                    try:
+                        sync_playlist_by_name(
+                            _client,
+                            playlist_name,
+                            _new_ids,
+                            existing_playlist_id=synced.get("playlist_id") or None,
+                            create_if_missing=create_if_missing,
+                            force=True,
+                        )
+                    except Exception:
+                        continue
+                _stored = read_stored_membership(
+                    clients, playlist_name,
+                    playlist_id=synced.get("playlist_id") or None,
+                )
+                _reverified = verify_membership(
+                    _new_ids, _stored,
+                    unresolved_ids=synced.get("unresolved_ids") or [],
+                )
+                _reverified["reconciled_ids"] = _replacements
+                synced["verification"] = _reverified
+                synced["stored_song_ids"] = _reverified.get("stored_ids")
+                synced["publish_status"] = _reverified.get("status")
+                if _reverified.get("status") == "SUCCESS":
+                    synced["partial"] = 0
+                    synced["needs_navidrome_import"] = False
+                    synced["failed"] = 0
+                from services.playlists.playlist_publish_service import (
+                    record_verified_membership,
+                )
+
+                record_verified_membership(
+                    playlist_name,
+                    str(synced.get("playlist_id") or ""),
+                    _reverified,
+                )
+        except Exception as exc:
+            logger.debug(
+                "Playlist ID reconciliation skipped", name=playlist_name,
+                error=str(exc),
+            )
 
     # A partial reconciliation must NOT record the push signature: the same
     # requested list still contains a known-unresolved ID, and recording it as

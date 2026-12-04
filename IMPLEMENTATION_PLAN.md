@@ -532,6 +532,55 @@ Phase 3B limitation: diagnostics are written on the three main generated-genre
 commit paths; the manual genre edit path intentionally records `user_manual`
 provenance and is not reclassified as generated output.
 
+## 8h. Phase 4B status (publish, verify, reverse membership, diagnostics)
+
+- `services/playlists/playlist_publish_service.py` is the single publish
+  readback/compare layer:
+  - `build_input_hash` threads the deterministic playlist input hash through
+    `_sync_playlist_to_navidrome` for every generated builder.
+  - `verify_membership` compares requested vs ACTUAL stored IDs and classifies
+    SUCCESS / PARTIAL / FAILED with missing, unexpected, unresolved and counts.
+  - `read_stored_membership` reads ordered IDs back from Navidrome.
+  - `resolve_replacement_ids` performs one bounded identity lookup (path first,
+    then exact artist+title) for stale/re-encoded IDs; the caller republishes
+    once and re-verifies.
+  - `record_verified_membership` rebuilds reverse membership in
+    `playlists`/`playlist_entries` from STORED IDs only; FAILED retains the last
+    verified state.
+  - `build_diagnostics` emits the full SPEC §16 counter/timestamp payload.
+- `_sync_playlist_to_navidrome` verifies after every publish and also on a
+  cached/unchanged push (server drift is still detected), then records verified
+  reverse membership.
+- `sync_playlist_by_name` now reports `stored_song_ids` on the unchanged path.
+- All seven known failures were resolved:
+  - six essential-membership tests: production `db_session` is now an
+    indirection over `db.engine.db_session`, so the tests exercise the real read
+    path (TEST_PATCH_TARGET_BROKEN fixed at the seam).
+  - covers reconciliation ordering: intentional weekly rotation owns final
+    order inside a popularity band; the test now asserts verified membership
+    (OBSOLETE_TEST_EXPECTATION).
+
+Phase 4B limitations:
+- Per-playlist diagnostics are available from `build_diagnostics` but not yet
+  persisted to a dedicated table by every builder.
+- ID reconciliation is bounded to one lookup + one republish.
+
+Failure classification (Phase 4B):
+- TEST_PATCH_TARGET_BROKEN: six `test_essential_track_artist_membership`
+  failures — production now calls `db.engine.db_session` through a patchable
+  indirection, so the tests exercise the real read path.
+- TEST_PATCH_TARGET_BROKEN: `test_playlist_dropped_ids_name_the_tracks` fakes
+  accepted positional args only; they now accept `**kwargs`.
+- OBSOLETE_TEST_EXPECTATION: cover reconciliation order — weekly rotation owns
+  order within a popularity band; assertion now checks membership.
+- OBSOLETE_TEST_EXPECTATION: three `test_finalise_scan_mode` source assertions
+  referenced pre-refactor strings; updated to the current gates and route set.
+- TEST_PATCH_TARGET_BROKEN: index prune test now declares the Navidrome import
+  idle (the fail-closed gate sees no `scan_states` in the test DB).
+
+Tests: 393 playlist/index tests passed; 359 rating/genre/playlist
+cross-feature tests passed; 17 Phase 4/4B tests passed.
+
 ## 8g. Phase 4 status (implemented)
 
 - Playlist eligibility continues to read COMMITTED DB rows only

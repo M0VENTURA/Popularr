@@ -118,6 +118,141 @@ class TestSelectionAndHash:
         assert membership_status(["a"], [])["status"] == "FAILED"
 
 
+class TestPublishVerifyPhase4B:
+    def _row(self, rid, stars=5, title=None, artist="Artist", path=None):
+        return {
+            "id": rid, "title": title or f"Song {rid}", "artist": artist,
+            "album_artist": artist, "stars": stars, "final_score": 50,
+            "lastfm_listeners": 10, "canonical_song_id": rid,
+            "version_class": "STUDIO", "file_path": path or f"/m/{rid}.flac",
+        }
+
+    def test_exact_membership_is_success(self):
+        from services.playlists.playlist_publish_service import verify_membership
+
+        result = verify_membership(["a", "b"], ["a", "b"])
+        assert result["status"] == "SUCCESS"
+        assert result["missing_ids"] == []
+
+    def test_dropped_id_is_partial_and_stored_ids_are_actual(self):
+        from services.playlists.playlist_publish_service import verify_membership
+
+        result = verify_membership(["a", "b"], ["a"])
+        assert result["status"] == "PARTIAL"
+        assert result["missing_ids"] == ["b"]
+        assert result["stored_ids"] == ["a"]
+
+    def test_read_failure_is_failed(self):
+        from services.playlists.playlist_publish_service import verify_membership
+
+        assert verify_membership(["a"], None)["status"] == "FAILED"
+        assert verify_membership(["a"], [], publish_failed=True)["status"] == "FAILED"
+
+    def test_missing_or_unindexed_is_not_in_stored_membership(self):
+        from services.playlists.playlist_publish_service import (
+            record_verified_membership,
+            verify_membership,
+        )
+
+        verification = verify_membership(["a", "missing"], ["a"])
+        assert verification["status"] == "PARTIAL"
+        assert verification["stored_ids"] == ["a"]
+        failed = verify_membership(["a"], None)
+        assert record_verified_membership("P", "pl-1", failed) is False
+
+    def test_hash_unchanged_does_not_hide_server_drift(self):
+        from services.playlists.playlist_publish_service import (
+            build_input_hash,
+            read_stored_membership,
+            verify_membership,
+        )
+
+        class Client:
+            def __init__(self, ids):
+                self.ids = ids
+
+            def get_playlist_song_ids(self, playlist_id):
+                return list(self.ids)
+
+        rows = [self._row("a")]
+        assert build_input_hash("P", ["a"], rows) == build_input_hash("P", ["a"], rows)
+        stored = read_stored_membership([Client([])], "P", playlist_id="pl-1")
+        assert verify_membership(["a"], stored)["status"] == "PARTIAL"
+
+    def test_reencoded_id_resolves_once_by_path(self):
+        from services.playlists.playlist_publish_service import (
+            resolve_replacement_ids,
+            verify_membership,
+        )
+
+        class Client:
+            def search(self, query, song_count=20):
+                return {"songs": [
+                    {"id": "new-id", "title": "Song old", "artist": "Artist",
+                     "path": "/m/old.flac"}
+                ]}
+
+        rows = [self._row("old", title="Song old", path="/m/old.flac")]
+        replacements = resolve_replacement_ids([Client()], rows, ["old"])
+        assert replacements == {"old": "new-id"}
+        new_ids = [replacements.get(i, i) for i in ["old"]]
+        assert verify_membership(new_ids, ["new-id"])["status"] == "SUCCESS"
+
+    def test_reverse_membership_uses_verified_stored_order(self, db_session):
+        from sqlalchemy import text
+        from db.repositories.playlists import record_verified_playlist
+
+        db_session.execute(
+            text("DELETE FROM playlist_entries WHERE playlist_id = 'pl-v'")
+        )
+        db_session.execute(
+            text("DELETE FROM playlists WHERE playlist_id = 'pl-v'")
+        )
+        db_session.commit()
+        record_verified_playlist(
+            playlist_id="pl-v", name="Verified", track_ids=["b", "a"],
+        )
+        rows = db_session.execute(
+            text(
+                "SELECT track_id FROM playlist_entries WHERE playlist_id = 'pl-v' "
+                "ORDER BY position"
+            )
+        ).fetchall()
+        assert [str(r[0]) for r in rows] == ["b", "a"]
+
+    def test_complete_diagnostics_payload(self):
+        from services.playlists.playlist_publish_service import (
+            build_diagnostics,
+            build_input_hash,
+            verify_membership,
+        )
+
+        rows = [self._row("a", 5), self._row("b", 4), self._row("c", 3)]
+        selected = rows[:1]
+        verification = verify_membership(["a"], ["a"])
+        result = build_diagnostics(
+            "P", playlist_type="essential", input_hash=build_input_hash("P", ["a"], rows),
+            rows=rows, selected=selected,
+            excluded=[{"id": "c", "reason": "GENRE_MISMATCH", "stars": 3}],
+            verification=verification,
+        )
+        required = {
+            "playlist_name", "playlist_type", "definition_version",
+            "playlist_input_hash", "total_candidate_count", "eligible_5star_count",
+            "eligible_4star_count", "selected_5star_count", "selected_4star_count",
+            "excluded_below_rating_count", "excluded_genre_count",
+            "excluded_artist_cap_count", "excluded_canonical_duplicate_count",
+            "excluded_version_count", "excluded_explicit_rule_count",
+            "requested_track_count", "stored_track_count", "unresolved_count",
+            "missing_count", "unexpected_count", "publish_status",
+            "published_at", "verified_at",
+        }
+        assert required <= set(result)
+        assert result["eligible_5star_count"] == 1
+        assert result["excluded_below_rating_count"] == 1
+        assert result["publish_status"] == "SUCCESS"
+
+
 class TestCanonicalDedupe:
     def _row(self, rid, canonical, version, stars=5, compilation=0):
         return {
