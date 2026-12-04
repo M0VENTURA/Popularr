@@ -314,26 +314,26 @@ class TestSingleDetectionDefaults:
             f["id"]: f
             for f in fields_for_group(
                 "star_resync",
-                {"single_detection": {"star_resync": {"albums_per_batch": 7}}},
+                {"single_detection": {"star_resync": {"write_file_tags": False}}},
                 section="single_detection",
             )
         }
-        assert fields["star_resync_albums_per_batch"]["value"] == 7
+        assert fields["star_resync_write_file_tags"]["value"] is False
         # A sibling that is absent keeps its declared default.
         assert fields["star_resync_sync_navidrome"]["value"] is True
 
     def test_nested_validation_uses_the_same_bounds(self):
         error = validate_schema_config(
-            {"single_detection": {"star_resync": {"albums_per_batch": 0}}}
+            {"single_detection": {"star_resync": {"write_file_tags": "maybe"}}}
         )
-        assert error and "Albums Per Batch" in error and "minimum" in error
+        assert error and "must be true or false" in error
 
     def test_nested_export_drift_is_dotted(self):
         changed = build_config_export(
-            {"single_detection": {"star_resync": {"albums_per_batch": 50}}},
+            {"single_detection": {"star_resync": {"write_file_tags": False}}},
             defaults=schema_defaults(),
         )["changed_from_default"]
-        assert changed == {"single_detection.star_resync.albums_per_batch": 50}
+        assert changed == {"single_detection.star_resync.write_file_tags": False}
 
 
 class TestTheMacroRenders:

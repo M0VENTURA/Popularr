@@ -23,7 +23,8 @@ def test_rollback_switch_and_compact_band_override():
             "upper_tier_limits": {"track_bands": "3-5:1,6-8:2"},
         }
     })
-    assert cfg["enabled"] is False
+    # V2 cannot be rolled back: an old `enabled: false` is ignored.
+    assert cfg["enabled"] is True
     bands = cfg["upper_tier_limits"]["track_bands"]
     assert [
         (b["min_tracks"], b["max_tracks"], b["max_4plus"]) for b in bands
@@ -74,7 +75,7 @@ def test_progress_allow_list_includes_v2_jobs():
     assert "rating_v2_apply" in SCAN_TYPES
 
 
-def test_config_page_shows_only_the_enabled_engine_rules():
+def test_config_page_shows_the_v2_rules_as_the_only_engine():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
@@ -82,10 +83,12 @@ def test_config_page_shows_only_the_enabled_engine_rules():
     js = (root / "test_site/static/js/pages/config/rating-v2.js").read_text(encoding="utf-8")
     assert 'class="rating-v1-only"' not in template
     assert 'class="rating-v2-only col-12"' in template
-    assert "ratingV2DisabledNote" in template
+    # No rollback toggle/note: V2 is unconditional.
+    assert "ratingV2DisabledNote" not in template
+    assert "rating_v2_enabled" not in template
+    assert "rating_v2_enabled" not in js
     assert "syncRatingEngineSections" in js
-    assert "classList.toggle('d-none', enabled)" in js
-    assert "classList.toggle('d-none', !enabled)" in js
+    assert "classList.remove('d-none')" in js
 
 
 def test_star_resync_dispatches_to_v2_when_enabled(monkeypatch):

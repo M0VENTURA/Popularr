@@ -811,12 +811,6 @@ _SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
         help="Push the new rating to Navidrome. Off = database only. "
              "Default: <strong>On</strong>",
     ),
-    ConfigField(
-        key="star_resync.albums_per_batch", id="star_resync_albums_per_batch",
-        label="Albums Per Batch", kind="number", default=25,
-        min=1, step=1, group="star_resync", section="single_detection", layout="row",
-        help="Default: <strong>25</strong>",
-    ),
     # ── Compilation absolute ladder ──────────────────────────────────────
     ConfigField(
         key="compilation_ladder.enabled", id="compilation_ladder_enabled",
@@ -1535,35 +1529,6 @@ _POPULARITY_FIELDS: tuple[ConfigField, ...] = (
         kind="number", default=0.10, min=0, max=1, step=0.05,
         group="pop_weights", section="popularity", layout="row-wide",
         help="Used by the popularity scan pipeline. Default: <strong>0.10</strong>",
-    ),
-    ConfigField(
-        key="velocity.enabled", id="pop_velocity_enabled", label="Enable",
-        kind="bool", default=False, group="pop_velocity", section="popularity",
-        layout="row-switch",
-        help="Turn on velocity scoring and collision dampening.",
-    ),
-    ConfigField(
-        key="velocity.weight", id="pop_velocity_weight", label="Velocity Weight",
-        kind="number", default=0.0, min=0, max=1, step=0.05,
-        group="pop_velocity", section="popularity", layout="row",
-        help="Share of the score the listens-per-year term carries. <strong>0</strong> "
-             "leaves the blend alone while still applying collision dampening. "
-             "Default: <strong>0.00</strong>",
-    ),
-    ConfigField(
-        key="velocity.collision_damping", id="pop_velocity_collision_damping",
-        label="Collision Damping", kind="number", default=0.88,
-        min=0, max=1, step=0.01, group="pop_velocity", section="popularity",
-        layout="row",
-        help="Multiplier for a track whose ListenBrainz (listens, score) pair is shared "
-             "with a <em>different</em> song. Default: <strong>0.88</strong>",
-    ),
-    ConfigField(
-        key="velocity.collision_min_listens", id="pop_velocity_collision_min_listens",
-        label="Collision Floor", kind="number", default=50000,
-        min=0, step=1000, group="pop_velocity", section="popularity", layout="row",
-        help="Below this count a tie is coincidence, not a collision. "
-             "Default: <strong>50000</strong>",
     ),
     ConfigField(
         key="track_timeout_seconds", id="pop_track_timeout_seconds",
@@ -2823,14 +2788,6 @@ _FEATURE_FIELDS = _FEATURE_FIELDS + _SCAN_BEHAVIOUR_FIELDS
 #: the rules read in the same order as the engine: signal -> age -> album ->
 #: 5★ -> 4★ -> caps -> versions -> compilations -> Essential.
 _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
-    ConfigField(
-        key="enabled", id="rating_v2_enabled",
-        label="Use Rating Engine V2", kind="bool", default=True,
-        group="engine", section="rating_v2", layout="row-switch",
-        help="Default: <strong>On</strong>. Turn off to roll back to the V1 "
-             "z-score/album-curve engine. Ratings only change on a scan or "
-             "Star Rating Resync.",
-    ),
     ConfigField(
         key="provider.name", id="rating_v2_provider",
         label="Popularity Provider", kind="select", default="listenbrainz",

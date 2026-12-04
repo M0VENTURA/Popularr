@@ -561,6 +561,12 @@ def save_config(config_data: dict) -> bool:
         _log_config_error("save_config rejected", _CONFIG_PATH, ValueError(invalid))
         return False
     try:
+        from helpers.config_removed_keys import purge_removed_config_keys
+
+        config_data = purge_removed_config_keys(config_data)
+    except Exception as exc:
+        logger.debug("Removed-config purge skipped", error=str(exc))
+    try:
         os.makedirs(os.path.dirname(_CONFIG_PATH), exist_ok=True)
         with open(_CONFIG_PATH, "w", encoding="utf-8") as f:
             yaml.safe_dump(config_data, f, default_flow_style=False, sort_keys=False)

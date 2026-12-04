@@ -292,7 +292,9 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     block = (config or {}).get("rating_v2") if isinstance(config, dict) else None
     cfg = _deep_merge(DEFAULT_RATING_V2_CONFIG, block if isinstance(block, dict) else {})
 
-    cfg["enabled"] = _flag(cfg.get("enabled"), True)
+    # ⭐ V2 IS THE ONLY RATING ENGINE. A stored ``enabled: false`` (from an old
+    # config) is ignored — there is no V1 rollback any more.
+    cfg["enabled"] = True
     provider = cfg.get("provider") if isinstance(cfg.get("provider"), dict) else {}
     provider["name"] = str(provider.get("name") or "listenbrainz").strip().casefold()
     cfg["provider"] = provider

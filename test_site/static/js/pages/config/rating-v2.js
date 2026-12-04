@@ -111,23 +111,21 @@
   }
 
   function syncRatingEngineSections() {
-    const toggle = document.getElementById('rating_v2_enabled');
-    const enabled = !!(toggle && toggle.checked);
+    // V2 is the only rating engine. The V1-only cards are gone; keep the
+    // class hooks so an old cached template cannot hide the V2 controls.
     document.querySelectorAll('.rating-v1-only').forEach((el) => {
-      el.classList.toggle('d-none', enabled);
+      el.classList.add('d-none');
     });
     document.querySelectorAll('.rating-v2-only').forEach((el) => {
-      el.classList.toggle('d-none', !enabled);
+      el.classList.remove('d-none');
     });
     const v1Note = document.getElementById('ratingV1HiddenNote');
-    if (v1Note) v1Note.classList.toggle('d-none', !enabled);
+    if (v1Note) v1Note.classList.add('d-none');
     const v2Note = document.getElementById('ratingV2DisabledNote');
-    if (v2Note) v2Note.classList.toggle('d-none', enabled);
+    if (v2Note) v2Note.classList.add('d-none');
   }
 
   document.addEventListener('DOMContentLoaded', function () {
-    const toggle = document.getElementById('rating_v2_enabled');
-    if (toggle) toggle.addEventListener('change', syncRatingEngineSections);
     syncRatingEngineSections();
     const previewBtn = document.getElementById('rating_v2_preview_btn');
     const applyBtn = document.getElementById('rating_v2_apply_btn');

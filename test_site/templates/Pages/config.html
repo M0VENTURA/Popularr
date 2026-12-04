@@ -84,7 +84,7 @@
           <label class="form-label form-label-sm mb-1" for="configSettingsSearch">Find a setting</label>
           <div class="input-group input-group-sm mb-2">
             <span class="input-group-text"><i class="bi bi-search"></i></span>
-            <input type="search" class="form-control" id="configSettingsSearch" placeholder="e.g. velocity, covers, threshold"
+            <input type="search" class="form-control" id="configSettingsSearch" placeholder="e.g. covers, threshold"
                    autocomplete="off" aria-label="Find a setting on this page">
           </div>
           <div class="small text-muted mb-2 d-none" id="configSettingsSearchState"></div>
@@ -1416,19 +1416,6 @@
       <div class="row g-3">
         {% for field in schema_popularity.pop_weights %}{{ render_config_field(field) }}{% endfor %}
       </div>
-      {% set vel = config.get('popularity', {}).get('velocity', {}) %}
-      <h6 class="mb-3 mt-4">Age-Adjusted Popularity (<code>popularity.velocity.*</code>)</h6>
-      <small class="text-muted d-block mb-3">
-        A raw listen count rewards <strong>age</strong>: a 1994 single and a 2024 single with the
-        same listeners are not equally popular today. These two terms answer that, plus the
-        ListenBrainz case where two different songs report an identical listen count and score
-        (a recording/MBID collision). Both are applied by the star resync, which is the only pass
-        that holds an artist's whole catalogue at once. <strong>Off by default</strong> — enabling
-        them re-rates the library, so preview the resync first.
-      </small>
-      <div class="row g-3">
-        {% for field in schema_popularity.pop_velocity %}{{ render_config_field(field) }}{% endfor %}
-      </div>
       <h6 class="mb-3 mt-4">Scan Parallelism &amp; Timeouts (<code>popularity.*</code>)</h6>
       <div class="row g-3">
         {% for field in schema_popularity.pop_parallelism %}{{ render_config_field(field) }}{% endfor %}
@@ -1484,7 +1471,7 @@
       <p class="text-muted small mb-3">
         Re-applies the current scoring rules to every track using the popularity data already stored —
         no Last.fm, ListenBrainz or Discogs calls. Run this after changing any scoring setting above
-        (including <strong>Age-Adjusted Popularity / velocity</strong>) instead of waiting for a full scan.
+        instead of waiting for a full scan.
         Preview first: it reports every rating that would change. <strong>Apply runs in the background</strong>
         — progress appears below and on the dashboard, so a large library is not cut off by the request timeout.
       </p>
@@ -1498,18 +1485,14 @@
       </div>
 
       <hr class="my-3">
-      <h6 class="mb-1">Rating Engine V2</h6>
+      <h6 class="mb-1">Rating Engine</h6>
       <p class="text-muted small mb-3">
-        A second rating engine built on ListenBrainz age-adjusted catalogue position.
-        It is <strong>on by default</strong>; turn off <strong>Use Rating Engine V2</strong> above
-        to roll back to the V1 z-score/album-curve engine. Preview writes diagnostics only —
-        it never changes stars, file tags or Navidrome ratings.
+        Rating V2 is the rating engine: ListenBrainz age-adjusted catalogue position, within-album
+        position, single evidence and album-size caps. Preview writes diagnostics only — it never
+        changes stars, file tags or Navidrome ratings.
       </p>
       <div class="row g-3 mb-3">
         {% for field in schema_rating_v2.engine %}{{ render_config_field(field) }}{% endfor %}
-        <div id="ratingV2DisabledNote" class="col-12 small text-muted d-none">
-          Rating Engine V2 is disabled — the V1 backend engine is active. The retired V1 controls are no longer exposed; enable V2 to edit its tuning.
-        </div>
         <div class="rating-v2-only col-12">
         <div class="row g-3">
         {% for field in schema_rating_v2.signal %}{{ render_config_field(field) }}{% endfor %}

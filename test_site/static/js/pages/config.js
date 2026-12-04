@@ -860,8 +860,7 @@
           star_resync: {
             enabled: getChecked('star_resync_enabled', true),
             write_file_tags: getChecked('star_resync_write_file_tags', true),
-            sync_navidrome: getChecked('star_resync_sync_navidrome', true),
-            albums_per_batch: (function () { var v = parseInt(getValue('star_resync_albums_per_batch', '25'), 10); return isFinite(v) && v > 0 ? v : 25; })()
+            sync_navidrome: getChecked('star_resync_sync_navidrome', true)
           },
           // ⚠️ Read by ``get_compilation_ladder_config`` (helpers/config_helpers.py).
           // The six inputs render in this tree, but without this block the value
@@ -881,7 +880,6 @@
         {},
         (global.pageConfig && global.pageConfig.rating_v2) || {},
         {
-          enabled: getChecked('rating_v2_enabled', true),
           provider: { name: getValue('rating_v2_provider', 'listenbrainz') || 'listenbrainz' },
           signal: {
             listens_weight: parseNumber('rating_v2_listens_weight', 0.70),
@@ -1055,16 +1053,7 @@
             return Number.isFinite(raw) ? Math.max(0, raw) : 30;
           })(),
           scan_threads: parseInt(getValue('pop_scan_threads', '4'), 10) || 4,
-          prefetch_budget_seconds: parseInt(getValue('pop_prefetch_budget_seconds', '360'), 10) || 360,
-          // ⚠️ Read by ``get_velocity_scoring_config`` (popularity_config.py).
-          // Emitted here so the opt-in velocity / collision terms are reachable
-          // from this tree, identical to static/js/config.js. Off by default.
-          velocity: {
-            enabled: getChecked('pop_velocity_enabled', false),
-            weight: (function () { var v = parseFloat(getValue('pop_velocity_weight', '0.0')); return isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.0; })(),
-            collision_damping: (function () { var v = parseFloat(getValue('pop_velocity_collision_damping', '0.88')); return isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.88; })(),
-            collision_min_listens: (function () { var v = parseInt(getValue('pop_velocity_collision_min_listens', '50000'), 10); return isFinite(v) ? Math.max(0, v) : 50000; })()
-          }
+          prefetch_budget_seconds: parseInt(getValue('pop_prefetch_budget_seconds', '360'), 10) || 360
         }
       ),
       // Library-search behaviour. Merged over pageConfig so the sibling
