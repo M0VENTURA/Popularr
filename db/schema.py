@@ -20,6 +20,12 @@ TABLES_TO_ENSURE: dict[str, str] = {
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """,
+    "slskd_owned_searches": """
+        CREATE TABLE IF NOT EXISTS slskd_owned_searches (
+            search_id TEXT PRIMARY KEY,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
     "rating_push_queue": """
         CREATE TABLE IF NOT EXISTS rating_push_queue (
             track_id TEXT PRIMARY KEY,

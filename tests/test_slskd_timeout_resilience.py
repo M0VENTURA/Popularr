@@ -261,23 +261,10 @@ class TestClearStaleSearches:
         ])
         svc = SlskdService(http)
         svc.clear_stale_searches(budget_seconds=8)
-        # ⚠️ DELETION IS DEFERRED (2026-11-26): slskd finalizes a search in a
-        # background continuation, and deleting the row while that write is in
-        # flight is the reported "Failed to finalize search"
-        # (DbUpdateConcurrencyException). The first pass stops and observes.
-        assert "delete:terminal" not in http.cancelled
-        assert "stop:terminal" in http.cancelled
+        # Terminal searches are deleted in the FIRST sweep (2026-12-05).
+        assert "delete:terminal" in http.cancelled
         assert "stop:stuck" in http.cancelled
         assert not any("fresh" in c for c in http.cancelled), "a fresh owned search must not be cancelled"
-
-        # Once the terminal sighting is older than the grace, the delete runs.
-        SlskdService._TERMINAL_FIRST_SEEN["terminal"] = (
-            time.monotonic()
-            - SlskdService.SEARCH_FINALIZE_GRACE_SECONDS
-            - 1
-        )
-        svc.clear_stale_searches(budget_seconds=8)
-        assert "delete:terminal" in http.cancelled
 
     def test_a_foreign_terminal_search_is_left_alone(self):
         """Searches the user started in the slskd web UI are not ours — a
@@ -316,7 +303,7 @@ class TestQuerySanitisation:
 
     def test_aggressive_punctuation_strip(self):
         from services.downloads.download_pipeline_service import _strip_all_query_punctuation_for_slskd
-        assert _strip_all_query_punctuation_for_slskd("Where's the Love") == "Wheres the Love"
+        assert _strip_all_query_punctuation_for_slskd("Where's the Love") == "Where's the Love"
         assert _strip_all_query_punctuation_for_slskd("Hello! World") == "Hello World"
         assert _strip_all_query_punctuation_for_slskd("AC/DC") == "ACDC"
 

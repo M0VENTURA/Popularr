@@ -444,19 +444,69 @@ class SlskdService:
     # searches older than a generous threshold.
     _OWNED_SEARCH_LOCK = threading.Lock()
     _OWNED_SEARCH_IDS: set[str] = set()
+    _SEARCH_SLOTS = threading.BoundedSemaphore(2)
+    _SEARCH_START_LOCK = threading.Lock()
+    _SEARCH_LAST_START = 0.0
+    _SEARCH_MIN_GAP_SECONDS = 5.0
     #: Searches stopped in a previous sweep; deleted on the next one even if
     #: slskd still reports a non-terminal flag.
     _STOPPED_SEARCH_IDS: set[str] = set()
 
     @classmethod
+    def _ensure_owned_table(cls) -> None:
+        try:
+            from sqlalchemy import text
+            from db.engine import db_session
+
+            with db_session() as session:
+                session.execute(text(
+                    "CREATE TABLE IF NOT EXISTS slskd_owned_searches ("
+                    " search_id TEXT PRIMARY KEY,"
+                    " created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+                ))
+                session.commit()
+        except Exception:
+            pass
+
+    @classmethod
     def mark_search_owned(cls, search_id: str) -> None:
+        cls._ensure_owned_table()
+        sid = str(search_id)
         with cls._OWNED_SEARCH_LOCK:
-            cls._OWNED_SEARCH_IDS.add(str(search_id))
+            cls._OWNED_SEARCH_IDS.add(sid)
+        try:
+            from sqlalchemy import text
+            from db.engine import db_session
+
+            with db_session() as session:
+                session.execute(
+                    text(
+                        "INSERT INTO slskd_owned_searches (search_id)"
+                        " VALUES (:id) ON CONFLICT (search_id) DO NOTHING"
+                    ),
+                    {"id": sid},
+                )
+                session.commit()
+        except Exception as exc:
+            logger.debug("Owned search persist failed", search_id=sid, error=str(exc))
 
     @classmethod
     def unmark_search_owned(cls, search_id: str) -> None:
+        sid = str(search_id)
         with cls._OWNED_SEARCH_LOCK:
-            cls._OWNED_SEARCH_IDS.discard(str(search_id))
+            cls._OWNED_SEARCH_IDS.discard(sid)
+        try:
+            from sqlalchemy import text
+            from db.engine import db_session
+
+            with db_session() as session:
+                session.execute(
+                    text("DELETE FROM slskd_owned_searches WHERE search_id = :id"),
+                    {"id": sid},
+                )
+                session.commit()
+        except Exception:
+            pass
 
     #: How long a search must have been TERMINAL before we delete its row.
     #:
@@ -498,11 +548,34 @@ class SlskdService:
             cls._OWNED_SEARCH_IDS.clear()
             cls._TERMINAL_FIRST_SEEN.clear()
             cls._STOPPED_SEARCH_IDS.clear()
+            cls._SEARCH_LAST_START = 0.0
+        try:
+            from sqlalchemy import text
+            from db.engine import db_session
+
+            with db_session() as session:
+                session.execute(text("DELETE FROM slskd_owned_searches"))
+                session.commit()
+        except Exception:
+            pass
 
     @classmethod
     def _owned_search_ids_snapshot(cls) -> set[str]:  # type: ignore[no-redef]
+        cls._ensure_owned_table()
         with cls._OWNED_SEARCH_LOCK:
-            return set(cls._OWNED_SEARCH_IDS)
+            ids = set(cls._OWNED_SEARCH_IDS)
+        try:
+            from sqlalchemy import text
+            from db.engine import db_session
+
+            with db_session() as session:
+                rows = session.execute(
+                    text("SELECT search_id FROM slskd_owned_searches")
+                ).fetchall() or []
+            ids.update(str(row[0]) for row in rows if row and row[0])
+        except Exception:
+            pass
+        return ids
 
     def is_connected(self) -> bool:
         """True only when slskd is connected AND logged in to Soulseek."""
@@ -1024,7 +1097,18 @@ class SlskdService:
             ranked = ranked[:int(max_results)]
         return ranked
 
-    def search_and_filter(
+    def search_and_filter(self, *args: Any, **kwargs: Any) -> list[dict] | None:
+        """Bound concurrent searches (2) and enforce a minimum 5s gap."""
+        cls = type(self)
+        with cls._SEARCH_START_LOCK:
+            wait = cls._SEARCH_MIN_GAP_SECONDS - (time.monotonic() - cls._SEARCH_LAST_START)
+            if wait > 0:
+                time.sleep(wait)
+            cls._SEARCH_LAST_START = time.monotonic()
+        with cls._SEARCH_SLOTS:
+            return self._search_and_filter_inner(*args, **kwargs)
+
+    def _search_and_filter_inner(
         self,
         query: str,
         min_bitrate: int | None = None,

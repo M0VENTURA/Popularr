@@ -296,8 +296,9 @@ def _parse_filename_parts(filename: str) -> dict[str, str | None]:
     return result
 
 
-_SLSKD_PROBLEMATIC_PUNCT_RE = re.compile(r"[\u2018\u2019\u201A\u201B\u2039\u203A'\u201C\u201D\u201E\u201F\u2033\u2036]")
-_SLSKD_ALL_PUNCT_RE = re.compile(r"[^\w\s-]")
+_SLSKD_PROBLEMATIC_PUNCT_RE = re.compile(r"[\u201C\u201D\u201E\u201F\u2033\u2036]")
+_APOSTROPHE_MAP = {ord(ch): "'" for ch in "\u2018\u2019\u201A\u201B\u2039\u203A"}
+_SLSKD_ALL_PUNCT_RE = re.compile(r"[^\w\s'-]")
 _SLSKD_FILENAME_EXT_RE = re.compile(r"\.(flac|mp3|m4a|wav|aac|ogg|opus)$", re.IGNORECASE)
 _SLSKD_HASH_SUFFIX_RE = re.compile(r"[\s_-]?\d{10,}\s*$")
 _SLSKD_TRACKNUM_RE = re.compile(r"\s+-\s+\d{1,3}\s+-\s+")
@@ -792,7 +793,8 @@ def search_disconnected(
 def _sanitize_slskd_query(query: str) -> str:
     if not query:
         return query
-    cleaned = _SLSKD_PROBLEMATIC_PUNCT_RE.sub("", query)
+    cleaned = query.translate(_APOSTROPHE_MAP)
+    cleaned = _SLSKD_PROBLEMATIC_PUNCT_RE.sub("", cleaned)
     cleaned = _SLSKD_FILENAME_EXT_RE.sub("", cleaned)
     cleaned = _SLSKD_HASH_SUFFIX_RE.sub("", cleaned)
     cleaned = _SLSKD_TRACKNUM_RE.sub(" - ", cleaned)
@@ -803,7 +805,8 @@ def _sanitize_slskd_query(query: str) -> str:
 def _strip_all_query_punctuation_for_slskd(query: str) -> str:
     if not query:
         return query
-    cleaned = _SLSKD_ALL_PUNCT_RE.sub("", query)
+    cleaned = query.translate(_APOSTROPHE_MAP)
+    cleaned = _SLSKD_ALL_PUNCT_RE.sub("", cleaned)
     return " ".join(cleaned.split())
 
 

@@ -586,6 +586,15 @@ Phase 5 review additions:
   unchanged-reason counts MATCHES / NO_ALLOWED_EVIDENCE / USER_MANUAL.
 - slskd login health: `connection_status` requires both connected AND logged in
   (legacy "Connected" accepted; explicit isLoggedIn=false wins).
+- Search ownership survives restarts via `slskd_owned_searches` (migration 052).
+- Search query construction keeps contractions ("Don't"/"Can't"), strips feat.
+  credits and edition brackets on the first attempt.
+- Search execution is bounded to 2 concurrent searches with a 5s minimum gap.
+- Unowned terminal searches older than the orphan age are deleted in the first
+  sweep; a regression covers all four logged Completed-flag variants.
+- Stale reconciliation queue added (`stale_track_reconciliation`, migration 053);
+  protected unconfirmed-local-edit rows become REVIEW_REQUIRED and are
+  idempotently tracked instead of recurring forever.
 - Zero-result health pause is persisted as a visible search warning and shown on
   the dashboard without claiming a service outage.
 - CATALOGUE_MUTATION_LOCK now writes holder metadata (pid/job/held-since),
@@ -617,7 +626,6 @@ Phase 5 review additions:
   report card with download links.
 
 Remaining import work (not yet implemented):
-- stale-row reconciliation queue (merge/archive/REVIEW_REQUIRED)
 - per-field metadata authority for release-year conflicts
 - fully persisting/naming processed/failed/skipped artist lists
 

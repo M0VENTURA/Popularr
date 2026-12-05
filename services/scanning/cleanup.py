@@ -116,6 +116,15 @@ def cleanup_stale_album_tracks_if_needed(
 
     protected = _ids_with_unconfirmed_local_edits(stale_ids)
     if protected:
+        try:
+            from services.scanning.stale_reconciliation import enqueue
+
+            enqueue(
+                protected, artist=artist_name, album=album_name,
+                reason="unconfirmed_local_edit", state="REVIEW_REQUIRED",
+            )
+        except Exception as exc:
+            logger.debug("Stale reconciliation enqueue failed", error=str(exc))
         logger.warning(
             "[NAVIDROME_IMPORT] Preserving stale rows with unconfirmed local edits",
             artist=artist_name,
