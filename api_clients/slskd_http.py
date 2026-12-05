@@ -415,13 +415,9 @@ class SlskdHttpClient:
             raw = str(server.get("state") or server.get("status") or "").strip().lower()
             flags = {f.strip() for f in raw.split(",") if f.strip()}
             connected = bool(flags.intersection({"connected"}))
-            # Legacy slskd often reports just "Connected"; treat that as
-            # usable, but an explicit LoggedIn flag remains authoritative.
-            logged_in = (
-                bool(flags.intersection({"loggedin"}))
-                if any("logged" in flag for flag in flags)
-                else connected
-            )
+            # A bare "Connected" does NOT prove the Soulseek login exists on
+            # every slskd version. Treat unknown login as UNKNOWN, not healthy.
+            logged_in = bool(flags.intersection({"loggedin"}))
         connected = bool(connected) if connected is not None else bool(logged_in)
         logged_in = bool(logged_in) if logged_in is not None else connected
         reason = ""

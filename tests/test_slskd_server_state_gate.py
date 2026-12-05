@@ -128,9 +128,11 @@ class TestHttpIsConnectedParsesTheRealPayloads:
         session = _FakeSession(dict(FLAG_STRING_STATE))
         assert _client(session).is_connected() is True
 
-    def test_single_flag_connected_counts_as_connected(self):
+    def test_single_flag_connected_is_unknown_login(self):
         routes = {"application/state": {"server": {"state": "Connected"}}}
-        assert _client(_FakeSession(routes)).is_connected() is True
+        client = _client(_FakeSession(routes))
+        assert client.connection_status()["logged_in"] is False
+        assert client.is_connected() is False
 
     def test_modern_boolean_still_counts_as_connected(self):
         session = _FakeSession(dict(BOOLEAN_STATE))
