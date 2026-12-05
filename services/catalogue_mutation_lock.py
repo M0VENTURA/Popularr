@@ -11,8 +11,10 @@ exclusive advisory file lock ACROSS processes. A second process waits or, when
 
 from __future__ import annotations
 
+import json
 import os
 import threading
+import time
 from contextlib import contextmanager
 from functools import wraps
 from typing import Any, Callable, Iterator
@@ -31,11 +33,60 @@ def _lock_path() -> str:
     return os.path.join(base, "catalogue_mutation.lock")
 
 
+def _meta_path() -> str:
+    return f"{_lock_path()}.json"
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def catalogue_lock_status() -> dict[str, Any]:
+    """Holder metadata for the UI, with dead-process cleanup."""
+    try:
+        with open(_meta_path(), "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except Exception:
+        return {"held": False}
+    pid = int(payload.get("pid") or 0)
+    if pid and not _pid_alive(pid):
+        try:
+            os.unlink(_meta_path())
+        except OSError:
+            pass
+        return {"held": False, "stale_pid": pid}
+    return {
+        "held": True,
+        "pid": pid,
+        "job": payload.get("job"),
+        "held_since": payload.get("held_since"),
+    }
+
+
+def _write_meta(reason: str) -> None:
+    try:
+        with open(_meta_path(), "w", encoding="utf-8") as handle:
+            json.dump({
+                "pid": os.getpid(),
+                "job": reason,
+                "held_since": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }, handle)
+    except Exception:
+        pass
+
+
 @contextmanager
 def catalogue_mutation_lock(
     reason: str,
     *,
     nonblocking: bool = False,
+    timeout: float | None = 30.0,
 ) -> Iterator[bool]:
     with _PROCESS_LOCK:
         depth = int(getattr(_STATE, "depth", 0) or 0)
@@ -52,36 +103,43 @@ def catalogue_mutation_lock(
             path = _lock_path()
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             handle = open(path, "a+")
-            try:
-                import fcntl
+            deadline = time.monotonic() + float(timeout) if timeout is not None else None
+            while True:
+                try:
+                    import fcntl
 
-                fcntl.flock(
-                    handle.fileno(),
-                    fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0),
-                )
-                acquired = True
-            except ImportError:
-                import msvcrt
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
+                except ImportError:
+                    import msvcrt
 
-                mode = msvcrt.LK_NBLCK if nonblocking else msvcrt.LK_LOCK
-                msvcrt.locking(handle.fileno(), mode, 1)
-                acquired = True
-            except OSError:
-                acquired = False
+                    try:
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        acquired = True
+                    except OSError:
+                        acquired = False
+                except OSError:
+                    acquired = False
+                if acquired or nonblocking or deadline is None or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.2)
         except Exception:
-            # Filesystem without locking: the process lock still serialises the
-            # common single-worker case.
             acquired = True
-        if nonblocking and not acquired:
+        if not acquired:
             if handle:
                 handle.close()
             yield False
             return
+        _write_meta(reason)
         _STATE.depth = 1
         try:
             yield True
         finally:
             _STATE.depth = 0
+            try:
+                os.unlink(_meta_path())
+            except OSError:
+                pass
             try:
                 if handle is not None:
                     try:

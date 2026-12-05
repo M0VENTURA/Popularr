@@ -88,6 +88,22 @@ def mark_search_unavailable(
     })
 
 
+def mark_search_health_warning(reason: str, *, pause_seconds: int) -> None:
+    """Visible warning for a zero-result health pause (not an outage)."""
+    now = time.time()
+    _write({
+        "available": True,
+        "reason": "",
+        "warning": str(reason or "slskd health pause"),
+        "warning_until": now + float(pause_seconds or 0),
+        "warning_until_iso": _iso(now + float(pause_seconds or 0)),
+        "tier": 0,
+        "paused_until": 0,
+        "updated_at": _iso(now),
+        "pid": os.getpid(),
+    })
+
+
 def mark_search_available() -> None:
     """Record that a search succeeded, closing the breaker.
 
@@ -135,6 +151,7 @@ def read_search_service_state() -> dict[str, Any]:
         return {
             "known": False,
             "available": True,
+            "warning": "",
             "reason": "",
             "tier": 0,
             "paused_until_iso": "",
@@ -167,9 +184,17 @@ def read_search_service_state() -> dict[str, Any]:
         reason = ""
         remaining = 0
 
+    warning = str(payload.get("warning") or "")
+    try:
+        warning_until = float(payload.get("warning_until") or 0)
+    except (TypeError, ValueError):
+        warning_until = 0.0
+    if warning and warning_until <= time.time():
+        warning = ""
     return {
         "known": True,
         "available": available,
+        "warning": warning,
         "reason": "" if available else reason,
         "tier": int(payload.get("tier") or 0) if not available else 0,
         "paused_until_iso": str(payload.get("paused_until_iso") or "") if not available else "",

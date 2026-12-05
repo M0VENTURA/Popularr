@@ -400,19 +400,40 @@ class SlskdHttpClient:
         return {}
 
     def is_connected(self) -> bool:
-        """Return True when the Soulseek client is connected and logged in."""
+        """Return True only when the Soulseek client is connected AND logged in."""
+        status = self.connection_status()
+        return bool(status.get("connected") and status.get("logged_in"))
+
+    def connection_status(self) -> dict[str, Any]:
+        """Parse slskd's server state into connected + logged_in."""
         server = self.get_server_state()
         if not isinstance(server, dict) or not server:
-            return False
-        if "isConnected" in server:
-            return bool(server["isConnected"])
-        if "isLoggedIn" in server:
-            return bool(server["isLoggedIn"])
-        raw = str(server.get("state") or server.get("status") or "").strip().lower()
-        if not raw:
-            return False
-        flags = {f.strip() for f in raw.split(",") if f.strip()}
-        return bool(flags.intersection({"connected", "loggedin"}))
+            return {"connected": False, "logged_in": False, "reason": "no server state"}
+        connected = server.get("isConnected")
+        logged_in = server.get("isLoggedIn")
+        if connected is None and logged_in is None:
+            raw = str(server.get("state") or server.get("status") or "").strip().lower()
+            flags = {f.strip() for f in raw.split(",") if f.strip()}
+            connected = bool(flags.intersection({"connected"}))
+            # Legacy slskd often reports just "Connected"; treat that as
+            # usable, but an explicit LoggedIn flag remains authoritative.
+            logged_in = (
+                bool(flags.intersection({"loggedin"}))
+                if any("logged" in flag for flag in flags)
+                else connected
+            )
+        connected = bool(connected) if connected is not None else bool(logged_in)
+        logged_in = bool(logged_in) if logged_in is not None else connected
+        reason = ""
+        if not connected:
+            reason = "slskd not connected"
+        elif not logged_in:
+            reason = "slskd not logged in"
+        return {
+            "connected": connected,
+            "logged_in": logged_in,
+            "reason": reason,
+        }
 
 
 # =============================================================================

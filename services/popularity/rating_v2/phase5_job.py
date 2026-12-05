@@ -77,6 +77,10 @@ def start_phase5_dry_run() -> dict[str, Any]:
     def _run() -> None:
         global _RUNNING
         try:
+            from services.catalogue_mutation_lock import catalogue_lock_status
+
+            lock_state = catalogue_lock_status()
+            held = bool(lock_state.get("held"))
             csv_path = _path(CSV_FILE)
             dry = export_dry_run(csv_path)
             rows = load_rating_v2_rows()
@@ -84,6 +88,12 @@ def start_phase5_dry_run() -> dict[str, Any]:
             cfg = get_rating_v2_config()
             report = {
                 "status": "done",
+                "result": "PARTIAL" if held else "COMPLETE",
+                "lock_warning": (
+                    f"catalogue mutation lock held by {lock_state.get('job')} "
+                    f"(pid {lock_state.get('pid')}) since "
+                    f"{lock_state.get('held_since')}"
+                ) if held else "",
                 "completed_at": datetime.now().isoformat(),
                 "tracks": len(rows),
                 "material_deltas": len(dry.get("material_deltas") or []),

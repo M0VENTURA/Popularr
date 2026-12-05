@@ -2589,6 +2589,13 @@ def api_rating_v2_apply_status() -> Any:
     return jsonify(get_rating_v2_status(False))
 
 
+@misc_api_bp.route("/catalogue/lock/status", methods=["GET"])
+def api_catalogue_lock_status() -> Any:
+    from services.catalogue_mutation_lock import catalogue_lock_status
+
+    return jsonify(catalogue_lock_status())
+
+
 @misc_api_bp.route("/phase5/dry-run", methods=["POST"])
 async def api_phase5_dry_run() -> Any:
     from services.popularity.rating_v2.phase5_job import (

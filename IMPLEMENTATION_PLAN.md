@@ -580,6 +580,18 @@ Phase 5 review additions:
   so `original_file` legacy values are regenerable. Added
   `reclassify_inferred_manual_genres` for user_manual rows with no recorded
   `manual_genres`.
+- No-evidence genre rows are canonicalised (aliases, max 3 core, markers kept)
+  and stamped `genre_status=NEEDS_EVIDENCE` instead of retaining a >3-core
+  blend. Migration 051 adds `genre_status`; provenance report adds
+  unchanged-reason counts MATCHES / NO_ALLOWED_EVIDENCE / USER_MANUAL.
+- slskd login health: `connection_status` requires both connected AND logged in
+  (legacy "Connected" accepted; explicit isLoggedIn=false wins).
+- Zero-result health pause is persisted as a visible search warning and shown on
+  the dashboard without claiming a service outage.
+- CATALOGUE_MUTATION_LOCK now writes holder metadata (pid/job/held-since),
+  clears stale dead-process metadata, uses a bounded wait, and exposes
+  `/api/catalogue/lock/status`. Phase 5 dry run labels itself PARTIAL when the
+  lock was held.
 - Navidrome rating delivery moved to a resumable `rating_push_queue`
   (migration 050). DB stars commit first; push is a separate queue with
   per-track retry/backoff (ReadTimeout/database locked) and a bounded drain

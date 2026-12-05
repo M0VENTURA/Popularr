@@ -1243,6 +1243,13 @@
   function renderSearchServiceAlert(host, data) {
     if (!host) return;
     const service = (data && data.search_service) || {};
+    if (service.warning && service.available !== false) {
+      host.classList.remove('d-none');
+      host.innerHTML = '<div class="alert alert-warning py-2 px-3 mb-3" style="font-size:.85rem;">'
+        + '<i class="bi bi-exclamation-triangle me-1"></i>'
+        + esc(service.warning) + '</div>';
+      return;
+    }
     if (!(service.known && service.available === false)) {
       host.innerHTML = '';
       host.classList.add('d-none');

@@ -470,6 +470,18 @@ def _bump_empty_streak(had_results: bool) -> int:
     if _empty_search_streak >= _EMPTY_STREAK_LIMIT and _empty_streak_tripped_at is None:
         _empty_streak_tripped_at = time.time()
         _empty_search_pause_until = time.time() + _SEARCH_BACKOFF_SECONDS[0]
+        try:
+            from services.downloads.search_service_state import (
+                mark_search_health_warning,
+            )
+
+            mark_search_health_warning(
+                "slskd returned 10 consecutive zero-result searches — automatic "
+                "searching paused for a health probe",
+                pause_seconds=_SEARCH_BACKOFF_SECONDS[0],
+            )
+        except Exception:
+            pass
         logger.warning(
             "Consecutive empty searches — pausing automatic searching for a "
             "slskd health probe",

@@ -151,6 +151,44 @@ def _wait_for_db_recovery(timeout_seconds: float = 120.0) -> bool:
         return False
 
 
+def _canonical_cleanup_genres(value: Any) -> str:
+    """Canonicalise a legacy value: aliases, max 3 core, markers retained."""
+    from services.enrichment.genre_aggregation_service import (
+        clean_conflicting_genres,
+        is_track_affiliation_tag,
+        normalize_genre,
+        strip_track_affiliation_tags,
+    )
+
+    parts = [
+        part.strip()
+        for part in re.split(r"[,;|/\\]+", str(value or ""))
+        if part.strip()
+    ]
+    markers = [part for part in parts if is_track_affiliation_tag(part)]
+    core = strip_track_affiliation_tags(parts)
+    core = [normalize_genre(part) for part in core if normalize_genre(part)]
+    core = clean_conflicting_genres(core)[:3]
+    return "; ".join(core + markers)
+
+
+def _persist_needs_evidence(ids: list[str]) -> None:
+    if not ids:
+        return
+    try:
+        with db_session() as session:
+            session.execute(
+                text(
+                    "UPDATE tracks SET genre_status = 'NEEDS_EVIDENCE'"
+                    " WHERE CAST(id AS TEXT) = :id"
+                ),
+                [{"id": track_id} for track_id in ids],
+            )
+            session.commit()
+    except Exception as exc:
+        logger.debug("Genre NEEDS_EVIDENCE stamp failed", error=str(exc))
+
+
 def _persist(
     changes: list[tuple[str, str]],
     on_progress: Callable[[int, int], None] | None = None,
@@ -529,6 +567,7 @@ def resync_genres(
     changes: list[tuple[str, str]] = []
     changed_rows: list[dict[str, Any]] = []
     diag_rows: list[dict[str, Any]] = []
+    needs_evidence: list[str] = []
     with_evidence = 0
 
     total_rows = len(rows)
@@ -589,13 +628,14 @@ def resync_genres(
                 continue
             source_map = _source_map(row)
             if not source_map:
-                # No allowed provider evidence of its own. A rebuild may PURGE a
-                # stale generated/legacy value (the 40-67-value blends the export
-                # found); the default leaves it alone.
-                if purge_unsupported:
-                    existing_value = str(row.get("genres") or "").strip()
-                    if existing_value:
-                        changes.append((track_id, ""))
+                # No provider evidence. Never keep a >3-core legacy blend just
+                # because there is no replacement: canonicalise what is there,
+                # mark it NEEDS_EVIDENCE, and re-evaluate when evidence arrives.
+                existing_value = str(row.get("genres") or "").strip()
+                if existing_value:
+                    cleaned = _canonical_cleanup_genres(existing_value)
+                    if cleaned and not _same_genre_value(existing_value, cleaned):
+                        changes.append((track_id, cleaned))
                         changed_rows.append({
                             "track_id": track_id,
                             "title": str(row.get("title") or ""),
@@ -603,9 +643,10 @@ def resync_genres(
                             "album": str(row.get("album") or ""),
                             "file_path": str(row.get("file_path") or ""),
                             "before": existing_value,
-                            "after": "",
+                            "after": cleaned,
                             "removed": ["NO_ALLOWED_EVIDENCE"],
                         })
+                needs_evidence.append(track_id)
                 continue
             with_evidence += 1
 
@@ -721,6 +762,7 @@ def resync_genres(
             ) if on_progress else None,
         )
         _persist_genre_diagnostics(diag_rows)
+        _persist_needs_evidence(needs_evidence)
         # ⭐ THE COLUMN ALONE IS NOT THE JOB. Navidrome reads the FILES, so a
         # pass that only updated the database left the library showing the old
         # genres forever ("Final Genres show this, but they haven't been pushed

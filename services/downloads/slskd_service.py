@@ -505,21 +505,30 @@ class SlskdService:
             return set(cls._OWNED_SEARCH_IDS)
 
     def is_connected(self) -> bool:
-        """True when slskd's Soulseek client is connected and logged in.
-
-        Used as the gate before a search: a disconnected client cannot search,
-        so starting one would fail and the queue would record a misleading
-        ``no_results`` + a 24h backoff.  Fails OPEN only when the HTTP client
-        cannot tell us at all (missing method) — a state endpoint error is
-        already "not connected" at the HTTP layer.
-        """
+        """True only when slskd is connected AND logged in to Soulseek."""
         try:
-            checker = getattr(self.http, "is_connected", None)
-            if checker is None:
-                return True
-            return bool(checker())
+            status = self.connection_status()
+            if not status.get("connected") or not status.get("logged_in"):
+                self.search_unavailable_reason = str(
+                    status.get("reason") or "soulseek_not_logged_in"
+                )
+                return False
+            return True
         except Exception:
             return True
+
+    def connection_status(self) -> dict[str, Any]:
+        checker = getattr(self.http, "connection_status", None)
+        if callable(checker):
+            try:
+                return dict(checker() or {})
+            except Exception:
+                return {"connected": False, "logged_in": False, "reason": "state unreadable"}
+        return {
+            "connected": bool(self.http.is_connected()),
+            "logged_in": bool(self.http.is_connected()),
+            "reason": "",
+        }
 
     # ── Stale-search cleanup CADENCE (process-wide) ───────────────────────
     # ``clear_stale_searches`` costs a ``GET /searches`` round-trip (and a

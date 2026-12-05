@@ -167,13 +167,14 @@ def test_manual_genres_are_used(monkeypatch):
     assert result["changed_tracks"][0]["after"] == "Shoegaze"
 
 
-def test_a_row_with_no_evidence_is_left_alone(monkeypatch):
+def test_a_row_with_no_evidence_is_marked_needs_evidence(monkeypatch):
     rows = [_row(id="1", genres="Legacy Rock")]
     result, updates = _run(monkeypatch, rows, dry_run=False)
 
     assert result["with_evidence"] == 0
     assert result["changed"] == 0
-    assert updates == []
+    assert any("NEEDS_EVIDENCE" in sql for sql, _params in updates)
+    assert not any("SET genres = :genres" in sql for sql, _params in updates)
 
 
 class TestCommaSeparatedEvidenceIsRead:

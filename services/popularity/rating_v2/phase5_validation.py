@@ -712,8 +712,18 @@ def validate_genre_provenance() -> dict[str, Any]:
         over_three = session.execute(text(
             "SELECT COUNT(*) FROM tracks WHERE genres IS NOT NULL AND genres <> ''"
         )).scalar() or 0
+        try:
+            status_rows = session.execute(text(
+                "SELECT COALESCE(NULLIF(genre_status, ''), 'MATCHES') AS status,"
+                " COUNT(*) FROM tracks GROUP BY 1"
+            )).fetchall() or []
+        except Exception:
+            status_rows = []
     by_source: dict[str, int] = defaultdict(int)
     by_version: dict[str, int] = defaultdict(int)
+    by_unchanged: dict[str, int] = defaultdict(int)
+    for status, count in status_rows:
+        by_unchanged[str(status)] += int(count)
     for source, version, count in rows:
         by_source[str(source)] += int(count)
         by_version[str(version)] += int(count)
@@ -721,6 +731,11 @@ def validate_genre_provenance() -> dict[str, Any]:
         "counts": dict(by_source),
         "by_source": dict(by_source),
         "by_pipeline_version": dict(by_version),
+        "unchanged_reasons": {
+            "MATCHES": by_unchanged.get("MATCHES", 0),
+            "NO_ALLOWED_EVIDENCE": by_unchanged.get("NEEDS_EVIDENCE", 0),
+            "USER_MANUAL": by_source.get("user_manual", 0),
+        },
         "manual_user": by_source.get("user_manual", 0)
         or by_source.get("manual_user", 0),
         "original_file": by_source.get("original_file", 0),

@@ -151,6 +151,13 @@
       const resp = await fetch('/api/phase5/dry-run/status', { cache: 'no-store' });
       const data = await resp.json().catch(() => null);
       if (!data) return;
+      const lockResp = await fetch('/api/catalogue/lock/status', { cache: 'no-store' }).catch(() => null);
+      const lock = lockResp ? await lockResp.json().catch(() => null) : null;
+      if (lock && lock.held && out) {
+        out.innerHTML = '<div class="small text-warning mb-1">Catalogue lock held by '
+          + esc(lock.job || 'job') + ' (pid ' + esc(lock.pid || '') + ') since '
+          + esc(lock.held_since || '') + '</div>';
+      }
       if (data.status === 'running') {
         if (out) out.innerHTML = '<div class="alert alert-info py-2 mb-0">Phase 5 dry run running…</div>';
         setTimeout(pollPhase5DryRun, 2000);
@@ -159,9 +166,11 @@
       if (btn) btn.disabled = false;
       if (link) link.classList.toggle('d-none', data.status !== 'done');
       if (data.status === 'done' && out) {
-        out.innerHTML = '<div class="alert alert-success py-2 mb-0">Dry run complete — '
+        out.innerHTML = '<div class="alert alert-success py-2 mb-0">Dry run '
+          + esc(data.result || 'COMPLETE') + ' — '
           + esc(data.tracks || 0) + ' tracks, '
           + esc(data.material_deltas || 0) + ' material delta(s). '
+          + (data.lock_warning ? '<div class="small text-warning">' + esc(data.lock_warning) + '</div>' : '')
           + '<a href="/api/phase5/dry-run/report">JSON</a> · '
           + '<a href="/api/phase5/dry-run/report.csv">CSV</a></div>';
       } else if (data.status === 'failed' && out) {

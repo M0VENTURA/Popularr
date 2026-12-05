@@ -110,6 +110,18 @@ LEGACY_APPLICATION_ENDPOINT = {
 # HTTP layer — parsing both connection shapes + endpoint fallbacks
 # ---------------------------------------------------------------------------
 
+def test_connected_but_not_logged_in_is_not_usable():
+    fake = _FakeSession({"application/state": {
+        "server": {"isConnected": True, "isLoggedIn": False},
+    }})
+    client = _client(fake)
+    status = client.connection_status()
+    assert status["connected"] is True
+    assert status["logged_in"] is False
+    assert client.is_connected() is False
+    assert "not logged in" in status["reason"]
+
+
 class TestHttpIsConnectedParsesTheRealPayloads:
 
     def test_flag_string_server_state_counts_as_connected(self):
