@@ -2623,9 +2623,11 @@ async def api_phase5_dry_run_report() -> Any:
 
     path = _path(REPORT_FILE)
     if not path.exists():
-        return jsonify({"error": "no report yet"}), 404
-    return await send_file(
-        str(path), as_attachment=True, download_name=REPORT_FILE
+        return jsonify({"error": "no report yet", "path": str(path)}), 404
+    return Response(
+        path.read_bytes(),
+        mimetype="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{REPORT_FILE}"'},
     )
 
 
@@ -2635,9 +2637,11 @@ async def api_phase5_dry_run_report_csv() -> Any:
 
     path = _path(CSV_FILE)
     if not path.exists():
-        return jsonify({"error": "no report yet"}), 404
-    return await send_file(
-        str(path), as_attachment=True, download_name=CSV_FILE
+        return jsonify({"error": "no report yet", "path": str(path)}), 404
+    return Response(
+        path.read_bytes(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{CSV_FILE}"'},
     )
 
 
