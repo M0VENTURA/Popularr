@@ -116,6 +116,8 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
         "sync_navidrome": True,
         "persist_diagnostics": True,
         "workers": 4,
+        "navidrome_workers": 4,
+        "navidrome_push_limit": 200,
         "write_batch_size": 2000,
     },
     "base_curve": {
@@ -547,6 +549,12 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
         apply_cfg.get("persist_diagnostics"), True
     )
     apply_cfg["workers"] = _int(apply_cfg.get("workers"), 4, lo=1)
+    apply_cfg["navidrome_workers"] = _int(
+        apply_cfg.get("navidrome_workers"), 4, lo=1
+    )
+    apply_cfg["navidrome_push_limit"] = _int(
+        apply_cfg.get("navidrome_push_limit"), 200, lo=1
+    )
     apply_cfg["write_batch_size"] = _int(
         apply_cfg.get("write_batch_size"), 2000, lo=100
     )
