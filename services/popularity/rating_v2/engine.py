@@ -743,9 +743,20 @@ def rate_library(
         row["_v2_config_version"] = _config_version
         _legacy_single = str(_get(row, "single_confidence") or "low")
         _identity = single_identity_confidence(_legacy_single)
+        _single_date = (
+            _get(row, "single_release_date")
+            or _get(row, "originaldate")
+            or _get(row, "releasedate")
+            or _get(row, "release_year")
+        )
+        _album_date = (
+            _get(row, "originaldate")
+            or _get(row, "releasedate")
+            or _get(row, "release_year")
+        )
         _timing = single_timing_class(
-            _get(row, "single_release_date"),
-            _get(row, "releasedate") or _get(row, "release_year"),
+            _single_date,
+            _album_date,
             cfg,
         )
         _campaign = campaign_confidence(_timing)
@@ -1293,7 +1304,9 @@ def rate_library(
         result.single_timing_class = row.get("_v2_single_timing")
         result.single_match_type = str(_get(row, "single_status") or "") or None
         result.single_release_date = (
-            str(_get(row, "single_release_date") or "") or None
+            str(_get(row, "single_release_date") or _get(row, "originaldate")
+                or _get(row, "releasedate") or "")
+            or None
         )
         result.canonical_song_id = canonical_song_id(row)
         result.recording_id = recording_id(row)
@@ -1513,18 +1526,33 @@ def rate_library(
     for key, group in album_groups.items():
         meta = album_meta[key]
         cap = upper_tier_max(meta["core_count"], cfg)
-        # A preserved row has NO V2 verdict (missing/low-coverage data); it must
-        # never be demoted by a V2 cap it was excluded from calculating.
+        # Preserved/legacy rows are included in the FINAL cap. They are not
+        # exempt: a legacy 5★ that exceeds the album ceiling is demoted, with
+        # its preservation diagnostic retained.
         rated = [
             results[track_id(row)]
             for row in group
             if track_id(row) in results
-            and not results[track_id(row)].preserved
-            and results[track_id(row)].coverage_ok
+            and results[track_id(row)].is_core_track
             and not results[track_id(row)].va_mode
             and not results[track_id(row)].single_artist_compilation
         ]
         five = [result for result in rated if result.stars == 5]
+        allowed_five = five_star_slots(meta["core_count"], meta["tier"], cfg)
+        five.sort(
+            key=lambda result: (
+                0 if not result.preserved else 1,
+                float(result.catalogue_percentile or 0.0),
+                float(result.album_percentile or 0.0),
+                float(result.adjusted_score or 0.0),
+            ),
+            reverse=True,
+        )
+        for result in five[allowed_five:]:
+            result.stars = 4
+            result.demotion_reason = result.demotion_reason or "FIVE_STAR_CAP"
+            result.tokens.append("FIVE_STAR_CAP")
+        five = five[:allowed_five]
         fours = [result for result in rated if result.stars == 4]
         max_exceptions = single_exception_limit(meta["core_count"], cfg)
         # 5★ positions consume the SAME upper-tier budget. The old cap compared
@@ -1731,7 +1759,7 @@ def rate_library(
     # live ceiling after every other promotion/inheritance rule.
     for row in prepared:
         result = results.get(track_id(row))
-        if result is None or result.preserved or version_kind(row) != "live":
+        if result is None or version_kind(row) != "live":
             continue
         live_cfg = cfg["live"]
         has_studio_counterpart = (

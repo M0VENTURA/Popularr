@@ -285,11 +285,18 @@ def replace_playlist(
 
         # One executemany, not N round-trips: a 500-track playlist is 500 rows
         # and a per-row INSERT would dominate the sync's cost.
-        rows = [
-            {"playlist_id": playlist_id, "track_id": str(tid), "position": position}
-            for position, tid in enumerate(track_ids or [], start=1)
-            if str(tid or "").strip()
-        ]
+        rows = []
+        seen_track_ids: set[str] = set()
+        for track_id in track_ids or []:
+            value = str(track_id or "").strip()
+            if not value or value in seen_track_ids:
+                continue
+            seen_track_ids.add(value)
+            rows.append({
+                "playlist_id": playlist_id,
+                "track_id": value,
+                "position": len(rows) + 1,
+            })
         if rows:
             session.execute(
                 text(

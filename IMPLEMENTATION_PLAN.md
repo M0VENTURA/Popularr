@@ -584,6 +584,17 @@ Phase 5 review additions:
   and stamped `genre_status=NEEDS_EVIDENCE` instead of retaining a >3-core
   blend. Migration 051 adds `genre_status`; provenance report adds
   unchanged-reason counts MATCHES / NO_ALLOWED_EVIDENCE / USER_MANUAL.
+- Dry-run export now carries current genres and a backfilled
+  `current_rating_source` (LEGACY_POPULARR_V1/POPULARR_V2) for rows with no
+  stored provenance.
+- Single timing uses the stored single date, falling back to original/release
+  date (and the result exports that date) when the detector left it blank.
+- LIVE cap runs after preservation too; preserved live 5★ is reduced to 4★.
+- Album caps include preserved/legacy core rows; excess 5★ is capped and the
+  4★ budget is `cap - kept_five`, with exception accounting on kept rows only.
+- Album core dedupes by canonical_song_id, not title alone.
+- Playlist index replace collapses duplicate track IDs (the reported 70 cases);
+  marker leakage is checked only for genre-filtered playlists, not decades.
 - slskd login health: `connection_status` requires both connected AND logged in
   (legacy "Connected" accepted; explicit isLoggedIn=false wins).
 - Search ownership survives restarts via `slskd_owned_searches` (migration 052).

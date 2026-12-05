@@ -135,21 +135,21 @@ class TestReplacePlaylist:
         assert [r["position"] for r in rows] == [1, 2, 3]
         assert [r["track_id"] for r in rows] == ["p1", "p2", "p3"]
 
-    def test_a_playlist_may_hold_the_same_track_twice(self):
-        """The PK is (playlist_id, position) — NOT the track id.
+    def test_a_playlist_does_not_repeat_the_same_track(self):
+        """A generated playlist is a set of canonical tracks.
 
-        A playlist legitimately repeats a track (a reprise, or a user who added
-        it twice). Keying on the track would collapse those to one row and
-        silently report a shorter playlist than the source has.
+        The reported 70 duplicate track IDs in one playlist were an index bug,
+        not a legitimate repeat. Replace collapses duplicates while preserving
+        first-seen order.
         """
         _seed_tracks([
             {"id": "dup", "artist": "A", "album": "Al", "title": "Song", "stars": 5},
         ])
         result = _add("pl3", track_ids=["dup", "dup", "dup"])
 
-        assert result == {"entries": 3}
+        assert result == {"entries": 1}
         rows = _rows_for("A")
-        assert [r["position"] for r in rows] == [1, 2, 3]
+        assert [r["position"] for r in rows] == [1]
 
     def test_replacing_a_playlist_replaces_its_entries(self):
         """A shorter playlist must not leave the old tail behind."""

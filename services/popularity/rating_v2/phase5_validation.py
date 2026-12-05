@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -461,7 +462,11 @@ def export_dry_run(
                 "version_class": result.version_class or row.get("version_class"),
                 "rating_mode": result.rating_mode,
                 "current_stars": current,
-                "current_rating_source": row.get("rating_source"),
+                "current_rating_source": (
+                    row.get("rating_source")
+                    or ("POPULARR_V2" if int(row.get("rating_engine_version") or 0) == 2
+                        else "LEGACY_POPULARR_V1")
+                ),
                 "current_genres": row.get("genres"),
                 "v2_stars": result.stars,
                 "delta": delta,
@@ -640,7 +645,10 @@ def validate_playlist_invariants() -> dict[str, Any]:
             if member["canonical_song_id"]:
                 seen[str(member["canonical_song_id"])].append(member["id"])
             genre_tokens = _genre_tokens(member["genres"])
-            leaked = (genre_tokens & _MARKER_TOKENS) - _ALLOWED_MARKER_GENRES
+            is_decade = bool(re.match(r"^\d{4}s(?: -|$)", name))
+            leaked = set() if is_decade else (
+                (genre_tokens & _MARKER_TOKENS) - _ALLOWED_MARKER_GENRES
+            )
             if leaked:
                 marker_leaks.append({
                     "playlist": name, "track_id": member["id"],

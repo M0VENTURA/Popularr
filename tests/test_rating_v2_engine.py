@@ -217,7 +217,9 @@ class TestRateLibrary:
             _row("other", title="Other", listens=1000, users=100),
         ]
         results = rate_library(rows, _cfg())
-        assert results["live"].stars == 5
+        # A preserved LIVE row is still capped at 4★; the collision preserves
+        # its pre-cap evidence, not a live 5★.
+        assert results["live"].stars == 4
         assert results["live"].diagnostic == "LB_VERSION_COLLISION"
 
     def test_va_compilation_uses_its_own_absolute_score_not_the_canonical_rating(self):
