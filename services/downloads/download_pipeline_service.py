@@ -302,7 +302,7 @@ _SLSKD_FILENAME_EXT_RE = re.compile(r"\.(flac|mp3|m4a|wav|aac|ogg|opus)$", re.IG
 _SLSKD_HASH_SUFFIX_RE = re.compile(r"[\s_-]?\d{10,}\s*$")
 _SLSKD_TRACKNUM_RE = re.compile(r"\s+-\s+\d{1,3}\s+-\s+")
 
-_DEFAULT_BACKOFF_TIER_HOURS = (4, 12, 24)
+_DEFAULT_BACKOFF_TIER_HOURS = (5 / 60, 15 / 60, 1, 6, 24)
 
 #: Score cost of a year disagreement.
 #:
@@ -338,13 +338,16 @@ def _candidate_key(result: dict[str, Any]) -> tuple[str, str]:
 #: and all of them were then logged as "persistent miss, retrying Thursday 27
 #: Nov". Soulseek had been disconnected for 8 hours the day before and slskd was
 #: still recovering. A per-ITEM miss cannot see that; a streak can.
-_EMPTY_STREAK_LIMIT = int(os.environ.get("SLSKD_EMPTY_STREAK_LIMIT", "5"))
+_EMPTY_STREAK_LIMIT = int(os.environ.get("SLSKD_EMPTY_STREAK_LIMIT", "10"))
 
 #: Consecutive zero-result searches, PROCESS-WIDE, reset on any result. Kept on
 #: the module because the streak must span items: five separate no-result tracks
 #: are far more likely to be an outage than five unlucky searches.
 _empty_search_streak = 0
 _empty_streak_tripped_at: float | None = None
+#: Automatic-search pause for a zero-result streak. Deliberately separate from
+#: the connection breaker so the dashboard does not claim slskd is unreachable.
+_empty_search_pause_until = 0.0
 
 
 #: Backoff tiers for the shared search breaker (seconds).
@@ -454,20 +457,22 @@ def _bump_empty_streak(had_results: bool) -> int:
     influences how the item is rescheduled — see the caller — and never writes
     the service-outage state the dashboard renders.
     """
-    global _empty_search_streak, _empty_streak_tripped_at
+    global _empty_search_streak, _empty_streak_tripped_at, _empty_search_pause_until
 
     if had_results:
         _empty_search_streak = 0
         _empty_streak_tripped_at = None
+        _empty_search_pause_until = 0.0
         _note_search_success()
         return 0
 
     _empty_search_streak += 1
     if _empty_search_streak >= _EMPTY_STREAK_LIMIT and _empty_streak_tripped_at is None:
         _empty_streak_tripped_at = time.time()
-        logger.info(
-            "Consecutive empty searches — parking items, NOT marking the "
-            "service unavailable",
+        _empty_search_pause_until = time.time() + _SEARCH_BACKOFF_SECONDS[0]
+        logger.warning(
+            "Consecutive empty searches — pausing automatic searching for a "
+            "slskd health probe",
             empty_streak=_empty_search_streak,
             limit=_EMPTY_STREAK_LIMIT,
         )
@@ -486,11 +491,12 @@ def _search_service_looks_down() -> bool:
 
 def reset_empty_search_streak() -> None:
     """Clear the breaker — exposed so a restart or config change can re-probe."""
-    global _empty_search_streak, _empty_streak_tripped_at
+    global _empty_search_streak, _empty_streak_tripped_at, _empty_search_pause_until
     global _search_unavailable_until, _search_backoff_level, _infra_failure_streak
 
     _empty_search_streak = 0
     _empty_streak_tripped_at = None
+    _empty_search_pause_until = 0.0
     _search_unavailable_until = 0.0
     _search_backoff_level = 0
     _infra_failure_streak = 0
@@ -507,19 +513,19 @@ def _search_backoff_hours() -> tuple[int, ...]:
         from helpers.config_helpers import get_config
         raw = (get_config() or {}).get("queue", {}).get("search_backoff_hours") or []
         tiers = tuple(
-            max(1, int(h)) for h in raw
+            max(1 / 60, float(h)) for h in raw
             if isinstance(h, (int, float))
-            or (isinstance(h, str) and str(h).strip().isdigit())
+            or (isinstance(h, str) and str(h).strip().replace(".", "", 1).isdigit())
         )
         return tiers or _DEFAULT_BACKOFF_TIER_HOURS
     except Exception:
         return _DEFAULT_BACKOFF_TIER_HOURS
 
 
-def _backoff_hours_for(retry_count: int) -> int:
+def _backoff_hours_for(retry_count: int) -> float:
     tiers = _search_backoff_hours()
     idx = max(0, min(int(retry_count or 0), len(tiers) - 1))
-    return tiers[idx]
+    return float(tiers[idx])
 
 
 def _pre_release_retry_weekday() -> int:
@@ -642,7 +648,10 @@ def _schedule_search_retry(queue_id: int, item: dict, reason: str) -> None:
             hours = _backoff_hours_for(retry_count)
             next_run = now_utc + timedelta(hours=hours)
             status = "backed_off"
-            note = f"{reason} — backing off {hours}h until {_fmt_local(next_run)} local (attempt {retry_count + 1})"
+            if hours < 1:
+                note = f"{reason} — backing off {int(round(hours * 60))}m until {_fmt_local(next_run)} local (attempt {retry_count + 1})"
+            else:
+                note = f"{reason} — backing off {hours:g}h until {_fmt_local(next_run)} local (attempt {retry_count + 1})"
 
     schedule_queue_retry(queue_id, status, next_run.isoformat(), note)
     log_unified(f"[QUEUE] {artist} - {title} → {note}")
@@ -2064,6 +2073,14 @@ def process_queue_item(item: dict, slskd: SlskdService) -> dict:
     # NOT route items through ``search_disconnected``: that counts an
     # infrastructure failure and can open the breaker, which is what made the
     # dashboard report an outage while slskd was healthy.
+    if time.time() < _empty_search_pause_until:
+        _park_behind_search_breaker(
+            queue_id, expected_artist, expected_title,
+            reason="slskd health pause after consecutive empty searches",
+            retry_seconds=max(30, int(_empty_search_pause_until - time.time())),
+        )
+        return {"success": False, "status": "slskd_health_pause", "skipped": True}
+
     if _search_service_looks_down():
         search_disconnected(
             item, queue_id, expected_artist, expected_title,

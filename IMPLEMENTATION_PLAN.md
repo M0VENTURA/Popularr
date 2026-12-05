@@ -592,6 +592,14 @@ Phase 5 review additions:
   scan that never advances cannot replay the same delta window. Progress now
   carries explicit RUNNING / PARTIAL_FAILURE / CANCELLED / COMPLETED / FAILED
   job states.
+- slskd search sweep: terminal flag parsing covers all `Completed, *` states.
+  Terminal searches older than `queue.search_orphan_age_seconds` (default 1h)
+  are DELETED regardless of ownership; owned terminal searches are deleted
+  immediately. Non-terminal searches past the max timeout are stopped once and
+  deleted on the next sweep. One summary line per sweep.
+- Search queue: zero-result streak default raised to 10 and now opens a separate
+  automatic-search health pause without claiming a service outage. Per-track
+  backoff defaults are 5m / 15m / 1h / 6h / 24h.
 - Config now has a "Run Phase 5 Dry Run" action. It runs read-only in the
   background, writes CSV/JSON artifacts, and the Dashboard shows a completed
   report card with download links.

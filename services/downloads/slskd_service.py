@@ -444,6 +444,9 @@ class SlskdService:
     # searches older than a generous threshold.
     _OWNED_SEARCH_LOCK = threading.Lock()
     _OWNED_SEARCH_IDS: set[str] = set()
+    #: Searches stopped in a previous sweep; deleted on the next one even if
+    #: slskd still reports a non-terminal flag.
+    _STOPPED_SEARCH_IDS: set[str] = set()
 
     @classmethod
     def mark_search_owned(cls, search_id: str) -> None:
@@ -494,6 +497,7 @@ class SlskdService:
         with cls._OWNED_SEARCH_LOCK:
             cls._OWNED_SEARCH_IDS.clear()
             cls._TERMINAL_FIRST_SEEN.clear()
+            cls._STOPPED_SEARCH_IDS.clear()
 
     @classmethod
     def _owned_search_ids_snapshot(cls) -> set[str]:  # type: ignore[no-redef]
@@ -1295,73 +1299,73 @@ class SlskdService:
         return True
 
     def clear_stale_searches(self, budget_seconds: float = 8) -> None:
-        """Cancel OUR stale searches (plus truly orphaned ones).
+        """Delete terminal searches and converge orphaned IDs in one sweep.
 
-        Ownership rule (see the class notes on ``_OWNED_SEARCH_IDS``): a
-        search only touches slskd when it is OURS — terminal OR stuck past
-        ``STUCK_SEARCH_TIMEOUT_MS`` — or when it is NOT ours but has been
-        running longer than ``ORPHANED_SEARCH_TIMEOUT_MS`` (a genuinely
-        abandoned search).  Terminal-state searches the user started in the
-        slskd web UI are left alone: their results may still be on screen.
+        Terminal is parsed from the comma-separated state flags: any state
+        containing ``Completed`` is terminal, regardless of ownership. Terminal
+        searches older than the configured orphan age (default 1h) are deleted;
+        owned terminal searches are deleted immediately. Non-terminal searches
+        past the max timeout are stopped once and deleted on the next sweep.
         """
         deadline = time.monotonic() + max(0.1, float(budget_seconds))
         owned = type(self)._owned_search_ids_snapshot()
+        try:
+            from helpers.config_helpers import get_config
+
+            orphan_age_ms = int(
+                float(
+                    (get_config() or {})
+                    .get("queue", {})
+                    .get("search_orphan_age_seconds", 3600)
+                    or 3600
+                )
+                * 1000
+            )
+        except Exception:
+            orphan_age_ms = 3600 * 1000
         existing: list[dict[str, Any]] = []
+        stats = {"found": 0, "cancelled": 0, "deleted": 0, "failed": 0}
         try:
             existing = self.list_searches(timeout=4)
             for s in existing or []:
                 if time.monotonic() >= deadline:
-                    logger.warning("Stale search cleanup budget exhausted")
                     break
-                sid = s.get("id") or s.get("searchId") or s.get("Id")
+                stats["found"] += 1
+                sid = str(s.get("id") or s.get("searchId") or s.get("Id") or "")
                 state = str(s.get("state") or s.get("State") or "")
                 if not sid:
                     continue
                 is_owned = sid in owned
                 elapsed_ms = _search_elapsed_ms(s)
+                terminal = self.is_terminal_search_state(state)
+                previously_stopped = sid in type(self)._STOPPED_SEARCH_IDS
 
-                if is_owned and self.is_terminal_search_state(state):
-                    should_cancel = True
-                elif is_owned and elapsed_ms > STUCK_SEARCH_TIMEOUT_MS:
-                    should_cancel = True
-                    logger.info("Cancelling stuck owned search", search_id=sid, state=state, elapsed_ms=elapsed_ms)
-                elif not is_owned and elapsed_ms > ORPHANED_SEARCH_TIMEOUT_MS:
-                    should_cancel = True
-                    logger.info("Cancelling orphaned search", search_id=sid, state=state, elapsed_ms=elapsed_ms)
-                else:
-                    should_cancel = False
-
-                if not should_cancel:
-                    continue
-
-                if time.monotonic() >= deadline:
-                    logger.warning("Stale search cleanup budget exhausted")
-                    break
-
-                if is_owned and self.is_terminal_search_state(state):
-                    # Terminal: deletion is safe once the finalize grace has
-                    # elapsed (``cancel_search`` enforces it; the first pass
-                    # only records the sighting).
-                    if self.cancel_search(
-                        sid, timeout=max(0.5, min(2, deadline - time.monotonic()))
-                    ):
-                        logger.info("Cleared owned stale search", search_id=sid, state=state)
-                else:
-                    # ACTIVE (stuck owned, or orphaned): STOP it only. Deleting
-                    # a search that is still finalising is exactly what slskd
-                    # reports as a DbUpdateConcurrencyException; the deletion
-                    # is retried on a later pass once the state is terminal.
-                    self._stop_search(
-                        sid, timeout=max(0.5, min(2, deadline - time.monotonic()))
-                    )
-                    logger.info(
-                        "Stopped stale search — delete deferred until terminal",
-                        search_id=sid, state=state, owned=is_owned,
-                    )
+                should_delete = (
+                    (terminal and (is_owned or elapsed_ms > orphan_age_ms))
+                    or (previously_stopped and (terminal or elapsed_ms > STUCK_SEARCH_TIMEOUT_MS))
+                )
+                should_stop = (
+                    not should_delete
+                    and not terminal
+                    and elapsed_ms > STUCK_SEARCH_TIMEOUT_MS
+                )
+                if should_delete:
+                    if self._delete_search(sid, timeout=max(0.5, min(2, deadline - time.monotonic()))):
+                        stats["deleted"] += 1
+                        type(self)._STOPPED_SEARCH_IDS.discard(sid)
+                        self.unmark_search_owned(sid)
+                        self._forget_terminal_search(sid)
+                    else:
+                        stats["failed"] += 1
+                elif should_stop:
+                    if self._stop_search(sid, timeout=max(0.5, min(2, deadline - time.monotonic()))):
+                        stats["cancelled"] += 1
+                        type(self)._STOPPED_SEARCH_IDS.add(sid)
+                    else:
+                        stats["failed"] += 1
         except Exception as cleanup_err:
             logger.warning("Could not clear stale searches", error=str(cleanup_err))
         finally:
-            # Do not grow the grace map for ever: drop ids slskd no longer has.
             try:
                 present = {
                     str(s.get("id") or s.get("searchId") or s.get("Id") or "")
@@ -1371,8 +1375,13 @@ class SlskdService:
                     for _sid in list(type(self)._TERMINAL_FIRST_SEEN):
                         if _sid not in present:
                             type(self)._TERMINAL_FIRST_SEEN.pop(_sid, None)
+                    type(self)._STOPPED_SEARCH_IDS.intersection_update(present)
             except Exception:
                 pass
+            logger.info(
+                "Stale search sweep: found=%s cancelled=%s deleted=%s failed=%s",
+                stats["found"], stats["cancelled"], stats["deleted"], stats["failed"],
+            )
 
     def _stop_search(self, search_id: str, timeout: float | None = None) -> bool:
         """Stop an ACTIVE search — prefers the HTTP client's documented
