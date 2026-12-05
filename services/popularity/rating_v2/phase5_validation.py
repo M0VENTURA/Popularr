@@ -756,6 +756,25 @@ def validate_genre_provenance() -> dict[str, Any]:
     }
 
 
+def backfill_rating_provenance() -> dict[str, int]:
+    """Write explicit provenance for blank rating_source rows.
+
+    This is the real DB backfill; run it before applying ratings.
+    """
+    with db_session() as session:
+        v2 = session.execute(text(
+            "UPDATE tracks SET rating_source = 'POPULARR_V2'"
+            " WHERE COALESCE(rating_source, '') = ''"
+            " AND COALESCE(rating_engine_version, 0) = 2"
+        )).rowcount or 0
+        legacy = session.execute(text(
+            "UPDATE tracks SET rating_source = 'LEGACY_POPULARR_V1'"
+            " WHERE COALESCE(rating_source, '') = ''"
+        )).rowcount or 0
+        session.commit()
+    return {"popularr_v2": int(v2), "legacy_popularr_v1": int(legacy)}
+
+
 def reclassify_inferred_manual_genres(run_id: str | None = None) -> dict[str, Any]:
     """Treat user_manual with no recorded manual_genres as legacy/inferred."""
     with db_session() as session:

@@ -586,10 +586,11 @@ Phase 5 review additions:
   unchanged-reason counts MATCHES / NO_ALLOWED_EVIDENCE / USER_MANUAL.
 - Dry-run export now carries current genres and a backfilled
   `current_rating_source` (LEGACY_POPULARR_V1/POPULARR_V2) for rows with no
-  stored provenance.
-- Single timing uses the stored single date, falling back to original/release
-  date (and the result exports that date) when the detector left it blank.
-- LIVE cap runs after preservation too; preserved live 5★ is reduced to 4★.
+  stored provenance. `backfill_rating_provenance()` performs the real DB
+  backfill before apply.
+- Single timing uses only a matched single-source date (Discogs/MB metadata,
+  year-only => Dec 31), cached per canonical track for the run. No album-track
+  date fallback; unavailable date stays UNKNOWN.
 - Album caps include preserved/legacy core rows; excess 5★ is capped and the
   4★ budget is `cap - kept_five`, with exception accounting on kept rows only.
 - Album core dedupes by canonical_song_id, not title alone.

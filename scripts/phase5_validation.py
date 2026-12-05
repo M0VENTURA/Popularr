@@ -41,6 +41,8 @@ def main() -> int:
         "--confirm-write", action="store_true",
         help="Required: provenance migration writes rating_source.",
     )
+    backfill = sub.add_parser("backfill-rating-provenance")
+    backfill.add_argument("--confirm-write", action="store_true")
 
     roll = sub.add_parser("rollback")
     roll.add_argument("--run-id", required=True)
@@ -72,6 +74,10 @@ def main() -> int:
                 "only after snapshot + dry-run + report have been reviewed"
             )
         result = p5.migrate_provenance(args.run_id)
+    elif args.command == "backfill-rating-provenance":
+        if not args.confirm_write:
+            parser.error("backfill-rating-provenance writes rating_source; pass --confirm-write")
+        result = p5.backfill_rating_provenance()
     elif args.command == "rollback":
         result = p5.rollback(args.run_id)
     elif args.command == "genre-dry-run":

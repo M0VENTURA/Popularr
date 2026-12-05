@@ -199,7 +199,8 @@ def _persist(
         "UPDATE tracks SET "
         "genres_backup = COALESCE(genres_backup, genres), "
         "genres = :genres, "
-        "genre_source = 'popularr_generated' "
+        "genre_source = 'popularr_generated', "
+        "genre_pipeline_version = '3' "
         "WHERE CAST(id AS TEXT) = :id"
     )
     batch = [{"genres": after, "id": track_id} for track_id, after in changes]

@@ -743,12 +743,7 @@ def rate_library(
         row["_v2_config_version"] = _config_version
         _legacy_single = str(_get(row, "single_confidence") or "low")
         _identity = single_identity_confidence(_legacy_single)
-        _single_date = (
-            _get(row, "single_release_date")
-            or _get(row, "originaldate")
-            or _get(row, "releasedate")
-            or _get(row, "release_year")
-        )
+        _single_date = _get(row, "single_release_date")
         _album_date = (
             _get(row, "originaldate")
             or _get(row, "releasedate")
@@ -1304,9 +1299,7 @@ def rate_library(
         result.single_timing_class = row.get("_v2_single_timing")
         result.single_match_type = str(_get(row, "single_status") or "") or None
         result.single_release_date = (
-            str(_get(row, "single_release_date") or _get(row, "originaldate")
-                or _get(row, "releasedate") or "")
-            or None
+            str(_get(row, "single_release_date") or "") or None
         )
         result.canonical_song_id = canonical_song_id(row)
         result.recording_id = recording_id(row)
@@ -1564,10 +1557,12 @@ def rate_library(
         # they must not consume the ordinary budget.
         fours.sort(
             key=lambda result: (
+                0 if not result.preserved else 1,
                 0.0 if result.single_exception else 1.0,
                 float(result.catalogue_percentile or 0.0),
                 float(result.album_percentile or 0.0),
                 float(result.adjusted_score or 0.0),
+                str(result.canonical_song_id or ""),
             ),
             reverse=True,
         )

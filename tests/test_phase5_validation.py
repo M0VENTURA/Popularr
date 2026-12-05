@@ -62,6 +62,23 @@ class TestSnapshotRollback:
 
 
 class TestProvenance:
+    def test_rating_provenance_backfill(self, db_session):
+        db_session.execute(text("DELETE FROM tracks"))
+        _seed(db_session, "legacy", stars=5, source=None)
+        _seed(db_session, "v2", stars=5, source=None)
+        db_session.execute(text(
+            "UPDATE tracks SET rating_engine_version = 2 WHERE id = 'v2'"
+        ))
+        db_session.commit()
+        result = p5.backfill_rating_provenance()
+        assert result["legacy_popularr_v1"] == 1
+        assert result["popularr_v2"] == 1
+        rows = dict(db_session.execute(
+            text("SELECT id, rating_source FROM tracks")
+        ).fetchall())
+        assert rows["legacy"] == "LEGACY_POPULARR_V1"
+        assert rows["v2"] == "POPULARR_V2"
+
     def test_no_legacy_bulk_backfill_creates_user_manual_override(self, db_session):
         db_session.execute(text("DELETE FROM tracks"))
         _seed(db_session, "legacy", stars=5, source=None)
