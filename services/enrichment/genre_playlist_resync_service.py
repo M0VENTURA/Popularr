@@ -857,6 +857,42 @@ def _wait_for_navidrome_import(
 from services.catalogue_mutation_lock import locked
 
 
+def playlist_apply_readiness() -> dict[str, Any]:
+    """Server-side gate for Apply (SPEC Phase 5 #4)."""
+    try:
+        from services.navidrome.import_gate import is_import_running
+
+        import_running = bool(is_import_running())
+    except Exception:
+        import_running = False
+    _, counts = _server_playlists(only=set())
+    listing_complete = bool(counts)
+    index_complete = False
+    try:
+        from db.repositories.playlists import index_sizes, playlist_index_available
+
+        index_complete = bool(
+            playlist_index_available() and index_sizes().get("playlists", 0) > 0
+        )
+    except Exception:
+        index_complete = False
+    ready = listing_complete and not import_running and index_complete
+    reasons = []
+    if not listing_complete:
+        reasons.append("NAVIDROME_LISTING_INCOMPLETE")
+    if import_running:
+        reasons.append("NAVIDROME_IMPORT_RUNNING")
+    if not index_complete:
+        reasons.append("PLAYLIST_INDEX_NOT_COMPLETE")
+    return {
+        "ready": ready,
+        "server_listing_complete": listing_complete,
+        "import_running": import_running,
+        "playlist_index_complete": index_complete,
+        "reasons": reasons,
+    }
+
+
 @locked("genre_playlist_apply")
 def apply_genre_playlist_resync(*, limit_tracks: int | None = None) -> dict[str, Any]:
     """Write the genre changes, then rebuild the genre playlists.

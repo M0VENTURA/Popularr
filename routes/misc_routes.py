@@ -2849,12 +2849,22 @@ async def api_genre_playlist_resync_apply() -> Any:
     from services.enrichment.genre_playlist_resync_service import (
         apply_genre_playlist_resync,
         is_resync_running,
+        playlist_apply_readiness,
     )
 
     if is_resync_running():
         return jsonify({
             "ok": False,
             "error": "A genre/playlist resync is already running.",
+        }), 409
+    readiness = playlist_apply_readiness()
+    if not readiness.get("ready"):
+        return jsonify({
+            "ok": False,
+            "error": (
+                "Playlist apply refused: Navidrome playlist state is not complete."
+            ),
+            "readiness": readiness,
         }), 409
 
     try:

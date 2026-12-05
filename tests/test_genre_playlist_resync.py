@@ -502,6 +502,22 @@ class TestTheJobIsVisible:
 # Fixtures
 # ---------------------------------------------------------------------------
 
+def test_apply_readiness_requires_listing_index_and_no_import(monkeypatch):
+    import services.navidrome.import_gate as gate
+    import db.repositories.playlists as repo
+
+    monkeypatch.setattr(gate, "is_import_running", lambda: False)
+    monkeypatch.setattr(repo, "playlist_index_available", lambda: True)
+    monkeypatch.setattr(repo, "index_sizes", lambda: {"playlists": 4})
+    monkeypatch.setattr(svc, "_server_playlists", lambda only=None: ({}, {"x": 3}))
+    assert svc.playlist_apply_readiness()["ready"] is True
+
+    monkeypatch.setattr(svc, "_server_playlists", lambda only=None: ({}, {}))
+    result = svc.playlist_apply_readiness()
+    assert result["ready"] is False
+    assert "NAVIDROME_LISTING_INCOMPLETE" in result["reasons"]
+
+
 def test_an_empty_server_listing_does_not_report_every_playlist_as_new(
     monkeypatch, builder_spy
 ):
