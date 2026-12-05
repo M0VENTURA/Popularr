@@ -180,14 +180,30 @@
     } catch (_err) { /* poll failure is not job failure */ }
   }
 
+  async function clearCatalogueLock() {
+    const out = document.getElementById('phase5_dry_run_output');
+    if (!confirm('Clear the catalogue mutation lock metadata? Only do this after the holding job has stopped.')) return;
+    try {
+      const resp = await fetch('/api/catalogue/lock/release?force=1', { method: 'POST' });
+      const data = await resp.json().catch(() => ({}));
+      if (out) out.innerHTML = '<div class="alert alert-info py-2 mb-0">'
+        + esc(data.released ? 'Stale lock metadata cleared.' : (data.reason || 'Lock is still live.'))
+        + '</div>';
+    } catch (err) {
+      if (out) out.innerHTML = '<span class="text-danger">' + esc(String(err)) + '</span>';
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     syncRatingEngineSections();
     const previewBtn = document.getElementById('rating_v2_preview_btn');
     const applyBtn = document.getElementById('rating_v2_apply_btn');
     const phase5Btn = document.getElementById('phase5_dry_run_btn');
+    const clearLockBtn = document.getElementById('phase5_clear_lock_btn');
     if (previewBtn) previewBtn.addEventListener('click', () => run(true));
     if (applyBtn) applyBtn.addEventListener('click', () => run(false));
     if (phase5Btn) phase5Btn.addEventListener('click', runPhase5DryRun);
+    if (clearLockBtn) clearLockBtn.addEventListener('click', clearCatalogueLock);
     if (previewBtn && document.getElementById('rating_v2_output')) poll(true);
     if (phase5Btn) pollPhase5DryRun();
   });

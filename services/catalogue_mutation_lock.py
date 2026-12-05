@@ -61,10 +61,29 @@ def catalogue_lock_status() -> dict[str, Any]:
         except OSError:
             pass
         return {"held": False, "stale_pid": pid}
+    job = str(payload.get("job") or "")
+    # A stopped/failed import leaves metadata behind even though its thread is
+    # gone. The import gate is the authoritative liveness signal.
+    if job == "navidrome_import":
+        try:
+            from services.navidrome.import_gate import (
+                clear_stale_import_state,
+                is_import_running_uncached,
+            )
+
+            clear_stale_import_state()
+            if not is_import_running_uncached():
+                try:
+                    os.unlink(_meta_path())
+                except OSError:
+                    pass
+                return {"held": False, "stale_job": job}
+        except Exception:
+            pass
     return {
         "held": True,
         "pid": pid,
-        "job": payload.get("job"),
+        "job": job or None,
         "held_since": payload.get("held_since"),
     }
 
@@ -79,6 +98,23 @@ def _write_meta(reason: str) -> None:
             }, handle)
     except Exception:
         pass
+
+
+def force_release_stale_lock(*, force: bool = False) -> dict[str, Any]:
+    """Remove stale holder metadata; never breaks a live OS file lock.
+
+    ``force=True`` clears the metadata even when it still looks live. Use only
+    after the job has been stopped; the OS file lock itself is released by the
+    owning process/thread and cannot be broken safely here.
+    """
+    status = catalogue_lock_status()
+    if status.get("held") and not force:
+        return {"released": False, "reason": "lock is live", **status}
+    try:
+        os.unlink(_meta_path())
+    except OSError:
+        pass
+    return {"released": True, "forced": bool(force)}
 
 
 @contextmanager

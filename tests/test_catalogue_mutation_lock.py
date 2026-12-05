@@ -7,6 +7,24 @@ import threading
 from services.catalogue_mutation_lock import catalogue_mutation_lock
 
 
+def test_stopped_import_metadata_is_treated_as_stale(tmp_path, monkeypatch):
+    import json
+    import services.catalogue_mutation_lock as lock
+    import services.navidrome.import_gate as gate
+
+    monkeypatch.setenv("SCAN_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(lock, "_lock_path", lambda: str(tmp_path / "catalogue.lock"))
+    monkeypatch.setattr(lock, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(gate, "clear_stale_import_state", lambda: False)
+    monkeypatch.setattr(gate, "is_import_running_uncached", lambda: False)
+    with open(lock._meta_path(), "w", encoding="utf-8") as handle:
+        json.dump({"pid": 62, "job": "navidrome_import",
+                   "held_since": "2026-12-05T17:53:02"}, handle)
+    status = lock.catalogue_lock_status()
+    assert status["held"] is False
+    assert status.get("stale_job") == "navidrome_import"
+
+
 def test_lock_is_reentrant_in_one_thread(tmp_path, monkeypatch):
     monkeypatch.setenv("SCAN_STATE_DIR", str(tmp_path))
     with catalogue_mutation_lock("outer") as outer:

@@ -2596,6 +2596,15 @@ def api_catalogue_lock_status() -> Any:
     return jsonify(catalogue_lock_status())
 
 
+@misc_api_bp.route("/catalogue/lock/release", methods=["POST"])
+def api_catalogue_lock_release() -> Any:
+    from services.catalogue_mutation_lock import force_release_stale_lock
+
+    force = str(request.args.get("force") or "").strip().lower() in {"1", "true", "yes"}
+    result = force_release_stale_lock(force=force)
+    return jsonify(result), (200 if result.get("released") else 409)
+
+
 @misc_api_bp.route("/phase5/dry-run", methods=["POST"])
 async def api_phase5_dry_run() -> Any:
     from services.popularity.rating_v2.phase5_job import (
