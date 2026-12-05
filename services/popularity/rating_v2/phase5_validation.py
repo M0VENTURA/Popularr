@@ -829,7 +829,10 @@ def validate_album_caps(
         tier = items[0][1].album_tier or "NOT_APPLICABLE"
         normal_ceiling = five_star_slots(core_count, tier, cfg)
         upper_ceiling = upper_tier_max(core_count, cfg)
-        exceptions = sum(1 for _, result in items if result.single_exception)
+        exceptions = sum(
+            1 for _, result in items
+            if result.single_cap_exception and result.stars >= 4
+        )
         allowed_upper = upper_ceiling + single_exception_limit(core_count, cfg)
         canonicals = Counter(
             result.canonical_song_id for _, result in items

@@ -499,7 +499,10 @@ def _album_core(rows: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
             continue
         if _flag(row, "alternate_take"):
             continue
-        grouped[canonical_title(str(_get(row, "title") or ""))].append(row)
+        grouped[
+            canonical_song_id(row)
+            or canonical_title(str(_get(row, "title") or ""))
+        ].append(row)
     return [choose_canonical(candidates) for candidates in grouped.values()]
 
 
@@ -1524,7 +1527,10 @@ def rate_library(
         five = [result for result in rated if result.stars == 5]
         fours = [result for result in rated if result.stars == 4]
         max_exceptions = single_exception_limit(meta["core_count"], cfg)
-        ordinary_budget = max(cap, len(five))
+        # 5★ positions consume the SAME upper-tier budget. The old cap compared
+        # 4★+ only against `cap`, so a peak album could keep `cap` 5★ tracks and
+        # then add the full 4★ allowance on top (Back in Black: 4 + 2 > 5).
+        ordinary_budget = cap
         # Ordinary 4★ tracks compete for the normal cap first. Single
         # exceptions are EXTRA slots on top (up to the configured maximum), so
         # they must not consume the ordinary budget.
