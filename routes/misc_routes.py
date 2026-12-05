@@ -2618,23 +2618,27 @@ def api_phase5_dry_run_status() -> Any:
 
 
 @misc_api_bp.route("/phase5/dry-run/report", methods=["GET"])
-def api_phase5_dry_run_report() -> Any:
+async def api_phase5_dry_run_report() -> Any:
     from services.popularity.rating_v2.phase5_job import REPORT_FILE, _path
 
     path = _path(REPORT_FILE)
     if not path.exists():
         return jsonify({"error": "no report yet"}), 404
-    return send_file(str(path), as_attachment=True, download_name=REPORT_FILE)
+    return await send_file(
+        str(path), as_attachment=True, download_name=REPORT_FILE
+    )
 
 
 @misc_api_bp.route("/phase5/dry-run/report.csv", methods=["GET"])
-def api_phase5_dry_run_report_csv() -> Any:
+async def api_phase5_dry_run_report_csv() -> Any:
     from services.popularity.rating_v2.phase5_job import CSV_FILE, _path
 
     path = _path(CSV_FILE)
     if not path.exists():
         return jsonify({"error": "no report yet"}), 404
-    return send_file(str(path), as_attachment=True, download_name=CSV_FILE)
+    return await send_file(
+        str(path), as_attachment=True, download_name=CSV_FILE
+    )
 
 
 @misc_api_bp.route("/ratings/v2/report.csv", methods=["GET"])
