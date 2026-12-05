@@ -125,6 +125,7 @@ class RatingV2Result:
     single_timing_class: str | None = None
     single_match_type: str | None = None
     single_release_date: str | None = None
+    single_date_precision: str | None = None
     canonical_song_id: str | None = None
     recording_id: str | None = None
     version_class: str | None = None
@@ -176,6 +177,7 @@ class RatingV2Result:
             "single_timing_class": self.single_timing_class,
             "single_match_type": self.single_match_type,
             "single_release_date": self.single_release_date,
+            "single_date_precision": self.single_date_precision,
             "canonical_song_id": self.canonical_song_id,
             "recording_id": self.recording_id,
             "version_class": self.version_class,
@@ -753,8 +755,11 @@ def rate_library(
             _single_date,
             _album_date,
             cfg,
+            single_precision=_get(row, "single_date_precision"),
         )
-        _campaign = campaign_confidence(_timing)
+        _campaign = campaign_confidence(
+            _timing, single_precision=_get(row, "single_date_precision")
+        )
         row["_v2_single_identity"] = _identity
         row["_v2_single_campaign"] = _campaign
         row["_v2_single_timing"] = _timing.value
@@ -1300,6 +1305,9 @@ def rate_library(
         result.single_match_type = str(_get(row, "single_status") or "") or None
         result.single_release_date = (
             str(_get(row, "single_release_date") or "") or None
+        )
+        result.single_date_precision = (
+            str(_get(row, "single_date_precision") or "") or None
         )
         result.canonical_song_id = canonical_song_id(row)
         result.recording_id = recording_id(row)

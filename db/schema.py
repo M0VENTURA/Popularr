@@ -541,6 +541,7 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         "single_timing_class": "TEXT",
         "single_match_type": "TEXT",
         "single_release_date": "TEXT",
+        "single_date_precision": "TEXT",
         "single_cap_exception": "BOOLEAN",
         # ── SPEC §37 rating diagnostics + §38 hashes ─────────────────────
         "rating_config_version": "TEXT",

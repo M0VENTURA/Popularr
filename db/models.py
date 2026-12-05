@@ -257,6 +257,7 @@ class Track(Base):
     single_timing_class: Mapped[str | None] = mapped_column(String)
     single_match_type: Mapped[str | None] = mapped_column(String)
     single_release_date: Mapped[str | None] = mapped_column(String)
+    single_date_precision: Mapped[str | None] = mapped_column(String)
     single_cap_exception: Mapped[bool | None] = mapped_column(Boolean)
     # SPEC §37 diagnostics / §38 hashes
     rating_config_version: Mapped[str | None] = mapped_column(String)

@@ -588,9 +588,13 @@ Phase 5 review additions:
   `current_rating_source` (LEGACY_POPULARR_V1/POPULARR_V2) for rows with no
   stored provenance. `backfill_rating_provenance()` performs the real DB
   backfill before apply.
-- Single timing uses only a matched single-source date (Discogs/MB metadata,
-  year-only => Dec 31), cached per canonical track for the run. No album-track
-  date fallback; unavailable date stays UNKNOWN.
+- Single timing uses only a matched single-source date (Discogs/MB metadata),
+  cached per canonical track for the run. No album-track date fallback;
+  unavailable date stays UNKNOWN.
+- Year-only single evidence is compared at year precision and persisted as
+  `single_date_precision=YEAR` (migration 054): same/prior year -> ALBUM_CYCLE
+  with lower campaign confidence, +1 -> POST_ALBUM, +2 or more -> RETROSPECTIVE.
+  Precision is exported in the dry-run CSV.
 - Album caps include preserved/legacy core rows; excess 5★ is capped and the
   4★ budget is `cap - kept_five`, with exception accounting on kept rows only.
 - Album core dedupes by canonical_song_id, not title alone.

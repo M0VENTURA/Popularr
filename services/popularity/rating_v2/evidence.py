@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import re
 from typing import Any, Mapping
 
 from services.popularity.rating_v2.types import (
@@ -114,8 +115,27 @@ def single_timing_class(
     single_date: Any,
     album_date: Any,
     cfg: Mapping[str, Any] | None = None,
+    *,
+    single_precision: str | None = None,
 ) -> SingleTimingClass:
-    """SPEC §12.3 deterministic timing windows."""
+    """SPEC §12.3 deterministic timing windows.
+
+    YEAR-only single evidence is compared at year precision: same year or the
+    year before the album is ALBUM_CYCLE (not POST); +1 year is POST; +2 or more
+    is RETROSPECTIVE.
+    """
+    if str(single_precision or "").upper() == "YEAR":
+        try:
+            sy = int(re.search(r"\d{4}", str(single_date or "")).group(0))
+            ay = int(re.search(r"\d{4}", str(album_date or "")).group(0))
+        except (AttributeError, TypeError, ValueError):
+            return SingleTimingClass.UNKNOWN
+        delta_years = sy - ay
+        if delta_years <= 0:
+            return SingleTimingClass.ALBUM_CYCLE_SINGLE
+        if delta_years == 1:
+            return SingleTimingClass.POST_ALBUM_SINGLE
+        return SingleTimingClass.RETROSPECTIVE_SINGLE
     sd = _parse_date(single_date)
     ad = _parse_date(album_date)
     if sd is None or ad is None:
@@ -136,8 +156,12 @@ def single_timing_class(
     return SingleTimingClass.RETROSPECTIVE_SINGLE
 
 
-def campaign_confidence(timing: SingleTimingClass) -> float:
-    return {
+def campaign_confidence(
+    timing: SingleTimingClass,
+    *,
+    single_precision: str | None = None,
+) -> float:
+    base = {
         SingleTimingClass.PRE_ALBUM_SINGLE: 1.00,
         SingleTimingClass.ALBUM_CYCLE_SINGLE: 1.00,
         SingleTimingClass.POST_ALBUM_SINGLE: 0.70,
@@ -145,6 +169,9 @@ def campaign_confidence(timing: SingleTimingClass) -> float:
         SingleTimingClass.POSSIBLE_MISMATCH: 0.0,
         SingleTimingClass.UNKNOWN: 0.0,
     }.get(timing, 0.0)
+    if str(single_precision or "").upper() == "YEAR" and timing == SingleTimingClass.ALBUM_CYCLE_SINGLE:
+        return 0.75
+    return base
 
 
 def single_class(

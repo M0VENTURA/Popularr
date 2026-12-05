@@ -42,6 +42,7 @@ _TRACK_COLUMNS = (
     "rating_source",
     "rating_engine_version",
     "single_release_date",
+    "single_date_precision",
     "version_class",
     "canonical_song_id",
     "genres",
@@ -179,6 +180,7 @@ def _row_to_track(row: Any) -> dict[str, Any]:
         "rating_source": str(get("rating_source") or "").strip().casefold(),
         "rating_engine_version": get("rating_engine_version"),
         "single_release_date": str(get("single_release_date") or ""),
+        "single_date_precision": str(get("single_date_precision") or ""),
         "version_class": str(get("version_class") or ""),
         "is_core_track": bool(get("is_core_track", False)),
         "recording_id": str(get("recording_id") or ""),
@@ -217,10 +219,14 @@ def _row_to_track(row: Any) -> dict[str, Any]:
     }
 
 
-def _single_date_from_sources(row: dict[str, Any]) -> str:
-    """Matched single source date; year-only evidence becomes YYYY-01-01."""
-    if str(row.get("single_release_date") or "").strip():
-        return str(row["single_release_date"])
+def _single_date_from_sources(row: dict[str, Any]) -> tuple[str, str]:
+    """Matched single source date plus DAY/MONTH/YEAR precision."""
+    stored = str(row.get("single_release_date") or "").strip()
+    if stored:
+        precision = str(row.get("single_date_precision") or "").strip().upper()
+        if not precision:
+            precision = "DAY" if len(stored) >= 10 else "MONTH" if len(stored) >= 7 else "YEAR"
+        return stored, precision
     sources = row.get("single_sources") or []
     if isinstance(sources, list):
         for source in sources:
@@ -229,36 +235,34 @@ def _single_date_from_sources(row: dict[str, Any]) -> str:
             metadata = source.get("metadata") or {}
             date = str(metadata.get("release_date") or "").strip()
             if date:
-                return date
+                precision = "DAY" if len(date) >= 10 else "MONTH" if len(date) >= 7 else "YEAR"
+                return date, precision
             year = metadata.get("release_year")
             try:
                 if year:
-                    # Year-only evidence: use the LAST day so a single cannot
-                    # be misclassified as pre/album-cycle merely because the
-                    # exact day is unknown.
-                    return f"{int(year):04d}-12-31"
+                    return f"{int(year):04d}", "YEAR"
             except (TypeError, ValueError):
                 continue
-    return ""
+    return "", ""
 
 
 def _enrich_single_dates(rows: list[dict[str, Any]]) -> None:
     """Populate the matched single release date without using the album date."""
-    cache: dict[str, str] = {}
+    cache: dict[str, tuple[str, str]] = {}
     for row in rows:
         legacy = str(row.get("single_confidence") or "").strip().casefold()
         if legacy not in {"high", "medium", "confirmed", "user"}:
             continue
         key = str(row.get("canonical_song_id") or row.get("id") or "")
         if key and key in cache:
-            if cache[key]:
-                row["single_release_date"] = cache[key]
-            continue
-        date = _single_date_from_sources(row)
-        if key:
-            cache[key] = date
+            date, precision = cache[key]
+        else:
+            date, precision = _single_date_from_sources(row)
+            if key:
+                cache[key] = (date, precision)
         if date:
             row["single_release_date"] = date
+            row["single_date_precision"] = precision
 
 
 def load_rating_v2_rows(
