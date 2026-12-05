@@ -1,0 +1,164 @@
+"""Resumable Navidrome rating push queue.
+
+The DB rating is authoritative and is committed first. Pushing it to Navidrome
+is a separate, retryable side effect: a server timeout leaves a tracked backlog
+instead of failing the rating apply.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from typing import Any, Iterable
+
+from sqlalchemy import bindparam, text
+
+from db.engine import db_session
+
+logger = logging.getLogger(__name__)
+
+TABLE = "rating_push_queue"
+
+
+def _ensure_table() -> None:
+    with db_session() as session:
+        session.execute(text(
+            f"CREATE TABLE IF NOT EXISTS {TABLE} ("
+            " track_id TEXT PRIMARY KEY, stars INTEGER NOT NULL,"
+            " status TEXT NOT NULL, attempts INTEGER DEFAULT 0,"
+            " last_error TEXT, next_attempt_at TIMESTAMP, updated_at TIMESTAMP)"
+        ))
+        session.commit()
+
+
+def enqueue_many(items: Iterable[tuple[str, int]]) -> int:
+    values = [
+        {"id": str(tid), "stars": int(stars)}
+        for tid, stars in items if str(tid or "").strip()
+    ]
+    if not values:
+        return 0
+    _ensure_table()
+    with db_session() as session:
+        session.execute(
+            text(
+                f"INSERT INTO {TABLE} (track_id, stars, status, attempts,"
+                " next_attempt_at, updated_at)"
+                " VALUES (:id, :stars, 'pending', 0, :now, :now)"
+                " ON CONFLICT (track_id) DO UPDATE SET stars = EXCLUDED.stars,"
+                " status = 'pending', last_error = NULL,"
+                " next_attempt_at = EXCLUDED.next_attempt_at,"
+                " updated_at = EXCLUDED.updated_at"
+            ),
+            [{**row, "now": datetime.now()} for row in values],
+        )
+        session.commit()
+    return len(values)
+
+
+def _retry_delay(attempts: int, error: str) -> timedelta:
+    lowered = str(error or "").casefold()
+    base = 30
+    if "readtimeout" in lowered or "timed out" in lowered:
+        base = 60
+    elif "database is locked" in lowered or "lock" in lowered:
+        base = 15
+    return timedelta(seconds=min(base * (2 ** min(attempts, 4)), 1800))
+
+
+def drain(limit: int = 200, workers: int = 4) -> dict[str, int]:
+    """Push due ratings; never raises for a per-track server failure."""
+    _ensure_table()
+    now = datetime.now()
+    with db_session() as session:
+        rows = session.execute(
+            text(
+                f"SELECT track_id, stars, attempts FROM {TABLE}"
+                " WHERE status IN ('pending', 'retry')"
+                " AND (next_attempt_at IS NULL OR next_attempt_at <= :now)"
+                " ORDER BY updated_at LIMIT :limit"
+            ),
+            {"now": now, "limit": int(limit)},
+        ).fetchall() or []
+    if not rows:
+        return {"pushed": 0, "retry": 0, "failed": 0, "backlog": backlog_count()}
+    try:
+        from services.navidrome.rating_sync_service import (
+            get_rating_sync_clients,
+            rating_status_for_track,
+        )
+
+        clients = list(get_rating_sync_clients() or [])
+    except Exception as exc:
+        logger.warning("Rating push clients unavailable: %s", exc)
+        clients = []
+
+    def _one(item: tuple[str, int, int]) -> tuple[str, int, int, str, str]:
+        track_id, stars, attempts = item
+        if not clients:
+            return str(track_id), int(stars), int(attempts), "retry", "navidrome unavailable"
+        try:
+            status = rating_status_for_track(clients, str(track_id), int(stars))
+            return str(track_id), int(stars), int(attempts), status, ""
+        except Exception as exc:
+            return str(track_id), int(stars), int(attempts), "retry", str(exc)
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(
+        max_workers=max(1, min(int(workers or 4), 8)),
+        thread_name_prefix="rating-push",
+    ) as pool:
+        outcomes = list(pool.map(_one, rows))
+
+    pushed = retry = failed = 0
+    with db_session() as session:
+        for track_id, stars, attempts, status, error in outcomes:
+            if status == "ok":
+                session.execute(
+                    text(f"DELETE FROM {TABLE} WHERE track_id = :id"),
+                    {"id": track_id},
+                )
+                pushed += 1
+            elif status == "not_found":
+                session.execute(
+                    text(
+                        f"UPDATE {TABLE} SET status = 'failed', attempts = attempts + 1,"
+                        " last_error = :err, updated_at = :now WHERE track_id = :id"
+                    ),
+                    {"id": track_id, "err": "not_found", "now": datetime.now()},
+                )
+                failed += 1
+            else:
+                next_attempt = datetime.now() + _retry_delay(int(attempts or 0), error)
+                session.execute(
+                    text(
+                        f"UPDATE {TABLE} SET status = 'retry', attempts = attempts + 1,"
+                        " last_error = :err, next_attempt_at = :next,"
+                        " updated_at = :now WHERE track_id = :id"
+                    ),
+                    {
+                        "id": track_id, "err": str(error)[:500] or status,
+                        "next": next_attempt, "now": datetime.now(),
+                    },
+                )
+                retry += 1
+        session.commit()
+    return {
+        "pushed": pushed, "retry": retry, "failed": failed,
+        "backlog": backlog_count(),
+    }
+
+
+def backlog_count() -> int:
+    try:
+        _ensure_table()
+        with db_session() as session:
+            return int(session.execute(
+                text(
+                    f"SELECT COUNT(*) FROM {TABLE}"
+                    " WHERE status IN ('pending', 'retry')"
+                )
+            ).scalar() or 0)
+    except Exception:
+        return 0

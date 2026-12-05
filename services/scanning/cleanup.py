@@ -77,6 +77,10 @@ def sanitize_artist_rows_safe(*, canonical_artist_name: str) -> None:
         logger.debug("Artist row sanitization skipped", canonical_artist=canonical_artist_name, error=str(err))
 
 
+from services.catalogue_mutation_lock import locked
+
+
+@locked("destructive_cleanup")
 def cleanup_stale_album_tracks_if_needed(
     *,
     artist_name: str,
@@ -144,6 +148,7 @@ def cleanup_stale_album_tracks_if_needed(
         log_unified(f"Navidrome Import - {artist_name} - Removed {removed} stale track(s) from album '{album_name}'")
 
 
+@locked("destructive_cleanup")
 def cleanup_stale_artist_tracks_if_needed(
     *,
     artist_name: str,

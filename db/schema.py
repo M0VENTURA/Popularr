@@ -20,6 +20,17 @@ TABLES_TO_ENSURE: dict[str, str] = {
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """,
+    "rating_push_queue": """
+        CREATE TABLE IF NOT EXISTS rating_push_queue (
+            track_id TEXT PRIMARY KEY,
+            stars INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            attempts INTEGER DEFAULT 0,
+            last_error TEXT,
+            next_attempt_at TIMESTAMP,
+            updated_at TIMESTAMP
+        )
+    """,
     "artists": """CREATE TABLE IF NOT EXISTS artists (id TEXT PRIMARY KEY, name TEXT NOT NULL)""",
     "tracks": """CREATE TABLE IF NOT EXISTS tracks (id TEXT PRIMARY KEY)""",
     "artist_stats": """

@@ -1341,6 +1341,24 @@
     ]);
   }
 
+  async function loadPhase5DryRunReady() {
+    const host = document.getElementById('phase5DryRunReady');
+    if (!host) return;
+    try {
+      const resp = await fetch('/api/phase5/dry-run/status', { cache: 'no-store' });
+      const data = await resp.json().catch(() => null);
+      if (!data || data.status !== 'done') return;
+      host.className = 'alert alert-info shadow-sm d-flex align-items-center flex-wrap gap-2';
+      host.innerHTML = '<i class="bi bi-clipboard-check"></i>'
+        + '<span>Phase 5 dry run complete — ' + Number(data.tracks || 0)
+        + ' tracks, ' + Number(data.material_deltas || 0) + ' material delta(s).</span>'
+        + '<a class="btn btn-sm btn-outline-secondary ms-auto" href="/api/phase5/dry-run/report">'
+        + '<i class="bi bi-filetype-json"></i> Report</a>'
+        + '<a class="btn btn-sm btn-primary" href="/api/phase5/dry-run/report.csv">'
+        + '<i class="bi bi-filetype-csv"></i> CSV</a>';
+    } catch (_error) { /* no report is normal */ }
+  }
+
   async function loadPopularityReportReady() {
     const host = document.getElementById('popularityReportReady');
     if (!host) return;
@@ -1366,6 +1384,7 @@
     initRecentHistoryTabs();
     initRecentlyAddedActions();
     loadPopularityReportReady();
+    loadPhase5DryRunReady();
 
     try {
       const stored = sessionStorage.getItem('dashboardTableFilter');

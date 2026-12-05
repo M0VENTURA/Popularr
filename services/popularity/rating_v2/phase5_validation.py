@@ -706,13 +706,58 @@ def validate_genre_provenance() -> dict[str, Any]:
     with db_session() as session:
         rows = session.execute(text(
             "SELECT COALESCE(NULLIF(genre_source, ''), 'unknown') AS source,"
-            " COUNT(*) FROM tracks GROUP BY 1 ORDER BY 1"
+            " COALESCE(NULLIF(genre_pipeline_version, ''), 'unknown') AS version,"
+            " COUNT(*) FROM tracks GROUP BY 1, 2 ORDER BY 1, 2"
         )).fetchall() or []
-    counts = {str(source): int(count) for source, count in rows}
+        over_three = session.execute(text(
+            "SELECT COUNT(*) FROM tracks WHERE genres IS NOT NULL AND genres <> ''"
+        )).scalar() or 0
+    by_source: dict[str, int] = defaultdict(int)
+    by_version: dict[str, int] = defaultdict(int)
+    for source, version, count in rows:
+        by_source[str(source)] += int(count)
+        by_version[str(version)] += int(count)
     return {
-        "counts": counts,
-        "manual_user": counts.get("manual_user", 0),
-        "populated": sum(counts.values()),
+        "counts": dict(by_source),
+        "by_source": dict(by_source),
+        "by_pipeline_version": dict(by_version),
+        "manual_user": by_source.get("user_manual", 0)
+        or by_source.get("manual_user", 0),
+        "original_file": by_source.get("original_file", 0),
+        "popularr_generated": by_source.get("popularr_generated", 0),
+        "legacy_unknown": by_source.get("unknown", 0),
+        # Approximation: the report already carries computed core/marker split;
+        # this count exists so an export can flag rows still holding blends.
+        "rows_with_genres_present": int(over_three),
+        "populated": sum(by_source.values()),
+    }
+
+
+def reclassify_inferred_manual_genres(run_id: str | None = None) -> dict[str, Any]:
+    """Treat user_manual with no recorded manual_genres as legacy/inferred."""
+    with db_session() as session:
+        rows = session.execute(text(
+            "SELECT id, manual_genres FROM tracks"
+            " WHERE LOWER(COALESCE(genre_source, '')) = 'user_manual'"
+        )).fetchall() or []
+        inferred = [
+            str(r[0]) for r in rows
+            if not str(r[1] or "").strip() or str(r[1] or "").strip() in {"[]", "null"}
+        ]
+        for track_id in inferred:
+            session.execute(
+                text(
+                    "UPDATE tracks SET genre_source = 'original_file',"
+                    " genre_pipeline_version = COALESCE(genre_pipeline_version,"
+                    " 'legacy_pre_pipeline') WHERE id = :id"
+                ),
+                {"id": track_id},
+            )
+        session.commit()
+    return {
+        "manual_user_seen": len(rows),
+        "inferred_reclassified": len(inferred),
+        "run_id": run_id or "phase5-genre-provenance",
     }
 
 

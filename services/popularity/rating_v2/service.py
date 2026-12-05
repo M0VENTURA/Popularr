@@ -271,6 +271,22 @@ def _apply_workers() -> int:
     return max(1, min(value, 32))
 
 
+def _navidrome_push_workers() -> int:
+    """Navidrome parallelism: default 4, deliberately below DB/file workers."""
+    try:
+        value = int(_apply_settings().get("navidrome_workers") or 4)
+    except (TypeError, ValueError):
+        value = 4
+    return max(1, min(value, 8))
+
+
+def _navidrome_push_limit() -> int:
+    try:
+        return max(1, int(_apply_settings().get("navidrome_push_limit") or 200))
+    except (TypeError, ValueError):
+        return 200
+
+
 def _is_retryable_write_error(exc: BaseException) -> bool:
     # The process-wide outage breaker raises its own exception type; match it
     # explicitly so a DB restart is retried even if the wording changes.
@@ -631,6 +647,10 @@ def _histogram(rows: Iterable[dict[str, Any]], results: dict[str, RatingV2Result
     return counts
 
 
+from services.catalogue_mutation_lock import locked
+
+
+@locked("rating_v2_apply")
 def apply_v2_stars(
     rows: list[dict[str, Any]],
     results: dict[str, RatingV2Result],
@@ -721,47 +741,38 @@ def apply_v2_stars(
                 logger.debug("V2 pending-clear failed", error=str(exc))
 
     nav_synced = 0
+    nav_queued = 0
+    nav_backlog = 0
     if sync_navidrome:
+        # DB stars are already committed above. Navidrome is a separate,
+        # resumable side effect: enqueue every change, then drain a bounded
+        # slice. A timeout leaves a tracked backlog, never a failed rating apply.
         try:
-            from services.navidrome.rating_sync_service import (
-                get_rating_sync_clients,
-                rating_status_for_track,
+            from services.navidrome.rating_push_queue import (
+                backlog_count,
+                drain,
+                enqueue_many,
             )
 
-            clients = list(get_rating_sync_clients() or [])
-
-            # ⚠️ SEQUENTIAL PER-TRACK NAVidrome CALLS CAUSED HOUR-LONG APPLIES.
-            # Each rating can involve a login + one setRating per user, and a
-            # timed-out server costs the full HTTP timeout per call. 1,387
-            # changes × several seconds is hours; a serial loop made a database
-            # outage look like a rating bug. Bound concurrency and keep the
-            # per-track failure isolated.
-            def _sync_one(rid: str) -> bool:
-                try:
-                    return rating_status_for_track(
-                        clients, rid, results[rid].stars
-                    ) == "ok"
-                except Exception as exc:
-                    logger.debug(
-                        "V2 Navidrome rating failed", track_id=rid, error=str(exc)
-                    )
-                    return False
-
-            workers = max(1, min(int(_apply_workers() or 4), 16))
-            with ThreadPoolExecutor(
-                max_workers=workers, thread_name_prefix="rating-v2-nav"
-            ) as pool:
-                for ok in pool.map(_sync_one, changed_ids):
-                    if ok:
-                        nav_synced += 1
+            nav_queued = enqueue_many(
+                (rid, int(results[rid].stars)) for rid in changed_ids
+            )
+            drained = drain(
+                limit=_navidrome_push_limit(),
+                workers=_navidrome_push_workers(),
+            )
+            nav_synced = int(drained.get("pushed") or 0)
+            nav_backlog = int(drained.get("backlog") or backlog_count())
         except Exception as exc:
-            logger.warning("V2 Navidrome rating clients unavailable", error=str(exc))
+            logger.warning("V2 Navidrome push queue unavailable", error=str(exc))
 
     return {
         "stars": len(changed_ids),
         "files": len(file_ok),
         "file_failures": file_failures,
         "navidrome": nav_synced,
+        "navidrome_queued": nav_queued,
+        "navidrome_backlog": nav_backlog,
         "migration_id": _migration_id,
     }
 

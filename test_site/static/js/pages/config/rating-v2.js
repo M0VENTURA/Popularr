@@ -125,12 +125,61 @@
     if (v2Note) v2Note.classList.add('d-none');
   }
 
+  async function runPhase5DryRun() {
+    const out = document.getElementById('phase5_dry_run_output');
+    const btn = document.getElementById('phase5_dry_run_btn');
+    if (btn) btn.disabled = true;
+    if (out) out.textContent = 'Starting Phase 5 dry run…';
+    try {
+      const resp = await fetch('/api/phase5/dry-run', { method: 'POST' });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok && resp.status !== 409) {
+        throw new Error(data.error || ('HTTP ' + resp.status));
+      }
+      pollPhase5DryRun();
+    } catch (err) {
+      if (out) out.innerHTML = '<span class="text-danger">' + esc(String(err)) + '</span>';
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function pollPhase5DryRun() {
+    const out = document.getElementById('phase5_dry_run_output');
+    const btn = document.getElementById('phase5_dry_run_btn');
+    const link = document.getElementById('phase5_dry_run_report_link');
+    try {
+      const resp = await fetch('/api/phase5/dry-run/status', { cache: 'no-store' });
+      const data = await resp.json().catch(() => null);
+      if (!data) return;
+      if (data.status === 'running') {
+        if (out) out.innerHTML = '<div class="alert alert-info py-2 mb-0">Phase 5 dry run running…</div>';
+        setTimeout(pollPhase5DryRun, 2000);
+        return;
+      }
+      if (btn) btn.disabled = false;
+      if (link) link.classList.toggle('d-none', data.status !== 'done');
+      if (data.status === 'done' && out) {
+        out.innerHTML = '<div class="alert alert-success py-2 mb-0">Dry run complete — '
+          + esc(data.tracks || 0) + ' tracks, '
+          + esc(data.material_deltas || 0) + ' material delta(s). '
+          + '<a href="/api/phase5/dry-run/report">JSON</a> · '
+          + '<a href="/api/phase5/dry-run/report.csv">CSV</a></div>';
+      } else if (data.status === 'failed' && out) {
+        out.innerHTML = '<div class="alert alert-danger py-2 mb-0">'
+          + esc(data.error || 'Phase 5 dry run failed') + '</div>';
+      }
+    } catch (_err) { /* poll failure is not job failure */ }
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     syncRatingEngineSections();
     const previewBtn = document.getElementById('rating_v2_preview_btn');
     const applyBtn = document.getElementById('rating_v2_apply_btn');
+    const phase5Btn = document.getElementById('phase5_dry_run_btn');
     if (previewBtn) previewBtn.addEventListener('click', () => run(true));
     if (applyBtn) applyBtn.addEventListener('click', () => run(false));
+    if (phase5Btn) phase5Btn.addEventListener('click', runPhase5DryRun);
     if (previewBtn && document.getElementById('rating_v2_output')) poll(true);
+    if (phase5Btn) pollPhase5DryRun();
   });
 })();

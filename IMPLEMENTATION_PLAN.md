@@ -575,6 +575,32 @@ Phase 5 review additions:
 - Genre/playlist resync preview suppresses all create/remove counts when the
   server playlist listing is empty/unavailable, so a listing timeout cannot
   present 16 existing playlists as NEW.
+- Genre provenance: `validate_genre_provenance` now reports counts by
+  `genre_source` AND `genre_pipeline_version`; resync skips only `user_manual`,
+  so `original_file` legacy values are regenerable. Added
+  `reclassify_inferred_manual_genres` for user_manual rows with no recorded
+  `manual_genres`.
+- Navidrome rating delivery moved to a resumable `rating_push_queue`
+  (migration 050). DB stars commit first; push is a separate queue with
+  per-track retry/backoff (ReadTimeout/database locked) and a bounded drain
+  (default 4 workers, configurable `rating_v2.apply.navidrome_workers`).
+- `CATALOGUE_MUTATION_LOCK` added as one re-entrant process + file lock used by
+  Navidrome import, Rating V2 apply, genre apply, album file-tag sync,
+  destructive cleanup and playlist publishing.
+- Navidrome import: successful-import watermark now advances an independent
+  wall-clock `last_import_watermark_at` used for delta queries, so a server
+  scan that never advances cannot replay the same delta window. Progress now
+  carries explicit RUNNING / PARTIAL_FAILURE / CANCELLED / COMPLETED / FAILED
+  job states.
+- Config now has a "Run Phase 5 Dry Run" action. It runs read-only in the
+  background, writes CSV/JSON artifacts, and the Dashboard shows a completed
+  report card with download links.
+
+Remaining import work (not yet implemented):
+- stale-row reconciliation queue (merge/archive/REVIEW_REQUIRED)
+- per-field metadata authority for release-year conflicts
+- fully persisting/naming processed/failed/skipped artist lists
+
 - `genre-dry-run` CLI command exports the genre preview without writes.
 - `migrate-provenance` refuses to run without `--confirm-write`; the first
   production pass is limited to snapshot, dry-run, report and genre dry-run.

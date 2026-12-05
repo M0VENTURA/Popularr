@@ -953,6 +953,10 @@ def _select_track_own_genres(
     return out
 
 
+from services.catalogue_mutation_lock import locked
+
+
+@locked("file_tag_write")
 def sync_album_file_tags(
     artist: str,
     album: str,

@@ -854,6 +854,10 @@ def _wait_for_navidrome_import(
         time.sleep(2.0)
 
 
+from services.catalogue_mutation_lock import locked
+
+
+@locked("genre_playlist_apply")
 def apply_genre_playlist_resync(*, limit_tracks: int | None = None) -> dict[str, Any]:
     """Write the genre changes, then rebuild the genre playlists.
 

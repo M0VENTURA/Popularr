@@ -5339,6 +5339,10 @@ def _verify_playlist_membership(
     return synced
 
 
+from services.catalogue_mutation_lock import locked
+
+
+@locked("playlist_publish")
 def _sync_playlist_to_navidrome(
     playlist_name: str,
     song_ids: list[str],

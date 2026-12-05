@@ -2589,6 +2589,47 @@ def api_rating_v2_apply_status() -> Any:
     return jsonify(get_rating_v2_status(False))
 
 
+@misc_api_bp.route("/phase5/dry-run", methods=["POST"])
+async def api_phase5_dry_run() -> Any:
+    from services.popularity.rating_v2.phase5_job import (
+        get_phase5_dry_run_status,
+        start_phase5_dry_run,
+    )
+
+    current = get_phase5_dry_run_status()
+    if current.get("status") == "running":
+        return jsonify({"ok": False, "status": "running"}), 409
+    result = start_phase5_dry_run()
+    return jsonify(result), 202
+
+
+@misc_api_bp.route("/phase5/dry-run/status", methods=["GET"])
+def api_phase5_dry_run_status() -> Any:
+    from services.popularity.rating_v2.phase5_job import get_phase5_dry_run_status
+
+    return jsonify(get_phase5_dry_run_status())
+
+
+@misc_api_bp.route("/phase5/dry-run/report", methods=["GET"])
+def api_phase5_dry_run_report() -> Any:
+    from services.popularity.rating_v2.phase5_job import REPORT_FILE, _path
+
+    path = _path(REPORT_FILE)
+    if not path.exists():
+        return jsonify({"error": "no report yet"}), 404
+    return send_file(str(path), as_attachment=True, download_name=REPORT_FILE)
+
+
+@misc_api_bp.route("/phase5/dry-run/report.csv", methods=["GET"])
+def api_phase5_dry_run_report_csv() -> Any:
+    from services.popularity.rating_v2.phase5_job import CSV_FILE, _path
+
+    path = _path(CSV_FILE)
+    if not path.exists():
+        return jsonify({"error": "no report yet"}), 404
+    return send_file(str(path), as_attachment=True, download_name=CSV_FILE)
+
+
 @misc_api_bp.route("/ratings/v2/report.csv", methods=["GET"])
 def api_rating_v2_report_csv() -> Any:
     from services.popularity.rating_v2.report_service import (

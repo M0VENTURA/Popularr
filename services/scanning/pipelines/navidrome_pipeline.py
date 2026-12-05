@@ -317,6 +317,10 @@ def ensure_navidrome_import_freshness(checkpoint_file: str | None = None) -> boo
     )
 
 
+from services.catalogue_mutation_lock import locked
+
+
+@locked("navidrome_import")
 def run_navidrome_import_scan(
     *,
     mode: str = "all",
@@ -539,7 +543,10 @@ def run_navidrome_import_scan(
                 # delta index here avoids a full-library tracklist crawl on
                 # every import while dirty rows exist.
                 if not force_rescan:
-                    delta_since = checkpoint.get("last_successful_import_ts")
+                    delta_since = (
+                    checkpoint.get("last_import_watermark_at")
+                    or checkpoint.get("last_successful_import_ts")
+                )
 
                 if not force_rescan and delta_since is not None:
                     try:
@@ -598,6 +605,7 @@ def run_navidrome_import_scan(
         _progress_lock = threading.Lock()
         _processed_count = [0]  # mutable for closure
         _stop_requested = [False]
+        _cancelled = [False]
         _import_success = [True]
         #: Read-only counters for the delta run. The delta source
         #: (``getIndexes(ifModifiedSince)``) returns the FULL artist index after
@@ -689,6 +697,7 @@ def run_navidrome_import_scan(
                     current_artist=artist_name,
                     extra={
                         "status": "running",
+                        "job_status": "RUNNING",
                         "processed_artists": idx,
                         "total_artists": total,
                         "percent_complete": pct,
@@ -710,6 +719,7 @@ def run_navidrome_import_scan(
                 for future in concurrent.futures.as_completed(futures):
                     if is_stop_requested(progress_file):
                         _stop_requested[0] = True
+                        _cancelled[0] = True
                         _import_success[0] = False
                         for f in futures:
                             f.cancel()
@@ -726,6 +736,7 @@ def run_navidrome_import_scan(
             ):
                 if is_stop_requested(progress_file):
                     _import_success[0] = False
+                    _cancelled[0] = True
                     break
                 _process_one(artist_name, info)
 
@@ -765,8 +776,13 @@ def run_navidrome_import_scan(
                 "navidrome_scan",
                 False,
                 extra={
-                    "status": "partial",
-                    "message": "Import stopped or an artist import failed",
+                    "status": "cancelled" if _cancelled[0] else "partial",
+                    "job_status": "CANCELLED" if _cancelled[0] else "PARTIAL_FAILURE",
+                    "message": (
+                        "Import cancelled by user"
+                        if _cancelled[0]
+                        else "One or more artist imports failed"
+                    ),
                     "exit_code": 1,
                 },
             )
@@ -802,6 +818,14 @@ def run_navidrome_import_scan(
                     marker_extra["last_successful_import_ts"] = str(current_last_scan)
                     marker_extra["last_scan_ts"] = str(current_last_scan)
                 marker_extra["last_successful_import_at"] = datetime.now().isoformat()
+                # Advance an independent wall-clock watermark after a COMMITTED
+                # import. Navidrome's lastScan does not move when its own scan
+                # fails/defer, which made every run re-read the same delta
+                # window forever. The server scan timestamp is still stored for
+                # the unchanged-skip check.
+                marker_extra["last_import_watermark_at"] = datetime.now().isoformat()
+                if current_last_scan is not None:
+                    marker_extra["last_navidrome_scan_ts"] = str(current_last_scan)
 
                 # A successful import makes previously rejected playlist IDs
                 # worth retrying: the mapping may have been refreshed.
@@ -828,7 +852,7 @@ def run_navidrome_import_scan(
             progress_file,
             "navidrome_scan",
             False,
-            extra={"status": "complete", "exit_code": 0},
+            extra={"status": "complete", "job_status": "COMPLETED", "exit_code": 0},
         )
 
         log_unified("Navidrome Import - Complete")
@@ -842,7 +866,7 @@ def run_navidrome_import_scan(
             progress_file,
             "navidrome_scan",
             False,
-            extra={"status": "error", "error": str(exc), "exit_code": 1},
+            extra={"status": "error", "job_status": "FAILED", "error": str(exc), "exit_code": 1},
         )
         raise
 
