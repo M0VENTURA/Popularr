@@ -72,18 +72,55 @@ def select_best_musicbrainz_candidate(candidates: list[dict[str, Any]] | None) -
     return None, None
 
 
+_GENERIC_RELEASE_ARTISTS = frozenset({
+    "various", "various artists", "va", "v/a", "unknown",
+    "unidentified", "unidentified artist", "-", "compilation",
+})
+
+
+def resolve_release_artist(
+    track_artist: str,
+    album_artist: str = "",
+    *,
+    album: str = "",
+) -> tuple[str, bool]:
+    """The artist a release SEARCH must use, plus whether it is a compilation.
+
+    On a Various Artists compilation the queue row's ``artist`` is the
+    performer, so searching it never finds an album filed under "Various
+    Artists". The album artist is the release scope and must win whenever it
+    names a compilation (or the track credit is generic).
+    """
+    track = str(track_artist or "").strip()
+    album_credit = str(album_artist or "").strip()
+    track_is_generic = track.casefold() in _GENERIC_RELEASE_ARTISTS
+    album_is_generic = album_credit.casefold() in _GENERIC_RELEASE_ARTISTS
+    if album_credit and (album_is_generic or track_is_generic):
+        return album_credit, True
+    if album_is_generic and not album_credit:
+        return album_credit, True
+    return track or album_credit, album_is_generic
+
+
 def match_folder_group_with_musicbrainz(
     folder_path: str,
     artist: str,
     album: str,
     allow_discogs_fallback: bool = False,
+    *,
+    album_artist: str = "",
 ) -> dict[str, Any]:
     """Resolve MusicBrainz release candidates for a folder/artist/album match."""
-    if not artist or not album:
+    if not album:
         return {"success": True, "candidates": []}
 
     try:
         service = MusicBrainzService(enabled=True)
+        search_artist, is_compilation = resolve_release_artist(
+            artist, album_artist, album=album
+        )
+        if not search_artist:
+            return {"success": True, "candidates": []}
         # ⚠️ ``force_refresh=True``: this is an INTERACTIVE lookup.
         #
         # The scan remembers a confirmed "MusicBrainz has no release group for
@@ -93,7 +130,7 @@ def match_folder_group_with_musicbrainz(
         # added to MusicBrainz, and serving them a cached "no" would look like a
         # broken button.
         groups = service.search_releasegroup_matches(
-            artist, album, limit=5, force_refresh=True
+            search_artist, album, limit=5, force_refresh=True
         )
         candidates = []
         for group in groups:
@@ -102,7 +139,8 @@ def match_folder_group_with_musicbrainz(
                     "id": group.get("id"),
                     "source": "musicbrainz",
                     "title": group.get("title"),
-                    "artist": artist,
+                    "artist": search_artist,
+                    "compilation": is_compilation,
                     "date": (
                         group.get("first-release-date")
                         or group.get("first_release_date")
@@ -118,20 +156,32 @@ def match_folder_group_with_musicbrainz(
 
 
 def match_folder(folder_path: str, data: Dict[str, Any]) -> Any:
-    return match_folder_group_with_musicbrainz(folder_path, data.get("artist", "") or "", data.get("album", "") or "", allow_discogs_fallback=False)
+    return match_folder_group_with_musicbrainz(
+        folder_path,
+        data.get("artist", "") or "",
+        data.get("album", "") or "",
+        allow_discogs_fallback=False,
+        album_artist=data.get("album_artist", "") or "",
+    )
 
 
 def auto_match_folder(folder_path: str, data: Dict[str, Any]) -> Any:
     return match_folder(folder_path, data)
 
 
-def search_and_update_musicbrainz(queue_id: int, artist: str, title: str, album: str) -> dict[str, Any]:
+def search_and_update_musicbrainz(
+    queue_id: int, artist: str, title: str, album: str,
+    album_artist: str = "",
+) -> dict[str, Any]:
     """Search MusicBrainz for a release match and update the queue item metadata."""
     if not album:
         return {"success": False, "error": "No album provided"}
 
     try:
-        match_result = match_folder_group_with_musicbrainz("", artist, album, allow_discogs_fallback=False)
+        match_result = match_folder_group_with_musicbrainz(
+            "", artist, album, allow_discogs_fallback=False,
+            album_artist=album_artist,
+        )
         releases = match_result.get("candidates", []) if isinstance(match_result, dict) else []
         candidate, release_mbid = select_best_musicbrainz_candidate(releases)
 
@@ -580,7 +630,10 @@ def _get_library_tracks_for_album(artist: str, album: str) -> dict[str, dict[str
                 text("""
                     SELECT id, title, file_path, album 
                     FROM tracks 
-                    WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) 
+                    WHERE (
+                        LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist)
+                        OR LOWER(COALESCE(artist, '')) = LOWER(:artist)
+                    )
                       AND LOWER(album) = LOWER(:album)
                 """),
                 {"artist": artist, "album": album}
