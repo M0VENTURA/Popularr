@@ -610,6 +610,7 @@ class AlbumSaveCoordinator:
             file_failures=file_result.file_failures,
             backgrounded=file_result.backgrounded,
             abandoned=file_result.abandoned,
+            disk_status=file_result.disk_status,
             mb_backfill_ms=round(outcome.mb_backfill_ms, 1),
             write_loop_ms=round(outcome.write_loop_ms, 1),
             file_tags_ms=round(file_result.file_write_ms, 1),

@@ -600,6 +600,18 @@ Phase 5 review additions:
 - Album core dedupes by canonical_song_id, not title alone.
 - Playlist index replace collapses duplicate track IDs (the reported 70 cases);
   marker leakage is checked only for genre-filtered playlists, not decades.
+- Raw genre pool clamp: the `by='order'` path is deleted. An oversized unscored
+  pool is ranked by SPECIFICITY (word count) then lexically; evidence scores
+  still win when present. Clamp logging is deduped per dropped-set at DEBUG.
+  `tests/test_no_raw_genre_clamp.py` fails if an order clamp reappears.
+- `scripts/repair_stale_genre_blends.py` re-derives pre-968c10d1 >12-genre
+  blends from the track's own evidence via `run_genre_pipeline` (dry-run by
+  default, `--apply` to write).
+- SCAN CONFIG banner now prints the Rating V2 config (curve, album caps, live
+  cap/penalty, apply workers/batch) alongside the single-detection block.
+- Album save adds `disk_status` (COMPLETE / BACKGROUND_QUEUED /
+  CONTINUES_IN_BACKGROUND) so a backgrounded-or-abandoned save no longer reads
+  as an unexplained contradiction.
 - slskd login health: `connection_status` requires both connected AND logged in
   (legacy "Connected" accepted; explicit isLoggedIn=false wins).
 - Search ownership survives restarts via `slskd_owned_searches` (migration 052).

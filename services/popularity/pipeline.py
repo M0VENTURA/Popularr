@@ -111,7 +111,7 @@ def _log_scan_config() -> None:
                 return "config" if section else "defaults"
             return "config" if key in section else "defaults"
 
-        # ── single_detection (z bands, marking, floors) ────────────────
+        # ── single_detection (V2: evidence sources, not V1 z-tiers) ─────
         from services.popularity.popularity_config import (
             resolve_weights,
             get_zscore_thresholds,
@@ -137,6 +137,32 @@ def _log_scan_config() -> None:
             f"live_pen={get_live_weight_penalty(cfg):g} "
             f"inst_pen={get_instrumental_weight_penalty(cfg):g}"
         )
+
+        # ── Rating V2 (the only rating engine) ──────────────────────────
+        try:
+            from services.popularity.rating_v2.config import get_rating_v2_config
+
+            _v2 = get_rating_v2_config()
+            _curve = _v2.get("base_curve") or {}
+            _caps = _v2.get("upper_tier_limits") or {}
+            _live = _v2.get("live") or {}
+            _apply = _v2.get("apply") or {}
+            log_unified(
+                "📋 SCAN CONFIG — rating V2: "
+                f"5★>={float(_curve.get('star_5_candidate') or 0):g} "
+                f"4★>={float(_curve.get('star_4_candidate') or 0):g} "
+                f"3★>={float(_curve.get('star_3') or 0):g} "
+                f"2★>={float(_curve.get('star_2') or 0):g} | "
+                f"large_album={int(_caps.get('large_album_min_tracks') or 0)}"
+                f"/{float(_caps.get('large_album_ratio') or 0):g}"
+                f" max{int(_caps.get('large_album_maximum') or 0)} | "
+                f"live_max={int(_live.get('max_stars') or 0)} "
+                f"penalty={int(_live.get('penalty') or 0)} | "
+                f"workers={int(_apply.get('workers') or 0)} "
+                f"batch={int(_apply.get('write_batch_size') or 0)}"
+            )
+        except Exception as _v2_exc:
+            logger.debug("Rating V2 config dump skipped", error=str(_v2_exc))
 
         # ── star tiers + album-scaling era rules ────────────────────────
         from services.popularity.stages.finalise_stage import (

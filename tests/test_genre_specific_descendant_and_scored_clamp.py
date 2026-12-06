@@ -48,11 +48,23 @@ class TestScoredClamp:
             "the best-supported genres must survive, not the first eight"
         )
 
-    def test_without_scores_order_is_preserved(self):
+    def test_without_scores_input_order_is_never_used(self):
+        """A stored list with no evidence is ranked by specificity, not order.
+
+        Reported: the by='order' clamp kept moods (Action/Energetic/Dark) and
+        dropped Melodic Death Metal, Metalcore and Viking Metal because they
+        happened to come later in a stale album-level blend.
+        """
         from services.enrichment.genre_aggregation_service import playlist_pool_genres
 
-        out = playlist_pool_genres(self._VALUES)
-        assert out == self._VALUES[:8]
+        values = ["Action", "Dark", "Sport", "Corporate", "Energetic",
+                  "Melodic Death Metal", "Progressive Metalcore", "Viking Metal",
+                  "Gothic Metal", "Rap Metal", "Skate Punk", "Melodic Hardcore"]
+        out = playlist_pool_genres(values)
+        assert len(out) == 8
+        assert "Melodic Death Metal" in out
+        assert "Progressive Metalcore" in out
+        assert out != values[:8], "input order must not decide the survivors"
 
 
 class TestMarkerSeparation:

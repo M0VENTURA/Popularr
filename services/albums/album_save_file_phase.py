@@ -663,6 +663,13 @@ class AlbumFilePhaseResult:
     #: The inline disk phase hit its budget and the response stopped waiting (an
     #: OUTCOME — the worker thread keeps writing).
     abandoned: bool = False
+    #: What actually happened to the disk half, in one unambiguous word.
+    #:   COMPLETE                — every tag write finished and was confirmed
+    #:   BACKGROUND_QUEUED       — handed to the file-sync service (will run)
+    #:   CONTINUES_IN_BACKGROUND — inline budget expired; the worker thread is
+    #:                             still writing and the boot reconciler repairs
+    #:                             anything it did not finish
+    disk_status: str = "COMPLETE"
     #: The cover image bytes were resolved (form URL, HTTP or Cover Art Archive).
     cover_resolved: bool = False
     #: The ``album_art`` row was written in this request — what makes the new art
@@ -819,6 +826,7 @@ async def run_album_file_phase(
                 reason=f"album save ({len(context.file_jobs)} tracks)",
             )
             result.backgrounded = True
+            result.disk_status = "BACKGROUND_QUEUED"
         except Exception as _bg_exc:
             # Falling back to INLINE is the safe direction: the database half
             # is already durable, and doing the disk work here is exactly what
@@ -856,6 +864,7 @@ async def run_album_file_phase(
         except (asyncio.TimeoutError, TimeoutError):
             _disk = {}
             result.abandoned = True
+            result.disk_status = "CONTINUES_IN_BACKGROUND"
             logger.warning(
                 "Album save: file tagging exceeded its inline budget — "
                 "responding now, the writes continue in the background",

@@ -527,15 +527,40 @@ def playlist_pool_genres(
             out = ranked[:MAX_POOL_GENRES]
             dropped = ranked[MAX_POOL_GENRES:]
         else:
-            out = out[:MAX_POOL_GENRES]
-        logger.warning(
-            "Track genre pool is implausibly large — clamping",
-            found=len(out) + len(dropped), kept=MAX_POOL_GENRES,
-            dropped=dropped,
-            by="score" if scores else "order",
-            hint="likely a stale album-level genre blend written before 968c10d1",
-        )
+            # ⚠️ NO INPUT-ORDER CLAMP. "Whichever was written first" is how a
+            # stale album-level blend kept moods (Action, Energetic, Dark,
+            # Corporate, female vocalists) and dropped Melodic Death Metal,
+            # Metalcore and Viking Metal. Order is not evidence, so rank on
+            # SPECIFICITY (more words = more specific) and then lexically.
+            ranked = sorted(
+                out, key=lambda name: (-len(str(name).split()), str(name).casefold())
+            )
+            out = ranked[:MAX_POOL_GENRES]
+            dropped = ranked[MAX_POOL_GENRES:]
+        _log_pool_clamp(len(out) + len(dropped), dropped, scored=bool(scores))
     return out
+
+
+#: Pool-clamp warnings already logged this process. A single scan pools the same
+#: stale blend for every sibling track, so an un-deduplicated warning printed
+#: dozens of identical lines (reported as "every clamp warning appears twice" —
+#: it was once per track, twice per playlist pass).
+_POOL_CLAMP_SEEN: set[tuple[str, ...]] = set()
+
+
+def _log_pool_clamp(found: int, dropped: list[str], *, scored: bool) -> None:
+    key = tuple(sorted(str(name).casefold() for name in dropped))
+    if key in _POOL_CLAMP_SEEN:
+        return
+    if len(_POOL_CLAMP_SEEN) < 500:
+        _POOL_CLAMP_SEEN.add(key)
+    logger.debug(
+        "Track genre pool exceeded the ceiling",
+        found=found,
+        kept=MAX_POOL_GENRES,
+        dropped=dropped,
+        by="score" if scored else "specificity",
+    )
 
 
 def _genre_synonyms() -> dict[str, str]:
