@@ -159,6 +159,7 @@ def get_scan_tracks(
     *,
     artist: str | None = None,
     artists: list[str] | None = None,
+    track_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Every track row the scan loader needs, in ONE ordered query.
 
@@ -181,7 +182,18 @@ def get_scan_tracks(
     where: list[str] = []
     use_artist_list = artists is not None
 
-    if use_artist_list:
+    # ⚠️ A TRACK-SCOPED SCAN MUST MATCH EITHER CREDIT COLUMN.
+    #
+    # The route passes ``track.artist``. On a guest slot or a Various Artists
+    # compilation the filing artist is the album_artist, so a filing-artist-only
+    # predicate matched NOTHING and the scan reported "track not found" — the
+    # reported "single track scan doesn't work". The track id is the real scope;
+    # the credit columns are only a cheaper pre-filter.
+    track_id = str(track_id or "").strip()
+    if track_id:
+        params["track_id"] = track_id
+        where.append("CAST(id AS TEXT) = :track_id")
+    elif use_artist_list:
         cleaned = [str(a) for a in (artists or []) if str(a).strip()]
         if not cleaned:
             return []
@@ -189,7 +201,8 @@ def get_scan_tracks(
         where.append(f"{artist_key} IN :artists")
     elif artist:
         params["artist"] = artist
-        where.append(f"{artist_key} = :artist")
+        params["artist_loose"] = artist
+        where.append(f"({artist_key} = :artist OR TRIM(artist) = :artist_loose)")
 
     where_sql = f"WHERE {' AND '.join(where)}" if where else ""
     statement = text(

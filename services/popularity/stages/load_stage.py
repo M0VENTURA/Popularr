@@ -93,6 +93,7 @@ def load_candidates(options: dict[str, Any]) -> list[dict[str, Any]]:
 
     artist_filter = options.get("artist_filter")
     album_filter = options.get("album_filter")
+    track_id_filter = str(options.get("track_id_filter") or "").strip()
     resume_from = options.get("resume_from")
     # Explicit artist scope (letter scans). ``None`` means "no scope";
     # an empty list is honoured by the repository as "no artists".
@@ -101,7 +102,21 @@ def load_candidates(options: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     resolved_artist: str | None = None
 
-    if artist_filter:
+    if track_id_filter:
+        # ⭐ THE TRACK ID IS THE SCOPE. An artist/album filter here would make a
+        # guest or Various Artists track unfindable (its filing artist differs
+        # from its track artist), which is what broke the single-track rescan.
+        rows = get_scan_tracks(track_id=track_id_filter)
+        if not rows:
+            log_unified(
+                f"Popularity Scan - Track filter '{track_id_filter}' matched no "
+                "track in the library."
+            )
+            logger.warning(
+                "[LOAD_STAGE] track_id_filter matched no track",
+                track_id_filter=track_id_filter,
+            )
+    elif artist_filter:
         # Try the stored name directly first. The DISTINCT-artist listing is
         # paid only when that misses (case/punctuation variant), never once per
         # artist in a full scan.
