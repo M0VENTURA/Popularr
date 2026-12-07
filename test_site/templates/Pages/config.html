@@ -1433,308 +1433,324 @@
         <!-- ===== TAB: STAR RATINGS ===== -->
         <div class="tab-pane fade" id="tab-stars" role="tabpanel">
 
-      <div id="ratingV1HiddenNote" class="alert alert-info small d-none">
-        <strong>Rating Engine V2 is active.</strong> The V1 star and compilation rules are hidden.
-        Turn off <strong>Use Rating Engine V2</strong> in the card below to edit them.
-      </div>
-
-
-
-  <div class="card shadow-sm mb-3" id="single-detection-zscore">
-    <div class="card-header bg-secondary bg-opacity-10 border-bottom">
-      <h5 class="mb-0"><i class="bi bi-sliders"></i> Single Detection &amp; Star Ratings</h5>
-      <small class="text-muted">How tracks become "singles" and how 1–5★ ratings are assigned</small>
-    </div>
-    <div class="card-body">
-      <div class="alert alert-secondary mb-3 py-2">
-        <small class="text-muted">
-          <strong>How a rating is decided:</strong> ① every track gets a popularity score (blended from the
-          <a href="#popularity-weights">Popularity Weights</a> section) → ② single detection labels it
-          high / medium / low-confidence using the boundaries below → ③ the ★ rating is assigned from the
-          score, single status, and the thresholds below.
-        </small>
-      </div>
-
-      <h6 class="mb-3">1 · Single Detection — Confidence Boundaries</h6>
-      <p class="text-muted small mb-3">
-        A track's album z-score (how far it stands out within its own album) is compared to these boundaries
-        to classify it as a <strong>high</strong>, <strong>medium</strong>, or <strong>low</strong>-confidence
-        single. High-confidence singles are exempt from the 5★ floor in step 2.
-      </p>
-      <div class="row g-3 mb-4">
-        {% for field in schema_single_detection.sd_confidence %}{{ render_config_field(field) }}{% endfor %}
-      </div>
-
-
-      <hr class="my-3">
-      <h6 class="mb-1">Star Rating Resync</h6>
-      <p class="text-muted small mb-3">
-        Re-applies the current scoring rules to every track using the popularity data already stored —
-        no Last.fm, ListenBrainz or Discogs calls. Run this after changing any scoring setting above
-        instead of waiting for a full scan.
-        Preview first: it reports every rating that would change. <strong>Apply runs in the background</strong>
-        — progress appears below and on the dashboard, so a large library is not cut off by the request timeout.
-      </p>
-      <div class="row g-3 mb-3">
-        {% for field in schema_single_detection.star_resync %}{{ render_config_field(field) }}{% endfor %}
-        <div class="col-12">
-          <button type="button" class="btn btn-outline-secondary btn-sm" id="star_resync_preview_btn">Preview Rating Changes</button>
-          <button type="button" class="btn btn-warning btn-sm ms-2" id="star_resync_apply_btn">Apply Rating Resync</button>
-          <div id="star_resync_output" class="small mt-2"></div>
-        </div>
-      </div>
-
-      <hr class="my-3">
-      <h6 class="mb-1">Rating Engine</h6>
-      <p class="text-muted small mb-3">
-        Rating V2 is the rating engine: ListenBrainz age-adjusted catalogue position, within-album
-        position, single evidence and album-size caps. Preview writes diagnostics only — it never
-        changes stars, file tags or Navidrome ratings.
-      </p>
-      <div class="row g-3 mb-3">
-        {% for field in schema_rating_v2.engine %}{{ render_config_field(field) }}{% endfor %}
-        <div class="rating-v2-only col-12">
-        <div class="row g-3">
-        {% for field in schema_rating_v2.signal %}{{ render_config_field(field) }}{% endfor %}
-        {% for field in schema_rating_v2.coverage %}{{ render_config_field(field) }}{% endfor %}
-        {% for field in schema_rating_v2.age %}{{ render_config_field(field) }}{% endfor %}
-        {% for field in schema_rating_v2.scoring %}{{ render_config_field(field) }}{% endfor %}
-        {% for field in schema_rating_v2.five_star %}{{ render_config_field(field) }}{% endfor %}
-        {% for field in schema_rating_v2.four_star %}{{ render_config_field(field) }}{% endfor %}
-        {% for field in schema_rating_v2.curve %}{{ render_config_field(field) }}{% endfor %}
-        {% for field in schema_rating_v2.caps %}{{ render_config_field(field) }}{% endfor %}
-{% for field in schema_rating_v2.apply %}{{ render_config_field(field) }}{% endfor %}
-        {% for field in schema_rating_v2.live %}{{ render_config_field(field) }}{% endfor %}
-        {% for field in schema_rating_v2.compilations %}{{ render_config_field(field) }}{% endfor %}
-        {% for field in schema_rating_v2.single_artist_compilations %}{{ render_config_field(field) }}{% endfor %}
-        {% for field in schema_rating_v2.various_artists %}{{ render_config_field(field) }}{% endfor %}
-        {% for field in schema_rating_v2.essential %}{{ render_config_field(field) }}{% endfor %}
-        <div class="col-12">
-          <button type="button" class="btn btn-outline-secondary btn-sm" id="rating_v2_preview_btn">Preview Rating V2</button>
-          <button type="button" class="btn btn-warning btn-sm ms-2" id="rating_v2_apply_btn">Apply Rating V2</button>
-          <a class="btn btn-outline-secondary btn-sm ms-2" href="/api/ratings/v2/report.csv">Download V1 vs V2 CSV</a>
-          <button type="button" class="btn btn-outline-primary btn-sm ms-2" id="phase5_dry_run_btn">Run Phase 5 Dry Run</button>
-          <button type="button" class="btn btn-outline-danger btn-sm ms-2" id="phase5_clear_lock_btn">Clear stale catalogue lock</button>
-          <a class="btn btn-outline-secondary btn-sm ms-2 d-none" id="phase5_dry_run_report_link" href="/api/phase5/dry-run/report">Download Report</a>
-          <div id="phase5_dry_run_output" class="small mt-2"></div>
-          <div id="rating_v2_output" class="small mt-2"></div>
-        </div>
-        </div>{# /rating-v2-only #}
-      </div>
-
-      <hr class="my-3">
-      {# ⚠️ THE GENRE RE-EVALUATION ACTION WAS MOVED, NOT DUPLICATED.
-         It used to live here (Star Ratings) AND on Playlists as "Genre →
-         Playlist Resync". They ran the same recomputation, and the Playlists
-         card is a superset (it also rebuilds the playlists). One action now
-         lives on Playlists; a second copy here only invited the two to drift. #}
-      <div class="alert alert-light border small mb-3" role="note">
-        Looking for <strong>Genre Re-evaluation</strong>? It is now part of
-        <strong>Playlists → Genre → Playlist Resync</strong>, together with the
-        file-retag and Navidrome-rescan switches.
-      </div>
-
-
-      <hr class="my-3">
-      <h6 class="mb-3">3b · Cross-Platform Playcount Audit (Log-MAD)</h6>
-      <p class="text-muted small mb-3">
-        Validates Last.fm vs ListenBrainz playcounts per album.  Raw counts differ by an order of magnitude, so each
-        track's <code>log10(LF/LB)</code> ratio is compared against the album's <em>median</em> log ratio: a track
-        deviating by more than the divergence threshold is a <em>targeted</em> platform failure (a tag/punctuation split
-        collapsed Last.fm, or a missing/wrong recording MBID collapsed ListenBrainz), not a legitimately low-scored
-        deep cut.  <code>REJECT_LF</code> tracks are scored on ListenBrainz (+ age) only; <code>REJECT_LB</code> tracks
-        on Last.fm only.  Singles scans apply this to previously-scored tracks from their stored counts.
-      </p>
-      <div class="row g-3">
-        {% for field in schema_single_detection.log_mad %}{{ render_config_field(field) }}{% endfor %}
-      </div>
-
-      <hr class="my-3">
-      <h6 class="mb-3">3c · Short-Interlude ListenBrainz Outlier Filter</h6>
-      <p class="text-muted small mb-3">
-        A short ambient interlude legitimately has <strong>low</strong> Last.fm listeners — but its
-        ListenBrainz count should stay proportionally low too.  When a short track carries an LB count
-        far above the album's typical LB/LF relationship (e.g. an interlude with 20.6k LB listens on a
-        45.7k-LF track — higher than every single on the record), the count is usually a recording-MBID
-        artifact, not real audience.  The LB is rejected and the track scores on Last.fm alone.
-      </p>
-      <div class="row g-3">
-        {% for field in schema_single_detection.interlude_filter %}{{ render_config_field(field) }}{% endfor %}
-      </div>
-
-
-      <hr class="my-3">
-      <h6 class="mb-3">4 · Single Detection Sources — Confidence Weights</h6>
-      <p class="text-muted small mb-3">
-        How much each detection source counts toward a track's single confidence (high / medium / low).
-        "Low" effectively excludes that source. These live in <code>features.*</code> and are saved with the main Save button.
-      </p>
-      <div class="row g-3">
-        {% for field in schema_features.source_confidence %}{{ render_config_field(field) }}{% endfor %}
-      </div>
-    </div>
-  </div>
-
-  <!-- Statistics Section -->
-  <div class="card shadow-sm mb-3" id="statistics-card">
-    <div class="card-header bg-secondary bg-opacity-10 border-bottom">
-      <h5 class="mb-0"><i class="bi bi-bar-chart-fill"></i> Statistics</h5>
-    </div>
-    <div class="card-body">
-      <div class="row g-3">
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm" for="statistics_exclude_below_seconds">Interlude / Skit Duration Floor (seconds)</label>
-          <input type="number" step="5" min="0" class="form-control form-control-sm" id="statistics_exclude_below_seconds" placeholder="60"
-                 value="{{ config.get('statistics', {}).get('exclude_from_median_below_seconds', 60) }}">
-          <small class="form-text text-muted">
-            Tracks shorter than this are excluded from the album/artist median &amp; MAD used for
-            z-scores (ambient interludes / skits artificially compress the median and shrink the
-            variance, dragging real tracks down).  Default: <strong>60</strong> (1:00).  <code>0</code> disables.
+      <div class="card shadow-sm mb-3" id="rating-v2-card">
+        <div class="card-header bg-secondary bg-opacity-10 border-bottom">
+          <h5 class="mb-0"><i class="bi bi-star-half"></i> Star Ratings — Rating V2</h5>
+          <small class="text-muted">
+            One engine. ListenBrainz listens and users (70/30), age-normalised
+            against the artist's own catalogue; within-album position; single
+            evidence; and album-size caps.
           </small>
         </div>
-        <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm">Short Track Star Cap</label>
-          <div class="form-check mb-1">
-            <input class="form-check-input" type="checkbox" id="short_track_star_cap_enabled"
-                   {% if config.get('statistics', {}).get('short_track_star_cap', {}).get('enabled', True) %}checked{% endif %}>
-            <label class="form-check-label" for="short_track_star_cap_enabled">Enable short-track cap</label>
+        <div class="card-body">
+
+          <div class="alert alert-secondary mb-3 py-2">
+            <small class="text-muted">
+              <strong>How a rating is decided.</strong>
+              ① Age-normalised popularity — each track's ListenBrainz signal
+              (70% listens + 30% unique users) is compared with a rolling cohort
+              of similarly-aged tracks. ② Catalogue position — where it sits in
+              the artist's whole age-adjusted catalogue. ③ Album position — where
+              it sits within its own album. ④ Single evidence — MusicBrainz /
+              Discogs release-group and video matches, scored numerically.
+              ⑤ Caps — how many 5★ and 4★+ tracks an album of this size may hold.
+              <strong>Preview</strong> writes diagnostics only; it never changes
+              stars, file tags or Navidrome ratings.
+            </small>
           </div>
-          <div class="row g-2">
-            <div class="col-6">
+
+          {# ── 1. Engine + actions ────────────────────────────────────────── #}
+          <div class="row g-3 mb-2">
+            {% for field in schema_rating_v2.engine %}{{ render_config_field(field) }}{% endfor %}
+          </div>
+          <div class="col-12">
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="rating_v2_preview_btn">Preview Rating V2</button>
+            <button type="button" class="btn btn-warning btn-sm ms-2" id="rating_v2_apply_btn">Apply Rating V2</button>
+            <a class="btn btn-outline-secondary btn-sm ms-2" href="/api/ratings/v2/report.csv">Download CSV</a>
+            <button type="button" class="btn btn-outline-primary btn-sm ms-2" id="phase5_dry_run_btn">Phase 5 Dry Run</button>
+            <a class="btn btn-outline-secondary btn-sm ms-2 d-none" id="phase5_dry_run_report_link" href="/api/phase5/dry-run/report">Download Report</a>
+            <button type="button" class="btn btn-outline-danger btn-sm ms-2 d-none" id="phase5_clear_lock_btn">Clear stale catalogue lock</button>
+            <div id="phase5_dry_run_output" class="small mt-2"></div>
+            <div id="rating_v2_output" class="small mt-2"></div>
+          </div>
+
+          {# ── 2. Popularity input ────────────────────────────────────────── #}
+          <hr class="my-3">
+          <h6 class="mb-1">2 · Popularity Input</h6>
+          <p class="text-muted small mb-2">
+            The ListenBrainz signal. Users are weighted separately so a handful of
+            repeat listeners cannot define popularity.
+          </p>
+          <div class="row g-3">
+            {% for field in schema_rating_v2.signal %}{{ render_config_field(field) }}{% endfor %}
+            {% for field in schema_rating_v2.coverage %}{{ render_config_field(field) }}{% endfor %}
+          </div>
+
+          {# ── 3. Age normalisation ───────────────────────────────────────── #}
+          <hr class="my-3">
+          <h6 class="mb-1">3 · Age Normalisation</h6>
+          <p class="text-muted small mb-2">
+            Older tracks are compared with a cohort of similarly-aged tracks, so a
+            new release and a deep cut from 1994 are judged on the same scale.
+          </p>
+          <div class="row g-3">
+            {% for field in schema_rating_v2.age %}{{ render_config_field(field) }}{% endfor %}
+          </div>
+
+          {# ── 4. Star thresholds ─────────────────────────────────────────── #}
+          <hr class="my-3">
+          <h6 class="mb-1">4 · Star Thresholds</h6>
+          <p class="text-muted small mb-2">
+            The measured catalogue percentile cut points for each star tier, and
+            the catalogue/album blend that decides the base curve.
+          </p>
+          <div class="row g-3">
+            {% for field in schema_rating_v2.scoring %}{{ render_config_field(field) }}{% endfor %}
+            {% for field in schema_rating_v2.curve %}{{ render_config_field(field) }}{% endfor %}
+          </div>
+          <div class="row g-3 mt-1">
+            {% for field in schema_rating_v2.five_star %}{{ render_config_field(field) }}{% endfor %}
+            {% for field in schema_rating_v2.four_star %}{{ render_config_field(field) }}{% endfor %}
+          </div>
+
+          {# ── 5. Album caps ──────────────────────────────────────────────── #}
+          <hr class="my-3">
+          <h6 class="mb-1">5 · Album Caps</h6>
+          <p class="text-muted small mb-2">
+            How many 5★ and 4★+ tracks an album may hold, by its core-track count.
+            A band sets the ordinary 4★+ budget, the 5★ ceiling for a normal and a
+            peak album, and how many singles may exceed the ordinary budget.
+          </p>
+          <div class="row g-3">
+            {% for field in schema_rating_v2.caps %}{{ render_config_field(field) }}{% endfor %}
+            {% for field in schema_rating_v2.bands_detail %}{{ render_config_field(field) }}{% endfor %}
+          </div>
+
+          {# ── 6. Single evidence ─────────────────────────────────────────── #}
+          <hr class="my-3">
+          <h6 class="mb-1">6 · Single Evidence</h6>
+          <p class="text-muted small mb-2">
+            Numeric weights, not confidence dropdowns. Each matched source adds its
+            weight to the track's single evidence; the total decides whether the
+            track is a confirmed, high, medium or low-confidence single.
+          </p>
+          <div class="row g-3">
+            {% for field in schema_rating_v2.single_evidence %}{{ render_config_field(field) }}{% endfor %}
+          </div>
+
+          {# ── 7. Versions / live ─────────────────────────────────────────── #}
+          <hr class="my-3">
+          <h6 class="mb-1">7 · Versions and Live</h6>
+          <p class="text-muted small mb-2">
+            A live, remix, acoustic or demo take is never matched to studio
+            popularity, and a genuine live recording has a hard star ceiling
+            applied after every promotion.
+          </p>
+          <div class="row g-3">
+            {% for field in schema_rating_v2.live %}{{ render_config_field(field) }}{% endfor %}
+          </div>
+
+          {# ── 8. Short tracks ────────────────────────────────────────────── #}
+          <hr class="my-3">
+          <h6 class="mb-1">8 · Short Tracks</h6>
+          <p class="text-muted small mb-2">
+            Skits and interludes are counted as full listens by every provider, so
+            a 50-second track can out-score the album's real songs. Tracks under
+            this length can never rate above the ceiling.
+          </p>
+          <div class="row g-3">
+            <div class="col-12 col-sm-6 col-lg-3">
+              <label class="form-label form-label-sm" for="statistics_exclude_below_seconds">Interlude Duration Floor (s)</label>
+              <input type="number" step="5" min="0" class="form-control form-control-sm"
+                     id="statistics_exclude_below_seconds" placeholder="60"
+                     value="{{ config.get('statistics', {}).get('exclude_from_median_below_seconds', 60) }}">
+              <small class="form-text text-muted">Excluded from the album median. Default: <strong>60</strong>.</small>
+            </div>
+            <div class="col-12 col-sm-6 col-lg-3">
+              <label class="form-label form-label-sm" for="short_track_star_cap_max_duration_seconds">Short-Track Max Length (s)</label>
               <input type="number" step="5" min="0" class="form-control form-control-sm"
                      id="short_track_star_cap_max_duration_seconds" placeholder="70"
                      value="{{ config.get('statistics', {}).get('short_track_star_cap', {}).get('max_duration_seconds', 70) }}">
-              <small class="form-text text-muted">Max length (s)</small>
+              <small class="form-text text-muted">Default: <strong>70</strong>.</small>
             </div>
-            <div class="col-6">
+            <div class="col-12 col-sm-6 col-lg-3">
+              <label class="form-label form-label-sm" for="short_track_star_cap_max_stars">Short-Track Star Ceiling</label>
               <input type="number" step="1" min="1" max="4" class="form-control form-control-sm"
                      id="short_track_star_cap_max_stars" placeholder="2"
                      value="{{ config.get('statistics', {}).get('short_track_star_cap', {}).get('max_stars', 2) }}">
-              <small class="form-text text-muted">Max stars</small>
+              <small class="form-text text-muted">Default: <strong>2</strong>.</small>
             </div>
-          </div>
-          <small class="form-text text-muted">
-            Tracks shorter than this can never rate above the ceiling (skits, interludes,
-            hidden-track jokes — Last.fm and ListenBrainz count them as full listens, so a
-            50-second track can out-score the album's real songs).  <code>0</code> seconds
-            disables.  Algorithmic ratings only — a manual override or a hearted track is
-            never lowered.
-          </small>
-        </div>
-        <div class="col-12 col-sm-6 col-lg-8">
-          <label class="form-label form-label-sm" for="statistics_exclude_title_regex">Exclude Intro / Interlude Title Regex</label>
-          <input type="text" class="form-control form-control-sm" id="statistics_exclude_title_regex"
-                 value="{{ config.get('filters', {}).get('exclude_title_regex', '(?i)(^intro$|\bintro$|interlude|\[intro\]|\(intro\))') }}">
-          <small class="form-text text-muted">
-            Titles matching this regex are excluded from the stats baseline (spoken intros / interludes
-            like "Dig Intro" crater the album floor).  Default matches <code>Intro</code> / <code>[Intro]</code> /
-            <code>Interlude</code> suffixes.  Leave empty to keep the default.
-          </small>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Genre Aggregation Weights Section (NEW) -->
-  <!-- Genre Selection Engine Section -->
-  <!-- Genre Vocabulary Section -->
-  <!-- Album Scaling (Era 5★ Caps) Section -->
-  <div class="card shadow-sm mb-3" id="album-scaling">
-    <div class="card-header bg-secondary bg-opacity-10 border-bottom">
-      <h5 class="mb-0"><i class="bi bi-stars"></i> Album Scaling — Era 5★ Caps</h5>
-      <small class="text-muted">How many singles per album can reach 5★, by where the album sits on the artist's career curve (R_eff vs the discography peak)</small>
-    </div>
-    <div class="card-body">
-      <div class="alert alert-secondary mb-3 py-2">
-        <small class="text-muted">
-          Each album is classified into an era by its effective ratio
-          (<code>R_eff = album median × age-skew / peak album median</code>).
-          A high-confidence single earns 5★ only while it clears the era's
-          <strong>Artist Catalog Top %</strong> cutoff <strong>or</strong> ranks
-          in the album's top-N tracks — otherwise it falls to the 4★ Single
-          Floor. The era's <strong>Max 5★ Tracks Per Album</strong> caps how
-          many singles one album can carry; surplus (weakest by album z) are
-          demoted to 4★.
-        </small>
-      </div>
-      <div class="row g-3">
-        {% set era_caps = [
-          ('peak', 'Peak Era Albums (Career Highs)', 0.20, 3, 4),
-          ('solid', 'Solid Era Albums (Core Discography)', 0.15, 3, 3),
-          ('minor', 'Minor Era Albums (Deep Cuts & Early / Late Career)', 0.10, 3, 2)
-        ] %}
-        {% set scaling = config.get('single_detection', {}).get('album_scaling') or {} %}
-        {% for key, label, top_pct, top_n, slots in era_caps %}
-        <div class="col-12 col-md-4">
-          <div class="border rounded p-3 h-100">
-            <h6 class="mb-2">{{ label }}</h6>
-            <div class="mb-2">
-              <label class="form-label form-label-sm" for="era_{{ key }}_catalog_top_pct">Artist Catalog Top %</label>
-              <input type="number" step="0.01" min="0.01" max="1" class="form-control form-control-sm" id="era_{{ key }}_catalog_top_pct" placeholder="{{ top_pct }}" value="{{ scaling.get(key ~ '_catalog_top_pct', top_pct) }}">
-              <small class="form-text text-muted">Track must rank in the top {{ top_pct * 100 }}% of the artist's total discography to qualify for 5★. Default: <strong>{{ top_pct }}</strong></small>
-            </div>
-            <div class="mb-2">
-              <label class="form-label form-label-sm" for="era_{{ key }}_album_top_n">Top Album Tracks (Rank)</label>
-              <input type="number" step="1" min="1" max="20" class="form-control form-control-sm" id="era_{{ key }}_album_top_n" placeholder="{{ top_n }}" value="{{ scaling.get(key ~ '_album_top_n', top_n) }}">
-              <small class="form-text text-muted">Track must rank among the top {{ top_n }} most popular tracks on this specific album. Default: <strong>{{ top_n }}</strong></small>
-            </div>
-            <div>
-              <label class="form-label form-label-sm" for="era_{{ key }}_max_5star_slots">Max 5★ Tracks Per Album</label>
-              <input type="number" step="1" min="1" max="20" class="form-control form-control-sm" id="era_{{ key }}_max_5star_slots" placeholder="{{ slots }}" value="{{ scaling.get(key ~ '_max_5star_slots', slots) }}">
-              <small class="form-text text-muted">Hard limit on how many tracks on a single album can be awarded 5★. Default: <strong>{{ slots }}</strong></small>
-            </div>
-          </div>
-        </div>
-        {% endfor %}
-        <div class="col-12 col-md-4">
-          <div class="border rounded p-3 h-100">
-            <h6 class="mb-2">Era Thresholds</h6>
-            <div class="mb-2">
-              <label class="form-label form-label-sm" for="peak_era_min_ratio">Peak Era Threshold</label>
-              <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="peak_era_min_ratio" placeholder="0.75" value="{{ scaling.get('peak_era_min_ratio', 0.75) }}">
-              <small class="form-text text-muted">Popularity ratio (0.0–1.0) relative to the artist's highest-performing album needed to be considered a Peak Era album. Default: <strong>0.75</strong>. Keep this above the Solid threshold or the Solid era is unreachable.</small>
-            </div>
-            <div>
-              <label class="form-label form-label-sm" for="solid_era_min_ratio">Solid Era Threshold</label>
-              <input type="number" step="0.01" min="0" max="1" class="form-control form-control-sm" id="solid_era_min_ratio" placeholder="0.40" value="{{ scaling.get('solid_era_min_ratio', 0.40) }}">
-              <small class="form-text text-muted">Popularity ratio required for a Solid Era album. Albums below this threshold are marked Minor. Default: <strong>0.40</strong></small>
-            </div>
-          </div>
-        </div>
-        <div class="col-12 col-md-4">
-          <div class="border rounded p-3 h-100">
-            <h6 class="mb-2">Minor Album Penalty</h6>
-            <p class="text-muted small mb-2">A mature Minor-era album (well below the artist's peak album) gives up high-tier slots. Genuine standouts can still reach 5★. New albums are exempt until they have had time to gather plays.</p>
-            <div class="mb-2">
-              <label class="form-label form-label-sm" for="album_penalty_min_age_years">Minimum Album Age (years)</label>
-              <input type="number" step="1" min="0" max="50" class="form-control form-control-sm" id="album_penalty_min_age_years" placeholder="2" value="{{ scaling.get('penalty_min_age_years', 2) }}">
-              <small class="form-text text-muted">Albums newer than this are never penalised. Default: <strong>2</strong></small>
-            </div>
-            <div class="mb-2">
-              <label class="form-label form-label-sm" for="album_penalty_min_catalogue_albums">Minimum Catalogue Albums</label>
-              <input type="number" step="1" min="0" max="100" class="form-control form-control-sm" id="album_penalty_min_catalogue_albums" placeholder="3" value="{{ scaling.get('penalty_min_catalogue_albums', 3) }}">
-            </div>
-            <div class="mb-2">
-              <label class="form-label form-label-sm" for="album_penalty_min_catalogue_tracks">Minimum Catalogue Tracks</label>
-              <input type="number" step="1" min="0" max="10000" class="form-control form-control-sm" id="album_penalty_min_catalogue_tracks" placeholder="30" value="{{ scaling.get('penalty_min_catalogue_tracks', 30) }}">
-            </div>
-            <div class="row g-2">
-              <div class="col-6">
-                <label class="form-label form-label-sm" for="album_penalty_minor_max_5star_slots">Max 5★ Tracks</label>
-                <input type="number" step="1" min="0" max="20" class="form-control form-control-sm" id="album_penalty_minor_max_5star_slots" placeholder="1" value="{{ scaling.get('penalty_minor_max_5star_slots', 1) }}">
-              </div>
-              <div class="col-6">
-                <label class="form-label form-label-sm" for="album_penalty_minor_max_4star_slots">Max 4★ Tracks</label>
-                <input type="number" step="1" min="0" max="20" class="form-control form-control-sm" id="album_penalty_minor_max_4star_slots" placeholder="2" value="{{ scaling.get('penalty_minor_max_4star_slots', 2) }}">
+            <div class="col-12 col-sm-6 col-lg-3">
+              <label class="form-label form-label-sm">Enable short-track cap</label>
+              <div class="form-check form-switch mt-2">
+                <input class="form-check-input" type="checkbox" id="short_track_star_cap_enabled"
+                       {% if config.get('statistics', {}).get('short_track_star_cap', {}).get('enabled', True) %}checked{% endif %}>
+                <label class="form-check-label small" for="short_track_star_cap_enabled">Enabled</label>
               </div>
             </div>
           </div>
+          <div class="row g-3 mt-1">
+            <div class="col-12 col-lg-8">
+              <label class="form-label form-label-sm" for="statistics_exclude_title_regex">Exclude Intro / Interlude Title Regex</label>
+              <input type="text" class="form-control form-control-sm" id="statistics_exclude_title_regex"
+                     value="{{ config.get('filters', {}).get('exclude_title_regex', '(?i)(^intro$|\bintro$|interlude|\[intro\]|\(intro\))') }}">
+              <small class="form-text text-muted">Titles matching this are excluded from the stats baseline.</small>
+            </div>
+          </div>
+
+          {# ── 9. Compilations ────────────────────────────────────────────── #}
+          <hr class="my-3">
+          <h6 class="mb-1">9 · Compilations</h6>
+          <p class="text-muted small mb-2">
+            How a greatest-hits / anthology copy relates to the canonical studio
+            recording.
+          </p>
+          <div class="row g-3">
+            {% for field in schema_rating_v2.compilations %}{{ render_config_field(field) }}{% endfor %}
+          </div>
+
+          {# ── 10. Single-artist compilations ─────────────────────────────── #}
+          <hr class="my-3">
+          <h6 class="mb-1">10 · Single-Artist Compilations</h6>
+          <p class="text-muted small mb-2">
+            A best-of from one artist inherits the canonical studio rating rather
+            than distorting the artist's curve.
+          </p>
+          <div class="row g-3">
+            {% for field in schema_rating_v2.single_artist_compilations %}{{ render_config_field(field) }}{% endfor %}
+          </div>
+
+          {# ── 11. Various Artists ────────────────────────────────────────── #}
+          <hr class="my-3">
+          <h6 class="mb-1">11 · Various Artists</h6>
+          <p class="text-muted small mb-2">
+            A VA compilation is scored out of 100 on its own merits, with no album
+            cap shared with the artist's studio records.
+          </p>
+          <div class="row g-3">
+            {% for field in schema_rating_v2.various_artists %}{{ render_config_field(field) }}{% endfor %}
+          </div>
+
+          {# ── 12. Essential Collection ───────────────────────────────────── #}
+          <hr class="my-3">
+          <h6 class="mb-1">12 · Essential Collection</h6>
+          <p class="text-muted small mb-2">
+            Membership and ordering of an artist's Essential Collection.
+          </p>
+          <div class="row g-3">
+            {% for field in schema_rating_v2.essential %}{{ render_config_field(field) }}{% endfor %}
+          </div>
+
+          {# ── 13. Apply settings (collapsed) ─────────────────────────────── #}
+          <hr class="my-3">
+          <div class="accordion" id="ratingV2AdvancedAccordion">
+            <div class="accordion-item">
+              <h2 class="accordion-header">
+                <button class="accordion-button collapsed" type="button"
+                        data-bs-toggle="collapse" data-bs-target="#ratingV2ApplyBody"
+                        aria-expanded="false" aria-controls="ratingV2ApplyBody">
+                  Apply settings — file tags, Navidrome, performance
+                </button>
+              </h2>
+              <div id="ratingV2ApplyBody" class="accordion-collapse collapse"
+                   data-bs-parent="#ratingV2AdvancedAccordion">
+                <div class="accordion-body">
+                  <p class="text-muted small mb-3">
+                    What an <strong>Apply</strong> writes, and how fast. Turning file
+                    tags and Navidrome off gives a database-only apply; a later
+                    rescan or resync can push the files.
+                  </p>
+                  <div class="row g-3">
+                    {% for field in schema_rating_v2.apply %}{{ render_config_field(field) }}{% endfor %}
+                    {% for field in schema_rating_v2.legacy_frozen %}{{ render_config_field(field) }}{% endfor %}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {# ── 14. Legacy V1 (collapsed, read-only) ──────────────────────── #}
+          <hr class="my-3">
+          <div class="accordion" id="ratingV1LegacyAccordion">
+            <div class="accordion-item">
+              <h2 class="accordion-header">
+                <button class="accordion-button collapsed" type="button"
+                        data-bs-toggle="collapse" data-bs-target="#ratingV1LegacyBody"
+                        aria-expanded="false" aria-controls="ratingV1LegacyBody">
+                  Legacy V1 (not used by Rating V2)
+                </button>
+              </h2>
+              <div id="ratingV1LegacyBody" class="accordion-collapse collapse"
+                   data-bs-parent="#ratingV1LegacyAccordion">
+                <div class="accordion-body">
+                  <div class="alert alert-warning small mb-3">
+                    These settings belong to the retired V1 engine. Rating V2 does
+                    not read them; they are shown so the values are not a mystery.
+                    The engine ignores <code>rating_v2.enabled</code> — V2 is the
+                    only rating path.
+                  </div>
+                  <h6 class="mb-2">V1 single-confidence boundaries</h6>
+                  <p class="text-muted small mb-3">
+                    Read by: <em>the legacy V1 scorer only</em>. V2 derives single
+                    confidence from the numeric single-evidence weights in §6.
+                  </p>
+                  <div class="row g-3 mb-3">
+                    {% for field in schema_single_detection.sd_confidence %}{{ render_config_field(field) }}{% endfor %}
+                  </div>
+                  <h6 class="mb-2">V1 cross-platform playcount audit (Log-MAD)</h6>
+                  <p class="text-muted small mb-3">
+                    Read by: <em>single detection</em> when a track's cheapest
+                    source is suspect. V2 reads none of it.
+                  </p>
+                  <div class="row g-3 mb-3">
+                    {% for field in schema_single_detection.log_mad %}{{ render_config_field(field) }}{% endfor %}
+                  </div>
+                  <h6 class="mb-2">V1 short-interlude outlier filter</h6>
+                  <p class="text-muted small mb-3">
+                    Read by: <em>the legacy V1 scorer only</em>. V2 has no Last.fm
+                    term to distort.
+                  </p>
+                  <div class="row g-3 mb-3">
+                    {% for field in schema_single_detection.interlude_filter %}{{ render_config_field(field) }}{% endfor %}
+                  </div>
+                  <h6 class="mb-2">V1 era 5★ caps and minor-album penalty</h6>
+                  <p class="text-muted small mb-3">
+                    Read by: <em>the legacy V1 scorer only</em>. V2 replaces these
+                    with the album-size bands in §5.
+                  </p>
+                  {% set era_caps = [
+                    ('peak', 'Peak Era Albums (Career Highs)', 0.20, 3, 4),
+                    ('solid', 'Solid Era Albums (Core Discography)', 0.15, 3, 3),
+                    ('minor', 'Minor Era Albums (Deep Cuts & Early / Late Career)', 0.10, 3, 2)
+                  ] %}
+                  {% set scaling = config.get('single_detection', {}).get('album_scaling') or {} %}
+                  <div class="row g-3">
+                    {% for key, label, top_pct, top_n, slots in era_caps %}
+                    <div class="col-12 col-md-4">
+                      <div class="border rounded p-3 h-100">
+                        <h6 class="mb-2">{{ label }}</h6>
+                        <dl class="row small mb-0">
+                          <dt class="col-7 fw-normal">Catalog Top %</dt>
+                          <dd class="col-5 text-end">{{ scaling.get(key, {}).get('catalog_top_pct', top_pct) }}</dd>
+                          <dt class="col-7 fw-normal">Max 5★ per album</dt>
+                          <dd class="col-5 text-end">{{ scaling.get(key, {}).get('max_5star_slots', slots) }}</dd>
+                        </dl>
+                      </div>
+                    </div>
+                    {% endfor %}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="alert alert-light border small mt-3 mb-0" role="note">
+            Looking for <strong>Genre Re-evaluation</strong>? It lives on
+            <strong>Playlists → Genre → Playlist Resync</strong>, together with the
+            file-retag and Navidrome-rescan switches.
+          </div>
         </div>
       </div>
-      </div>{# /single-detection card-body #}
-      </div>{# /single-detection card #}
-
-        </div><!-- /single-detection-zscore -->
 
         </div><!-- /tab-stars -->
 

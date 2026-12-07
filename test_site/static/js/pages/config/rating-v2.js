@@ -180,15 +180,41 @@
     } catch (_err) { /* poll failure is not job failure */ }
   }
 
+  async function refreshLockButton() {
+    // ⭐ ONLY WHEN THE HOLDER IS ACTUALLY DEAD.
+    //
+    // The button used to be always visible, so it invited clearing a lock that
+    // a live import/apply was holding. The API reports `stale_pid` ONLY after it
+    // has confirmed the holder process is gone, so its presence is the signal.
+    const btn = document.getElementById('phase5_clear_lock_btn');
+    if (!btn) return;
+    try {
+      const resp = await fetch('/api/catalogue/lock/status', { cache: 'no-store' });
+      const lock = await resp.json().catch(() => null);
+      const stale = Boolean(lock && (lock.stale_pid || lock.stale_job));
+      btn.classList.toggle('d-none', !stale);
+    } catch (_err) {
+      btn.classList.add('d-none');
+    }
+  }
+
   async function clearCatalogueLock() {
     const out = document.getElementById('phase5_dry_run_output');
-    if (!confirm('Clear the catalogue mutation lock metadata? Only do this after the holding job has stopped.')) return;
+    const confirmed = window.ui && window.ui.confirm
+      ? await window.ui.confirm({
+          title: 'Clear the stale catalogue lock?',
+          message: 'The process holding it is no longer running.',
+          detail: 'Only do this if no import, rating apply or genre apply is running. Starting a job while another is still writing can corrupt the catalogue.',
+        })
+      : window.confirm('Clear the stale catalogue lock? Only if no catalogue job is running.');
+    if (!confirmed) return;
     try {
       const resp = await fetch('/api/catalogue/lock/release?force=1', { method: 'POST' });
       const data = await resp.json().catch(() => ({}));
       if (out) out.innerHTML = '<div class="alert alert-info py-2 mb-0">'
         + esc(data.released ? 'Stale lock metadata cleared.' : (data.reason || 'Lock is still live.'))
         + '</div>';
+      refreshLockButton();
     } catch (err) {
       if (out) out.innerHTML = '<span class="text-danger">' + esc(String(err)) + '</span>';
     }
@@ -206,5 +232,6 @@
     if (clearLockBtn) clearLockBtn.addEventListener('click', clearCatalogueLock);
     if (previewBtn && document.getElementById('rating_v2_output')) poll(true);
     if (phase5Btn) pollPhase5DryRun();
+    refreshLockButton();
   });
 })();

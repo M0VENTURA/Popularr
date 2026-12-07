@@ -63,8 +63,9 @@ def test_schema_registers_every_group():
 
     assert set(groups("rating_v2")) == {
         "engine", "signal", "coverage", "age", "scoring", "five_star",
-        "four_star", "curve", "caps", "apply", "live", "compilations",
-        "single_artist_compilations", "various_artists", "essential",
+        "four_star", "curve", "caps", "bands_detail", "apply", "live",
+        "compilations", "single_artist_compilations", "various_artists",
+        "essential", "single_evidence",
     }
 
 
@@ -82,13 +83,29 @@ def test_config_page_shows_the_v2_rules_as_the_only_engine():
     template = (root / "test_site/templates/Pages/config.html").read_text(encoding="utf-8")
     js = (root / "test_site/static/js/pages/config/rating-v2.js").read_text(encoding="utf-8")
     assert 'class="rating-v1-only"' not in template
-    assert 'class="rating-v2-only col-12"' in template
+    # The V2 card IS the Star Ratings page now; the old wrapper class is gone.
+    assert 'id="rating-v2-card"' in template
     # No rollback toggle/note: V2 is unconditional.
     assert "ratingV2DisabledNote" not in template
     assert "rating_v2_enabled" not in template
     assert "rating_v2_enabled" not in js
     assert "syncRatingEngineSections" in js
     assert "classList.remove('d-none')" in js
+
+
+def test_the_page_offers_only_the_v2_actions():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    template = (root / "test_site/templates/Pages/config.html").read_text(encoding="utf-8")
+    for action in (
+        "rating_v2_preview_btn", "rating_v2_apply_btn",
+        "phase5_dry_run_btn", "/api/ratings/v2/report.csv",
+    ):
+        assert action in template
+    # The retired V1 resync action is gone from the page.
+    assert "star_resync_preview_btn" not in template
+    assert "star_resync_apply_btn" not in template
 
 
 def test_star_resync_dispatches_to_v2_when_enabled(monkeypatch):

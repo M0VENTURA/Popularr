@@ -790,27 +790,12 @@ _SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
              "single at or above this many listeners also qualifies. "
              "Default: <strong>1000</strong>",
     ),
-    # ── Star rating resync ───────────────────────────────────────────────
-    ConfigField(
-        key="star_resync.enabled", id="star_resync_enabled",
-        label="Enable Resync", kind="bool", default=True,
-        group="star_resync", section="single_detection", layout="row-switch",
-        help="Default: <strong>Enabled</strong>",
-    ),
-    ConfigField(
-        key="star_resync.write_file_tags", id="star_resync_write_file_tags",
-        label="Write File Tags", kind="bool", default=True,
-        group="star_resync", section="single_detection", layout="row-switch",
-        help="Write the new rating into the music file's tags. Off = database only. "
-             "Default: <strong>On</strong>",
-    ),
-    ConfigField(
-        key="star_resync.sync_navidrome", id="star_resync_sync_navidrome",
-        label="Sync Navidrome", kind="bool", default=True,
-        group="star_resync", section="single_detection", layout="row-switch",
-        help="Push the new rating to Navidrome. Off = database only. "
-             "Default: <strong>On</strong>",
-    ),
+    # ⚠️ STAR RESYNC SWITCHES REMOVED FROM THE PAGE — Rating V2 is the only
+    # rating path, and its write behaviour is configured under
+    # ``rating_v2.apply`` (§13). ``single_detection.star_resync.*`` keys are
+    # still READ by ``resync_star_ratings`` as a fallback default, so they remain
+    # valid config; declaring them here only to render dead switches invited
+    # people to toggle something no rating path consults first.
     # ── Compilation absolute ladder ──────────────────────────────────────
     ConfigField(
         key="compilation_ladder.enabled", id="compilation_ladder_enabled",
@@ -1272,60 +1257,13 @@ _SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
 #: Features → single-detection source confidence. These are ``features.*`` keys,
 #: not ``single_detection.*``, and the page JS binds them by ``.feature-field``
 #: + ``name``, so the schema carries those two attributes explicitly.
-_FEATURE_FIELDS: tuple[ConfigField, ...] = (
-    ConfigField(
-        key="source_discogs_confidence", id="source_discogs_confidence",
-        label="Discogs — single / EP release match", kind="select", default="high",
-        group="source_confidence", section="features", layout="row-wide",
-        options=(("low", "Low"), ("medium", "Medium"), ("high", "High")),
-        css_class="feature-field", name="feature_source_discogs_confidence",
-        help="Default: <strong>High</strong>",
-    ),
-    ConfigField(
-        key="source_musicbrainz_confidence", id="source_musicbrainz_confidence",
-        label="MusicBrainz — release-group single match", kind="select",
-        default="medium", group="source_confidence", section="features",
-        layout="row-wide",
-        options=(("low", "Low"), ("medium", "Medium"), ("high", "High")),
-        css_class="feature-field", name="feature_source_musicbrainz_confidence",
-        help="Default: <strong>Medium</strong>",
-    ),
-    ConfigField(
-        key="source_musicbrainz_compilation_confidence",
-        id="source_musicbrainz_compilation_confidence",
-        label="MusicBrainz — match on compilation / single tracks", kind="select",
-        default="medium", group="source_confidence", section="features",
-        layout="row-wide",
-        options=(("low", "Low"), ("medium", "Medium"), ("high", "High")),
-        css_class="feature-field",
-        name="feature_source_musicbrainz_compilation_confidence",
-        help="Default: <strong>Medium</strong>",
-    ),
-    ConfigField(
-        key="source_discogs_video_confidence", id="source_discogs_video_confidence",
-        label="Discogs — official-video match", kind="select", default="medium",
-        group="source_confidence", section="features", layout="row-wide",
-        options=(("low", "Low"), ("medium", "Medium"), ("high", "High")),
-        css_class="feature-field", name="feature_source_discogs_video_confidence",
-        help="Default: <strong>Medium</strong>",
-    ),
-    ConfigField(
-        key="source_lastfm_confidence", id="source_lastfm_confidence",
-        label="Last.fm — single confirmation", kind="select", default="medium",
-        group="source_confidence", section="features", layout="row-wide",
-        options=(("low", "Low"), ("medium", "Medium"), ("high", "High")),
-        css_class="feature-field", name="feature_source_lastfm_confidence",
-        help="Default: <strong>Medium</strong>",
-    ),
-    ConfigField(
-        key="source_radio_edit_confidence", id="source_radio_edit_confidence",
-        label="Radio Edit version match", kind="select", default="medium",
-        group="source_confidence", section="features", layout="row-wide",
-        options=(("low", "Low"), ("medium", "Medium"), ("high", "High")),
-        css_class="feature-field", name="feature_source_radio_edit_confidence",
-        help="Default: <strong>Medium</strong>",
-    ),
-)
+#
+# ⚠️ V1 SOURCE-CONFIDENCE DROPDOWNS REMOVED. Rating V2 scores single evidence
+# NUMERICALLY (see ``rating_v2.single_evidence``), so a high/medium/low dropdown
+# can no longer express anything the engine reads. The ``features.source_*``
+# keys remain valid config for the legacy detector; they are simply no longer
+# offered on the Star Ratings page.
+_FEATURE_FIELDS: tuple[ConfigField, ...] = ()
 
 
 def groups(section: str = "playlists") -> list[str]:
@@ -2808,6 +2746,60 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
         help="Prevents a handful of repeat listeners from defining popularity. "
              "Default: <strong>0.30</strong>.",
     ),
+    # ── Single evidence weights (SPEC §12) ───────────────────────────────
+    # Replaces the V1 per-source confidence DROPDOWNS. V2 scores evidence
+    # numerically; a dropdown could only express an ordering.
+    ConfigField(
+        key="single_evidence.musicbrainz_exact_single_rg",
+        id="rating_v2_se_mb", label="MusicBrainz Single Release Group",
+        kind="number", default=0.50, min=0, max=1, step=0.01,
+        group="single_evidence", section="rating_v2", layout="row",
+        help="Exact release-group primary type Single. Default: <strong>0.50</strong>.",
+    ),
+    ConfigField(
+        key="single_evidence.same_recording_mbid",
+        id="rating_v2_se_recording", label="Same Recording MBID",
+        kind="number", default=0.15, min=0, max=1, step=0.01,
+        group="single_evidence", section="rating_v2", layout="row",
+        help="The single releases the same recording as this track. "
+             "Default: <strong>0.15</strong>.",
+    ),
+    ConfigField(
+        key="single_evidence.same_canonical_song",
+        id="rating_v2_se_canonical", label="Same Canonical Song",
+        kind="number", default=0.08, min=0, max=1, step=0.01,
+        group="single_evidence", section="rating_v2", layout="row",
+        help="Transitional artist+title identity match. "
+             "Default: <strong>0.08</strong>.",
+    ),
+    ConfigField(
+        key="single_evidence.discogs_exact_single",
+        id="rating_v2_se_discogs", label="Discogs Exact Single",
+        kind="number", default=0.20, min=0, max=1, step=0.01,
+        group="single_evidence", section="rating_v2", layout="row",
+        help="A Discogs release typed Single. Default: <strong>0.20</strong>.",
+    ),
+    ConfigField(
+        key="single_evidence.discogs_video_exact_title",
+        id="rating_v2_se_video_exact", label="Discogs Video — Exact Title",
+        kind="number", default=0.08, min=0, max=1, step=0.01,
+        group="single_evidence", section="rating_v2", layout="row",
+        help="Default: <strong>0.08</strong>.",
+    ),
+    ConfigField(
+        key="single_evidence.discogs_video_official",
+        id="rating_v2_se_video_official", label="Discogs Video — Official",
+        kind="number", default=0.12, min=0, max=1, step=0.01,
+        group="single_evidence", section="rating_v2", layout="row",
+        help="Default: <strong>0.12</strong>.",
+    ),
+    ConfigField(
+        key="single_evidence.discogs_video_fuzzy",
+        id="rating_v2_se_video_fuzzy", label="Discogs Video — Fuzzy",
+        kind="number", default=0.04, min=0, max=1, step=0.01,
+        group="single_evidence", section="rating_v2", layout="row",
+        help="Default: <strong>0.04</strong>.",
+    ),
     ConfigField(
         key="coverage.artist_min", id="rating_v2_artist_coverage",
         label="Minimum Artist Coverage", kind="number", default=0.70,
@@ -2857,7 +2849,7 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
     ),
     ConfigField(
         key="age_normalisation.windows_days", id="rating_v2_age_windows",
-        label="Age Windows (days)", kind="text", default="60,180,365,730",
+        label="Age Windows (days)", kind="csv", default=[60, 180, 365, 730],
         group="age", section="rating_v2",
         help="Comma-separated upper bounds. Default: <strong>60,180,365,730</strong>.",
     ),
@@ -2984,13 +2976,29 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
     ConfigField(
         key="upper_tier_limits.track_bands", id="rating_v2_track_bands",
         label="Upper-Tier Bands", kind="textarea",
-        default="3-5:2,6-8:3,9-12:5,13-16:6,17-20:8",
+        default="1-1:1,2-2:2,3-5:2,6-8:3,9-12:5,13-16:6,17-20:8",
         group="caps", section="rating_v2",
-        help="Core-track range:max ordinary 4★+5★ tracks. A JSON list may also "
-             "set max_5_normal, max_5_peak and single_exceptions per band. "
-             "Default: <strong>3-5:2,6-8:3,9-12:5,13-16:6,17-20:8</strong>.",
+        help="Core-track range : max ordinary 4★+5★ tracks. One band per comma "
+             "entry: <code>3-5:2</code>. A JSON list may also set "
+             "max_5_normal, max_5_peak and single_exceptions per band. "
+             "Default: <strong>1-1:1,2-2:2,3-5:2,6-8:3,9-12:5,13-16:6,17-20:8</strong>.",
     ),
     ConfigField(
+        key="upper_tier_limits.band_5star",
+        id="rating_v2_band_5star",
+        label="Per-Band 5★ Ceilings and Single Exceptions", kind="textarea",
+        default=("3-5:normal=1,peak=2,exceptions=0;" 
+                 "6-8:normal=2,peak=3,exceptions=1;"
+                 "9-12:normal=3,peak=4,exceptions=1;"
+                 "13-16:normal=3,peak=4,exceptions=1;"
+                 "17-20:normal=3,peak=4,exceptions=2"),
+        group="bands_detail", section="rating_v2",
+        help="One band per <code>;</code>: <code>9-12:normal=3,peak=4,exceptions=1</code>. "
+             "<strong>normal</strong> and <strong>peak</strong> are the 5★ ceilings for a "
+             "weak/normal album and a peak album; <strong>exceptions</strong> is how many "
+             "single tracks may exceed the ordinary 4★+ budget. "
+             "Default: 3-5:1/2/0, 6-8:2/3/1, 9-12:3/4/1, 13-16:3/4/1, 17-20:3/4/2.",
+    ),    ConfigField(
         key="upper_tier_limits.large_album_min_tracks",
         id="rating_v2_large_min",
         label="Large Album Minimum", kind="number", default=21,
@@ -3152,8 +3160,11 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
     ),
     ConfigField(
         key="essential.sort", id="rating_v2_essential_sort",
-        label="Essential Order", kind="text",
-        default="catalogue_percentile_desc,stars_desc,album_percentile_desc,adjusted_score_desc,listenbrainz_users_desc",
+        label="Essential Order", kind="csv",
+        default=[
+            "catalogue_percentile_desc", "stars_desc", "album_percentile_desc",
+            "adjusted_score_desc", "listenbrainz_users_desc",
+        ],
         group="essential", section="rating_v2",
         help="Comma-separated fields. Default: catalogue percentile, stars, "
              "album percentile, adjusted score, LB users.",
@@ -3480,6 +3491,20 @@ def validate_schema_config(config: dict[str, Any] | None) -> str | None:
             if field.kind == "csv":
                 if not isinstance(value, (str, list, tuple)):
                     return f"{field.label} must be text or a list"
+                # A comma-separated field must not smuggle an empty entry or an
+                # unparseable list repr through a hand-edited YAML.
+                if isinstance(value, (list, tuple)):
+                    if any(str(part).strip() == "" for part in value):
+                        return f"{field.label}: empty entry in the list"
+                    continue
+                text_value = str(value)
+                if text_value.strip().startswith("["):
+                    return (
+                        f"{field.label}: use comma-separated values, not a list "
+                        f"literal ({text_value!r})"
+                    )
+                if ",," in text_value:
+                    return f"{field.label}: empty entry in the list"
                 continue
             if field.kind == "text" and value is None:
                 return f"{field.label} must not be null"

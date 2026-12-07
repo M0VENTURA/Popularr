@@ -323,6 +323,46 @@ def _parse_bands(value: Any) -> list[dict[str, int]]:
         value = ""
 
     if isinstance(value, str):
+        # Two accepted forms:
+        #   "3-5:2,6-8:3"                       (combined 4★+ ceiling only)
+        #   "9-12:normal=3,peak=4,exceptions=1" (per-band 5★/exception limits)
+        out = []
+        for chunk in value.replace(";", "|").replace("\n", "|").split("|"):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            # The per-band form separates bands with ';' which became '|', but
+            # the plain form separates with ','. A chunk containing '=' is one
+            # band; otherwise split the whole string on ','.
+            out.append(chunk)
+        if any("=" in chunk for chunk in out):
+            bands: list[dict[str, int]] = []
+            for chunk in out:
+                if ":" not in chunk:
+                    continue
+                span, _, spec = chunk.partition(":")
+                lo, sep, hi = span.replace("–", "-").strip().partition("-")
+                if not sep:
+                    continue
+                band = {
+                    "min_tracks": _int(lo, 0, lo=0),
+                    "max_tracks": _int(hi, 0, lo=0),
+                }
+                for pair in spec.split(","):
+                    key, _, raw = pair.partition("=")
+                    key = key.strip().lower()
+                    if key in ("normal", "max_5_normal"):
+                        band["max_5_normal"] = _int(raw, 0, lo=0)
+                    elif key in ("peak", "max_5_peak"):
+                        band["max_5_peak"] = _int(raw, 0, lo=0)
+                    elif key in ("exceptions", "single_exceptions"):
+                        band["single_exceptions"] = _int(raw, 0, lo=0)
+                    elif key in ("max_4plus", "4plus", ""):
+                        band["max_4plus"] = _int(raw, 0, lo=0)
+                bands.append(band)
+            if bands:
+                return _merge_band_defaults(bands)
+
         out = []
         for chunk in value.replace(";", ",").split(","):
             chunk = chunk.strip()
@@ -571,7 +611,9 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     cfg["base_curve"] = curve
 
     caps = cfg.get("upper_tier_limits") if isinstance(cfg.get("upper_tier_limits"), dict) else {}
-    caps["track_bands"] = _parse_bands(caps.get("track_bands"))
+    caps["track_bands"] = _parse_bands(
+        caps.get("band_5star") if caps.get("band_5star") else caps.get("track_bands")
+    )
     caps["large_album_min_tracks"] = _int(caps.get("large_album_min_tracks"), 21, lo=1)
     caps["large_album_ratio"] = _float(caps.get("large_album_ratio"), 0.40, lo=0.0, hi=1.0)
     caps["large_album_maximum"] = _int(caps.get("large_album_maximum"), 10, lo=0)

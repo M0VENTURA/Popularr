@@ -612,6 +612,36 @@ Phase 5 review additions:
 - Album save adds `disk_status` (COMPLETE / BACKGROUND_QUEUED /
   CONTINUES_IN_BACKGROUND) so a backgrounded-or-abandoned save no longer reads
   as an unexplained contradiction.
+- Star Ratings page rewritten around Rating V2:
+  - One rating path on the page: Preview V2 / Apply V2 / Phase 5 Dry Run /
+    Download CSV. The V1 "Star Rating Resync" card, its Preview/Apply buttons
+    and its three switches were removed from the page and the schema;
+    `resync_star_ratings` still forwards to `run_rating_v2` because
+    `rating_v2.enabled` is a forced no-op, so the V1 body is unreachable.
+  - V1-only settings moved into a collapsed, read-only "Legacy V1 (not used by
+    Rating V2)" panel: confidence boundaries, Log-MAD audit, interlude filter,
+    era 5★ caps. Each says in the panel what reads it.
+  - Single-source confidence DROPDOWNS replaced by numeric V2 weights
+    (`rating_v2.single_evidence`, MB 0.50 / recording 0.15 / canonical 0.08 /
+    Discogs 0.20 / video exact 0.08, official 0.12, fuzzy 0.04). Last.fm is not
+    offered.
+  - Upper-tier bands gained the 1–1 and 2–2 bands and a per-band 5★/exception
+    editor (`upper_tier_limits.band_5star`, e.g.
+    `9-12:normal=3,peak=4,exceptions=1`). The global Single Exceptions field now
+    only describes the 21+ album.
+  - `age_normalisation.windows_days` and `essential.sort` are `csv` kind, so they
+    render and parse as comma-separated; validation rejects a list literal or an
+    empty entry.
+  - "Clear stale catalogue lock" is hidden unless the API reports a dead holder
+    (`stale_pid`/`stale_job`) and asks for confirmation.
+  - The interlude LB outlier filter is ListenBrainz-only: the track's LB count
+    against the album's LB median. The LF/LB-ratio signature still works for
+    existing callers.
+  - Section order: engine/actions → popularity input → age → star thresholds →
+    album caps → single evidence → versions/live → short tracks → compilations →
+    single-artist compilations → Various Artists → Essential → Apply (collapsed)
+    → Legacy V1 (collapsed).
+
 - Genre resync review fixes:
   - `preview_genres(with_evidence_audit=True)` returns one row per track with the
     provider evidence the pipeline READ, every classified candidate with its

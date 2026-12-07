@@ -1261,6 +1261,10 @@ def _score_track_popularity(
                 lastfm_listeners=lastfm_listeners,
                 listenbrainz_listens=listenbrainz_listens,
                 album_lf_lb_pairs=_album_lf_lb_pairs or None,
+                # ListenBrainz-only comparison: this track's LB count against the
+                # album's own LB counts. V2 has no Last.fm term, so the old
+                # LB/LF-ratio test could not fire on a stale Last.fm count.
+                album_lb_listens=album_lb_listens,
                 max_duration_s=float(_il_cfg.get("max_duration_s", 180.0)),
                 ratio_factor=float(_il_cfg.get("ratio_factor", 3.0)),
                 min_lb=int(_il_cfg.get("min_lb", 500)),
@@ -2297,9 +2301,12 @@ def process_track(
                 _stored_duration = _safe_duration(track.get("duration"))
                 if _stored_duration is not None:
                     _pairs_for_interlude: list[tuple[int, int]] = []
+                    _lb_counts_for_interlude: list[int] = []
                     for _at in (album_tracks or []):
                         _lfv = int(_at.get("lastfm_listeners") or 0)
                         _lbv = int(_at.get("listenbrainz_listens") or 0)
+                        if _lbv > 0:
+                            _lb_counts_for_interlude.append(_lbv)
                         if _lfv > 0 and _lbv > 0:
                             _pairs_for_interlude.append((_lfv, _lbv))
 
@@ -2308,6 +2315,7 @@ def process_track(
                         lastfm_listeners=lastfm_listeners,
                         listenbrainz_listens=listenbrainz_listens,
                         album_lf_lb_pairs=_pairs_for_interlude or None,
+                        album_lb_listens=_lb_counts_for_interlude or None,
                         max_duration_s=float(_il_cfg_stored.get("max_duration_s", 180.0)),
                         ratio_factor=float(_il_cfg_stored.get("ratio_factor", 3.0)),
                         min_lb=int(_il_cfg_stored.get("min_lb", 500)),

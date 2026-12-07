@@ -294,46 +294,49 @@ class TestSingleDetectionDefaults:
         )
         assert error and "High↔Medium" in error and "maximum" in error
 
-    def test_feature_selects_keep_the_js_contract(self):
-        fields = fields_for_group("source_confidence", {}, section="features")
-        assert len(fields) == 6
-        for field in fields:
-            assert field["css_class"] == "feature-field"
-            assert field["name"] == f"feature_{field['key']}"
+    def test_v1_source_confidence_controls_are_not_offered(self):
+        """Rating V2 scores single evidence numerically, not by dropdown."""
+        assert fields_for_group("source_confidence", {}, section="features") == []
+
+    def test_v1_star_resync_switches_are_not_offered(self):
+        """The page keeps only Preview/Apply V2, Phase 5 and the CSV."""
+        assert fields_for_group("star_resync", {}, section="single_detection") == []
 
     def test_nested_defaults_are_nested(self):
         defaults = schema_defaults()["single_detection"]
-        assert defaults["star_resync"]["write_file_tags"] is True
-        for retired in ("album_star_curve", "compilation_ladder", "compilation_online_catalogue"):
+        for retired in (
+            "album_star_curve", "compilation_ladder",
+            "compilation_online_catalogue", "star_resync",
+        ):
             assert retired not in defaults, (
                 "V1-only settings must not be advertised by the Config schema"
             )
+        # A live V2-era key is still declared.
+        assert "zscore_high_threshold" in defaults
 
     def test_nested_value_overrides_the_default(self):
         fields = {
             f["id"]: f
             for f in fields_for_group(
-                "star_resync",
-                {"single_detection": {"star_resync": {"write_file_tags": False}}},
+                "sd_confidence",
+                {"single_detection": {"zscore_high_threshold": 0.8}},
                 section="single_detection",
             )
         }
-        assert fields["star_resync_write_file_tags"]["value"] is False
-        # A sibling that is absent keeps its declared default.
-        assert fields["star_resync_sync_navidrome"]["value"] is True
+        assert fields["zscore_high_threshold"]["value"] == 0.8
 
     def test_nested_validation_uses_the_same_bounds(self):
         error = validate_schema_config(
-            {"single_detection": {"star_resync": {"write_file_tags": "maybe"}}}
+            {"rating_v2": {"apply": {"write_file_tags": "maybe"}}}
         )
         assert error and "must be true or false" in error
 
     def test_nested_export_drift_is_dotted(self):
         changed = build_config_export(
-            {"single_detection": {"star_resync": {"write_file_tags": False}}},
+            {"rating_v2": {"apply": {"write_file_tags": False}}},
             defaults=schema_defaults(),
         )["changed_from_default"]
-        assert changed == {"single_detection.star_resync.write_file_tags": False}
+        assert changed == {"rating_v2.apply.write_file_tags": False}
 
 
 class TestTheMacroRenders:

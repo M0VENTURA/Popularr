@@ -2404,10 +2404,12 @@ async def api_listener_contradictions() -> Any:
 async def api_resync_star_ratings() -> Any:
     """Re-rate the library from STORED popularity data — no provider calls.
 
-    Scoring changes (weights, tier thresholds, the album star curve) normally
-    only reach the library on the next scan, and a scan re-queries Last.fm and
-    ListenBrainz for every track. Every input a rating needs is already in the
-    ``tracks`` table, so this recomputes ratings without touching a provider.
+    ⚠️ THIS IS RATING V2 NOW. ``resync_star_ratings`` forwards to
+    ``run_rating_v2`` whenever V2 is active — which is always, since
+    ``rating_v2.enabled`` is a deprecated no-op forced True. The V1 body below
+    that guard remains in the tree but is unreachable; the page's Resync buttons
+    were removed for that reason, and this endpoint is kept for API callers so
+    they cannot invoke a V1 rating path.
 
     Body (all optional)::
 
@@ -2415,10 +2417,6 @@ async def api_resync_star_ratings() -> Any:
         {"artist": "AC/DC"}                    # one artist
         {"artist": "AC/DC", "album": "..."}    # one album
         {"limit_albums": 5}                    # smoke test
-
-    ``dry_run`` writes nothing at all — no DB stars, no file tags, no
-    Navidrome. It returns the per-track before/after list so the effect of a
-    scoring change can be reviewed before it is applied.
     """
     from services.popularity.star_resync_service import resync_star_ratings
 

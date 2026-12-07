@@ -1461,20 +1461,26 @@ def is_interlude_lb_outlier(
     lastfm_listeners: int,
     listenbrainz_listens: int,
     album_lf_lb_pairs: list[tuple[int, int]] | None = None,
+    album_lb_listens: list[int] | None = None,
     max_duration_s: float = INTERLUDE_LB_MAX_DURATION_S,
     ratio_factor: float = INTERLUDE_LB_RATIO_FACTOR,
     min_lb: int = INTERLUDE_LB_MIN_COUNT,
 ) -> bool:
     """True when a SHORT interlude carries an anomalously inflated LB count.
 
-    FIXED: a percentile-star-rating function had previously been pasted in
-    the middle of this function's body, between the setup checks above and
-    the final ratio comparison below -- orphaning the ``track_ratio``/
-    ``return`` lines after that function's own ``return`` statements so this
-    function fell off the end returning ``None`` (always falsy) whenever
-    ``album_median_ratio > 0``, silently disabling interlude-outlier
-    detection. The misplaced function now lives on its own below, and the
-    logic here is back to a single, complete function body.
+    ⭐⭐ LISTENBRAINZ ONLY. The check used to compare the track's LB/Last.fm
+    ratio with the album's median LB/LF ratio, which made it depend on Last.fm
+    being healthy for BOTH counts. Rating V2 uses ListenBrainz alone, so a
+    track with a stale or broken Last.fm count could never be flagged.
+
+    The test is now the same question asked against one provider: is this short
+    track's LB count far above what the rest of its album gets? ``album_lb_listens``
+    is the album's LB counts; the track is an outlier when its own count exceeds
+    the album median by ``ratio_factor`` and clears ``min_lb``.
+
+    The old LF/LB signature is still accepted so existing callers and tests keep
+    working; when only ``album_lf_lb_pairs`` is supplied the legacy ratio test is
+    used.
     """
     try:
         duration = float(duration_seconds or 0)
@@ -1486,7 +1492,21 @@ def is_interlude_lb_outlier(
 
     lb = int(listenbrainz_listens or 0)
     lf = int(lastfm_listeners or 0)
-    if lb < int(min_lb) or lf <= 0:
+    if lb < int(min_lb):
+        return False
+
+    # ── ListenBrainz-only test (preferred) ──────────────────────────────
+    lb_counts = [int(v or 0) for v in (album_lb_listens or []) if int(v or 0) > 0]
+    if lb_counts:
+        if len(lb_counts) < LOG_RATIO_MIN_ALBUM_TRACKS:
+            return False
+        album_median_lb = median(lb_counts)
+        if album_median_lb <= 0:
+            return False
+        return lb > album_median_lb * float(ratio_factor)
+
+    # ── Legacy LF/LB ratio test (kept for existing callers) ─────────────
+    if lf <= 0:
         return False
 
     ratios: list[float] = []

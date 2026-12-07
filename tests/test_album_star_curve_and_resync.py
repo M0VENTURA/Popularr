@@ -213,33 +213,31 @@ class TestConfigIsSurfacedOnTheConfigPage:
 
     @pytest.mark.parametrize("rel", PATHS)
     def test_config_page_has_curve_fields(self, rel):
+        """The V1 album star curve is not part of the V2 page.
+
+        V2 replaces it with the album-size bands (``rating_v2.caps`` and
+        ``rating_v2.bands_detail``), so the V1 curve controls were removed from
+        the Star Ratings tab rather than left as dead inputs.
+        """
         html = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        schema_ids = self._schema_ids()
-        for field in (
-            "album_star_curve_enabled",
-            "album_star_curve_curve_5star_percentile",
-            "album_star_curve_catalogue_cap_5star",
-            "album_star_curve_five_star_min_listeners",
-            "album_star_curve_min_album_tracks",
-        ):
-            assert field in html or field in schema_ids, f"{field} missing from {rel}"
-        assert "schema_single_detection.album_star_curve" in html
+        assert "schema_single_detection.album_star_curve" not in html
+        assert "rating_v2_band_5star" in html or "schema_rating_v2.bands_detail" in html
 
     @pytest.mark.parametrize("rel", PATHS)
     def test_config_page_has_resync_fields(self, rel):
+        """The V1 resync card is gone; its switches live only in config.
+
+        Rating V2 is the only rating path and its write behaviour is configured
+        under ``rating_v2.apply``, so exposing V1 resync switches on the page
+        invited people to toggle something no rating path consults first.
+        """
         html = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        schema_ids = self._schema_ids()
-        for field in (
-            "star_resync_enabled",
-            "star_resync_write_file_tags",
-            "star_resync_sync_navidrome",
-            "star_resync_albums_per_batch",
-        ):
-            assert field in html or field in schema_ids, f"{field} missing from {rel}"
-        assert "schema_single_detection.star_resync" in html
-        # The action buttons are not settings; they stay hand-written.
-        assert "star_resync_preview_btn" in html
-        assert "star_resync_apply_btn" in html
+        assert "star_resync_preview_btn" not in html
+        assert "star_resync_apply_btn" not in html
+        assert "schema_single_detection.star_resync" not in html
+        # The one rating path is on the page.
+        assert "rating_v2_preview_btn" in html
+        assert "rating_v2_apply_btn" in html
 
     @pytest.mark.parametrize("rel", (
         "test_site/static/js/pages/config.js",
