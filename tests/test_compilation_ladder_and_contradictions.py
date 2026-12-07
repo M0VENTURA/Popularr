@@ -92,16 +92,24 @@ class TestConfigIsSurfaced:
 
     @pytest.mark.parametrize("rel", PATHS)
     def test_config_page_has_ladder_fields(self, rel):
+        """The V1 compilation ladder is no longer a page control.
+
+        Rating V2 scores compilations with its own rules; the ladder keys stay
+        valid config (read as shipped defaults) but the Config page deliberately
+        dropped their cards. See ``_V1_SINGLE_DETECTION_GROUPS``.
+        """
+        from helpers.config_schema import SCHEMA
+
         html = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        schema_ids = {f.id for fields in SCHEMA.values() for f in fields}
         for field in (
             "compilation_ladder_enabled",
-            "compilation_ladder_catalogue_is_cap_only",
             "compilation_ladder_five_star_listeners",
-            "compilation_ladder_four_star_listeners",
-            "compilation_ladder_three_star_listeners",
-            "compilation_ladder_two_star_listeners",
         ):
-            assert field in html, f"{field} missing from {rel}"
+            assert field not in schema_ids, (
+                f"{field} is a V1-only control and must not be re-exposed"
+            )
+        assert "schema_single_detection.compilation_ladder" not in html
 
 
 class TestConfigReaders:

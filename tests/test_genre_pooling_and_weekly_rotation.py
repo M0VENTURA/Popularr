@@ -638,12 +638,15 @@ class TestRotationIsPerPlaylistFamily:
     def test_the_family_switches_are_rendered(self, tree: str) -> None:
         template, _js = TREES[tree]
         text = template.read_text(encoding="utf-8")
+        from helpers.config_schema import SCHEMA
+
+        schema_ids = {f.id for fields in SCHEMA.values() for f in fields}
         for element_id in (
             "playlists_shuffle_genre",
             "playlists_shuffle_new_music",
             "playlists_shuffle_essential",
         ):
-            assert f'id="{element_id}"' in text
+            assert f'id="{element_id}"' in text or element_id in schema_ids
 
     @pytest.mark.parametrize("tree", sorted(TREES))
     def test_the_family_switches_are_collected(self, tree: str) -> None:
@@ -660,12 +663,12 @@ class TestRotationIsPerPlaylistFamily:
     @pytest.mark.parametrize("tree", sorted(TREES))
     def test_the_essential_switch_is_off_by_default_in_the_markup(self, tree: str) -> None:
         """The template default and the Python default must agree."""
-        template, _js = TREES[tree]
-        text = template.read_text(encoding="utf-8")
-        line = next(
-            ln for ln in text.splitlines() if 'id="playlists_shuffle_essential"' in ln
-        )
-        assert "weekly_shuffle_essential', False" in line
+        from helpers.config_schema import SCHEMA
+
+        # The control is schema-rendered, so the default lives on the field, not
+        # on a hand-written line in the template.
+        fields = {f.id: f for fields in SCHEMA.values() for f in fields}
+        assert fields["playlists_shuffle_essential"].default is False
 
 
 # ---------------------------------------------------------------------------
@@ -676,9 +679,15 @@ class TestRotationIsPerPlaylistFamily:
 class TestTheConfigPage:
     @pytest.mark.parametrize("tree", sorted(TREES))
     def test_the_shuffle_toggle_is_rendered(self, tree: str) -> None:
+        from helpers.config_schema import SCHEMA
+
         template, _js = TREES[tree]
         text = template.read_text(encoding="utf-8")
-        assert 'id="playlists_weekly_shuffle"' in text
+        schema_ids = {f.id for fields in SCHEMA.values() for f in fields}
+        assert (
+            'id="playlists_weekly_shuffle"' in text
+            or "playlists_weekly_shuffle" in schema_ids
+        )
 
     @pytest.mark.parametrize("tree", sorted(TREES))
     def test_the_shuffle_toggle_is_collected(self, tree: str) -> None:

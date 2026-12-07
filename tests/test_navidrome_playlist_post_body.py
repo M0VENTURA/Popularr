@@ -39,6 +39,10 @@ class _FakeSession:
 class _FakeResponse:
     def __init__(self, status_code):
         self.status_code = status_code
+        # navidrome.py reads ``response.content`` and ``response.text`` before
+        # parsing, so the fake must expose both (as httpx does).
+        self.content = b'{"subsonic-response": {"status": "ok"}}'
+        self.text = '{"subsonic-response": {"status": "ok"}}'
 
     def raise_for_status(self):
         if self.status_code >= 400:

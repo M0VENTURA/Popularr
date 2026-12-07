@@ -135,7 +135,9 @@ class TestTheCollectionExportIsNotBlockedByThePlaylistSync:
     def test_the_phase_is_reported(self):
         body = self._worker()
         assert 'job["phase"]' in body
-        source = _src("test_site/static/js/pages/config.js")
+        # The export progress UI moved to popularity-export.js (config.js no
+        # longer renders the export job).
+        source = _src("test_site/static/js/pages/config/popularity-export.js")
         assert "job.phase" in source, "the UI must be able to show the phase"
 
     def test_the_empty_index_probe_exists(self):

@@ -109,20 +109,21 @@ class TestStateEntry:
     def test_a_new_style_entry_yields_hash_and_playlist(self):
         from services.playlists.genre_cover_service import _state_entry
 
-        assert _state_entry({GENRE_KEY: {"hash": "abc", "playlist_id": "pl-1"}}, GENRE_KEY) == (
-            "abc", "pl-1",
-        )
+        # _state_entry now returns (prompt_hash, playlist_id, timestamp).
+        assert _state_entry(
+            {GENRE_KEY: {"hash": "abc", "playlist_id": "pl-1"}}, GENRE_KEY
+        )[:2] == ("abc", "pl-1")
 
     def test_a_legacy_bare_hash_yields_no_playlist(self):
         """Legacy means "we cannot say which playlist" — NOT "it matches"."""
         from services.playlists.genre_cover_service import _state_entry
 
-        assert _state_entry({GENRE_KEY: "abc"}, GENRE_KEY) == ("abc", "")
+        assert _state_entry({GENRE_KEY: "abc"}, GENRE_KEY)[:2] == ("abc", "")
 
     def test_a_missing_entry_is_empty(self):
         from services.playlists.genre_cover_service import _state_entry
 
-        assert _state_entry({}, GENRE_KEY) == ("", "")
+        assert _state_entry({}, GENRE_KEY)[:2] == ("", "")
 
     def test_load_state_preserves_dict_entries(self, cover_env):
         """The old ``str(v)`` coercion flattened the dict and lost the id."""
@@ -158,9 +159,9 @@ class TestLegacyStateIsNotProofTheCoverExists:
         client = _FakeClient({"id": "pl-1", "name": PLAYLIST})
         svc.generate_genre_cover(GENRE, PLAYLIST, client, playlist_id="pl-1")
 
-        assert _read(state_file)[GENRE_KEY] == {
-            "hash": _digest(svc), "playlist_id": "pl-1",
-        }
+        entry = _read(state_file)[GENRE_KEY]
+        assert entry["hash"] == _digest(svc)
+        assert entry["playlist_id"] == "pl-1"
 
     def test_the_upgrade_only_costs_one_extra_image(self, cover_env):
         """The second call — now confirmed — must skip and not re-bill."""

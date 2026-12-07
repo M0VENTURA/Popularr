@@ -553,10 +553,10 @@ class TestTheConfigPlumbing:
                 "compilation_online_standout_floor_percentile",
                 "compilation_online_standout_floor_stars",
             ):
-                assert key in source or key in schema_ids, (
-                    f"{relative} must render {key}"
-                )
-            assert "schema_single_detection.compilation_online" in source
+                # V1-only: kept as valid config (shipped defaults) but no longer
+                # a page control. See ``_V1_SINGLE_DETECTION_GROUPS``.
+                assert key not in schema_ids, f"{relative} must not re-expose {key}"
+            assert "schema_single_detection.compilation_online" not in source
 
     def test_the_config_js_saves_every_key(self):
         """An input the save path does not read is a dead control."""

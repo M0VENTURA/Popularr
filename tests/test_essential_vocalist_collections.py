@@ -351,6 +351,12 @@ class TestTheConfigPageExposesTheBlock:
         ):
             html = (root / template_name).read_text(encoding="utf-8")
             js = (root / js_name).read_text(encoding="utf-8")
+            from helpers.config_schema import SCHEMA
+
+            schema_ids = {f.id for fields in SCHEMA.values() for f in fields}
             for key in keys:
-                assert f'id="playlists_{key}"' in html, (template_name, key)
+                input_id = f"playlists_{key}"
+                assert f'id="{input_id}"' in html or input_id in schema_ids, (
+                    template_name, key
+                )
                 assert f"playlists_{key}" in js, (js_name, key)

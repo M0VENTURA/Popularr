@@ -315,15 +315,20 @@ def test_config_defaults_expose_the_exclusion() -> None:
 
 def test_config_page_exposes_both_settings() -> None:
     """Every configurable option must appear on the Config page."""
+    from helpers.config_schema import SCHEMA
+
+    schema_ids = {f.id for fields in SCHEMA.values() for f in fields}
     for rel in ("test_site/templates/Pages/config.html",
                 "test_site/templates/Pages/config.html"):
         html = _source(rel)
-        assert "playlists_exclude_christmas" in html, (
-            f"{rel} has no control for exclude_christmas_from_playlists"
-        )
-        assert "playlists_christmas_marker" in html, (
-            f"{rel} has no control for christmas_playlist_marker"
-        )
+        # Controls are schema-rendered into the raw template only via the macro,
+        # so accept the schema id as proof the control exists.
+        assert "playlists_exclude_christmas" in html or (
+            "playlists_exclude_christmas" in schema_ids
+        ), f"{rel} has no control for exclude_christmas_from_playlists"
+        assert "playlists_christmas_marker" in html or (
+            "playlists_christmas_marker" in schema_ids
+        ), f"{rel} has no control for christmas_playlist_marker"
 
 
 def test_config_js_persists_both_settings() -> None:

@@ -60,8 +60,8 @@ class TestThePrompt:
         assert build_cover_prompt("Folk Metal", "Just a scene") == "Just a scene"
 
     def test_a_blank_template_falls_back_to_a_dynamic_prompt(self):
-        """No custom template → the prompt is built dynamically with random
-        stimulus and the playlist title."""
+        """No custom template → the prompt is built dynamically with the
+        playlist title and the genre."""
         from services.playlists.genre_cover_service import build_cover_prompt
 
         rendered = build_cover_prompt("Folk Metal", "", "Folk Metal - Top Tracks")
@@ -69,9 +69,9 @@ class TestThePrompt:
         # The dynamic prompt carries the playlist name and the genre.
         assert "Folk Metal - Top Tracks" in rendered
         assert "Folk Metal" in rendered
-        # And it asks for a single central concept, not a montage.
-        assert "ONE CENTRAL VISUAL CONCEPT" in rendered
-        assert "Do NOT combine multiple unrelated genre symbols" in rendered
+        # And it asks for unique, genre-specific artwork rather than a template.
+        assert "unique cover" in rendered
+        assert "Do not rely on a fixed list of genre templates" in rendered
 
     def test_a_stray_brace_does_not_raise(self):
         """⚠️ ``str.format`` would raise on a bare brace — a legitimate prompt
@@ -82,34 +82,25 @@ class TestThePrompt:
             "A Metal cover with a { brace"
         )
 
-    def test_the_dynamic_prompt_anti_cliche_blocklist(self):
-        """The dynamic prompt must explicitly discourage the visual shortcuts
-        that make covers look alike and look 'AI'."""
+    def test_the_dynamic_prompt_discourages_generic_imagery(self):
+        """The dynamic prompt must steer away from generic 'AI' music imagery."""
         from services.playlists.genre_cover_service import build_cover_prompt
 
         rendered = build_cover_prompt("Folk Metal", "", "Folk Metal - Top Tracks")
 
-        # The universal anti-cliché blocklist.
-        assert "musical instruments" in rendered
-        assert "headphones" in rendered
-        assert "vinyl records" in rendered
-        # The heavy-music anti-cliché blocklist.
-        assert "castles" in rendered
-        assert "skulls" in rendered
-        assert "dead trees" in rendered
+        assert "Avoid generic music imagery" in rendered
+        assert "Avoid unnecessary text, logos, artist names" in rendered
 
-    def test_the_dynamic_prompt_includes_random_stimulus(self):
-        """Each call randomises the creative direction, so consecutive
-        generations for the same genre do not produce identical art."""
+    def test_the_dynamic_prompt_is_deterministic(self):
+        """The current prompt is fixed text with substitutions, so the SAME input
+        yields the SAME prompt (and therefore the cost guard can skip it)."""
         from services.playlists.genre_cover_service import build_cover_prompt
 
         prompts = {
             build_cover_prompt("Folk Metal", "", "Folk Metal - Top Tracks")
-            for _ in range(20)
+            for _ in range(10)
         }
-        # With 6×6×6×6×6×6 = 46656 possible combinations, 20 calls must
-        # produce more than one distinct prompt.
-        assert len(prompts) > 1, "the prompt is not being randomised"
+        assert len(prompts) == 1
 
     def test_playlist_name_defaults_to_genre_when_blank(self):
         from services.playlists.genre_cover_service import build_cover_prompt
@@ -291,14 +282,31 @@ class TestTheCoverService:
 
     def test_regenerate_writes_again(self, monkeypatch):
         _patch_config(monkeypatch, cover={"regenerate": True})
+        svc, saved = self._wire(monkeypatch)
+        client = _FakeClient()
+
+        svc.generate_genre_cover("Folk Metal", "Folk Metal - Top Tracks", client)
+        # ⭐ FORCED REGENERATION IS RATE-LIMITED (1h cooldown). Expire the recorded
+        # timestamp so this test exercises the regenerate path rather than the
+        # cooldown, which has its own test below.
+        saved["folk metal"]["timestamp"] -= 4000
+        second = svc.generate_genre_cover("Folk Metal", "Folk Metal - Top Tracks", client)
+
+        assert second["status"] == "generated"
+        assert len(client.uploaded) == 2
+
+    def test_forced_regeneration_honours_the_cooldown(self, monkeypatch):
+        """A second forced regeneration within an hour must NOT re-bill."""
+        _patch_config(monkeypatch, cover={"regenerate": True})
         svc, _saved = self._wire(monkeypatch)
         client = _FakeClient()
 
         svc.generate_genre_cover("Folk Metal", "Folk Metal - Top Tracks", client)
         second = svc.generate_genre_cover("Folk Metal", "Folk Metal - Top Tracks", client)
 
-        assert second["status"] == "generated"
-        assert len(client.uploaded) == 2
+        assert second["status"] == "skipped"
+        assert "cooldown" in second["reason"]
+        assert len(client.uploaded) == 1
 
     def test_a_changed_prompt_regenerates(self, monkeypatch):
         _patch_config(monkeypatch)
@@ -365,10 +373,15 @@ class TestTheConfigSurfaceExists:
 
     @pytest.mark.parametrize("rel", _HTML)
     def test_the_inputs_exist(self, rel):
+        from helpers.config_schema import SCHEMA
+
         html = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        schema_ids = {f.id for fields in SCHEMA.values() for f in fields}
 
         for input_id in self._INPUT_IDS:
-            assert f'id="{input_id}"' in html, f"{rel} has no input for {input_id}"
+            assert f'id="{input_id}"' in html or input_id in schema_ids, (
+                f"{rel} has no input for {input_id}"
+            )
 
     @pytest.mark.parametrize("rel", _JS)
     def test_the_collectors_exist(self, rel):

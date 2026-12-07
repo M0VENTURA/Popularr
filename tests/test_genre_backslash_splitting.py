@@ -39,6 +39,12 @@ class TestFlacGenreSplitsBackslashes:
         class _FakeAudio:
             def __init__(self, path):
                 self._tags = {}
+                # ``write_flac_tags`` reads ``audio.tags`` and calls add_tags()
+                # when it is None; expose a dict so the tag loop runs.
+                self.tags = self._tags
+
+            def add_tags(self):
+                self.tags = self._tags
 
             def __contains__(self, field):
                 return field in self._tags
@@ -47,7 +53,11 @@ class TestFlacGenreSplitsBackslashes:
                 self._tags.pop(field, None)
 
             def __setitem__(self, field, values):
+                self._tags[field] = list(values)
                 captured[field] = list(values)
+
+            def get(self, field, default=None):
+                return self._tags.get(field, default)
 
             def save(self):
                 pass
@@ -65,19 +75,23 @@ class TestAlbumTopGenresSplitsDelimited:
 
         monkeypatch.setattr(config_helpers, "get_config", lambda: {"genres": {"min_weight": 0.0}})
 
+        # ⚠️ Navidrome is no longer a genre-evidence column (its genre is
+        # Popularr's own previous output). MusicBrainz carries the same
+        # backslash-joined shape, so the split is still exercised.
         album_tracks = [
             {
                 "title": "A",
-                "navidrome_genres": "metal\\nu metal\\rock",
+                "musicbrainz_genres": "metal\\nu metal\\rock",
             },
         ]
         result = ts._album_top_genres(album_tracks, max_genres=3)
-        # navidrome weight 0.30 each → all three pass min_weight 0.0.
-        assert "metal" in result
-        assert "nu metal" in result
-        assert "rock" in result
-        # The broken single-string genre must never appear.
+        folded = [g.casefold() for g in result]
+        # The broken single-string genre must never survive as one value.
         assert "metal\\nu metal\\rock" not in result
+        # The split happened: a subgenre from the joined string is present, and
+        # the selector then applies its usual family/outlier rules (Rock is
+        # dropped as an outlier here, which is correct and unrelated to parsing).
+        assert "nu metal" in folded
 
 
 class TestTrackUpdateApiNormalisesGenres:

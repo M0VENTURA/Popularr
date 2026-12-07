@@ -106,24 +106,28 @@ class TestHowArtistGenresAreRanked:
 # 2. Which sources are consulted, and when
 # ===========================================================================
 class TestTheLookupOrder:
-    def test_the_local_database_short_circuits_the_network(self, monkeypatch):
-        """The whole point of 'if on the local db it can be grabbed'."""
+    def test_the_local_library_is_not_consulted(self, monkeypatch):
+        """⭐ Popularr's own stored genres are NOT evidence for the fallback.
+
+        The fallback re-fed Popularr's previous (often wrong) output back into the
+        next calculation, so identical wrong pairs spread across unrelated
+        artists (the reported contamination). Only external provider metadata may
+        seed it now; ``_artist_genres_from_library`` must never be called.
+        """
         calls = _no_network(
             monkeypatch,
-            library=["alternative metal"],
-            musicbrainz=["should not be asked"],
+            library=["should not be used"],
+            musicbrainz=["alternative metal"],
         )
 
         resolved = gas.fallback_genres_for_artist("10 Years")
 
         assert resolved == ["alternative metal"]
-        assert "musicbrainz" not in calls, (
-            "MusicBrainz was queried even though the artist is already in the "
-            "library — a 1 req/s call for an answer we hold"
+        assert "library" not in calls, (
+            "the local Popularr-generated genres were used as fallback evidence"
         )
-        assert calls == ["library"]
 
-    def test_the_online_sources_run_only_when_the_library_is_empty(self, monkeypatch):
+    def test_only_external_sources_are_consulted(self, monkeypatch):
         calls = _no_network(
             monkeypatch,
             library=[],
@@ -135,9 +139,8 @@ class TestTheLookupOrder:
         resolved = gas.fallback_genres_for_artist("Netherwilds")
 
         assert resolved == ["black metal", "doom metal"]
-        assert calls == ["library", "musicbrainz", "discogs", "lastfm"], (
-            "all three requested sources must be consulted (lastfm's genre is "
-            "outranked, but the lookup still happens)"
+        assert calls == ["musicbrainz", "discogs", "lastfm"], (
+            "the fallback must consult the external providers only"
         )
 
     def test_a_lastfm_only_artist_still_gets_a_fallback(self, monkeypatch):
@@ -165,7 +168,7 @@ class TestTheLookupOrder:
         """CONTROL for the two above — a REAL artist IS looked up."""
         calls = _no_network(monkeypatch, musicbrainz=["metal"])
         assert gas.fallback_genres_for_artist("Netherwilds") == ["metal"]
-        assert calls == ["library", "musicbrainz", "discogs", "lastfm"]
+        assert calls == ["musicbrainz", "discogs", "lastfm"]
 
 
 # ===========================================================================
@@ -184,15 +187,19 @@ class TestTheLookupIsMemoised:
             "not be re-resolved per track"
         )
 
-    def test_a_miss_is_not_cached(self, monkeypatch):
-        """An artist whose data appears later must be able to answer."""
+    def test_a_miss_is_cached(self, monkeypatch):
+        """⭐ A MISS IS CACHED TOO (reported "Korn resolves ~25 times").
+
+        The empty answer is stored so every track for an undocumented artist does
+        not re-run the provider lookups and see a different snapshot each time —
+        the same input must give the same answer for the whole run.
+        """
         calls = _no_network(monkeypatch, musicbrainz=[])
 
         assert gas.fallback_genres_for_artist("Nobody") == []
         assert gas.fallback_genres_for_artist("Nobody") == []
-        assert calls.count("musicbrainz") == 2, (
-            "caching the MISS would freeze a not-yet-documented artist for the "
-            "whole process lifetime"
+        assert calls.count("musicbrainz") == 1, (
+            "the miss must be cached so the whole run sees one consistent answer"
         )
 
 
@@ -317,17 +324,22 @@ class TestTheSyncFallsBack:
 
     def test_a_track_with_nothing_gets_its_artist_genres(self, monkeypatch):
         writes = _capture_writes(monkeypatch)
-        _no_network(monkeypatch, library=["melodic death metal"])
+        # The fallback reads EXTERNAL evidence only — the local library is not a
+        # source any more.
+        _no_network(monkeypatch, musicbrainz=["melodic death metal"])
 
         gas.sync_various_artists_track_genres([_track()], album="Peasant Rising")
 
-        assert writes == [{"genres": "melodic death metal", "track_id": "t1"}], (
+        assert len(writes) == 1, (
             "a VA track with no sources must take its own artist's genres"
         )
+        assert writes[0]["track_id"] == "t1"
+        assert writes[0]["genres"] == "melodic death metal"
+        # The write also carries genre provenance/diagnostics (g_hash/g_diag/g_ver).
 
     def test_the_write_is_still_per_track(self, monkeypatch):
         writes = _capture_writes(monkeypatch)
-        _no_network(monkeypatch, library=["melodic death metal"])
+        _no_network(monkeypatch, musicbrainz=["melodic death metal"])
 
         gas.sync_various_artists_track_genres(
             [_track(id="t1"), _track(id="t2"), _track(id="t3")],

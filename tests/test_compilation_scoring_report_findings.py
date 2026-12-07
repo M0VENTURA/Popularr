@@ -401,8 +401,10 @@ class TestACompilationTrackWithNoEvidenceCannotHoldFourStars:
                 "compilation_online_high_tier_min_score",
                 "compilation_online_high_tier_min_listeners",
             ):
-                assert field_id in html or field_id in schema_ids, rel
-            assert "schema_single_detection.compilation_online" in html
+                # V1-only: kept as valid config (shipped defaults) but no longer
+                # a page control. See ``_V1_SINGLE_DETECTION_GROUPS``.
+                assert field_id not in schema_ids, rel
+            assert "schema_single_detection.compilation_online" not in html
 
     def test_the_bars_round_trip_through_the_config_js(self) -> None:
         from pathlib import Path

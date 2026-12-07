@@ -63,6 +63,20 @@ def _persist_key(key: str) -> bool:
         return False
 
 
+def _hostname() -> str:
+    """The host's name, portable across POSIX and Windows.
+
+    ``os.uname()`` does not exist on Windows; fall back to the socket hostname so
+    the derived key does not crash there.
+    """
+    try:
+        return os.uname().nodename  # type: ignore[attr-defined]
+    except AttributeError:
+        import socket
+
+        return socket.gethostname()
+
+
 def _derived_fallback() -> str:
     """Stable key when the config dir cannot hold a persisted file.
 
@@ -71,7 +85,7 @@ def _derived_fallback() -> str:
     degraded mode — the value is inferable from the host — so we only reach
     it when the config directory is read-only or ephemeral.
     """
-    seed = f"{os.environ.get('CONFIG_PATH', '/config/config.yaml')}::{os.uname().nodename}"
+    seed = f"{os.environ.get('CONFIG_PATH', '/config/config.yaml')}::{_hostname()}"
     return hashlib.sha256(seed.encode("utf-8")).hexdigest()
 
 

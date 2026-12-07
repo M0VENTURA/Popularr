@@ -29,14 +29,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 _FINALISE = REPO_ROOT / "services" / "popularity" / "stages" / "finalise_stage.py"
 FINALISE_SRC = _FINALISE.read_text(encoding="utf-8")
 
-#: The sync-result branch in the genre loop. Anchored on both lines because
-#: ``keep_playlist_names.add(playlist_name)`` appears twice in the function.
+#: The sync-result branch in the genre loop. Anchored on the line that records
+#: the playlist name plus the resolved-id line that immediately follows it; the
+#: plain ``keep_playlist_names.add(...)`` alone appears more than once.
 _SKIP_ANCHOR = (
     'keep_playlist_names.add(playlist_name)\n'
-    '            if sync_res.get("skipped"):'
+    '            _resolved_pl_id = str(sync_res.get("playlist_id") or "") or _known_pl_id'
 )
 
-_COVER_HEADER = "# ── AI cover art for the TOP GENRE playlists"
+#: The cover block begins where the genre loop first reads the cover config.
+_COVER_HEADER = "from helpers.config_helpers import get_genre_cover_config"
 
 
 def test_no_continue_between_the_skip_branch_and_the_cover_block():

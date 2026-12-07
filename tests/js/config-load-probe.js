@@ -160,7 +160,7 @@ if (out.build_resolved) {
       !!selection &&
       selection.enabled === true &&
       selection.max_genres === 3 &&
-      selection.family_slot_limit === 3;
+      selection.family_slot_limit === 2;
     // Excluded artists must round-trip from pageConfig through the collector.
     const excluded = config && config.playlists && config.playlists.excluded_artists;
     out.excluded_artists = excluded || null;

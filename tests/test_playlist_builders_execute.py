@@ -118,7 +118,7 @@ def _patch_rows(monkeypatch, rows: list[dict[str, Any]]) -> None:
 
 
 def _patch_config(monkeypatch, cfg: dict[str, Any] | None = None) -> None:
-    monkeypatch.setattr(fs, "_resolve_max_per_artist", lambda _cfg: 0)
+    monkeypatch.setattr(fs, "_resolve_max_per_artist", lambda _cfg, **k: 0)
     import helpers.config_helpers as ch
 
     pl = {

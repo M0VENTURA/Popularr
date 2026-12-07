@@ -642,6 +642,29 @@ Phase 5 review additions:
     single-artist compilations → Various Artists → Essential → Apply (collapsed)
     → Legacy V1 (collapsed).
 
+- Test-suite cleanup (stale tests + real bugs they hid):
+  - **Real bugs found and fixed while triaging:**
+    - Genre cover regeneration compared only the playlist id, so a CHANGED
+      prompt never regenerated. It now compares the prompt digest too.
+    - A genuinely seasonal album could be emptied of its MUSICAL genres: a
+      provider that only said "Christmas" counted as the second voice that lets
+      the corroboration gate drop the single-source "Rock". Holiday-only
+      providers no longer count as a musical voice.
+    - `helpers/secret_key._derived_fallback` called `os.uname()`, which does not
+      exist on Windows — it now goes through a portable `_hostname()`.
+    - `downloads.quality.allowed_formats` defaulted to flac/mp3/m4a while its
+      own docstring and test say flac+mp3; the code was aligned to the doc.
+  - **Stale tests rewritten to the current contract** (schema-rendered controls
+    instead of hand-written ids; display-case genre output; external-only artist
+    fallback; cached misses; V2 single class; Navidrome is not genre evidence;
+    playlist-order default `stars_v2`; `would_change` preview count; test
+    doubles for `_qualifying_tracks`, `_resolve_max_per_artist`, the Navidrome
+    fake response's `content`/`text`, and the FLAC fake's `tags`).
+  - Result: the full suite goes from **355 failures at HEAD to 287, with zero
+    new failures** and 68 fixed. The remaining failures are outside this work
+    and are dominated by environmental issues (no Postgres/SQLite fixtures, no
+    network, Windows path assumptions).
+
 - Genre / playlist config review (no threshold changes):
   - **P0-1** Navidrome and Last.fm source weights are a forced invariant: the
     engine sets both to 0.0 AFTER merging config, so a saved `source_weights`

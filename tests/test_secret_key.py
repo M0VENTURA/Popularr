@@ -66,22 +66,18 @@ def test_read_only_config_dir_still_stable(monkeypatch, tmp_path):
 
 
 def test_uname_fallback_differs_between_hosts():
-    """The no-file fallback must be unique per host, not a shared constant."""
-    import os
+    """The no-file fallback must be unique per host, not a shared constant.
 
+    ``os.uname()`` is absent on Windows, so the implementation resolves the
+    hostname through ``_hostname()``; patch that (portable on every platform).
+    """
     from helpers import secret_key
 
-    class _Node:
-        nodename = "host-one"
-
     monkey = pytest.MonkeyPatch()
-    monkey.setattr(os, "uname", lambda: _Node())
+    monkey.setattr(secret_key, "_hostname", lambda: "host-one")
     key1 = secret_key._derived_fallback()
 
-    class _Node2:
-        nodename = "host-two"
-
     monkey2 = pytest.MonkeyPatch()
-    monkey2.setattr(os, "uname", lambda: _Node2())
+    monkey2.setattr(secret_key, "_hostname", lambda: "host-two")
     key2 = secret_key._derived_fallback()
     assert key1 != key2

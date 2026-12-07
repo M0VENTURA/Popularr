@@ -53,23 +53,29 @@ class TestAlbumTopGenres:
         from helpers import config_helpers
         monkeypatch.setattr(config_helpers, "get_config", lambda: {"genres": {"min_weight": 0.0}})
 
+        # Navidrome is no longer a genre-evidence column, so both siblings use
+        # MusicBrainz (same family, so neither is dropped as an outlier).
         album_tracks = [
-            {"title": "A", "musicbrainz_genres": '["rock"]'},
-            {"title": "B", "navidrome_genres": "Metal"},
+            {"title": "A", "musicbrainz_genres": '["alternative metal"]'},
+            {"title": "B", "musicbrainz_genres": '["nu metal"]'},
         ]
         result = self._helper()(album_tracks, max_genres=3)
-        assert "rock" in result
-        assert "Metal".lower() in {g.lower() for g in result}
+        lowered = {g.casefold() for g in result}
+        assert "alternative metal" in lowered
+        assert "nu metal" in lowered
 
     def test_junk_siblings_filtered(self, monkeypatch):
         from helpers import config_helpers
         monkeypatch.setattr(config_helpers, "get_config", lambda: {"genres": {"min_weight": 0.0}})
 
+        # lastfm is no longer evidence and lastfm_tags is not read; use the
+        # MusicBrainz column so the junk-filter path is still exercised.
         album_tracks = [
-            {"title": "A", "lastfm_tags": '["2014", "beautiful", "nu metal"]'},
+            {"title": "A", "musicbrainz_genres": '["2014", "beautiful", "nu metal"]'},
         ]
         result = self._helper()(album_tracks, max_genres=3)
-        assert "nu metal" in result
+        lowered = {g.casefold() for g in result}
+        assert "nu metal" in lowered
         assert "2014" not in result
         assert "beautiful" not in result
 
@@ -109,7 +115,7 @@ class TestAlbumTopGenres:
             {"title": "A", "musicbrainz_genres": '["cover", "live", "nu metal"]'},
         ]
         result = self._helper()(album_tracks, max_genres=3)
-        assert "nu metal" in result
+        assert "nu metal" in {g.casefold() for g in result}
         assert "cover" not in result
         assert "live" not in result
 
@@ -127,15 +133,21 @@ class TestArtistDominantGenres:
         from services.popularity.stages import track_stage as ts
         import db.engine as db_engine
 
+        class _Row:
+            def __init__(self, mapping):
+                self._mapping = mapping
+
         class _Result:
             def fetchall(self):
                 return [
-                    {"musicbrainz_genres": '["nu metal"]', "discogs_genres": '["NuMetal"]',
-                     "lastfm_tags": '["nu-metal"]', "listenbrainz_genres": None,
-                     "spotify_genres": None, "navidrome_genres": None},
-                    {"musicbrainz_genres": '["nu metal"]', "discogs_genres": None,
-                     "lastfm_tags": None, "listenbrainz_genres": None,
-                     "spotify_genres": None, "navidrome_genres": None},
+                    _Row({"musicbrainz_genres": '["nu metal"]', "discogs_genres": '["NuMetal"]',
+                          "lastfm_tags": '["nu-metal"]', "listenbrainz_genres": None,
+                          "spotify_genres": None, "navidrome_genres": None,
+                          "audiodb_genres": None, "wikidata_genres": None}),
+                    _Row({"musicbrainz_genres": '["nu metal"]', "discogs_genres": None,
+                          "lastfm_tags": None, "listenbrainz_genres": None,
+                          "spotify_genres": None, "navidrome_genres": None,
+                          "audiodb_genres": None, "wikidata_genres": None}),
                 ]
 
         class _Session:
@@ -150,4 +162,4 @@ class TestArtistDominantGenres:
 
         monkeypatch.setattr(db_engine, "db_session", lambda: _Session())
         result = ts._artist_dominant_genres("Korn")
-        assert "nu metal" in result
+        assert "nu metal" in {g.casefold() for g in result}

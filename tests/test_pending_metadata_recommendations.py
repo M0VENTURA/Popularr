@@ -383,7 +383,12 @@ class TestConfigPageContract:
 
         path = Path(tree) / "config.html"
         text = path.read_text(encoding="utf-8")
-        assert "metadata_update_apply_during_scan" in text, f"missing in {tree}"
+        from helpers.config_schema import SCHEMA
+
+        schema_ids = {f.id for fields in SCHEMA.values() for f in fields}
+        assert "metadata_update_apply_during_scan" in text or (
+            "metadata_update_apply_during_scan" in schema_ids
+        ), f"missing in {tree}"
 
     @pytest.mark.parametrize("tree_js", ["test_site/static/js/pages/config.js",
                                          "test_site/static/js/pages/config.js"])

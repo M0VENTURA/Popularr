@@ -15,9 +15,13 @@ from __future__ import annotations
 
 
 class TestTrackGenreAggregationIncludesNavidrome:
-    def test_navidrome_only_track_gets_genres(self, monkeypatch):
-        """A track with ONLY navidrome_genres (no external source data) must
-        still produce an aggregated genre set (not lose its genre field)."""
+    def test_navidrome_only_track_yields_no_genre(self, monkeypatch):
+        """⭐ Navidrome is NEVER genre evidence (weight 0).
+
+        Its genre is Popularr's own previous file-tag write read back, so using
+        it reinforces past output. A track whose ONLY data is navidrome_genres
+        must therefore produce no aggregated genre.
+        """
         import helpers.config_helpers as ch
         monkeypatch.setattr(ch, "get_config", lambda: {"genres": {"min_weight": 0.0}})
 
@@ -27,8 +31,7 @@ class TestTrackGenreAggregationIncludesNavidrome:
             {"navidrome": ["Electronic", "Industrial", "Rock"]},
             max_genres=3,
         )
-        assert "Electronic" in result or "electronic" in result
-        assert len(result) >= 1
+        assert result == [], "Navidrome must not be used as a genre source"
 
     def test_online_sources_win_when_they_produce_a_genre(self, monkeypatch):
         """Navidrome must not change an answer the online sources made.
@@ -56,7 +59,7 @@ class TestTrackGenreAggregationIncludesNavidrome:
             g.lower() in ("electronic", "industrial") for g in result
         ), "Navidrome must only vote when online evidence is empty"
 
-    def test_navidrome_is_used_when_online_evidence_is_empty(self, monkeypatch):
+    def test_navidrome_does_not_fill_when_online_evidence_is_empty(self, monkeypatch):
         import helpers.config_helpers as ch
         monkeypatch.setattr(ch, "get_config", lambda: {"genres": {"min_weight": 0.0}})
 
@@ -66,7 +69,9 @@ class TestTrackGenreAggregationIncludesNavidrome:
             {"musicbrainz": [], "navidrome": ["Electronic"]},
             max_genres=3,
         )
-        assert any(g.lower() == "electronic" for g in result)
+        assert not any(g.lower() == "electronic" for g in result), (
+            "Navidrome must never fill a gap — it is not evidence"
+        )
 
     def test_track_stage_builds_source_map_with_navidrome(self, monkeypatch):
         """The track_stage aggregation loop must treat navidrome_genres as a

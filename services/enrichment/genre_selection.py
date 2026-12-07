@@ -1966,11 +1966,34 @@ def require_source_corroboration(
     # ⚠️ THE GATE STILL FIRES WHEN SOURCES GENUINELY DISAGREE. Two providers
     # that both speak, where only one names a genre, is exactly the reported
     # case (MusicBrainz "Jazz" beside Discogs "Pop Punk").
+    #
+    # ⭐⭐ A HOLIDAY-ONLY PROVIDER IS NOT A VOICE ABOUT THE MUSIC.
+    #
+    # Reported: a genuinely seasonal album ("Rock" from MusicBrainz, "Christmas"
+    # from Discogs) was emptied of its musical genres — Rock was then the only
+    # candidate with a single source, so the gate dropped it and the track ended
+    # up Christmas-only. "Christmas" describes the album's OCCASION; a provider
+    # that said nothing but that has not corroborated anything musical, and must
+    # not count as the second voice that lets the gate reject the music.
+    def _is_holiday_only_source(source: str) -> bool:
+        named = [
+            candidate
+            for candidate in candidates
+            if source in candidate.sources
+            and not candidate.manual
+        ]
+        return bool(named) and all(
+            is_holiday_family_token(candidate.genre_id)
+            or is_holiday_family_token(candidate.display)
+            for candidate in named
+        )
+
     provider_sources = {
         source
         for candidate in candidates
         for source in candidate.sources
         if source not in ("navidrome", "essentia", "manual", "context", "library")
+        and not _is_holiday_only_source(source)
     }
     if len(provider_sources) < 2:
         return candidates

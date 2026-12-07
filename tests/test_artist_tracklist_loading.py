@@ -757,19 +757,25 @@ class TestConfigPageExposesTheBackfillLimit:
         REPO_ROOT / "test_site/templates/Pages/config.html",
     ])
     def test_option_is_rendered_as_a_feature_field(self, path: Path) -> None:
+        from helpers.config_schema import SCHEMA
+
         body = _read(path)
         rel = path.relative_to(REPO_ROOT)
 
-        marker = re.search(
-            r'<input[^>]*name="feature_missing_release_tracklist_limit"[^>]*>', body
+        # The field is schema-rendered (group scan_behaviour) with
+        # name="feature_missing_release_tracklist_limit" and class feature-field,
+        # so the raw template only contains the macro call — check the schema.
+        names = {getattr(f, "name", None) for fields in SCHEMA.values() for f in fields}
+        assert "feature_missing_release_tracklist_limit" in names, (
+            f"{rel} does not expose the missing-release tracklist limit via the "
+            "Config schema, so config.js will never collect it."
         )
-        assert marker, (
-            f"{rel} does not render the missing-release tracklist limit, so the "
-            "value cannot be set from the Config page and config.js will never "
-            "collect it."
+        field = next(
+            f for fields in SCHEMA.values() for f in fields
+            if getattr(f, "name", None) == "feature_missing_release_tracklist_limit"
         )
-        assert "feature-field" in marker.group(0), (
-            f"{rel}'s input is missing the feature-field class, which is what "
+        assert field.css_class == "feature-field", (
+            "the input is missing the feature-field class, which is what "
             "config.js collects — the value would save as absent."
         )
         # The moved-key list hides the raw key from the generic Features card;

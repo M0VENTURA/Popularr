@@ -150,7 +150,11 @@ class TestPerUserSync:
             if (users is None or name in users) else None,
         )
         # The service patches the star floor out where a real DB is not present.
-        monkeypatch.setattr(svc, "_qualifying_tracks", lambda ids, stars: list(ids))
+        # ``_qualifying_tracks`` now takes dedupe_titles / interleave_artists /
+        # playlist_name too, so the stub must accept them.
+        monkeypatch.setattr(
+            svc, "_qualifying_tracks", lambda ids, stars, **k: list(ids)
+        )
         pushed: list[tuple] = []
         monkeypatch.setattr(
             "services.playlists.playlist_navidrome_service.sync_playlist_by_name",
@@ -357,10 +361,17 @@ class TestTheConfigSurfaceExists:
 
     @pytest.mark.parametrize("rel", _HTML)
     def test_the_inputs_exist(self, rel):
+        from helpers.config_schema import SCHEMA
+
         html = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        # Controls are rendered by the schema macro; a hand-written id is not in
+        # the raw template. Accept either.
+        schema_ids = {f.id for fields in SCHEMA.values() for f in fields}
 
         for input_id in self._INPUT_IDS:
-            assert f'id="{input_id}"' in html, f"{rel} has no input for {input_id}"
+            assert f'id="{input_id}"' in html or input_id in schema_ids, (
+                f"{rel} has no input for {input_id}"
+            )
 
     @pytest.mark.parametrize("rel", _JS)
     def test_the_collectors_exist(self, rel):

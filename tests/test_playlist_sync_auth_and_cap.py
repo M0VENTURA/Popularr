@@ -267,7 +267,11 @@ class TestSyncCountsReturnedFailures:
         monkeypatch.setattr(
             pns, "sync_playlist_by_name",
             lambda *a, **k: {"success": True, "updated": True, "created": False,
-                             "unchanged": False, "deduped": 0, "skipped": 0},
+                             "unchanged": False, "deduped": 0, "skipped": 0,
+                             # The publish service verifies ACTUAL storage after
+                             # every push, so the stub must report the ids it
+                             # "stored" or verification marks the publish FAILED.
+                             "stored_song_ids": ["a"]},
         )
 
         synced = fs._sync_playlist_to_navidrome("Metal - Top Tracks", ["a"])
@@ -416,17 +420,31 @@ class TestGenreMaxTracksConfigContract:
 
     @pytest.mark.parametrize("rel", TEMPLATES)
     def test_template_exposes_the_input(self, rel):
+        from helpers.config_schema import SCHEMA
+
         html = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        assert 'id="playlists_genre_max_tracks"' in html, (
+        schema_ids = {f.id for fields in SCHEMA.values() for f in fields}
+        assert (
+            'id="playlists_genre_max_tracks"' in html
+            or "playlists_genre_max_tracks" in schema_ids
+        ), (
             f"{rel} has no input for genre_playlists_max_tracks — a hidden "
             "config key cannot be seen or changed by the user (§4.1)"
         )
 
     @pytest.mark.parametrize("rel", TEMPLATES)
     def test_description_no_longer_pretends_there_is_no_cap(self, rel):
+        from helpers.config_schema import SCHEMA
+
         html = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        assert "(no top-N cap)" not in html
-        assert "Max Tracks Per Playlist" in html
+        fields = {f.id: f for fields in SCHEMA.values() for f in fields}
+        assert "(no top-N cap)" not in html and "(no top-N cap)" not in (
+            fields["playlists_genre_max_tracks"].help or ""
+        )
+        # The label lives on the schema field now.
+        assert "Max Tracks Per Playlist" in html or (
+            fields["playlists_genre_max_tracks"].label == "Max Tracks Per Playlist"
+        )
 
     @pytest.mark.parametrize("rel", COLLECTORS)
     def test_config_js_collects_the_key(self, rel):

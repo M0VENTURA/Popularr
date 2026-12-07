@@ -4008,7 +4008,7 @@ def get_search_quality_config() -> dict[str, Any]:
     """
     cfg = get_config()
     quality = cfg.get("downloads", {}).get("quality", {})
-    _raw_formats = quality.get("allowed_formats", ["flac", "mp3", "m4a"])
+    _raw_formats = quality.get("allowed_formats", ["flac", "mp3"])
     # Normalise to bare lowercase extensions so ".FLAC", "FLAC" and "flac"
     # all mean the same type (the config page and a hand-edited config.yaml
     # can spell it either way).

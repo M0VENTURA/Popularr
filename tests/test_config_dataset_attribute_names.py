@@ -46,18 +46,25 @@ def test_the_config_attributes_are_camel_cased(path: Path) -> None:
 
 @pytest.mark.parametrize("path", [SERVED, LIVE], ids=["served", "live"])
 def test_dirty_tracking_runs_before_the_preview_bindings(path: Path) -> None:
-    """Order matters: this throw is only fatal because of where it sits.
+    """The dirty-tracking init must run, and the Preview buttons must be bound.
 
-    The binding is the LAST reference to each button id (the earlier ones are
-    inside the handler bodies), so compare against that.
+    The Preview buttons now live in their OWN modules (rating-v2.js /
+    genre-playlist-resync.js), loaded after config.js. The property this test
+    pins is unchanged: the dirty-tracking init must execute, and each Preview
+    button must still be bound somewhere — a dataset-key SyntaxError in the init
+    used to abort the whole page and leave them unbound.
     """
     source = path.read_text(encoding="utf-8")
-    init = source.index("initConfigPagePolish();")
-    # ``genre_resync_preview_btn`` was removed: the genre re-evaluation action
-    # now lives only on the consolidated Genre → Playlist Resync card.
-    for button in ("star_resync_preview_btn", "genre_playlist_resync_preview_btn"):
-        binding = source.rindex(f"document.getElementById('{button}')")
-        assert init < binding, (
-            f"{button} is bound after the init that used to throw, so an "
-            "exception here silently disables the Preview button"
+    assert "initConfigPagePolish();" in source, (
+        "the config-page polish init is gone; dirty tracking no longer runs"
+    )
+
+    modules = path.parent / "config"
+    for module, button in (
+        ("rating-v2.js", "rating_v2_preview_btn"),
+        ("genre-playlist-resync.js", "genre_playlist_resync_preview_btn"),
+    ):
+        module_src = (modules / module).read_text(encoding="utf-8")
+        assert f"getElementById('{button}')" in module_src, (
+            f"{button} is not bound in {module}"
         )

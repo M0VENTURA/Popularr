@@ -176,7 +176,20 @@ def generate_genre_cover(
     # Check if a cover already exists for this playlist
     state = _load_state()
     recorded_hash, recorded_pid, recorded_timestamp = _state_entry(state, genre_key)
-    cover_exists = bool(recorded_hash and recorded_pid and recorded_pid == resolved_id)
+    # ⭐ A COVER "EXISTS" ONLY WHEN THIS EXACT PROMPT IS ALREADY ON THIS PLAYLIST.
+    #
+    # The cost guard suppresses re-billing for an IDENTICAL prompt. Comparing only
+    # the playlist id (as this check used to) skipped forever once any cover had
+    # been applied — so editing the prompt template never took effect, which is
+    # the opposite of the documented "a changed prompt regenerates" behaviour.
+    # Matching the digest as well means: same prompt on the same playlist -> skip;
+    # a different prompt -> regenerate.
+    cover_exists = bool(
+        recorded_hash
+        and recorded_pid
+        and recorded_pid == resolved_id
+        and recorded_hash == digest
+    )
 
     _forced = bool(regenerate or cfg["regenerate"])
 

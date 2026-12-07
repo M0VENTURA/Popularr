@@ -1411,7 +1411,7 @@
       && global.pageConfig.genres.selection) || {};
     const selection = Object.assign({}, existing, {
       enabled: getChecked('genre_selection_enabled', true),
-      max_genres: parseInt(getValue('genre_selection_max', '4'), 10) || 4,
+      max_genres: parseInt(getValue('genre_selection_max', '3'), 10) || 3,
       selection_pool: parseInt(getValue('genre_selection_pool', '6'), 10) || 6,
       family_slot_limit: parseInt(getValue('genre_selection_family_limit', '2'), 10) || 2,
       // Collection policy.

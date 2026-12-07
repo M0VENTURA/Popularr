@@ -82,7 +82,10 @@ def cfg(monkeypatch):
         monkeypatch.setattr(config_helpers, "get_config", lambda: cfg)
 
     _apply()
-    return _set
+    # ⚠️ Return _apply (which RE-PATCHES get_config), not _set. Returning the
+    # state-only updater left the monkeypatched config frozen at its initial
+    # empty value, so ``cfg(junk_filter=False)`` had no effect.
+    return _apply
 
 
 # ---------------------------------------------------------------------------
@@ -136,10 +139,20 @@ class TestAdminGenreFilter:
         assert not gas.is_admin_genre("metalcore")
 
     def test_parenthetical_admin_literals_stripped(self):
+        """A value that is ONLY an admin marker is admin; a real genre carrying
+        an annotation is NOT admin — the marker is stripped (by
+        ``_strip_admin_genre_markers``) and the genre survives.
+
+        Treating "Nu Metal (album fallback)" as admin would DROP a valid genre,
+        which is the opposite of what the admin filter is for.
+        """
+        # Pure admin markers → admin.
         assert gas.is_admin_genre("(cover)")
-        assert gas.is_admin_genre("Nu Metal (album fallback)")
         assert gas.is_admin_genre("(remix)")
-        assert gas.is_admin_genre("metal (live)")
+        assert gas.is_admin_genre("cover")
+        # Real genre + annotation → the marker is stripped, the genre is kept.
+        assert not gas.is_admin_genre("Nu Metal (album fallback)")
+        assert not gas.is_admin_genre("metal (live)")
 
     def test_admin_tags_never_reach_vote(self, cfg):
         """⚠️ THIS TEST WAS PASSING VACUOUSLY until 2026-10-15.
@@ -255,9 +268,10 @@ class TestConsensusThreshold:
 
     def test_zero_disables_gate(self, cfg, legacy_engine):
         cfg(min_weight=0.0)
-        result = gas.aggregate_genres({"lastfm": ["weird-lone-tag"]}, max_genres=3)
-        # Hyphenated spelling is kept as the readable display form.
-        assert _lower(result) == ["weird-lone-tag"]
+        # lastfm is no longer genre evidence (weight 0); use Discogs, which still
+        # votes, so a lone tag with the gate disabled survives.
+        result = gas.aggregate_genres({"discogs": ["k-pop"]}, max_genres=3)
+        assert _lower(result) == ["k-pop"]
 
     def test_junk_blocked_before_vote(self, cfg):
         cfg(min_weight=0.0)
@@ -279,7 +293,8 @@ class TestConsensusThreshold:
         to exist. One provider alone has nothing to corroborate against.
         """
         cfg(min_weight=0.25)
-        assert _lower(gas.aggregate_genres({"lastfm": ["k-pop"]}, max_genres=3)) == [
+        # lastfm is weight 0 now; a real provider (Discogs) is the lone voice.
+        assert _lower(gas.aggregate_genres({"discogs": ["k-pop"]}, max_genres=3)) == [
             "k-pop"
         ]
 
@@ -356,8 +371,9 @@ class TestAlternativeRockAndMetalAreMutuallyExclusive:
 class TestNoJunkPlaylistNames:
     def test_years_never_become_playlist_genres(self, cfg):
         cfg(min_weight=0.0)
+        # MusicBrainz (a live evidence source) replaces lastfm (weight 0).
         result = gas.aggregate_genres({
-            "lastfm": ["2014", "2015", "alternative metal"],
+            "musicbrainz": ["2014", "2015", "alternative metal"],
         }, max_genres=5)
         lowered = _lower(result)
         assert "2014" not in lowered
