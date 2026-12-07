@@ -586,12 +586,18 @@ def persist_v2_diagnostics(
     *,
     computed_at: datetime | None = None,
     state_key: str | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> int:
     """Write only the V2 diagnostic columns. Never touches ``stars``.
 
     ``state_key`` opts into crash resume: the run's ``computed_at`` and the last
     committed track id are persisted, so a restarted job skips the batches it
     already wrote with the SAME computed_at instead of rewriting the catalogue.
+
+    ``on_progress`` receives ``(written, total)`` after every committed batch.
+    This is the longest silent phase of a full-library run — 68k rows is ~137
+    batches — and without it the job sat at one "Writing V2 diagnostics…" line
+    until it finished.
     """
     if not results:
         return 0
@@ -635,6 +641,11 @@ def persist_v2_diagnostics(
     if not params:
         return 0
 
+    # The reports count must describe the WHOLE write, not the resumed tail, so
+    # a resumed run still climbs to 100% rather than starting at the crash point.
+    grand_total = len(results)
+    already_done = skipped
+
     def _on_batch(_written: int, last_id: str) -> None:
         if state_key:
             _save_progress(
@@ -644,6 +655,11 @@ def persist_v2_diagnostics(
                 total=len(results),
                 status="running",
             )
+        if on_progress is not None:
+            try:
+                on_progress(already_done + _written, grand_total)
+            except Exception as exc:
+                logger.debug("Rating V2 diagnostics progress failed", error=str(exc))
 
     # Core UPDATE, not ORM bulk update: the latter treats ``b_id`` as a mapped
     # primary key and rejects the statement before SQL reaches the database.
@@ -712,6 +728,7 @@ def apply_v2_stars(
     write_file_tags: bool = False,
     sync_navidrome: bool = False,
     migration_id: str | None = None,
+    on_stars_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
     """Write V2 stars, then optionally file tags and Navidrome ratings."""
     changed_ids = [
@@ -754,7 +771,13 @@ def apply_v2_stars(
             ),
         )
     )
-    _execute_batched_update(stmt, params, label="stars")
+    _execute_batched_update(
+        stmt, params, label="stars", on_batch=(
+            (lambda written, _last: on_stars_progress(written, len(params)))
+            if on_stars_progress is not None
+            else None
+        ),
+    )
 
     file_ok: list[str] = []
     file_failures = 0
@@ -878,15 +901,106 @@ def run_rating_v2(
             except Exception:
                 logger.debug("Rating V2 progress callback failed", detail=detail)
 
+    # ⭐ ITEM COUNTS FOR THE DASHBOARD.
+    #
+    # The progress record carried only a percentage and a sentence, so the
+    # dashboard rendered "0/?" for the whole job (its list header reads
+    # ``processed_items``/``total_items``). Every scan type that reports a count
+    # also reports those two fields; V2 now does the same.
+    _item_total = [0]
+
+    def _stage_items(percent: float, detail: str, done: int) -> None:
+        if progress is None:
+            return
+        try:
+            progress(
+                percent,
+                detail,
+                {"processed_items": int(done), "total_items": int(_item_total[0])},
+            )
+        except TypeError:
+            # A caller with the two-argument signature (older tests/aliases).
+            try:
+                progress(percent, detail)
+            except Exception:
+                logger.debug("Rating V2 progress callback failed", detail=detail)
+        except Exception:
+            logger.debug("Rating V2 progress callback failed", detail=detail)
+
+    # ⭐ THROTTLE THE PER-BATCH UPDATES. 68k tracks is ~137 batches; one progress
+    # write per batch is 137 tiny DB transactions competing with the writes that
+    # matter. Report at most every ~1.5s, and ALWAYS the final batch so the bar
+    # cannot stall short of its end.
+    _last_report = [0.0]
+    _last_logged = [0]
+
+    def _write_progress_cb(written: int, total_items: int) -> None:
+        pct = 60.0 + (20.0 * (written / total_items)) if total_items else 60.0
+        _final = bool(total_items) and written >= total_items
+        # The first batch must always land, so the bar leaves 60% immediately.
+        _at_least_once = written <= _write_batch_size()
+        if (
+            not _final
+            and not _at_least_once
+            and (_time.monotonic() - _last_report[0]) < 1.5
+        ):
+            return
+        _last_report[0] = _time.monotonic()
+        _stage_items(
+            min(80.0, pct),
+            f"Wrote V2 diagnostics for {written:,} / {total_items:,} track(s)…",
+            written,
+        )
+        # One log line per 5,000 rows (plus the final one) — enough to see the
+        # job moving in the log without 137 entries per run.
+        if _final or written == 0 or written // 5000 != _last_logged[0]:
+            _last_logged[0] = written // 5000
+            try:
+                from helpers.logging_config import log_unified
+
+                log_unified(
+                    f"[RATING_V2] Diagnostics written {written:,}/{total_items:,}"
+                    + (f" ({100 * written / total_items:.0f}%)" if total_items else "")
+                )
+            except Exception:
+                pass
+
+    def _stars_progress_cb(written: int, total_changed: int) -> None:
+        """Report the star UPDATE (80→95%) — the other silent batch loop."""
+        _final = bool(total_changed) and written >= total_changed
+        if (
+            not _final
+            and written > _write_batch_size()
+            and (_time.monotonic() - _last_report[0]) < 1.5
+        ):
+            return
+        _last_report[0] = _time.monotonic()
+        pct = 80.0 + (15.0 * (written / total_changed)) if total_changed else 80.0
+        _stage_items(
+            min(95.0, pct),
+            f"Writing {written:,} / {total_changed:,} star change(s)…",
+            written,
+        )
+        if _final or written // 5000 != _last_logged[0]:
+            _last_logged[0] = written // 5000
+            try:
+                from helpers.logging_config import log_unified
+
+                log_unified(f"[RATING_V2] Stars written {written:,}/{total_changed:,}")
+            except Exception:
+                pass
+
     _stage(2.0, f"Rating V2 {mode} starting — scope={scope}")
     # ⭐ The whole library is loaded even for an artist/album-scoped resync.
     # Age-cohort medians and artist percentiles are meaningless inside a subset;
     # only the WRITE scope is narrowed below.
     _stage(5.0, "Loading scored tracks from the library…")
     all_rows = load_rating_v2_rows()
-    _stage(
+    _item_total[0] = len(all_rows)
+    _stage_items(
         15.0,
         f"Loaded {len(all_rows):,} track(s); rating catalogue…",
+        0,
     )
     results = rate_library(all_rows, cfg)
     _stage(
@@ -949,6 +1063,10 @@ def run_rating_v2(
         except Exception as _gate_exc:  # pragma: no cover - defensive
             logger.warning("Rating confidence gate failed", error=str(_gate_exc))
 
+    # The counts describe the WRITE scope, not the whole library: a single-album
+    # resync writes a few rows even though it rated 68k for cohort context, and
+    # a bar reading "3/68,625" would never reach its end.
+    _item_total[0] = len(scoped_results)
     _stage(
         60.0,
         (
@@ -963,15 +1081,17 @@ def run_rating_v2(
             scoped_results,
             computed_at=computed_at,
             state_key=diagnostics_state_key,
+            on_progress=_write_progress_cb,
         )
         if persist_diagnostics
         else 0
     )
     changed = _changed_rows(rows, results)
-    _stage(
+    _stage_items(
         80.0,
         f"{len(changed):,} rating(s) would change; "
         + ("applying stars/files/Navidrome…" if apply else "preview complete in memory"),
+        len(scoped_results),
     )
     _migration_id = f"v2-{datetime.now().strftime('%Y%m%d%H%M%S')}"
     stats = {"stars": 0, "files": 0, "file_failures": 0, "navidrome": 0,
@@ -993,6 +1113,7 @@ def run_rating_v2(
                 write_file_tags=write_file_tags,
                 sync_navidrome=sync_navidrome,
                 migration_id=_migration_id,
+                on_stars_progress=_stars_progress_cb,
             )
         _stage(
             95.0,

@@ -91,9 +91,25 @@
       if (data.is_running) {
         if (previewBtn) previewBtn.disabled = true;
         if (applyBtn) applyBtn.disabled = true;
+        // ⭐ SHOW THE PERCENT AND THE ITEM COUNT, not just the stage sentence.
+        // A full-library write ran for minutes behind one unchanging line, which
+        // reads as hung. processed_items/total_items are populated from the
+        // batched writes now; percent_complete carries the stage progress.
+        const pct = Math.max(0, Math.min(100, Number(data.percent_complete || 0)));
+        const done = data.processed_items;
+        const total = data.total_items;
+        const count = (done != null && total)
+          ? ' · ' + Number(done).toLocaleString() + '/' + Number(total).toLocaleString()
+          : '';
         if (out) out.innerHTML = '<div class="alert alert-info py-2 mb-0">'
-          + esc(data.current_stage || 'Rating V2')
-          + (data.current_item ? ' — ' + esc(data.current_item) : '') + '</div>';
+          + '<div class="d-flex justify-content-between gap-2">'
+          + '<span>' + esc(data.current_stage || 'Rating V2')
+          + (data.current_item ? ' — ' + esc(data.current_item) : '') + '</span>'
+          + '<span class="text-nowrap">' + pct + '%' + count + '</span></div>'
+          + '<div class="progress mt-2" role="progressbar" aria-valuenow="' + pct
+          + '" aria-valuemin="0" aria-valuemax="100" style="height:6px;">'
+          + '<div class="progress-bar" style="width:' + pct + '%"></div></div>'
+          + '</div>';
         setTimeout(() => poll(preview), 1500);
         return;
       }

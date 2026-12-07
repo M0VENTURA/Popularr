@@ -50,6 +50,7 @@ def _write_progress(
     error: str = "",
     alias_scan_type: str | None = None,
     alias_progress_file: str | None = None,
+    extra_fields: dict[str, Any] | None = None,
 ) -> None:
     try:
         from services.scanning.scan_state import write_progress_with_current_artist
@@ -61,6 +62,11 @@ def _write_progress(
             "current_stage": "Rating V2",
             "current_item": detail,
         }
+        # ⭐ ITEM COUNTS FOR THE DASHBOARD. Its progress header renders
+        # ``processed_items``/``total_items``; without them a long V2 job showed
+        # "0/?" for its whole duration.
+        if extra_fields:
+            extra.update(extra_fields)
         if result is not None:
             extra["resync_result"] = result
         if error:
@@ -157,7 +163,7 @@ def start_rating_v2(
         alias_progress_file=alias_progress_file,
     )
 
-    def _progress(percent: float, detail: str) -> None:
+    def _progress(percent: float, detail: str, extra_fields: dict | None = None) -> None:
         _write_progress(
             scan_type,
             progress_file,
@@ -167,6 +173,7 @@ def start_rating_v2(
             status="running",
             alias_scan_type=alias_scan_type,
             alias_progress_file=alias_progress_file,
+            extra_fields=extra_fields,
         )
 
     try:
@@ -266,6 +273,13 @@ def start_rating_v2(
                 result={**result, "dry_run": bool(preview)},
                 alias_scan_type=alias_scan_type,
                 alias_progress_file=alias_progress_file,
+                # Counts must be FINAL (done == total), not whatever the last
+                # throttled batch reported, or the dashboard header keeps the
+                # pre-completion figure next to a 100% bar.
+                extra_fields={
+                    "processed_items": int(result.get("tracks", 0) or 0),
+                    "total_items": int(result.get("tracks", 0) or 0),
+                },
             )
         except Exception as exc:
             logger.error("Rating V2 job failed", error=str(exc), exc_info=True)
