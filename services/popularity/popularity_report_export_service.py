@@ -27,6 +27,10 @@ _JOBS: dict[str, dict[str, Any]] = {}
 _LOCK = threading.Lock()
 _MAX_JOBS = 5
 
+#: How long the export waits for a running catalogue job (import / rating or
+#: genre apply) before giving up and reporting BLOCKED.
+_LOCK_WAIT_SECONDS = 20.0
+
 _UNSAFE_RE = re.compile(r'[\\/:*?"<>|]+')
 
 
@@ -86,7 +90,38 @@ def _worker(job: dict[str, Any]) -> None:
 
         job["status"] = "running"
         job["phase"] = "Building the CSV…"
-        report = build_collection_popularity_report() or ""
+        # ⭐⭐ SERIALISE THE EXPORT AGAINST CATALOGUE MUTATIONS.
+        #
+        # Reported: exporting the CSV WHILE a genre rebuild ran took Postgres
+        # down. The export streams ~68k rows while the rebuild writes chunked
+        # UPDATEs and re-tags files; together they were more concurrent work
+        # than the server could absorb.
+        #
+        # The export is READ-ONLY, so it does not need the lock's write
+        # authority — but it DOES need to not run alongside a mutation. Taking
+        # the same bounded lock means the two jobs queue instead of colliding.
+        # If the wait expires the job reports BLOCKED with a clear reason and
+        # the user can retry, rather than the export silently starting anyway.
+        try:
+            from services.catalogue_mutation_lock import catalogue_mutation_lock
+
+            with catalogue_mutation_lock(
+                "popularity_export", timeout=_LOCK_WAIT_SECONDS
+            ) as acquired:
+                if not acquired:
+                    job.update({
+                        "status": "blocked",
+                        "error": (
+                            "A catalogue job (import / rating or genre apply) is "
+                            "still running — retry the export when it finishes."
+                        ),
+                    })
+                    return
+                job["phase"] = "Building the CSV…"
+                report = build_collection_popularity_report() or ""
+        except Exception as exc:
+            logger.debug("Catalogue lock unavailable for export", error=str(exc))
+            report = build_collection_popularity_report() or ""
 
         filename = popularity_report_filename()
         filename = _UNSAFE_RE.sub("_", filename) or "popularity-report.csv"

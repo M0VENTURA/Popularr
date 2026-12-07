@@ -151,6 +151,58 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
                 return True
         return False
 
+    def _execute_or_default(
+        self,
+        fn: Any,
+        *args: Any,
+        default: Any = None,
+        label: str = "",
+        **kwargs: Any,
+    ) -> Any:
+        """Run a jobstore call, tolerating a transient DB outage.
+
+        ⚠️⚠️ A JOBSTORE WRITE KILLED THE SCHEDULER THREAD.
+
+            Exception in thread APScheduler:
+            ...
+            psycopg2.OperationalError: ... FATAL: the database system is in
+            recovery mode
+
+            at apscheduler/jobstores/sqlalchemy.py:138 in update_job
+
+        ``_execute`` retries a transient error and then RE-RAISES, which is
+        right for a caller that must know the write failed and wrong for the
+        APScheduler main loop: ``_process_jobs`` calls ``update_job`` with no
+        handler, so one Postgres restart took the thread down and with it every
+        scheduled job — scans, playlists, the queue watchdog and the heartbeat.
+
+        The jobstore is a PERSISTENCE sidecar. While it is unreachable the
+        scheduler keeps its in-memory schedule and re-persists on a later
+        iteration; losing one write is recoverable, losing the thread is not.
+        Non-transient faults still raise, so a real schema/permission problem
+        stays visible.
+        """
+        try:
+            return self._execute(fn, *args, **kwargs)
+        except Exception as exc:
+            if not self._is_transient(exc):
+                raise
+            now = time.monotonic()
+            if now - type(self)._last_outage_warn_at >= 60.0:
+                type(self)._last_outage_warn_at = now
+                logger.warning(
+                    "Jobstore unavailable — keeping the scheduler loop alive",
+                    operation=label or getattr(fn, "__name__", "jobstore"),
+                    error=str(exc),
+                )
+            else:
+                logger.debug(
+                    "Jobstore unavailable for a bookkeeping call",
+                    operation=label or getattr(fn, "__name__", "jobstore"),
+                    error=str(exc),
+                )
+            return default
+
     def add_job(self, job: Any) -> Any:
         """Add the job, tolerating the multi-worker duplicate-key race."""
         try:
@@ -164,10 +216,19 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
             return self._execute(super().update_job, job)
 
     def update_job(self, job: Any) -> Any:
-        return self._execute(super().update_job, job)
+        """Persist a job update; a transient outage is not fatal.
+
+        APScheduler's main loop calls this with NO exception handler (see
+        ``_execute_or_default``).
+        """
+        return self._execute_or_default(
+            super().update_job, job, label="update_job"
+        )
 
     def remove_job(self, job_id: Any) -> Any:
-        return self._execute(super().remove_job, job_id)
+        return self._execute_or_default(
+            super().remove_job, job_id, label="remove_job"
+        )
 
     def remove_all_jobs(self) -> Any:
         return self._execute(super().remove_all_jobs)
@@ -220,10 +281,14 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
             return self._last_next_run_time
 
     def get_all_jobs(self) -> Any:
-        return self._execute(super().get_all_jobs)
+        return self._execute_or_default(
+            super().get_all_jobs, default=[], label="get_all_jobs"
+        )
 
     def get_jobs(self, jobstore_alias: Any = None) -> Any:
-        return self._execute(super().get_jobs, jobstore_alias)
+        return self._execute_or_default(
+            super().get_jobs, jobstore_alias, default=[], label="get_jobs"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1149,10 +1214,68 @@ def start_scheduler(app: Any = None) -> BackgroundScheduler | None:
         if not scheduler.running:
             scheduler.start()
             logger.info("APScheduler started")
+        _start_scheduler_thread_watchdog()
         return scheduler
     except Exception as exc:
         logger.error("APScheduler failed to start", error=str(exc))
         return None
+
+
+#: How often the watchdog checks that the scheduler thread is still alive.
+_SCHEDULER_WATCHDOG_SECONDS = 60.0
+_WATCHDOG_STARTED = False
+
+
+def _scheduler_thread_alive(scheduler: Any) -> bool:
+    thread = getattr(scheduler, "_thread", None)
+    return bool(thread is not None and thread.is_alive())
+
+
+def _start_scheduler_thread_watchdog() -> None:
+    """Restart the scheduler if its run loop thread ever dies.
+
+    ⚠️ WHY. APScheduler's BlockingScheduler main loop has no exception handler
+    around the jobstore calls it makes each iteration (``_process_jobs`` →
+    ``update_job``). One Postgres restart therefore printed
+
+        Exception in thread APScheduler: ... database system is in recovery mode
+
+    and the thread was GONE — every scheduled job (scans, playlists, the queue
+    watchdog, the heartbeat) silently stopped until the container restarted.
+    The jobstore sidecar is now non-fatal, and this is the belt-and-braces
+    check for anything else that could still take the thread down.
+    """
+    global _WATCHDOG_STARTED
+    if _WATCHDOG_STARTED:
+        return
+    _WATCHDOG_STARTED = True
+
+    def _loop() -> None:
+        while True:
+            time.sleep(_SCHEDULER_WATCHDOG_SECONDS)
+            try:
+                scheduler = peek_scheduler()
+                if scheduler is None:
+                    continue
+                if _scheduler_thread_alive(scheduler):
+                    continue
+                logger.error(
+                    "APScheduler thread died — restarting it so scheduled jobs "
+                    "keep running"
+                )
+                try:
+                    scheduler.start()
+                except Exception as exc:
+                    logger.warning(
+                        "APScheduler restart failed; retrying next sweep",
+                        error=str(exc),
+                    )
+            except Exception:
+                continue
+
+    threading.Thread(
+        target=_loop, name="scheduler-watchdog", daemon=True
+    ).start()
 
 
 def stop_scheduler() -> None:

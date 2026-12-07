@@ -267,6 +267,8 @@ _GENRE_COLUMNS: frozenset[str] = frozenset(
     }
 )
 
+_STREAM_BATCH = 500
+
 #: Performance/edition attributes appended beside a track's core genres. These
 #: are attributes, never genre slots, and the export separates them so the core
 #: genre list can be judged on its own.
@@ -705,14 +707,41 @@ def build_popularity_report(*, artist: str | None = None, album: str | None = No
     """
     predicate, params = _scope(artist=artist, album=album)
 
-    with db_session() as session:
-        rows = (
-            session.execute(
-                text(_POPULARITY_REPORT_SELECT.format(where=predicate)), params
+    # ⭐ ONE FOLDER, TWO EDITIONS. Mixing MUSICBRAINZ_ALBUMID values inside one
+    # artist+album is what splits the album in Navidrome (reported on Faun's
+    # Buch der Balladen: the standard and Limited releases, same group).
+    #
+    # ⚠️ COMPUTED AS ITS OWN TINY QUERY. It used to be derived from the main
+    # result set, which forced that whole set to be materialised in memory first
+    # (see the streaming note below). This reads three columns and builds the
+    # same map for orders of magnitude less memory.
+    _album_release_ids: dict[tuple[str, str], set[str]] = {}
+    try:
+        with db_session() as session:
+            _album_rows = session.execute(
+                text(
+                    "SELECT album_artist, artist, album, musicbrainz_albumid"
+                    " FROM tracks"
+                    f" WHERE {predicate}"
+                    " AND COALESCE(musicbrainz_albumid, '') <> ''"
+                ),
+                params,
+            ).fetchall()
+        for _album_row in _album_rows or []:
+            _mapping = _album_row._mapping
+            _key = (
+                str(_mapping.get("album_artist") or _mapping.get("artist") or "")
+                .strip().casefold(),
+                str(_mapping.get("album") or "").strip().casefold(),
             )
-            .mappings()
-            .all()
-        )
+            _release = str(_mapping.get("musicbrainz_albumid") or "").strip()
+            if _release:
+                _album_release_ids.setdefault(_key, set()).add(_release.casefold())
+    except Exception as exc:
+        logger.debug("Album release-id scan failed", error=str(exc))
+    _split_albums = {
+        key for key, releases in _album_release_ids.items() if len(releases) > 1
+    }
 
     # ⭐ ONE QUERY FOR THE WHOLE FILE, not one per row.
     #
@@ -732,61 +761,58 @@ def build_popularity_report(*, artist: str | None = None, album: str | None = No
     writer = csv.writer(buffer)
     writer.writerow(POPULARITY_REPORT_COLUMNS)
 
-    # ⭐ ONE FOLDER, TWO EDITIONS. Mixing MUSICBRAINZ_ALBUMID values inside one
-    # artist+album is what splits the album in Navidrome (reported on Faun's
-    # Buch der Balladen: the standard and Limited releases, same group).
-    # Computed from the rows already in hand — no second query, no window SQL
-    # the report's column parser would trip over.
-    _album_release_ids: dict[tuple[str, str], set[str]] = {}
-    for _row in rows:
-        _key = (
-            str(_row.get("album_artist") or _row.get("artist") or "").strip().casefold(),
-            str(_row.get("album") or "").strip().casefold(),
+    # ⭐⭐ STREAM THE ROWS.
+    #
+    # Reported: exporting this CSV WHILE a genre rebuild ran took Postgres down.
+    # ``.mappings().all()`` held every expanded row (~68k) in memory at once,
+    # next to a 68k-entry playlist map and the finished file, while the genre
+    # apply was writing chunked UPDATEs. A server-side cursor keeps one batch
+    # alive at a time and releases the snapshot as it goes.
+    with db_session() as session:
+        result = session.execute(
+            text(_POPULARITY_REPORT_SELECT.format(where=predicate)),
+            params,
+            execution_options={"stream_results": True, "yield_per": _STREAM_BATCH},
         )
-        _release = str(_row.get("musicbrainz_albumid") or "").strip()
-        if _release:
-            _album_release_ids.setdefault(_key, set()).add(_release.casefold())
-    _split_albums = {
-        key for key, releases in _album_release_ids.items() if len(releases) > 1
-    }
-
-    for position, row in enumerate(rows, start=1):
-        last_scanned = _newest_timestamp(
-            row.get("lastfm_last_updated"),
-            row.get("listenbrainz_last_updated"),
-        )
-        values = []
-        for column in POPULARITY_REPORT_COLUMNS[1:]:
-            if column == "last_scanned":
-                values.append(last_scanned)
-            elif column == "score_diagnostic":
-                values.append(_score_diagnostic(row))
-            elif column == "mb_id_diagnostic":
-                _row_key = (
-                    str(row.get("album_artist") or row.get("artist") or "").strip().casefold(),
-                    str(row.get("album") or "").strip().casefold(),
-                )
-                values.append(
-                    _mb_id_diagnostic(
-                        row, album_has_multiple_releases=_row_key in _split_albums,
+        row_iter = result.mappings()
+        for position, row in enumerate(row_iter, start=1):
+            last_scanned = _newest_timestamp(
+                row.get("lastfm_last_updated"),
+                row.get("listenbrainz_last_updated"),
+            )
+            values = []
+            for column in POPULARITY_REPORT_COLUMNS[1:]:
+                if column == "last_scanned":
+                    values.append(last_scanned)
+                elif column == "score_diagnostic":
+                    values.append(_score_diagnostic(row))
+                elif column == "mb_id_diagnostic":
+                    _row_key = (
+                        str(row.get("album_artist") or row.get("artist") or "").strip().casefold(),
+                        str(row.get("album") or "").strip().casefold(),
                     )
-                )
-            elif column == "playlists_included_in":
-                values.append(playlists_by_track.get(str(row.get("id") or ""), ""))
-            elif column == "genre_source_groups":
-                values.append(_genre_source_groups_cell(row))
-            elif column == "genre_output_core":
-                values.append(_genre_output_core_cell(row))
-            elif column == "genre_output_markers":
-                values.append(_genre_output_markers_cell(row))
-            elif column in _GENRE_COLUMNS:
-                values.append(_genre_cell(row.get(column)))
-            elif column in _SOURCE_LIST_COLUMNS:
-                values.append(_source_list_cell(row.get(column)))
-            else:
-                values.append(row.get(column))
-        # ``None`` becomes an empty cell; everything else is written as stored.
-        writer.writerow([position] + values)
+                    values.append(
+                        _mb_id_diagnostic(
+                            row, album_has_multiple_releases=_row_key in _split_albums,
+                        )
+                    )
+                elif column == "playlists_included_in":
+                    values.append(playlists_by_track.get(str(row.get("id") or ""), ""))
+                elif column == "genre_source_groups":
+                    values.append(_genre_source_groups_cell(row))
+                elif column == "genre_output_core":
+                    values.append(_genre_output_core_cell(row))
+                elif column == "genre_output_markers":
+                    values.append(_genre_output_markers_cell(row))
+                elif column in _GENRE_COLUMNS:
+                    values.append(_genre_cell(row.get(column)))
+                elif column in _SOURCE_LIST_COLUMNS:
+                    values.append(_source_list_cell(row.get(column)))
+                else:
+                    values.append(row.get(column))
+            # ``None`` becomes an empty cell; everything else is written as
+            # stored.
+            writer.writerow([position] + values)
     return buffer.getvalue()
 
 
