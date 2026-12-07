@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import time
 
 from services.popularity import popularity_report_export_service as export
 from services.popularity import popularity_report_service as svc
@@ -43,10 +44,17 @@ def test_a_held_lock_reports_blocked(monkeypatch):
 
     monkeypatch.setattr(lock, "catalogue_mutation_lock", lambda *a, **k: _Held())
 
-    job = export.create_report_job()
-    for _ in range(50):
-        import time
+    started = export.create_report_job()
 
+    # ⚠️ POLL THE JOB, NOT THE SNAPSHOT ``create_report_job`` RETURNED.
+    # ``_view`` copies the dict, so the returned object keeps whatever status it
+    # had at call time. This test only used to pass because the worker thread
+    # happened to finish before the copy was taken: the worker is dispatched
+    # asynchronously, so the snapshot is usually "running". Wait for the LIVE
+    # job to reach a terminal state instead, and allow for the worker being
+    # slow to be scheduled.
+    for _ in range(200):
+        job = export.get_report_job(started["id"]) or {}
         if job.get("status") in {"blocked", "done", "error"}:
             break
         time.sleep(0.05)

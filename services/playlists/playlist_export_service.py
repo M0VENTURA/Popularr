@@ -5,6 +5,12 @@ tracks into a ZIP archive (stored, not compressed — audio is already
 compressed) in the system temp dir.  The frontend polls
 ``GET /api/playlists/export/status/<job_id>`` and downloads the finished
 archive from ``GET /api/playlists/export/download/<job_id>``.
+
+⚠️ THE JOB MUST BE READABLE FROM EVERY WORKER. The app runs several hypercorn
+worker processes with independent module globals, so a job kept only in
+``_JOBS`` was invisible to the worker that happened to serve the poll or the
+download — the archive existed on disk while the request answered "not ready".
+Each job also writes a ``job_store`` sidecar and readers fall back to it.
 """
 
 from __future__ import annotations
@@ -12,18 +18,22 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-import tempfile
 import threading
 import time
 import uuid
 import zipfile
 
 from helpers.config_helpers import get_config
+from services.infrastructure import job_store
 
 _JOBS: dict[str, dict] = {}
 _LOCK = threading.Lock()
 # Keep at most this many finished/in-flight jobs; older ZIPs are deleted.
 _MAX_JOBS = 5
+
+#: Progress writes are throttled: the worker calls this once per FILE, and a
+#: large playlist would otherwise rewrite the sidecar hundreds of times.
+_PROGRESS_WRITE_INTERVAL = 1.0
 
 _UNSAFE_RE = re.compile(r'[\\/:*?"<>|]+')
 
@@ -144,63 +154,91 @@ def _build_export_entries(playlist_name: str, tracks: list[dict]) -> tuple[list[
     return entries, skipped
 
 
+def _export_dir(job_id: str) -> str:
+    """Per-job folder so the ZIP basename is the human-friendly playlist name.
+
+    ``job_store.job_dir`` with no prefix (playlist jobs have always used the
+    bare id, unlike the popularity report's ``report-`` prefix).
+    """
+    return job_store.job_dir(job_id)
+
+
+def _persist(job: dict, *, min_interval: float = 0.0) -> None:
+    """Record the job where every worker can read it (see module docstring)."""
+    job_store.persist_job(
+        job,
+        _export_dir(str(job.get("id") or "")),
+        volatile=("entries",),
+        min_interval=min_interval,
+    )
+
+
 def _export_worker(job: dict) -> None:
-    # Per-job folder so the ZIP basename is the human-friendly playlist name
-    # (send_file derives the attachment filename from the path).
-    export_dir = os.path.join(tempfile.gettempdir(), "popularr_exports", job["id"])
-    os.makedirs(export_dir, exist_ok=True)
-    zip_path = os.path.join(export_dir, f"{safe_arcname(job['name'])}.zip")
+    zip_path = job["zip_path"]
     try:
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as archive:
             total = len(job["entries"])
             for index, entry in enumerate(job["entries"], start=1):
                 job["current"] = os.path.basename(entry["file_path"])
                 job["done"] = index - 1
+                _persist(job, min_interval=_PROGRESS_WRITE_INTERVAL)
                 try:
                     archive.write(entry["file_path"], entry["arcname"])
                 except Exception as exc:
                     job["skipped"].append({"title": entry["arcname"], "reason": str(exc)})
         job["status"] = "done"
-        job["zip_path"] = zip_path
         job["done"] = len(job["entries"])
     except Exception as exc:
         job["status"] = "error"
         job["error"] = str(exc)
     finally:
         job["finished"] = time.time()
+        # Terminal state must always land, so another worker can serve it.
+        _persist(job)
 
 
 def create_export_job(playlist_name: str, tracks: list[dict]) -> dict:
     """Start a background ZIP job for a playlist's tracks; returns the job."""
     entries, skipped = _build_export_entries(playlist_name, tracks)
+    job_id = uuid.uuid4().hex
+    export_dir = _export_dir(job_id)
+    zip_path = os.path.join(export_dir, f"{safe_arcname(playlist_name)}.zip")
     job: dict = {
-        "id": uuid.uuid4().hex,
+        "id": job_id,
         "name": playlist_name,
         "status": "pending" if entries else "error",
         "total": len(entries),
         "done": 0,
         "current": "",
         "skipped": skipped,
-        "zip_path": None,
+        "zip_path": zip_path,
         "error": "No local audio files found for this playlist" if not entries else None,
         "created": time.time(),
         "finished": None,
+        # Internal: the entry list is needed by the worker and must never be
+        # recorded (see ``volatile`` in ``_persist``).
+        "entries": entries,
     }
     with _LOCK:
         _prune_locked()
         _JOBS[job["id"]] = job
+    _persist(job)
     if entries:
+        os.makedirs(export_dir, exist_ok=True)
         asyncio.get_running_loop().create_task(asyncio.to_thread(_export_worker, job))
     return job
 
 
 def get_export_job(job_id: str) -> dict | None:
-    """Public job view (no internal entry list)."""
+    """Public job view (no internal entry list), from any worker."""
     with _LOCK:
         job = _JOBS.get(job_id)
-        if not job:
-            return None
-        return {key: value for key, value in job.items() if key != "entries"}
+        if job:
+            return {key: value for key, value in job.items() if key != "entries"}
+    recorded = job_store.load_job(str(job_id))
+    if not recorded:
+        return None
+    return {key: value for key, value in recorded.items() if key != "entries"}
 
 
 def _prune_locked() -> None:
@@ -208,10 +246,5 @@ def _prune_locked() -> None:
         return
     oldest = sorted(_JOBS.values(), key=lambda j: j["created"])[: len(_JOBS) - _MAX_JOBS + 1]
     for job in oldest:
-        zip_path = job.get("zip_path")
-        if zip_path and os.path.isfile(zip_path):
-            try:
-                os.remove(zip_path)
-            except OSError:
-                pass
         _JOBS.pop(job["id"], None)
+        job_store.remove_job(str(job["id"]))
