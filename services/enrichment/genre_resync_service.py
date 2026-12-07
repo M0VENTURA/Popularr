@@ -523,6 +523,7 @@ def resync_genres(
     sync_navidrome: bool | None = None,
     purge_unsupported: bool = False,
     on_progress: Callable[[int, int, int], None] | None = None,
+    audit_sink: list | None = None,
 ) -> dict[str, Any]:
     """Recompute final genres for stored tracks from their stored evidence.
 
@@ -549,6 +550,27 @@ def resync_genres(
     """
     started = time.monotonic()
     max_genres = _track_limit()
+
+    # ⭐⭐ READINESS CHECK BEFORE A LONG JOB.
+    #
+    # Reported: the preview ran while PostgreSQL entered recovery, so it read a
+    # half-available database and its results (playlist index, unresolved 997 →
+    # 12) were unusable. A long pass must not START against a recovering server;
+    # it waits briefly, and refuses with a clear message rather than producing a
+    # result that has to be thrown away.
+    if _db_is_recovering() and not _wait_for_db_recovery(60.0):
+        return {
+            "ok": False,
+            "dry_run": dry_run,
+            "error": (
+                "the database is restarting — wait for it to finish and retry"
+            ),
+            "tracks": 0,
+            "changed": 0,
+            "with_evidence": 0,
+            "changed_tracks": [],
+            "aborted": True,
+        }
 
     _cfg_tags, _cfg_navidrome = _resync_tag_options()
     if write_file_tags is None:
@@ -650,6 +672,20 @@ def resync_genres(
                 needs_evidence.append(track_id)
                 continue
             with_evidence += 1
+
+            # ⭐⭐⭐ EVIDENCE AUDIT ROW (dry run only).
+            #
+            # Reported: "confirm whether the stored evidence contains the
+            # subgenre the CSV provider columns show, or whether it was cut by
+            # the old by='order' clamp before storage." That question can only be
+            # answered from what the pipeline ACTUALLY reads, so the preview
+            # exports it: the exact source map, the classified candidates with
+            # their scores, and the rejection reasons.
+            if dry_run and audit_sink is not None:
+                try:
+                    audit_sink.append(_pipeline_audit_row(row, source_map, max_genres))
+                except Exception as exc:
+                    logger.debug("Genre audit row failed", error=str(exc))
 
             proposed_str = final_by_id.get(track_id) or ""
             if not proposed_str:
@@ -813,13 +849,89 @@ def resync_genres(
     }
 
 
+def _pipeline_audit_row(
+    row: dict[str, Any],
+    source_map: dict[str, Any],
+    max_genres: int,
+) -> dict[str, Any]:
+    """What the pipeline read for one track, and what it did with it.
+
+    Answers the audit question directly: is a subgenre absent because the
+    PROVIDER never stored it, or because aggregation dropped it? Only a dry run
+    builds these — it runs the same selector the resync uses, so the candidates
+    and rejection reasons are the real ones.
+    """
+    from services.enrichment.genre_pipeline import run_genre_pipeline
+
+    result = run_genre_pipeline(
+        source_map,
+        album_title=str(row.get("album") or ""),
+        track_title=str(row.get("title") or ""),
+        existing_genres=row.get("genres"),
+        max_genres=max_genres,
+    )
+    candidates = []
+    for entry in result.get("candidates") or []:
+        candidates.append({
+            "genre_id": entry.get("candidate_genre_id") or entry.get("id"),
+            "display": entry.get("display") or entry.get("genre_display"),
+            "score": entry.get("score"),
+            "selected": bool(
+                entry.get("selected")
+                or (
+                    entry.get("candidate_genre_id")
+                    and entry.get("candidate_genre_id") in set(result.get("genres") or [])
+                )
+            ),
+            "specificity": entry.get("candidate_specificity") or entry.get("specificity"),
+            "sources": sorted(entry.get("sources") or []),
+            "entities": sorted(entry.get("entities") or []),
+            "rejection_reason": entry.get("rejection_reason"),
+        })
+    return {
+        "track_id": str(row.get("id") or ""),
+        "artist": row.get("artist"),
+        "album": row.get("album"),
+        "title": row.get("title"),
+        "stored_genres": str(row.get("genres") or ""),
+        "stored_genre_source": row.get("genre_source"),
+        "stored_genre_pipeline_version": row.get("genre_pipeline_version"),
+        # The evidence the pipeline ACTUALLY reads (provider columns, not the
+        # stored final value).
+        "evidence": {key: value for key, value in (source_map or {}).items()},
+        "provider_columns_present": sorted(
+            key for key, value in (source_map or {}).items() if value
+        ),
+        "candidates": candidates,
+        "selected": list(result.get("genres") or []),
+        "markers": list(result.get("markers") or []),
+        "removed": list(result.get("removed") or []),
+        "pipeline_version": result.get("pipeline_version"),
+        "input_hash": result.get("input_hash"),
+    }
+
+
 def preview_genres(
     *,
     artist: str | None = None,
     album: str | None = None,
     limit_tracks: int | None = None,
+    with_evidence_audit: bool = False,
 ) -> dict[str, Any]:
-    """Convenience wrapper: a dry run that writes nothing."""
-    return resync_genres(
-        artist=artist, album=album, limit_tracks=limit_tracks, dry_run=True
+    """Convenience wrapper: a dry run that writes nothing.
+
+    ``with_evidence_audit`` additionally returns ``evidence_audit``: one row per
+    track carrying the provider evidence the pipeline READ, every classified
+    candidate with its score, and why each was rejected.
+    """
+    audit: list | None = [] if with_evidence_audit else None
+    result = resync_genres(
+        artist=artist,
+        album=album,
+        limit_tracks=limit_tracks,
+        dry_run=True,
+        audit_sink=audit,
     )
+    if with_evidence_audit:
+        result["evidence_audit"] = audit or []
+    return result

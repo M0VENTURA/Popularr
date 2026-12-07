@@ -1888,15 +1888,52 @@ def _escape_lucene(value: str) -> str:
 def _merge_artist_genre_sources(
     sources: dict[str, list[str]], max_genres: int = 2
 ) -> list[str]:
-    """Rank artist-level candidates: source PRIORITY first, then vote order."""
+    """Rank artist-level candidates: source PRIORITY first, then vote order.
+
+    ⚠️ EVERY VALUE GOES THROUGH THE SAME CLASSIFIER AS TRACK EVIDENCE.
+
+    Reported: artist fallback produced identical WRONG pairs across unrelated
+    artists — coldwave+gothic rock on ~30 punk bands, metalcore+speed metal on
+    metal bands, black metal+death metal on Rammstein/Ozzy/Rob Zombie,
+    Atmospheric+musiques de Noël on Christmas artists. The old filter here was
+    only ``is_junk_genre``/``is_admin_genre``, which let MOODS (Atmospheric,
+    Energetic, Dark), GEOGRAPHY (Australian, Danish), audience tags (female
+    vocalists) and source artefacts (5+ Wochen, Chart, Eurovision, South Korea,
+    video games) through as if they were genres.
+
+    ``classify_vocabulary_value`` is the single authority the track pipeline
+    already uses, so a value that cannot name a track's genre can no longer name
+    an artist's either.
+    """
     ranked: list[str] = []
     seen: set[str] = set()
     junk_enabled = _junk_filter_enabled()
+
+    def _classify(name: str) -> str:
+        try:
+            from services.enrichment.genre_vocabulary import get_vocabulary
+
+            return str(get_vocabulary().classify(name).kind or "").strip().lower()
+        except Exception:
+            return ""
+
+    #: The classifier's genre kind, resolved lazily with the classifier so this
+    #: module does not depend on the vocabulary module at import time.
+    try:
+        from services.enrichment.genre_vocabulary import KIND_GENRE as _KIND_GENRE
+    except Exception:
+        _KIND_GENRE = "genre"
 
     for source in _ARTIST_GENRE_SOURCE_ORDER:
         for raw in sources.get(source) or []:
             name = str(raw or "").strip()
             if not name or is_junk_genre(name, enabled=junk_enabled) or is_admin_genre(name):
+                continue
+            # Only a GENRE may fill an artist-fallback slot. A mood, geography,
+            # attribute, content or junk value is never one.
+            if _classify(name) != _KIND_GENRE:
+                continue
+            if not is_playlist_pool_genre(name):
                 continue
             key = normalize_genre_for_vote(name)
             if not key or key in seen:
@@ -1944,32 +1981,43 @@ def fallback_genres_for_artist(
             return list(cached)
 
     sources: dict[str, list[str]] = {}
-    library = _artist_genres_from_library(
-        artist,
-        exclude_track_id=exclude_track_id,
-        exclude_album=exclude_album,
-    )
-    if library:
-        sources["library"] = library
-    else:
-        sources["musicbrainz"] = _artist_genres_from_musicbrainz(artist)
-        sources["discogs"] = _artist_genres_from_discogs(artist)
-        sources["lastfm"] = _artist_genres_from_lastfm(artist)
+    # ⭐⭐ EXTERNAL ARTIST-LEVEL EVIDENCE ONLY.
+    #
+    # Reported: the fallback produced identical WRONG pairs on unrelated
+    # artists, most flagged ``from_local=True``. The local branch read
+    # ``tracks.genres`` for the artist's other albums — but that column holds
+    # POPULARR-GENERATED output, so the fallback was re-feeding Popularr's own
+    # (often wrong) answers back into the next calculation, and a VA/compilation
+    # row's blend leaked onto every performer on it.
+    #
+    # Popularr output is not evidence. Only provider ARTIST metadata may seed a
+    # fallback; when none exists the correct answer is "no fallback", not "the
+    # last thing we wrote".
+    sources["musicbrainz"] = _artist_genres_from_musicbrainz(artist)
+    sources["discogs"] = _artist_genres_from_discogs(artist)
+    sources["lastfm"] = _artist_genres_from_lastfm(artist)
 
     resolved = _merge_artist_genre_sources(sources, max_genres=max_genres)
 
+    # ⭐ A FAILURE IS CACHED TOO. Reported: "Korn resolves ~25 times with
+    # differing results; Nirvana returns two different pairs." The empty answer
+    # was never stored, so every track re-ran the provider lookups and could see
+    # a different provider snapshot each time. Caching the empty list makes the
+    # SAME input give the SAME answer for the whole run.
+    with _ARTIST_GENRE_FALLBACK_LOCK:
+        _ARTIST_GENRE_FALLBACK_CACHE[key] = list(resolved)
+        _ARTIST_GENRE_FALLBACK_CACHE.move_to_end(key)
+        while len(_ARTIST_GENRE_FALLBACK_CACHE) > _ARTIST_GENRE_FALLBACK_MAX:
+            _ARTIST_GENRE_FALLBACK_CACHE.popitem(last=False)
     if resolved:
-        with _ARTIST_GENRE_FALLBACK_LOCK:
-            _ARTIST_GENRE_FALLBACK_CACHE[key] = list(resolved)
-            _ARTIST_GENRE_FALLBACK_CACHE.move_to_end(key)
-            while len(_ARTIST_GENRE_FALLBACK_CACHE) > _ARTIST_GENRE_FALLBACK_MAX:
-                _ARTIST_GENRE_FALLBACK_CACHE.popitem(last=False)
         logger.info(
             "Artist genre fallback resolved",
             artist=artist,
             genres=resolved,
-            from_local=bool(library),
+            source="external",
         )
+    else:
+        logger.debug("Artist genre fallback empty", artist=artist)
     return resolved
 
 

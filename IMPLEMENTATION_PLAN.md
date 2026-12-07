@@ -612,6 +612,25 @@ Phase 5 review additions:
 - Album save adds `disk_status` (COMPLETE / BACKGROUND_QUEUED /
   CONTINUES_IN_BACKGROUND) so a backgrounded-or-abandoned save no longer reads
   as an unexplained contradiction.
+- Genre resync review fixes:
+  - `preview_genres(with_evidence_audit=True)` returns one row per track with the
+    provider evidence the pipeline READ, every classified candidate with its
+    score/specificity/sources and its rejection reason, plus the stored value
+    and pipeline hash — so "was the subgenre never stored, or dropped by
+    aggregation?" is answerable from production data.
+  - Artist fallback is built ONLY from external artist-level providers. The
+    local `tracks.genres` branch was removed: it re-fed Popularr's own output
+    (and VA blends) back in, which is why `from_local=True` pairs appeared
+    across unrelated artists.
+  - Artist fallback values go through the same vocabulary classifier as track
+    evidence, so moods/geography/audience/source artefacts (Atmospheric,
+    Australian, female vocalists, 5+ Wochen, Eurovision, video games) cannot
+    occupy a slot. Capped at 2 (artist-only fills at most one).
+  - The fallback cache stores EMPTY results too, so one artist resolves once per
+    run and the same input always gives the same answer.
+  - `resync_genres` refuses to start while PostgreSQL is recovering (waits 60s,
+    then returns `aborted` with a clear message) so a degraded run cannot
+    produce unusable index/preview results.
 - slskd login health: `connection_status` requires both connected AND logged in
   (legacy "Connected" accepted; explicit isLoggedIn=false wins).
 - Search ownership survives restarts via `slskd_owned_searches` (migration 052).
