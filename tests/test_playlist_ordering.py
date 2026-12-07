@@ -934,31 +934,41 @@ class TestTheOrderingConfigIsExposed:
     REBUILT = ("test_site/templates/Pages/config.html",
                "test_site/static/js/pages/config.js")
 
+    @staticmethod
+    def _schema_fields(group: str) -> dict[str, dict]:
+        from helpers.config_schema import fields_for_group
+
+        return {f["key"]: f for f in fields_for_group(group, {}, section="playlists")}
+
     @pytest.mark.parametrize("tree", [LIVE, REBUILT], ids=["live", "test_site"])
     def test_the_order_mode_is_configurable(self, tree):
         from pathlib import Path
 
+        from helpers.config_schema import fields_for_group, groups
+
         root = Path(__file__).resolve().parents[1]
         html = (root / tree[0]).read_text(encoding="utf-8")
         js = (root / tree[1]).read_text(encoding="utf-8")
-        assert 'id="playlists_order_mode"' in html
+        # The control is schema-rendered into the `global` group, not hand-written.
+        assert "global" in groups("playlists")
+        field = self._schema_fields("global")["playlist_order_mode"]
+        assert field["id"] == "playlists_order_mode"
+        assert "schema_playlists_global" in html
         assert "playlist_order_mode" in js, "the value must be collected, or it never persists"
-        for option in ("final_score", "popularity", "stored"):
-            assert f'value="{option}"' in html, f"the {option} option must be offered"
+        offered = {value for value, _label in field["options"]}
+        for option in ("stars_v2", "final_score", "popularity", "stored"):
+            assert option in offered, f"the {option} option must be offered"
+        assert fields_for_group("global", {}, section="playlists")
 
     @pytest.mark.parametrize("tree", [LIVE, REBUILT], ids=["live", "test_site"])
-    def test_the_final_score_mode_is_the_default(self, tree):
+    def test_the_v2_mode_is_the_default(self, tree):
         from pathlib import Path
 
         root = Path(__file__).resolve().parents[1]
-        html = (root / tree[0]).read_text(encoding="utf-8")
         js = (root / tree[1]).read_text(encoding="utf-8")
-        assert "get('playlist_order_mode', 'final_score')" in html, (
-            f"{tree[0]}: the default option must be Final score"
-        )
-        assert "getValue('playlists_order_mode', 'final_score')" in js, (
-            f"{tree[1]}: the page script default must agree"
-        )
+        assert self._schema_fields("global")["playlist_order_mode"]["default"] == "stars_v2"
+        # The page script must carry the same default, or a save resets it.
+        assert "stars_v2" in js
 
     @pytest.mark.parametrize("tree", [LIVE, REBUILT], ids=["live", "test_site"])
     def test_the_per_artist_cap_preserves_an_explicit_zero(self, tree):
@@ -968,7 +978,10 @@ class TestTheOrderingConfigIsExposed:
         root = Path(__file__).resolve().parents[1]
         html = (root / tree[0]).read_text(encoding="utf-8")
         js = (root / tree[1]).read_text(encoding="utf-8")
-        assert 'id="playlists_max_per_artist"' in html
+        assert self._schema_fields("global")["genre_playlists_max_per_artist"]["id"] == (
+            "playlists_max_per_artist"
+        )
+        assert "schema_playlists_global" in html
         idx = js.index("genre_playlists_max_per_artist")
         window = js[idx: idx + 260]
         assert "Math.max(0, raw)" in window, (
@@ -980,25 +993,29 @@ class TestTheOrderingConfigIsExposed:
         from pathlib import Path
 
         root = Path(__file__).resolve().parents[1]
-        html = (root / tree[0]).read_text(encoding="utf-8")
         js = (root / tree[1]).read_text(encoding="utf-8")
-        idx = html.index('id="playlists_interleave_artists"')
-        assert "checked" in html[idx: idx + 200], "the default must be on"
+        field = self._schema_fields("global")["playlist_interleave_artists"]
+        assert field["id"] == "playlists_interleave_artists"
+        assert field["default"] is True, "the default must be on"
         assert "playlist_interleave_artists" in js
 
-    def test_an_unknown_order_mode_falls_back_to_final_score(self):
+    def test_an_unknown_order_mode_falls_back_to_the_v2_default(self):
         """A stale config must not silently select legacy behaviour."""
         from services.popularity.stages.finalise_stage import (
             _resolve_playlist_order_mode,
         )
 
-        assert _resolve_playlist_order_mode("nonsense") == "final_score"
-        assert _resolve_playlist_order_mode(None) == "final_score"
+        # ⭐ THE DEFAULT IS NOW ``stars_v2``: a generated playlist is V2 output, so
+        # its order comes from V2 evidence (stars, then the age-adjusted catalogue
+        # score). ``final_score`` is the retired V1 blended score and is reachable
+        # only by naming it explicitly.
+        assert _resolve_playlist_order_mode("nonsense") == "stars_v2"
+        assert _resolve_playlist_order_mode(None) == "stars_v2"
         assert _resolve_playlist_order_mode("STORED") == "stored"
         assert _resolve_playlist_order_mode("popularity") == "popularity"
+        assert _resolve_playlist_order_mode("final_score") == "final_score"
         # ``prominence`` was the value of the OLD default ("Global popularity").
-        # It must follow the new default rather than silently restoring the
-        # listener-based order the change replaced.
+        # It maps to the V1 score it was written against, NOT to the new default.
         assert _resolve_playlist_order_mode("prominence") == "final_score"
 
     def test_the_new_keys_survive_a_config_round_trip(self, tmp_path, monkeypatch):

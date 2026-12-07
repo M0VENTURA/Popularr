@@ -72,20 +72,24 @@ _PLAYLIST_FIELDS: tuple[ConfigField, ...] = (
         id="playlists_order_mode",
         label="Track Ordering",
         kind="select",
-        default="final_score",
+        default="stars_v2",
         group="global",
         options=(
-            ("final_score", "Final score (recommended)"),
+            ("stars_v2", "Stars, then V2 adjusted score (recommended)"),
+            ("final_score", "Final score (V1 score)"),
             ("popularity", "Global popularity"),
             # Legacy spelling the old page accepted as "global popularity".
             ("prominence", "Global popularity (legacy 'prominence')"),
             ("stored", "Stored score (album-relative)"),
         ),
         help=(
-            "<strong>Final score</strong>: 5★ first, then 4★, ranked by the score shown "
-            "on the track page. <strong>Global popularity</strong>: raw Last.fm/ListenBrainz "
-            "counts. <strong>Stored score</strong>: relative to each track's own album. "
-            "Default: <strong>Final score</strong>"
+            "<strong>Stars, then V2 adjusted score</strong>: 5★ first, then within each "
+            "star tier by the age-adjusted catalogue score Rating V2 computed. "
+            "<strong>Final score</strong> is the retired V1 score (star tier, then the "
+            "V1 blended value) and is kept only for configs that still name it. "
+            "<strong>Global popularity</strong>: raw Last.fm/ListenBrainz counts. "
+            "<strong>Stored score</strong>: relative to each track's own album. "
+            "Default: <strong>Stars, then V2 adjusted score</strong>"
         ),
     ),
     ConfigField(
@@ -537,7 +541,7 @@ _PLAYLIST_FIELDS = _PLAYLIST_FIELDS + (
         key="covers_playlist_enabled", id="playlists_covers_enabled",
         label="Create Great Covers Playlist", kind="bool", default=False,
         group="covers_master", layout="setting",
-        help="3★–5★ tracks identified by cover detection, ranked by global popularity.",
+        help="4★–5★ tracks identified by cover detection, ranked by global popularity.",
     ),
     ConfigField(
         key="covers_playlist_name", id="playlists_covers_name",

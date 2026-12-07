@@ -2483,21 +2483,30 @@ def _resolve_playlist_order_mode(value: Any) -> str:
     """Normalise ``playlists.playlist_order_mode`` to a supported mode.
 
     Modes:
-      * ``final_score`` — the track's stored final score (the "Score" shown on
-        the track page). This is the recommended default.
+      * ``stars_v2``    — star tier first, then the age-adjusted catalogue score
+        Rating V2 computed (``v2_adjusted_score``, with the catalogue percentile
+        as its tie-break). THIS IS THE DEFAULT: a generated playlist belongs to
+        the V2 engine, so its order must come from V2 evidence, not the retired
+        V1 blended ``final_score``.
+      * ``final_score`` — the V1 stored final score. Kept only for configs that
+        still name it.
       * ``popularity``  — raw Last.fm / ListenBrainz listener counts.
       * ``stored``      — the album/artist-relative ``popularity_score``.
 
     ⚠️ ``prominence`` was the value of the previous default ("Global
     popularity"). It maps to ``final_score`` rather than to ``popularity``: a
-    config written while that was the default must follow the new default, and
-    anyone who deliberately wants the old listener-based ordering now selects
-    "Global popularity", which persists ``popularity``.
+    config written while that was the default must follow the default it was
+    written against, and anyone who deliberately wants the old listener-based
+    ordering now selects "Global popularity", which persists ``popularity``.
     """
-    mode = str(value or "final_score").strip().lower()
+    mode = str(value or "stars_v2").strip().lower()
     if mode == "prominence":
         return "final_score"
-    return mode if mode in ("final_score", "popularity", "stored") else "final_score"
+    return (
+        mode
+        if mode in ("stars_v2", "final_score", "popularity", "stored")
+        else "stars_v2"
+    )
 
 
 def _effective_order_score(
@@ -2505,6 +2514,24 @@ def _effective_order_score(
     mode: str,
 ) -> float:
     """The score a PLAYLIST sorts on."""
+    if mode == "stars_v2":
+        # ⭐ THE SCORE THE RATING FORMULA ACTUALLY COMPUTED. ``v2_adjusted_score``
+        # is written by the V2 apply; it falls back to the V2 catalogue percentile
+        # for a row the apply did not touch, and only then to the V1 value — in
+        # that order, because a playlist ordered by V2 evidence must not silently
+        # revert to the retired blended score just because one row is missing.
+        adjusted = row.get("v2_adjusted_score")
+        if adjusted is not None and float(adjusted or 0) > 0:
+            return float(adjusted)
+        percentile = row.get("v2_catalogue_percentile")
+        if percentile is not None and float(percentile or 0) > 0:
+            return float(percentile)
+        return float(
+            row.get("final_score")
+            or row.get("popularity_score")
+            or row.get("score")
+            or 0
+        )
     if mode == "final_score":
         return float(
             row.get("final_score")
@@ -2524,7 +2551,7 @@ def _effective_order_score(
 
 def _playlist_order_key(
     row: dict[str, Any],
-    mode: str = "final_score",
+    mode: str = "stars_v2",
 ) -> tuple:
     """Full sort key for a generated playlist, most preferred first.
 
@@ -6081,6 +6108,23 @@ def _parent_rollups_enabled() -> bool:
         return True
 
 
+def _rollup_exclusions() -> dict[str, tuple[str, ...]]:
+    """Parent genre id -> children that must NOT roll up into it.
+
+    A vocabulary parent says "these are the same family"; a ROLLUP says "these
+    belong in the same playlist". Post-Punk, Hardcore Punk and Ska are the former
+    and not the latter, so the exclusion lives here rather than in the taxonomy.
+    """
+    try:
+        from helpers.config_helpers import get_playlists_config
+
+        return dict(get_playlists_config().get("genre_playlists_rollup_exclusions") or {})
+    except Exception:
+        from helpers.config_helpers import DEFAULT_ROLLUP_EXCLUSIONS
+
+        return dict(DEFAULT_ROLLUP_EXCLUSIONS)
+
+
 def refresh_genre_playlists_for_album(
     artist: str,
     album: str,
@@ -6741,6 +6785,27 @@ def _create_genre_top_track_playlists(
                     if not _main:
                         continue
                     _display = str(_main.get("display") or _main.get("id") or "").strip()
+                    # ⭐ AN EXCLUDED CHILD KEEPS ITS LEAF PLAYLIST AND STAYS OUT OF
+                    # THE PARENT ROLLUP.
+                    #
+                    # Reported: "add exclusions so Post-Punk, Hardcore Punk, Ska
+                    # etc. don't feed Punk". The vocabulary files all three under
+                    # punk — correct for the genre engines — but "Punk - Top
+                    # Tracks" is an audience list and those are separate branches.
+                    # The leaf playlist ("Post-Punk - Top Tracks") is untouched;
+                    # only the rollup membership is withheld.
+                    _excluded_for = _rollup_exclusions().get(
+                        str(_main.get("id") or "").strip().casefold(), ()
+                    )
+                    if _excluded_for:
+                        _leaf_display = str(
+                            genre_display.get(_leaf_key)
+                            or _entry.get("genres", [""])[0]
+                            or ""
+                        ).strip()
+                        _leaf_folded = _leaf_display.casefold()
+                        if _leaf_folded in {v.casefold() for v in _excluded_for}:
+                            continue
                     # ⚠️ KEY IT THROUGH ``_pool_genre_key``, THE SAME NORMALISER
                     # THE LEAF POOLS USE. ``normalize_main_genre_key`` produces
                     # underscores ("hip_hop") while pool keys use spaces
@@ -8675,6 +8740,15 @@ _CURATED_ROWS_SQL = """
            COALESCE(exclude_from_stats, FALSE) AS exclude_from_stats,
            COALESCE(is_compilation, 0) AS is_compilation,
            COALESCE(is_single, FALSE) AS is_single,
+           -- ⭐ THE V2 SINGLE VERDICT, alongside the legacy flag.
+           --
+           -- Hit Singles and Hidden Gems used ``is_single`` alone, which the V1
+           -- detector wrote. Rating V2 classifies the same question more strictly
+           -- (identity + campaign + timing) and stores the answer on the track.
+           -- Reading both lets the curated lists use the V2 class while a row the
+           -- V2 apply has not reached still falls back to the legacy flag instead
+           -- of silently dropping out of the playlist.
+           single_confidence_class,
            COALESCE(is_cover, 0) AS is_cover,
            -- ⭐ The COVER verdict's per-track provenance. Without it the covers
            -- playlist cannot tell a real cover (this recording) from an
@@ -9418,6 +9492,27 @@ def audit_artist_picks_against_listeners(
     return reported
 
 
+def _curated_row_is_single(row: dict[str, Any]) -> bool:
+    """Whether a curated-list row counts as a single, V2 first.
+
+    ⭐ HIT SINGLES AND HIDDEN GEMS ARE DEFINED BY THE V2 SINGLE CLASS.
+    Rating V2 decides "is this a single" from identity confidence, campaign
+    confidence and release timing; ``is_single`` is the flatter V1 verdict.
+    Using the V1 flag alone meant a track V2 had DOWNGRADED (weak evidence, wrong
+    campaign window) still entered Hit Singles, and one V2 had UPGRADED could be
+    missing because the V1 detector never fired.
+
+    A row with no ``single_confidence_class`` has not been through a V2 apply, so
+    it keeps the legacy flag — dropping it would empty the playlist on a fresh
+    install, and the absence of a verdict is not a negative verdict.
+    """
+    klass = str(row.get("single_confidence_class") or "").strip().upper()
+    if klass:
+        # CONFIRMED_ALBUM_CYCLE, HIGH and USER are singles; MEDIUM and LOW are not.
+        return klass in ("CONFIRMED_ALBUM_CYCLE", "HIGH", "USER")
+    return bool(row.get("is_single"))
+
+
 def _create_hit_singles_playlist(
     cfg: dict[str, Any],
     rows: list[dict[str, Any]] | None = None,
@@ -9432,7 +9527,7 @@ def _create_hit_singles_playlist(
         rows = _fetch_curated_playlist_rows(min_stars=4)
     if rows is None:
         return False
-    pool = [r for r in rows if bool(r.get("is_single"))]
+    pool = [r for r in rows if _curated_row_is_single(r)]
     return _sync_single_curated_playlist(
         pl_name,
         pool,
@@ -9458,7 +9553,7 @@ def _create_hidden_gems_playlist(
         return False
     pool = [
         r for r in rows
-        if not bool(r.get("is_single"))
+        if not _curated_row_is_single(r)
         and int(r.get("is_live") or 0) == 0
         and int(r.get("is_compilation") or 0) == 0
     ]

@@ -683,7 +683,13 @@ def preview_genre_playlist_resync(
         "dry_run": True,
         "seconds": elapsed,
         "genre_changes": {
+            # ``would_change`` is every row the rewrite would touch; ``changed``
+            # is only the auto-applied subset. The UI headline reads the former.
+            "would_change": int(
+                genre_result.get("would_change", genre_result.get("changed")) or 0
+            ),
             "changed": int(genre_result.get("changed") or 0),
+            "held_back": int(genre_result.get("held_back") or 0),
             "tracks": int(genre_result.get("tracks") or 0),
             "with_evidence": int(genre_result.get("with_evidence") or 0),
             "tracks_detail": changed_tracks,

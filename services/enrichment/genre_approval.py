@@ -56,6 +56,22 @@ def _family(tokens: list[str]) -> str:
         return ""
 
 
+def _families(tokens: list[str]) -> set[str]:
+    """Every DISTINCT main family the tokens land in, one at a time.
+
+    ``_family`` collapses a whole list onto its single dominant family, which
+    hides the reported shape: "Black Metal, Chiptune, Conscious Hip-Hop" reports
+    ``metal`` and looks like a coherent answer. Classifying each token separately
+    exposes the three unrelated branches it actually spans.
+    """
+    out: set[str] = set()
+    for token in tokens:
+        one = _family([token])
+        if one:
+            out.add(one)
+    return out
+
+
 def _is_mood(token: str) -> bool:
     try:
         from services.enrichment.genre_vocabulary import KIND_MOOD, get_vocabulary
@@ -93,6 +109,24 @@ def classify_genre_change(before: Any, after: Any) -> dict[str, Any]:
         reject_reasons.append("mood_in_genre_slot")
     if len(after_core) > _STALE_CORE_LIMIT:
         reject_reasons.append("repeated_stale_signature")
+    # ⭐⭐ A MULTI-FAMILY BLEND IS NOT A GENRE ANSWER (reported):
+    #   A Killer's Confession — "Unbroken": Acoustic -> Black Metal, Chiptune,
+    #   Conscious Hip-Hop (+ the Acoustic marker).
+    #
+    # It passed because the family gate below compares the DOMINANT family either
+    # side, and "Acoustic" is a MARKER: stripping markers left ``before_core``
+    # empty, so ``before_family`` was empty, the change guard never fired, and the
+    # result was classified ``auto_apply / minimal_change``. It then reached the
+    # library because ``review_required`` is only a HOLD when explicitly enabled.
+    #
+    # Metal + electronic + hip-hop is three unrelated branches picked off three
+    # different provider lists — exactly what a family-coherence check exists to
+    # stop. Reject it whenever the proposed core spans three or more families. Two
+    # families can still be a real hybrid (Folk Metal, Rap Rock), so the threshold
+    # is three, not two.
+    after_families = _families(after_core)
+    if len(after_families) >= 3:
+        reject_reasons.append("multi_family_blend")
     if reject_reasons:
         return {"class": AUTO_REJECT, "reasons": reject_reasons}
 

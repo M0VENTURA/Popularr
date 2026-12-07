@@ -1762,15 +1762,28 @@
       <small class="text-muted">Control how genre sources are weighted and which synonyms to normalise</small>
     </div>
     <div class="card-body">
+      <div class="accordion" id="genreLegacyAccordion">
+        <div class="accordion-item">
+          <h2 class="accordion-header">
+            <button class="accordion-button collapsed" type="button"
+                    data-bs-toggle="collapse" data-bs-target="#genreLegacyBody"
+                    aria-expanded="false" aria-controls="genreLegacyBody">
+              Legacy vote-counting settings (Source Weights, Consensus Threshold, Genre Synonyms)
+            </button>
+          </h2>
+          <div id="genreLegacyBody" class="accordion-collapse collapse"
+               data-bs-parent="#genreLegacyAccordion">
+            <div class="accordion-body">
+              <div class="alert alert-warning py-2 mb-3">
+                <small>
+                  <i class="bi bi-exclamation-triangle"></i>
+                  <strong>These are only read when “Use the Canonical Engine” is off.</strong>
+                  The canonical engine scores sources with the <em>Provider Trust</em> weights in the
+                  Genre Selection card below, where <strong>Navidrome and Last.fm are fixed at 0.00</strong>.
+                  Editing a value here does not change the canonical engine's output.
+                </small>
+              </div>
       <h6 class="mb-3">Source Weights <span class="badge bg-secondary">legacy engine only</span></h6>
-      <div class="alert alert-warning py-2 mb-3">
-        <small>
-          <i class="bi bi-exclamation-triangle"></i>
-          <strong>Only used when “Use the Canonical Engine” is off.</strong> The canonical engine scores
-          sources with its own <em>Provider Trust</em> weights further down — two panels with the same
-          provider names and different values, so you are not editing the same number twice.
-        </small>
-      </div>
       <small class="text-muted d-block mb-3">
         When the same track gets genres from several providers, these weights decide how much each
         provider's vote counts toward the aggregated genre list. Weights are normalised automatically,
@@ -1854,6 +1867,10 @@
 {% endfor %}</textarea>
         </div>
       </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -1884,8 +1901,8 @@
         </div>
         <div class="col-6 col-md-4">
           <label class="form-label form-label-sm" for="genre_selection_max">Maximum Genres</label>
-          <input type="number" step="1" min="1" max="5" class="form-control form-control-sm" id="genre_selection_max" value="{{ config.get('genres', {}).get('selection', {}).get('max_genres', 4) }}">
-          <small class="form-text text-muted">How many <strong>musical</strong> genres are written onto each track (default <strong>4</strong>), and therefore how many a track may pool into for the genre playlists. A ceiling, not a target: every position must still earn its place. Cover / Live / Acoustic / Remaster / Christmas markers are added <em>on top</em> of this and never take one of the slots.</small>
+          <input type="number" step="1" min="1" max="5" class="form-control form-control-sm" id="genre_selection_max" value="{{ config.get('genres', {}).get('selection', {}).get('max_genres', 3) }}">
+          <small class="form-text text-muted">How many <strong>musical</strong> genres are written onto each track (default <strong>3</strong>), and therefore how many a track may pool into for the genre playlists. A ceiling, not a target: every position must still earn its place. Cover / Live / Acoustic / Remaster / Christmas markers are added <em>on top</em> of this and never take one of the slots.</small>
         </div>
         <div class="col-6 col-md-4">
           <label class="form-label form-label-sm" for="genre_selection_family_limit">Family Slot Limit</label>
@@ -2085,8 +2102,11 @@
       <h6 class="mb-2">Provider Trust</h6>
       <small class="text-muted d-block mb-3">
         The canonical engine's own weights — separate from the legacy <em>Source Weights</em> above,
-        which were tuned for the old vote-counting engine. These follow the recommended provider
-        trust levels, where MusicBrainz proper genres lead and a manual correction outranks everything.
+        which were tuned for the old vote-counting engine. MusicBrainz proper genres lead and a
+        manual correction outranks everything.
+        <strong>Navidrome and Last.fm are fixed at 0.00</strong> and cannot be changed: Navidrome's
+        genre is Popularr's own previous file-tag write read back (so using it reinforces past
+        output), and Last.fm is not genre evidence.
       </small>
       <div class="row g-3">
         {% set sel_weights = config.get('genres', {}).get('selection', {}).get('source_weights', {}) %}
@@ -2095,18 +2115,25 @@
           ('listenbrainz', 'ListenBrainz', 0.85, 'MB-tagged community data'),
           ('wikidata', 'Wikidata', 0.80, 'Structured genre statements'),
           ('discogs', 'Discogs', 0.75, 'Release-level genres'),
-          ('lastfm', 'Last.fm', 0.70, 'Broad coverage, noisier vocabulary'),
           ('musicbrainz_tags', 'MusicBrainz Tags', 0.65, 'Free-form folksonomy — must pass classification'),
           ('audiodb', 'AudioDB', 0.55, 'Artist-level genres'),
           ('essentia', 'Essentia', 0.45, 'Local audio analysis'),
           ('spotify', 'Spotify', 0.40, 'Deprecated source'),
-          ('navidrome', 'Navidrome', 0.00, "Never evidence — Popularr's own previous output"),
           ('manual', 'Manual', 1.25, 'Explicit user edits — outranks everything')
         ] %}
         <div class="col-6 col-md-3">
           <label class="form-label form-label-sm" for="genre_sel_weight_{{ key }}">{{ label }}</label>
           <input type="number" step="0.05" min="0" max="2" class="form-control form-control-sm" id="genre_sel_weight_{{ key }}" value="{{ sel_weights.get(key, default) }}">
           <small class="form-text text-muted">{{ note }}. Default: <strong>{{ default }}</strong></small>
+        </div>
+        {% endfor %}
+        {# Non-configurable invariant, shown read-only so the value is not a mystery. #}
+        {% for key, label in [('navidrome', 'Navidrome'), ('lastfm', 'Last.fm')] %}
+        <div class="col-6 col-md-3">
+          <label class="form-label form-label-sm" for="genre_sel_weight_{{ key }}">{{ label }}</label>
+          <input type="number" class="form-control form-control-sm" id="genre_sel_weight_{{ key }}"
+                 value="0" readonly disabled>
+          <small class="form-text text-muted">Fixed at <strong>0.00</strong> — never genre evidence.</small>
         </div>
         {% endfor %}
       </div>

@@ -834,7 +834,16 @@ def resync_genres(
         "dry_run": dry_run,
         "tracks": len(rows),
         "with_evidence": with_evidence,
+        # ⚠️ ``changed`` IS THE AUTO-APPLIED COUNT, NOT "WOULD CHANGE".
+        #
+        # Reported: the preview header said "3 of 68,625 changed" while the table
+        # footer said "Showing first 100 of 172". Both were right about different
+        # questions — 172 tracks WOULD change, 3 were auto-applied and the rest
+        # were held for review — but the header used the wrong one, so the two
+        # numbers looked like a bug. ``would_change`` is now explicit and the UI
+        # reads it for the headline.
         "changed": len(changes),
+        "would_change": len(changed_rows),
         "held_back": len(changed_rows) - len(changes),
         "approval_counts": dict(
             Counter(str(r.get("approval") or AUTO_APPLY) for r in changed_rows)

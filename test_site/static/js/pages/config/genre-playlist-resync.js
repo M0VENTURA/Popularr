@@ -254,7 +254,9 @@
     out.innerHTML =
       '<div class="alert alert-info py-2 mb-2">'
       + '<strong>Preview only — nothing was written.</strong> '
-      + (g.changed || 0) + ' of ' + (g.tracks || 0) + ' track(s) would have their genres changed. '
+      + (g.would_change != null ? g.would_change : (g.changed || 0))
+      + ' of ' + (g.tracks || 0) + ' track(s) would have their genres changed'
+      + (g.held_back ? ' (' + g.changed + ' would apply, ' + g.held_back + ' held for review)' : '') + '. '
       + (summary.playlists_touched || 0) + ' genre playlist(s) would change'
       + (summary.playlists_cleared ? ' (' + summary.playlists_cleared + ' cleared)' : '')
       + (summary.playlists_created ? ' (' + summary.playlists_created + ' created)' : '')

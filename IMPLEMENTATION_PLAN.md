@@ -642,6 +642,34 @@ Phase 5 review additions:
     single-artist compilations → Various Artists → Essential → Apply (collapsed)
     → Legacy V1 (collapsed).
 
+- Genre / playlist config review (no threshold changes):
+  - **P0-1** Navidrome and Last.fm source weights are a forced invariant: the
+    engine sets both to 0.0 AFTER merging config, so a saved `source_weights`
+    block cannot re-enable them. The page shows them read-only at 0.00 and the
+    save omits them.
+  - **P0-2** The resync preview headline reads `would_change` (all rows the
+    rewrite would touch) instead of `changed` (the auto-applied subset), so the
+    header and the table agree; `held_back` is shown alongside.
+  - **P0-3** A proposed core spanning 3+ distinct families is `auto_reject`
+    (`multi_family_blend`). The reported Acoustic -> Black Metal + Chiptune +
+    Conscious Hip-Hop blend passed because "Acoustic" is a marker, so the
+    before-family was empty and the change guard never fired.
+  - **P1-4** Legacy Source Weights and Genre Synonyms moved into a collapsed
+    Legacy panel.
+  - **P1-5** Maximum Genres help text says default 3 (was 4).
+  - **P1-6** Track Ordering gains `stars_v2` (stars, then V2 adjusted score) as
+    the default; `final_score` is the retired V1 mode, kept only for configs that
+    name it.
+  - **P1-7** Parent rollups honour a config-driven exclusion map; Punk no longer
+    collects Post-Punk, Hardcore Punk or Ska (leaf playlists unchanged).
+  - **P1-8** Hit Singles and Hidden Gems use the V2 single class
+    (`single_confidence_class`), falling back to the legacy `is_single` flag only
+    for rows the V2 apply has not reached.
+  - **P1-9** Great Covers help text is 4★–5★.
+  - The 2nd/3rd-slot relative-floor rejection is exported with its own reason
+    code (`BELOW_RELATIVE_FLOOR`) and the leader/slot it lost to; the 0.45 floor
+    itself is unchanged.
+
 - Genre resync review fixes:
   - `preview_genres(with_evidence_audit=True)` returns one row per track with the
     provider evidence the pipeline READ, every classified candidate with its

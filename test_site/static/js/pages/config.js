@@ -475,7 +475,10 @@
       genre_playlist_ai_cover_enabled: getChecked('playlists_genre_ai_cover_enabled', true),
       genre_playlist_ai_cover_regenerate: getChecked('playlists_genre_ai_cover_regenerate', false),
       genre_playlist_ai_cover_prompt: getValue('playlists_genre_ai_cover_prompt', ''),
-      playlist_order_mode: getValue('playlists_order_mode', 'final_score') || 'final_score',
+      // ⭐ THE DEFAULT IS ``stars_v2`` — stars, then the V2 age-adjusted score.
+      // ``final_score`` is the retired V1 blended score. The template's rendered
+      // default and this fallback must agree or a save would reset the choice.
+      playlist_order_mode: getValue('playlists_order_mode', 'stars_v2') || 'stars_v2',
       // ⚠️ Math.max(0, raw), NOT `|| 4`: 0 means "no per-artist cap", so a
       // `|| default` guard would make that impossible to express.
       //
@@ -507,6 +510,12 @@
         excluded_artists: window.getExcludedArtistsForSave
           ? window.getExcludedArtistsForSave()
           : (((global.pageConfig || {}).playlists || {}).excluded_artists || []),
+        // ⭐ CARRIED FORWARD, NOT EDITED HERE. The rollup exclusion map
+        // ({"punk": ["Post-Punk", ...]}) has no form control yet, but save_config
+        // REPLACES the whole playlists section — omitting it would silently drop
+        // the shipped defaults on the next save.
+        genre_playlists_rollup_exclusions:
+          ((global.pageConfig || {}).playlists || {}).genre_playlists_rollup_exclusions || {},
       },
       navidrome: Object.assign(
         {},
@@ -1379,6 +1388,11 @@
     const sourceWeights = {};
     document.querySelectorAll('[id^="genre_sel_weight_"]').forEach(el => {
       const key = el.id.replace('genre_sel_weight_', '');
+      // ⚠️ Navidrome and Last.fm are NON-CONFIGURABLE ZERO. Their inputs are
+      // rendered read-only, and the engine forces 0.0 after merging anyway — but
+      // saving them here would put a misleading 0 into config.yaml that looks
+      // like a user choice. Omit them so the invariant has one owner.
+      if (key === 'navidrome' || key === 'lastfm') return;
       const value = parseFloat(el.value);
       if (key && !Number.isNaN(value)) sourceWeights[key] = value;
     });

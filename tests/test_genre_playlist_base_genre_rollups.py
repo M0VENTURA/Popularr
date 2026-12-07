@@ -175,13 +175,27 @@ class TestParentRollupPlaylists:
         ])
         assert {"mc4", "nu4", "dm4"} <= set(lists.get("Metal - Top Tracks", [])), lists
 
-    def test_emo_and_ska_reach_punk(self, fs, builder, monkeypatch):
+    def test_emo_and_pop_punk_reach_punk(self, fs, builder, monkeypatch):
+        lists = _run(fs, builder, monkeypatch, [
+            _row("emo4", 4, "Emo"),
+            _row("pp4", 4, "Pop Punk"),
+        ])
+        assert {"emo4", "pp4"} <= set(lists.get("Punk - Top Tracks", [])), lists
+
+    def test_ska_keeps_its_leaf_list_and_stays_out_of_punk(self, fs, builder, monkeypatch):
+        """⭐ THE ROLLUP EXCLUSION (reported).
+
+        Ska is filed under punk in the vocabulary — correct for the genre engines
+        — but "Punk - Top Tracks" is an audience list and ska is its own branch.
+        The leaf playlist still exists; only the rollup membership is withheld.
+        """
         lists = _run(fs, builder, monkeypatch, [
             _row("emo4", 4, "Emo"),
             _row("ska4", 4, "Ska"),
-            _row("pp4", 4, "Pop Punk"),
         ])
-        assert {"emo4", "ska4", "pp4"} <= set(lists.get("Punk - Top Tracks", [])), lists
+        assert lists.get("Ska - Top Tracks") == ["ska4"]
+        assert "ska4" not in lists.get("Punk - Top Tracks", [])
+        assert "emo4" in lists.get("Punk - Top Tracks", [])
 
     def test_grunge_reaches_rock(self, fs, builder, monkeypatch):
         lists = _run(fs, builder, monkeypatch, [

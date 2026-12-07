@@ -536,6 +536,21 @@ def _settings_from_config(settings: SelectionSettings | None) -> SelectionSettin
     source_weights.update(
         {k: float(v) for k, v in (raw.get("source_weights") or {}).items() if v is not None}
     )
+    # ⭐⭐ NAVIDROME AND LAST.FM ARE NON-CONFIGURABLE ZERO. FORCED HERE, NOT MERELY
+    # DEFAULTED.
+    #
+    # Reported: the Playlists page showed Navidrome 0.3 / Last.fm 0.7 and the
+    # resync text said the engine reads both. A saved ``source_weights`` block
+    # therefore re-enabled two sources the SPEC forbids, and the update above
+    # would have honoured it:
+    #   * NAVidrome's genre is Popularr's OWN previous file-tag write read back,
+    #     so using it reinforces past output and suppresses specific children.
+    #   * Last.fm is not genre evidence at all (SPEC §25).
+    # The defaults were already 0.00 — the leak was that config could override
+    # them. This is an invariant, so it is applied after the merge and no config
+    # value can restore it.
+    for _never in ("navidrome", "lastfm"):
+        source_weights[_never] = 0.0
     entity_weights = dict(DEFAULT_ENTITY_WEIGHTS)
     entity_weights.update(
         {k: float(v) for k, v in (raw.get("entity_weights") or {}).items() if v is not None}
@@ -1095,6 +1110,10 @@ def apply_parent_support(
 
 REASON_OUTSIDE_FINAL_LIMIT = "OUTSIDE_FINAL_LIMIT"
 REASON_LOW_CONFIDENCE = "LOW_CONFIDENCE"
+#: A candidate that cleared every gate but lost its slot to the RELATIVE floor
+#: (0.45 of the leader by default). Distinguished from LOW_CONFIDENCE so the
+#: audit can answer "is the ratio suppressing subgenres?" directly.
+REASON_RELATIVE_FLOOR = "BELOW_RELATIVE_FLOOR"
 REASON_FAMILY_OUTLIER = "INCOMPATIBLE_OUTLIER"
 REASON_REDUNDANT_GENERIC_PARENT = "REDUNDANT_GENERIC_PARENT"
 REASON_REDUNDANT_ANCESTOR = "REDUNDANT_ANCESTOR"
@@ -2084,11 +2103,21 @@ def trim_to_final(
             and leader_score > 0
             and (candidate.score / leader_score) < _relative_floor_for(settings, position)
         ):
+            # ⭐ THE RELATIVE FLOOR GETS ITS OWN REASON CODE (reported ask).
+            #
+            # This is the branch that decides whether the 0.45 ratio against the
+            # leader is what keeps a subgenre out. It previously reported
+            # LOW_CONFIDENCE, which is indistinguishable from failing the
+            # confidence floor — two different questions, and the audit needs to
+            # tell them apart to answer "is the ratio suppressing subgenres?".
+            # THE FLOOR VALUE IS UNCHANGED.
             removed.append(
                 _removal(
                     candidate,
-                    REASON_LOW_CONFIDENCE,
-                    f"below {_relative_floor_for(settings, position):.0%} of {leader.display}",
+                    REASON_RELATIVE_FLOOR,
+                    f"below {_relative_floor_for(settings, position):.0%} of "
+                    f"{leader.display if leader else 'the leader'} "
+                    f"(slot {position + 1})",
                 )
             )
         else:

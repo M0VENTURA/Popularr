@@ -1790,6 +1790,56 @@ def normalise_main_genre_selection(raw: Any) -> list[str]:
     return out
 
 
+#: Children that never roll up into their parent genre's playlist.
+#:
+#: ⚠️ THIS IS A PLAYLIST RULE, NOT A TAXONOMY RULE. The vocabulary files
+#: Post-Punk / Hardcore Punk / Ska under Punk, and that is correct for the genre
+#: engines — they ARE punk-family. But "Punk - Top Tracks" is an audience list,
+#: and those three are their own branches with their own audiences. Keeping them
+#: in the rollup was the reported "Post-Punk, Hardcore Punk, Ska etc. feed Punk".
+#:
+#: Compared on the CASE-FOLDED DISPLAY NAME ("Post-Punk"), which is what the
+#: vocabulary's ``display`` field carries and what ``classify_main_genre`` returns.
+DEFAULT_ROLLUP_EXCLUSIONS: dict[str, tuple[str, ...]] = {
+    "punk": (
+        "Post-Punk",
+        "Post-Punk Revival",
+        "Hardcore Punk",
+        "Ska",
+        "Ska Punk",
+    ),
+}
+
+
+def _coerce_rollup_exclusions(raw: Any) -> dict[str, tuple[str, ...]]:
+    """Normalise the configured rollup exclusion map.
+
+    Accepts ``{"punk": ["Post-Punk", ...]}``. A non-empty value REPLACES the
+    shipped list for that parent (so a user can narrow it), while an absent or
+    unreadable value falls back to the default — an accidental empty dict must
+    not silently re-enable everything the rule exists to stop.
+    """
+    out: dict[str, tuple[str, ...]] = {
+        parent: tuple(children) for parent, children in DEFAULT_ROLLUP_EXCLUSIONS.items()
+    }
+    if not isinstance(raw, dict):
+        return out
+    for parent, children in raw.items():
+        key = str(parent or "").strip().casefold()
+        if not key:
+            continue
+        if isinstance(children, str):
+            children = [part for part in re.split(r"[,;]", children)]
+        if not isinstance(children, (list, tuple)):
+            continue
+        cleaned = tuple(
+            str(child or "").strip() for child in children if str(child or "").strip()
+        )
+        if cleaned:
+            out[key] = cleaned
+    return out
+
+
 def get_playlists_config() -> dict[str, Any]:
     """Get playlist generation settings.
 
@@ -1929,6 +1979,19 @@ def get_playlists_config() -> dict[str, Any]:
         "genre_playlists_parent_rollups": bool(
             p.get("genre_playlists_parent_rollups", True)
         ),
+        # ⭐ A ROLLUP IS NOT ALWAYS DESIRABLE: SOME CHILDREN ARE A DIFFERENT THING.
+        #
+        # "Punk" should collect Emo, Pop Punk, Skate Punk — bands that are punk.
+        # It should NOT collect Post-Punk, Hardcore Punk or Ska, which are their
+        # own branches with their own audiences. The vocabulary still files them
+        # under punk (which is what makes the GENRE engines agree), but the
+        # ROLLUP is a playlist decision and needs its own exclusion list.
+        #
+        # Shape: ``{parent_genre: [child, ...]}``, compared case-insensitively on
+        # the display name. An empty/default value uses the shipped punk list.
+        "genre_playlists_rollup_exclusions": _coerce_rollup_exclusions(
+            p.get("genre_playlists_rollup_exclusions")
+        ),
         # ⚠️ DEFAULTS TO THE TRACK LIMIT, not a hardcoded 3.
         #
         # This is how many of a track's FINAL genres may pool into a playlist.
@@ -1958,7 +2021,7 @@ def get_playlists_config() -> dict[str, Any]:
         ),
         "genre_playlists_max_tracks": max(0, _genre_max_tracks),
         "genre_playlists_max_per_artist": max(0, _max_per_artist),
-        "playlist_order_mode": str(p.get("playlist_order_mode") or "final_score").strip().lower(),
+        "playlist_order_mode": str(p.get("playlist_order_mode") or "stars_v2").strip().lower(),
         "playlist_interleave_artists": bool(p.get("playlist_interleave_artists", True)),
         "new_music_playlist_enabled": bool(p.get("new_music_playlist_enabled", True)),
         "decade_playlists_enabled": bool(p.get("decade_playlists_enabled", True)),
