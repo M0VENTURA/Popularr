@@ -237,6 +237,10 @@ def normalize_the_prefix(name: str) -> str:
         'The Offspring' -> 'Offspring, The'
         'The Rasmus' -> 'Rasmus, The'
         'A Perfect Circle' -> 'A Perfect Circle' (unchanged)
+
+    ⚠️ THIS IS THE SORT FORM, and it is the WRONG one for a playlist name. It is
+    kept because existing playlists are stored with it (see
+    ``essential_display_artist_name`` for the naming the Essential builder uses).
     """
     cleaned = str(name or "").strip()
     if cleaned.lower().startswith("the "):
@@ -244,6 +248,40 @@ def normalize_the_prefix(name: str) -> str:
         if base_name:
             return f"{base_name}, The"
     return cleaned
+
+
+def essential_display_artist_name(name: str) -> str:
+    """The artist name to put in a USER-FACING playlist name.
+
+    ⚠️ NOT ``normalize_the_prefix``. Reported on the Essential Collections:
+
+        "Anix, The", "Cardigans, The", "Pretty Reckless, The"
+
+    ...while the library (and Navidrome) show "The Anix", "The Cardigans", "The
+    Pretty Reckless". The playlist name was being built from the SORT form, so
+    the collection did not match the artist anywhere the user looks for it —
+    and the same artist could then appear twice, once under each spelling.
+
+    The display name is what the artist is actually called: "The Superjesus"
+    stays "The Superjesus", never "Superjesus, The".
+
+    Also COLLAPSES whitespace and Unicode punctuation differences, because the
+    same act is stored both ways by different providers.
+    """
+    text = normalize_unicode_punctuation(str(name or "")).strip()
+    return re.sub(r"\s+", " ", text)
+
+
+def essential_artist_key(name: str) -> str:
+    """Identity key for duplicate detection ("The Anix" == "Anix, The")."""
+    text = str(name or "").strip()
+    # Given name first, so the two stored spellings of one act collapse.
+    inverted = re.fullmatch(r"(.+?),\s*the", text, flags=re.IGNORECASE)
+    if inverted:
+        text = f"the {inverted.group(1).strip()}"
+    text = normalize_unicode_punctuation(text).casefold()
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 # =============================================================================

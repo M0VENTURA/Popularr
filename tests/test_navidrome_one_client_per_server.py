@@ -279,15 +279,30 @@ class TestThePerUserConsumersAreUntouched:
 
         If a per-user consumer ever imports it, this fails and the scope guard
         above is what needs revisiting.
+
+        ⚠️ ``essential_rename_service`` is ALLOWED, and it is playlist work:
+        renaming an Essential Collection is a playlist operation, so the
+        one-client-per-server dedupe is exactly what it wants. What this guard
+        exists to catch is the per-ACCOUNT consumers (ratings, favourites)
+        reaching for it, which would silently stop the second account syncing.
         """
+        ALLOWED = {"finalise_stage.py", "essential_rename_service.py"}
+        FORBIDDEN = {"rating_sync_service.py", "favourites_service.py"}
+
         users = []
         for path in (REPO_ROOT / "services").rglob("*.py"):
             text = path.read_text(encoding="utf-8", errors="replace")
             for match in re.finditer(r"_navidrome_clients\s*\(", text):
                 users.append(path.name)
-        assert set(users) == {"finalise_stage.py"}, (
-            f"_navidrome_clients is now used by {sorted(set(users))} — the "
-            "server-scoped dedupe assumes playlist-only callers"
+
+        assert not (set(users) & FORBIDDEN), (
+            f"a per-user consumer now uses the playlist client factory: "
+            f"{sorted(set(users) & FORBIDDEN)} — the dedupe would stop a second "
+            "account's ratings/favourites syncing"
+        )
+        assert set(users) <= ALLOWED, (
+            f"_navidrome_clients is now used by {sorted(set(users))} — add the "
+            "new caller here ONLY if it is playlist work, and say why"
         )
 
 

@@ -2290,6 +2290,91 @@ async def api_collection_popularity_report_download(job_id: str) -> Any:
     return await send_file(path, as_attachment=True)
 
 
+# ===========================================================================
+# ESSENTIAL COLLECTION COVERAGE
+# ===========================================================================
+#
+# Report 26: 227 of 604 artists with >=10 eligible 4/5★ tracks had an Essential
+# Collection, and the MEMBERSHIP churned between runs while the total stayed
+# flat. That is not a limit — a full scan only builds collections for the
+# artists it actually reached, and the freshness window makes a different subset
+# "reached" each run. These endpoints exist so the gap is measurable and
+# repairable in one action instead of being inferred from a CSV.
+
+@misc_api_bp.route("/playlists/essentials/coverage", methods=["GET"])
+async def api_essential_coverage() -> Any:
+    """Every eligible artist, whether they have a collection, and why not.
+
+    ``?explain=1`` additionally dry-runs the builder for each artist that is
+    eligible but uncovered. That separates the two causes — never reached by a
+    scan, versus dropped by the version filter / 80th-percentile gate — at the
+    cost of one query per uncovered artist.
+
+    ``?stale=1`` adds ``stale``: collections that EXIST while their artist no
+    longer has enough eligible tracks. Reported only; nothing is deleted here.
+    """
+    from services.popularity.essential_coverage_service import (
+        build_coverage_report,
+        stale_collections,
+    )
+
+    explain = str(request.args.get("explain") or "").lower() in ("1", "true", "yes")
+    stale = str(request.args.get("stale") or "").lower() in ("1", "true", "yes")
+    try:
+        report = await asyncio.to_thread(build_coverage_report, explain=explain)
+        if stale:
+            report["stale"] = await asyncio.to_thread(stale_collections)
+    except Exception as exc:
+        logger.warning("Essential coverage report failed", error=str(exc))
+        return jsonify({"success": False, "error": str(exc)}), 500
+    return jsonify({"success": True, "coverage": report})
+
+
+@misc_api_bp.route("/playlists/essentials/rebuild", methods=["POST"])
+async def api_essential_rebuild_start() -> Any:
+    """Start rebuilding Essentials in the background; poll ``status/<job_id>``.
+
+    Body (all optional)::
+
+        {"only_missing": true}   only artists with no collection (default)
+        {"dry_run": true}        work out what WOULD be written, write nothing
+        {"remove_stale": true}   ALSO delete collections whose artist no longer
+                                 has enough eligible tracks. Destructive, so off
+                                 by default; they are reported either way.
+
+    ``?stale=1`` on the coverage endpoint lists those without deleting anything.
+    """
+    from services.popularity.essential_rebuild_service import create_rebuild_job
+
+    payload = request.get_json(silent=True) or {}
+    only_missing = payload.get("only_missing", True)
+    dry_run = bool(payload.get("dry_run", False))
+    remove_stale = bool(payload.get("remove_stale", False))
+    job = create_rebuild_job(
+        only_missing=bool(only_missing),
+        dry_run=dry_run,
+        remove_stale=remove_stale,
+    )
+    return jsonify({"success": True, "job": job}), 202
+
+
+@misc_api_bp.route("/playlists/essentials/status/<job_id>", methods=["GET"])
+def api_essential_rebuild_status(job_id: str) -> Any:
+    from services.popularity.essential_rebuild_service import get_job
+
+    job = get_job(job_id)
+    if job is None:
+        return jsonify({"success": False, "error": "Rebuild job not found"}), 404
+    return jsonify({"success": True, "job": job})
+
+
+@misc_api_bp.route("/playlists/essentials/latest", methods=["GET"])
+def api_essential_rebuild_latest() -> Any:
+    from services.popularity.essential_rebuild_service import latest_job
+
+    return jsonify({"success": True, "job": latest_job()})
+
+
 @misc_api_bp.route("/popularity/report")
 async def api_collection_popularity_report() -> Any:
     """Download EVERY track in the collection as CSV, most popular first.

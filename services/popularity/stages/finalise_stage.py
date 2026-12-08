@@ -3167,6 +3167,19 @@ def _essential_percentile(values: list[float], fraction: float) -> float | None:
 
 
 def _essential_playlist_name(artist: str) -> str:
+    """The USER-FACING name of an artist's Essential Collection.
+
+    ⚠️ THE DISPLAY NAME, NOT THE SORT NAME. This used to call
+    ``normalize_the_prefix``, so "The Anix" became
+    ``Anix, The - Essential Collection`` while the library, Navidrome and the
+    artist page all say "The Anix". Reported as:
+
+        "Anix, The", "Cardigans, The", "Pretty Reckless, The"
+        versus "The Superjesus"
+
+    A playlist named with the sort form cannot be found by the artist it belongs
+    to, and the two spellings let one act end up with two collections.
+    """
     try:
         from helpers.config_helpers import get_config
         template = str(
@@ -3177,8 +3190,8 @@ def _essential_playlist_name(artist: str) -> str:
         template = "{artist} - Essential Collection"
 
     try:
-        from helpers.normalization_service import normalize_the_prefix
-        artist_display = normalize_the_prefix(artist)
+        from helpers.normalization_service import essential_display_artist_name
+        artist_display = essential_display_artist_name(artist)
     except Exception:
         artist_display = artist
 
@@ -3405,12 +3418,40 @@ def _refresh_all_essential_collections() -> int:
         logger.debug("Essential collection artist scan failed", error=str(exc))
         return 0
 
+    # ⚠️ DEDUPE ON THE ARTIST'S IDENTITY, NOT ON THE RAW STRING.
+    #
+    # The library stores one act under several spellings — "The Anix" and
+    # "Anix, The" both occur. ``casefold`` alone treats those as two artists, so
+    # the same act got two Essential Collections (one under each name) and the
+    # coverage report counted it twice.
+    #
+    # The winner is the spelling that is NOT the sort form, because that is the
+    # one the library and Navidrome actually display.
+    try:
+        from helpers.normalization_service import essential_artist_key
+
+        def _identity(value: str) -> str:
+            return essential_artist_key(value) or value.casefold()
+
+        def _is_sort_form(value: str) -> bool:
+            return bool(
+                re.fullmatch(r".+?,\s*the", str(value or "").strip(), re.IGNORECASE)
+            )
+    except Exception:  # pragma: no cover - defensive
+        def _identity(value: str) -> str:
+            return value.casefold()
+
+        def _is_sort_form(value: str) -> bool:
+            return False
+
+    # Display form first, so a sort-form duplicate never wins the slot.
+    ordered = sorted(artists, key=lambda a: (_is_sort_form(a), str(a).casefold()))
     seen: set[str] = set()
     unique_artists: list[str] = []
-    for artist in artists:
+    for artist in ordered:
         primary = _essential_strip_guest_credit(artist) or artist
-        key = primary.casefold()
-        if key in seen:
+        key = _identity(primary)
+        if not key or key in seen:
             continue
         seen.add(key)
         unique_artists.append(primary)
@@ -3814,9 +3855,18 @@ def _fetch_essential_featured_rows() -> list[dict[str, Any]]:
 def _sync_essential_playlist(
     artist: str,
     artist_scores: list[float] | None = None,
-    featured_rows: list[dict[str, Any]] | None = None
+    featured_rows: list[dict[str, Any]] | None = None,
+    *,
+    dry_run: bool = False,
 ) -> bool:
-    """Build ONE artist's Essential Collection and sync it to Navidrome via the API."""
+    """Build ONE artist's Essential Collection and sync it to Navidrome via the API.
+
+    ``dry_run=True`` performs the FULL calculation — every filter, the percentile
+    gate, the version filter, dedupe and ordering — and returns whether the
+    collection WOULD be written, without creating, updating or deleting anything.
+    It exists so the coverage report can say why an artist has no collection
+    instead of only that it has none.
+    """
     if _is_excluded_essential_artist(artist):
         return False
     artist = _essential_strip_guest_credit(artist) or artist
@@ -3868,6 +3918,11 @@ def _sync_essential_playlist(
             artist_scores = []
 
     rows: list[dict[str, Any]] = []
+    #: Whether the artist's rows were read at all. Gates the DELETE below: a
+    #: fetch that raised is indistinguishable from "dropped below the minimum"
+    #: once the rows have been filtered, and deleting on that evidence destroys
+    #: a healthy playlist. Set False only when the query itself failed.
+    _essential_fetch_was_complete = False
     # ⭐ BOTH credit fields establish membership. The album artist owns the
     # release; the track artist owns the performance. A track the target
     # performs on but does not own the album of (a compilation, a split,
@@ -3916,6 +3971,9 @@ def _sync_essential_playlist(
                 },
             )
             rows = [dict(r._mapping) for r in result.fetchall() or []]
+            # The query completed, so a shortfall downstream is the library's
+            # state rather than a failure to read it.
+            _essential_fetch_was_complete = True
     except Exception as exc:
         logger.debug("Essential collection fetch failed", artist=artist, error=str(exc))
 
@@ -4092,6 +4150,38 @@ def _sync_essential_playlist(
         winners.append(group[0])
 
     if len(winners) < _ESSENTIAL_MIN_TRACKS:
+        if dry_run:
+            return False
+        # ⚠️⚠️ DO NOT DELETE ON A FETCH THAT SIMPLY FAILED.
+        #
+        # ``winners`` is POST-filter, so an empty/partial ``rows`` set looks
+        # identical to "this artist genuinely dropped below the minimum": a DB
+        # hiccup, a ``final_score IS NULL`` during a partial run, or a run that
+        # only visited some of the artist's albums would all delete a healthy
+        # playlist. Deleting is the one destructive action here, so it requires
+        # positive evidence that the library was actually read.
+        #
+        # ``_essential_fetch_was_complete`` is that evidence: the source query
+        # succeeded AND returned at least one row for this artist. When it did
+        # not, the playlist is LEFT ALONE and the skip is logged.
+        if not _essential_fetch_was_complete:
+            logger.warning(
+                "Essential collection kept — the artist's tracks could not be "
+                "read completely this pass, so the shortfall is not trusted",
+                artist=artist,
+                playlist=playlist_name,
+                winners=len(winners),
+                required=_ESSENTIAL_MIN_TRACKS,
+                fetched=len(rows),
+            )
+            return False
+        logger.info(
+            "Deleting Essential Collection — below the minimum on a complete read",
+            artist=artist,
+            playlist=playlist_name,
+            winners=len(winners),
+            required=_ESSENTIAL_MIN_TRACKS,
+        )
         _delete_playlist_from_navidrome(playlist_name)
         return False
 
@@ -4178,6 +4268,10 @@ def _sync_essential_playlist(
     _song_ids = [str(r.get("id") or "").strip() for r in winners if str(r.get("id") or "").strip()]
     if not _song_ids:
         return False
+    if dry_run:
+        # Every filter has run and the list is non-empty: this playlist WOULD be
+        # written. Nothing has been touched.
+        return True
 
     try:
         sync_res = _sync_playlist_to_navidrome(playlist_name, _song_ids, rows=winners)
@@ -10237,10 +10331,28 @@ def _artist_for_essential_playlist(playlist_name: str) -> str:
     the playlist name is a DISPLAY form ("Offspring, The") that cannot be
     handed straight to the library query. The reverse lookup is over the
     artist keys the library actually stores.
+
+    ⚠️ IT MUST ACCEPT BOTH SPELLINGS. The list was renamed from the SORT form
+    ("Anix, The - Essential Collection") to the DISPLAY form ("The Anix -
+    Essential Collection"), and playlists created under the old name still
+    exist. Resolving only the current form would make every pre-rename playlist
+    unaddressable — it could not be rebuilt, and the orphan cleaner would have
+    no owner to match it against.
     """
     wanted = str(playlist_name or "").strip().casefold()
     if not wanted:
         return ""
+    try:
+        from helpers.normalization_service import (
+            essential_artist_key,
+            normalize_the_prefix,
+        )
+    except Exception:  # pragma: no cover - defensive
+        normalize_the_prefix = lambda v: v  # noqa: E731
+        essential_artist_key = lambda v: str(v or "").strip().casefold()  # noqa: E731
+
+    # The wanted name without its template suffix, for the identity comparison.
+    wanted_key = _wanted_artist_key(wanted)
     try:
         with db_session() as session:
             rows = session.execute(
@@ -10251,11 +10363,30 @@ def _artist_for_essential_playlist(playlist_name: str) -> str:
             ).fetchall() or []
         for (artist,) in rows:
             artist_name = str(artist or "").strip()
-            if artist_name and _essential_playlist_name(artist_name).casefold() == wanted:
+            if not artist_name:
+                continue
+            candidates = {
+                _essential_playlist_name(artist_name).casefold(),
+                f"{normalize_the_prefix(artist_name)} - Essential Collection".casefold(),
+            }
+            if wanted in candidates:
+                return artist_name
+            if wanted_key and essential_artist_key(artist_name) == wanted_key:
                 return artist_name
     except Exception as exc:
         logger.debug("Essential artist reverse lookup failed", error=str(exc))
     return ""
+
+
+def _wanted_artist_key(playlist_name_casefold: str) -> str:
+    """The artist identity a playlist name refers to, under either spelling."""
+    try:
+        from helpers.normalization_service import essential_artist_key
+
+        stem = str(playlist_name_casefold).split(" - ", 1)[0]
+        return essential_artist_key(stem)
+    except Exception:
+        return ""
 
 
 def _regenerate_curated_playlist(playlist_name: str, cfg: dict[str, Any]) -> bool:

@@ -963,6 +963,54 @@ def _run_full_scan_as_artist_pipeline(
             # rebuild must NOT be deferred, and by this point the per-artist
             # finalise passes have all finished.
             resume_global_playlists()
+
+            # ⭐⭐⭐ RECONCILE THE FULL ESSENTIAL SET — ONCE PER SCAN.
+            #
+            # ⚠️ REPORTED (report 26): 227 of 604 artists with >=10 eligible 4/5★
+            # tracks held an Essential Collection, and the MEMBERSHIP churned
+            # between reports while the total stayed flat (15 lost, 17 new).
+            #
+            # THERE IS NO LIMIT. ``_refresh_all_essential_collections`` selects
+            # every qualifying artist with no LIMIT, and no roster cap exists in
+            # config. The cause was that a scan built an Essential only inside
+            # ``_close_artist_essential_section`` — for the artists the scan
+            # actually REACHED. The freshness/skip window makes a different
+            # subset reachable each run, so coverage silently rotated while the
+            # total looked stable.
+            #
+            # RUNS HERE, NOT IN ``finalise_scan``: finalise is per artist, and
+            # this must happen exactly once after all of them.
+            #
+            # ⚠️ ORDERED BEFORE THE GLOBAL REBUILD, because that rebuild ends
+            # with ``sync_playlist_index`` — which is what populates
+            # ``playlists_included_in``. Creating Essentials after the index sync
+            # leaves them invisible to every report, which is the reported
+            # "Ad Infinitum never appears in any report".
+            #
+            # ⚠️ GUARDED: this pass can DELETE collections for artists that fell
+            # below the minimum. A gated or aborted scan did not read the whole
+            # library, so its shortfall is not evidence and it must not reconcile.
+            if status == "complete":
+                try:
+                    from helpers.config_helpers import get_config as _get_cfg
+
+                    _pl_cfg = (_get_cfg() or {}).get("playlists") or {}
+                    if bool(_pl_cfg.get("essential_playlists_enabled", True)):
+                        from services.popularity.stages.finalise_stage import (
+                            _refresh_all_essential_collections,
+                        )
+
+                        _reconciled = _refresh_all_essential_collections()
+                        log_unified(
+                            "[FULL_SCAN] Essential collections reconciled across "
+                            f"the whole library: {_reconciled} playlist(s) written"
+                        )
+                except Exception as _ess_exc:
+                    logger.debug(
+                        "[FULL_SCAN] Essential reconciliation failed",
+                        error=str(_ess_exc),
+                    )
+
             if status == "complete":
                 _run_global_playlist_rebuild({}, force=True)
         except Exception as exc:
