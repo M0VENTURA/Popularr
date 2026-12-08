@@ -82,16 +82,52 @@ class TestColumnIsGoneFromTheCodebase:
 
     def test_no_migration_after_015_adds_it_back(self):
         """A later revision that re-adds the column would resurrect the phantom
-        limit. Only the original create and the drop may mention it."""
+        limit. Only the original create and the drop may mention it.
+
+        ⚠️ THE FILE-NAME EXCEPTION IS NOT ENOUGH. ``016_add_tracks_raw_score``
+        legitimately mentions the name in its ``down_revision =
+        "015_drop_download_queue_max_retries"`` — a REFERENCE to the drop
+        migration, not a re-add. A naive "the string appears anywhere" scan
+        fails on the chain link itself and can never pass again.
+
+        So compare what ``upgrade()`` actually DEFINES: an ``add_column`` on
+        ``download_queue`` naming ``max_retries``. Docstrings, comments and
+        ``down_revision`` links are prose/plumbing, not schema history.
+        """
+        import re
+
         versions = Path(__file__).resolve().parents[1] / "migrations" / "versions"
+        # add_column("download_queue", sa.Column("max_retries", ...))
+        re_add = re.compile(
+            r'add_column\(\s*["\']download_queue["\']\s*,\s*sa\.Column\(\s*'
+            r'["\']max_retries["\']'
+        )
         offenders = []
         for path in sorted(versions.glob("*.py")):
-            name = path.name
-            if name.startswith("001_initial_schema") or name.startswith("015_"):
-                continue  # the historical create, and the drop itself
-            if "max_retries" in path.read_text(encoding="utf-8"):
-                offenders.append(name)
+            if path.name.startswith("001_initial_schema"):
+                continue  # the historical CREATE of the column
+            if re_add.search(path.read_text(encoding="utf-8")):
+                offenders.append(path.name)
         assert not offenders, f"a later migration re-introduces max_retries: {offenders}"
+
+    def test_the_drop_migration_is_still_the_only_schema_change(self):
+        """CONTROL: the check above must not be vacuous.
+
+        The drop migration refers to the column through the ``_COLUMN`` /
+        ``_TABLE`` constants, so a literal-name regex cannot see it. Assert the
+        constants are still what they claim, which is what makes the drop real.
+        """
+        import importlib
+
+        mod = importlib.import_module(
+            "migrations.versions.015_drop_download_queue_max_retries"
+        )
+        assert mod._TABLE == "download_queue"
+        assert mod._COLUMN == "max_retries"
+        source = inspect.getsource(mod)
+        assert "op.drop_column(_TABLE, _COLUMN)" in source, (
+            "the migration must still actually drop the column"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -193,12 +229,27 @@ class TestRetryHelperReturnsOnlyADelay:
 
     def test_mark_failed_still_supplies_the_delay(self):
         """``mark_failed`` must keep passing the configured window, or the
-        retry schedule silently collapses to the SQL default."""
+        retry schedule silently collapses to the SQL default.
+
+        ⚠️ THE NAME OF THE BINDING IS NOT THE CONTRACT. This used to assert
+        ``'"delay": delay'`` — a local variable that the queue-processing
+        refactor inlined away. The behaviour it guards is "the configured delay
+        reaches the ``:delay`` placeholder", so assert exactly that: the SQL
+        reads ``:delay`` and the params dict supplies it from
+        ``_queue_retry_delay_minutes()``.
+        """
         from db.repositories.queue import mark_failed
 
         source = inspect.getsource(mark_failed)
-        assert "_queue_retry_delay_minutes()" in source
-        assert '"delay": delay' in source
+        assert ":delay" in source, "the SQL must bind the configured delay"
+        assert "_queue_retry_delay_minutes()" in source, (
+            "the delay must come from the configured helper, not a literal"
+        )
+        # The params mapping must key it as ``delay``. Accept either an inline
+        # call or a local, so an inlining refactor cannot break this again.
+        assert '"delay": _queue_retry_delay_minutes()' in source or (
+            "delay = _queue_retry_delay_minutes()" in source
+        ), "the :delay placeholder must be fed from the helper"
 
 
 # ---------------------------------------------------------------------------

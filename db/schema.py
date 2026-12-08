@@ -494,6 +494,19 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         "genres": "TEXT", "genre": "TEXT", "manual_genres": "JSONB", "navidrome_genres": "JSONB",
         # Provenance + a one-time pre-rebuild backup of ``genres``.
         "genre_source": "TEXT", "genres_backup": "TEXT",
+        # Evidence state for a track's genre value: ``MATCHES`` (nothing to do)
+        # or ``NEEDS_EVIDENCE`` (no allowlisted provider column has a value).
+        # Written by ``genre_resync_service._persist_needs_evidence`` and read by
+        # ``rating_v2.phase5_validation.validate_genre_provenance``.
+        #
+        # ⚠️ ADDED BY MIGRATION 051 ONLY, and therefore missing from this
+        # registry (and from ``db/models.py``) — so schema bootstrap could not
+        # re-create it, and ``Track.__table__.create()``, which the whole test
+        # suite uses to build its schema, produced a table without it. Both
+        # callers swallow the resulting OperationalError, so the
+        # NEEDS_EVIDENCE stamp silently never happened. Declared here (and in the
+        # model) so every source of truth agrees.
+        "genre_status": "TEXT",
         "spotify_genres": "JSONB", "listenbrainz_genres": "JSONB", "discogs_genres": "JSONB", 
         "musicbrainz_genres": "JSONB", "essentia_genres": "JSONB", 
         "audiodb_genres": "JSONB", "wikidata_genres": "JSONB", # <-- Added Here

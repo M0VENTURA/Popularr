@@ -164,6 +164,18 @@ class Track(Base):
     #: The pre-rebuild ``genres`` value. ``_persist`` fills it ONCE
     #: (``COALESCE(genres_backup, genres)``), so a rebuild is reversible.
     genres_backup: Mapped[str | None] = mapped_column(Text)
+    #: Evidence state for this track's genre value: ``MATCHES`` (nothing to do)
+    #: or ``NEEDS_EVIDENCE`` (no allowlisted provider column has a value).
+    #: Written by ``genre_resync_service._persist_needs_evidence``; read by
+    #: ``rating_v2.phase5_validation.validate_genre_provenance``.
+    #:
+    #: ⚠️ DECLARED HERE because migration 051 was its ONLY definition. Omitting
+    #: it made ``Track.__table__.create()`` — which the whole test suite uses to
+    #: build its schema — produce a ``tracks`` table without the column, and both
+    #: callers swallow the resulting ``OperationalError``, so the NEEDS_EVIDENCE
+    #: stamp silently never happened there. Same failure mode the
+    #: ``audiodb_genres`` note below records.
+    genre_status: Mapped[str | None] = mapped_column(Text)
     genre: Mapped[str | None] = mapped_column(String)
     manual_genres: Mapped[str | None] = mapped_column(Text)
     navidrome_genres: Mapped[str | None] = mapped_column(Text)
