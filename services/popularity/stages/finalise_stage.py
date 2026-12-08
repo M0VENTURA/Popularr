@@ -4107,11 +4107,46 @@ def _sync_essential_playlist(
         # silently produce an EMPTY collection.
         _gated = rows
     else:
-        _gated = [
+        _above = [
             row for row in rows
             if _essential_is_high_confidence_single(row)
             or (_essential_reach(row) or 0.0) >= _percentile_80
         ]
+        # ⚠️⚠️ THE GATE MUST NOT MAKE A COLLECTION IMPOSSIBLE.
+        #
+        # Reported (the Ad Infinitum case): 19 eligible 5★ tracks, and the
+        # collection was DELETED with "winners=9, required=12". The gate keeps
+        # only the tracks at/above the artist's 80th percentile of reach — by
+        # definition about a fifth of them — so an artist with fewer than
+        # ~60 eligible tracks can NEVER reach the 12-track minimum. The more
+        # consistent an artist's catalogue, the higher the threshold rises and
+        # the fewer tracks clear it: consistency was punished.
+        #
+        # So the gate SELECTS WHICH tracks lead, it does not cap HOW MANY. When
+        # the survivors are fewer than the minimum, the next-best evidence is
+        # added back (highest reach first) until the minimum is met or the
+        # eligible rows run out. A genuinely thin artist still fails the
+        # minimum and is still deleted — with the real reason.
+        if len(_above) < _ESSENTIAL_MIN_TRACKS:
+            # ⚠️ IDENTITY, not equality: two rows can be value-equal (the same
+            # track imported twice) and ``in`` would drop both from the restore
+            # pool, silently leaving the count short again.
+            _above_ids = {id(row) for row in _above}
+            _excluded_by_gate = [
+                row for row in rows if id(row) not in _above_ids
+            ]
+            _excluded_by_gate.sort(key=lambda r: -float(_essential_reach(r) or 0.0))
+            _needed = _ESSENTIAL_MIN_TRACKS - len(_above)
+            _restored = _excluded_by_gate[:_needed]
+            _above.extend(_restored)
+            logger.debug(
+                "Essential: percentile gate restored tracks to reach the minimum",
+                artist=artist,
+                above_gate=len(_above) - len(_restored),
+                restored=len(_restored),
+                required=_ESSENTIAL_MIN_TRACKS,
+            )
+        _gated = _above
     if len(_gated) != len(rows):
         logger.debug(
             "Essential: 80th-percentile gate applied",
