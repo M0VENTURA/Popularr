@@ -157,6 +157,9 @@ class TestPlaylistOutcomes:
         assert counts == {
             "created": 1, "updated": 1, "unchanged": 1, "skipped": 1,
             "partial": 1, "failed": 1,
+            #: Written but not read back (a Navidrome timeout). Distinct from
+            #: failed — see test_playlist_unverified_is_not_failed.py.
+            "unverified": 0,
         }
 
     def test_summary_reports_all_buckets(self, monkeypatch):

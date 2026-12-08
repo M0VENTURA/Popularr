@@ -409,6 +409,9 @@ _PLAYLIST_TALLY: dict[str, int] = {
     "skipped": 0,
     "partial": 0,
     "failed": 0,
+    #: Written, but NOT read back (a Navidrome timeout). Distinct from failed:
+    #: the write very likely succeeded and we simply could not confirm it.
+    "unverified": 0,
 }
 _PLAYLIST_LOCK = threading.Lock()
 _PLAYLIST_BATCH = threading.local()
@@ -442,7 +445,8 @@ def emit_playlist_summary(*, config: dict[str, Any] | None = None) -> dict[str, 
             "Playlist refresh complete: "
             f"{counts['created']} created · {counts['updated']} updated · "
             f"{counts['unchanged']} unchanged · {counts['skipped']} skipped · "
-            f"{counts['partial']} partial · {counts['failed']} failed",
+            f"{counts['partial']} partial · {counts['failed']} failed · "
+            f"{counts.get('unverified', 0)} unverified",
             **counts,
         )
     return counts
@@ -463,6 +467,7 @@ def playlist_outcome(
     skipped = int(res.get("skipped") or 0)
     failed = int(res.get("failed") or 0)
     partial = int(res.get("partial") or 0)
+    unverified = int(res.get("unverified") or 0)
     unresolved = len(res.get("unresolved_ids") or [])
 
     if failed:
@@ -478,6 +483,12 @@ def playlist_outcome(
         # awaiting a Navidrome import. This is NOT a server rejection: the
         # old mapping reported every such playlist as `failed` on every scan.
         outcome = "partial"
+    elif unverified:
+        # ⚠️ WRITTEN BUT NOT READ BACK. A Navidrome read timeout is not a write
+        # failure — folding it into `failed` (via stored_ids=None → FAILED)
+        # produced "requested=300 stored=0 missing=300" for hundreds of playlists
+        # and buried the real failures.
+        outcome = "unverified"
     else:
         outcome = "unchanged"
 
@@ -522,6 +533,14 @@ def playlist_outcome(
             "playlist.partial",
             f'Playlist partially synced: "{name}"{count}{detail}',
             unresolved=unresolved,
+        )
+    elif outcome == "unverified":
+        # Evidence, not a WARN: the write went through and only the READBACK
+        # failed (a server timeout). Warning here drowned the real failures.
+        log_evidence(
+            "playlist.unverified",
+            f'Playlist written but not verified: "{name}"{count} · the server '
+            f"could not be read back, so its contents are unknown",
         )
     elif outcome == "updated":
         # A batch refresh (scan/global rebuild) reports one summary; a single

@@ -39,6 +39,19 @@ def build_input_hash(
     )
 
 
+#: The playlist was written, but its contents could not be READ BACK.
+#:
+#: ⚠️ NOT the same as FAILED. ``read_stored_membership`` returns None when the
+#: server could not be reached — a Navidrome ``getPlaylist`` read timeout, which
+#: this library hits routinely during a rescan (see the unified log's
+#: "Navidrome getPlaylist failed after 1 attempts ... ReadTimeout"). The old code
+#: collapsed that into FAILED with ``stored_count=0``, so every playlist in the
+#: run reported "requested=300 stored=0 missing=300" — a terrifying message for
+#: a write that very likely succeeded — and ``record_verified_membership``
+#: refused to store the reverse membership for ANY of them.
+STATUS_UNVERIFIED = "UNVERIFIED"
+
+
 def verify_membership(
     requested_ids: Iterable[str],
     stored_ids: Iterable[str] | None,
@@ -51,7 +64,9 @@ def verify_membership(
     unresolved = [
         str(v) for v in (unresolved_ids or []) if str(v or "").strip()
     ]
-    if publish_failed or stored_ids is None:
+    if publish_failed:
+        # The WRITE itself failed — that is a real failure, and reporting every
+        # requested id as missing is accurate.
         return {
             "requested_ids": requested,
             "stored_ids": [],
@@ -61,6 +76,23 @@ def verify_membership(
             "requested_count": len(requested),
             "stored_count": 0,
             "status": "FAILED",
+            "readback": False,
+        }
+    if stored_ids is None:
+        # ⚠️ THE WRITE WAS NOT VERIFIED — that is NOT the same as "it stored
+        # nothing". Treating the two alike produced a wall of
+        # "requested=300 stored=0 missing=300 FAILED" for playlists that were
+        # written fine and merely could not be read back after a Navidrome
+        # timeout. ``missing_ids`` is left EMPTY on purpose: we do not know.
+        return {
+            "requested_ids": requested,
+            "stored_ids": [],
+            "missing_ids": [],
+            "unexpected_ids": [],
+            "unresolved_ids": unresolved,
+            "requested_count": len(requested),
+            "stored_count": 0,
+            "status": STATUS_UNVERIFIED,
             "readback": False,
         }
     stored = [str(v) for v in stored_ids]
@@ -168,6 +200,11 @@ def record_verified_membership(
     """Persist reverse membership from STORED ids, never requested ids."""
     status = verification.get("status")
     if status not in {"SUCCESS", "PARTIAL"}:
+        # ⚠️ UNVERIFIED IS REFUSED TOO, AND THAT IS THE POINT. The readback
+        # failed, so the playlist's REAL contents are unknown; recording the
+        # requested ids as if they were stored would corrupt the reverse
+        # membership that ``playlists_included_in`` reads. "We could not check"
+        # must never be upgraded to "we checked and it is fine".
         logger.warning(
             "Playlist verification failed; retaining last verified reverse "
             "membership (playlist=%s status=%s)",
@@ -289,6 +326,15 @@ def log_verification(
             log_unified(
                 f"✅ Playlist verified '{playlist_name}' "
                 f"({verification.get('stored_count')} tracks)"
+            )
+        elif status == STATUS_UNVERIFIED:
+            # ⚠️ NOT an error. The write went through; the readback did not.
+            # The old message said "FAILED ... stored=0 missing=300", which read
+            # as data loss and buried the real failures among hundreds of these.
+            log_unified(
+                f"⚠️ Playlist written but NOT verified '{playlist_name}': "
+                f"requested={verification.get('requested_count')} — the server "
+                f"could not be read back (timeout), so its contents are unknown"
             )
         else:
             log_unified(

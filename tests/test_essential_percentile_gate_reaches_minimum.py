@@ -120,14 +120,28 @@ class TestGenuinelyThinArtistsStillFail:
 
 
 class TestTheSourceCarriesTheFix:
-    def test_the_restore_is_applied_in_the_builder(self):
+    def test_the_restore_is_applied_AFTER_the_duplicate_grouping(self):
+        """⚠️ Filling to 12 ROWS is not enough.
+
+        Grouping then collapses duplicates — the reported "A Perfect Circle
+        winners=11 required=12" was exactly 12 rows collapsing to 11 songs. The
+        restore must therefore come after ``_group_duplicate_tracks``.
+        """
         import inspect
 
         body = inspect.getsource(fs._sync_essential_playlist)
-        gate = body.index("_percentile_80")
-        minimum_check = body.index("_ESSENTIAL_MIN_TRACKS", gate)
-        assert minimum_check > gate, (
-            "the minimum must be considered immediately after the gate"
+        grouped = body.index("for group in _group_duplicate_tracks")
+        # ⚠️ ANCHOR ON ``_chosen_songs``, which only the restore block has.
+        # ``if len(winners) < _ESSENTIAL_MIN_TRACKS`` is NOT unique — the restore
+        # itself starts with that condition — so a plain ``index`` lands on the
+        # wrong line and the assertion fails on correct code.
+        restore = body.index("_chosen_songs", grouped)
+        after_restore = body.index("_chosen_songs", grouped)
+        delete_check = body.index(
+            "if len(winners) < _ESSENTIAL_MIN_TRACKS:", after_restore
+        )
+        assert grouped < restore < delete_check, (
+            "the restore must run after grouping and before the delete decision"
         )
 
     def test_the_restore_is_logged(self):
@@ -135,14 +149,15 @@ class TestTheSourceCarriesTheFix:
         import inspect
 
         body = inspect.getsource(fs._sync_essential_playlist)
-        assert "restored tracks to reach the minimum" in body
+        assert "restored tracks from below the percentile gate" in body
 
-    def test_it_uses_identity_not_equality(self):
-        """Two value-equal rows must not both vanish from the restore pool."""
+    def test_the_restore_skips_a_song_already_chosen(self):
+        """Otherwise it re-adds a duplicate and the count still falls short."""
         import inspect
 
         body = inspect.getsource(fs._sync_essential_playlist)
-        window = body[body.index("_excluded_by_gate") - 200:]
-        assert "id(row)" in window, (
-            "membership by equality drops BOTH copies of a duplicated row"
-        )
+        start = body.index("_gate_set_aside", body.index("for group in _group_duplicate_tracks"))
+        end = body.index("if len(winners) < _ESSENTIAL_MIN_TRACKS", start)
+        window = body[start:end]
+        assert "_chosen_songs" in window
+        assert "continue" in window

@@ -142,11 +142,36 @@ class TestPublishVerifyPhase4B:
         assert result["missing_ids"] == ["b"]
         assert result["stored_ids"] == ["a"]
 
-    def test_read_failure_is_failed(self):
-        from services.playlists.playlist_publish_service import verify_membership
+    def test_read_failure_is_unverified_not_failed(self):
+        """⚠️ "COULD NOT READ BACK" IS NOT "STORED NOTHING".
 
-        assert verify_membership(["a"], None)["status"] == "FAILED"
-        assert verify_membership(["a"], [], publish_failed=True)["status"] == "FAILED"
+        A Navidrome ``getPlaylist`` read timeout returns ``None`` from
+        ``read_stored_membership``. Collapsing that into FAILED reported every
+        playlist in a run as ``requested=300 stored=0 missing=300`` — for writes
+        that had almost certainly succeeded — and the unified log shows exactly
+        that wall of false failures after a rescan.
+
+        A WRITE failure (``publish_failed``) is still FAILED: there the ids
+        genuinely did not reach storage.
+        """
+        from services.playlists.playlist_publish_service import (
+            STATUS_UNVERIFIED,
+            verify_membership,
+        )
+
+        unread = verify_membership(["a"], None)
+        assert unread["status"] == STATUS_UNVERIFIED
+        assert unread["missing_ids"] == [], (
+            "we do not know what is missing, so we must not claim everything is"
+        )
+        assert unread["requested_count"] == 1
+        assert unread["readback"] is False
+
+        write_failed = verify_membership(["a"], [], publish_failed=True)
+        assert write_failed["status"] == "FAILED"
+        assert write_failed["missing_ids"] == ["a"], (
+            "a write that failed genuinely stored nothing"
+        )
 
     def test_missing_or_unindexed_is_not_in_stored_membership(self):
         from services.playlists.playlist_publish_service import (
@@ -157,8 +182,11 @@ class TestPublishVerifyPhase4B:
         verification = verify_membership(["a", "missing"], ["a"])
         assert verification["status"] == "PARTIAL"
         assert verification["stored_ids"] == ["a"]
-        failed = verify_membership(["a"], None)
-        assert record_verified_membership("P", "pl-1", failed) is False
+        # ⚠️ UNVERIFIED may NOT record reverse membership either — the real
+        # contents are unknown, so writing the requested ids would corrupt
+        # ``playlists_included_in``. Only a POSITIVE result may record.
+        unread = verify_membership(["a"], None)
+        assert record_verified_membership("P", "pl-1", unread) is False
 
     def test_hash_unchanged_does_not_hide_server_drift(self):
         from services.playlists.playlist_publish_service import (

@@ -335,6 +335,10 @@ class Vocabulary:
     #: behaviour at all. The settings builder now reads the keys it implements;
     #: this field is what carries them out of the file.
     evidence_policy: dict[str, Any] = field(default_factory=dict)
+    #: A human-readable note about how this vocabulary was obtained — a repaired
+    #: override, or a fallback to the shipped default. The dashboard shows it so
+    #: a silent recovery is still visible.
+    notice: str = ""
 
     def is_noise_value(self, raw: Any) -> bool:
         """True when ``raw`` is listed in the vocabulary's ``noise_values``.
@@ -823,6 +827,9 @@ def get_vocabulary() -> Vocabulary:
 
     override = override_vocabulary_path()
     path = override if os.path.isfile(override) else DEFAULT_VOCABULARY_PATH
+    #: Whether ``path`` is the user's override rather than the shipped default.
+    #: Needed BEFORE the fallback decision below, which may turn this off.
+    is_override = path == override
     stamp = _stamp(path)
 
     if _CACHE is not None and _CACHE_STAMP == stamp:
@@ -840,18 +847,152 @@ def get_vocabulary() -> Vocabulary:
         data = {}
 
     errors = validate_vocabulary(data)
+    #: Notes for the dashboard. Initialised here because the happy path (a valid
+    #: file) skips every branch that would set them.
+    repair_note = ""
+    fallback_note = ""
     if errors:
-        for problem in errors:
-            logger.error("Genre vocabulary invalid", path=path, problem=problem)
+        # ⭐⭐ TRY TO REPAIR BEFORE GIVING UP — see ``genre_vocabulary_repair``.
+        #
+        # ⚠️ REPORTED: the live ``/config/genre_vocabulary.json`` carried 10
+        # double-decoded strings ("Neue Deutsche HÃ¤rte"), and this block logged
+        # all ten as ERROR on EVERY load while using the corrupt file anyway. Every
+        # request paid for ten log lines and the corrupt ``display`` values still
+        # reached file tags.
+        #
+        # Repair only touches the known mojibake sequences, backs the file up
+        # first, and rewrites atomically. If the file is still invalid after
+        # that, the SHIPPED DEFAULT is used instead of a corrupt override —
+        # "never no genres" — and the reason is surfaced on the vocabulary for
+        # the dashboard to show.
+        repaired_data, errors, repair_note = _attempt_repair(path, data, errors)
+        if repaired_data is not None:
+            data = repaired_data
 
-    vocab = _build(data, path=path, is_override=(path == override), errors=tuple(errors))
+    # ⭐⭐ NEVER RUN ON A CORRUPT OVERRIDE.
+    #
+    # A user override that is still broken after repair is worse than the
+    # shipped default: it silently changes every genre decision and can write
+    # broken display names into tags. Falling back keeps the library working.
+    if errors and is_override and DEFAULT_VOCABULARY_PATH != path:
+        try:
+            with open(DEFAULT_VOCABULARY_PATH, encoding="utf-8") as handle:
+                default_data = json.load(handle)
+            default_errors = validate_vocabulary(default_data)
+            if not default_errors:
+                logger.error(
+                    "Genre vocabulary override is invalid even after repair — "
+                    "falling back to the shipped default",
+                    path=path,
+                    problems=len(errors),
+                )
+                data = default_data
+                errors = []
+                is_override = False
+                fallback_note = (
+                    f"The override at {path} is invalid ({len(errors)} problems) "
+                    "and could not be repaired; the shipped default is in use."
+                )
+            else:  # pragma: no cover - the shipped file is validated by tests
+                logger.error(
+                    "Shipped genre vocabulary is ALSO invalid — check the build",
+                    problems=default_errors[:3],
+                )
+        except Exception as exc:
+            logger.error(
+                "Could not read the shipped genre vocabulary for fallback",
+                error=str(exc),
+            )
+
+    if errors:
+        # Only reachable when the file is broken AND there is nothing to fall
+        # back to. Log ONCE per distinct problem set, not once per load.
+        _log_validation_errors_once(path, errors)
+
+    vocab = _build(
+        data,
+        path=path,
+        is_override=is_override,
+        errors=tuple(errors),
+        notice=repair_note or fallback_note,
+    )
     _CACHE = vocab
-    _CACHE_STAMP = stamp
+    # ⚠️ RE-STAMP AFTER A REPAIR. ``stamp`` was taken BEFORE the file was
+    # rewritten, so caching it would make the next call see a changed mtime,
+    # reload, and re-run the whole repair check on every single request.
+    _CACHE_STAMP = _stamp(path) if repair_note else stamp
     return vocab
 
 
+def _attempt_repair(
+    path: str, data: Any, errors: list[str]
+) -> tuple[Any | None, list[str], str]:
+    """Repair mojibake in place and re-read. Returns ``(data|None, errors, note)``.
+
+    ``None`` means "nothing was changed" — the caller keeps its data.
+    """
+    mojibake = [problem for problem in errors if "mojibake" in problem]
+    if not mojibake:
+        return None, errors, ""
+    try:
+        from services.enrichment.genre_vocabulary_repair import repair_file
+
+        report = repair_file(path)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("Genre vocabulary repair failed", path=path, error=str(exc))
+        return None, errors, ""
+    if not report.get("repaired"):
+        if report.get("error"):
+            logger.warning(
+                "Genre vocabulary could not be repaired", path=path,
+                error=report.get("error"),
+            )
+        return None, errors, ""
+
+    logger.info(
+        "Genre vocabulary repaired and reloaded",
+        path=path,
+        fields=len(report.get("changes") or []),
+        backup=report.get("backup"),
+    )
+    try:
+        with open(path, encoding="utf-8") as handle:
+            fresh = json.load(handle)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.error("Repaired vocabulary could not be re-read", error=str(exc))
+        return None, errors, ""
+    note = (
+        f"Repaired {len(report.get('changes') or [])} double-decoded value(s) in "
+        f"{path}; the previous file was backed up."
+    )
+    return fresh, validate_vocabulary(fresh), note
+
+
+_LOGGED_ERROR_SETS: set[tuple[str, ...]] = set()
+
+
+def _log_validation_errors_once(path: str, errors: list[str]) -> None:
+    """Log each DISTINCT problem set once per process.
+
+    ⚠️ A corrupt vocabulary is re-read on every request (the cache is
+    mtime-keyed, so it reloads when the page rewrites the file). Logging all ten
+    problems every time buried the rest of the log.
+    """
+    key = (path, *sorted(errors))
+    if key in _LOGGED_ERROR_SETS:
+        return
+    _LOGGED_ERROR_SETS.add(key)
+    for problem in errors:
+        logger.error("Genre vocabulary invalid", path=path, problem=problem)
+
+
 def _build(
-    data: dict[str, Any], *, path: str, is_override: bool, errors: tuple[str, ...]
+    data: dict[str, Any],
+    *,
+    path: str,
+    is_override: bool,
+    errors: tuple[str, ...],
+    notice: str = "",
 ) -> Vocabulary:
     genres: dict[str, GenreEntry] = {}
     lookup: dict[str, str] = {}
@@ -970,6 +1111,7 @@ def _build(
         source_path=path,
         is_override=is_override,
         errors=errors,
+        notice=notice,
         # ⭐ Carried through so ``tokenize_values`` can read
         # ``protected_values`` without re-reading the file (a caller may have
         # built a vocabulary from an override or a test fixture).

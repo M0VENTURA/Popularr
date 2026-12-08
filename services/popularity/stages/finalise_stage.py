@@ -4122,30 +4122,9 @@ def _sync_essential_playlist(
         # consistent an artist's catalogue, the higher the threshold rises and
         # the fewer tracks clear it: consistency was punished.
         #
-        # So the gate SELECTS WHICH tracks lead, it does not cap HOW MANY. When
-        # the survivors are fewer than the minimum, the next-best evidence is
-        # added back (highest reach first) until the minimum is met or the
-        # eligible rows run out. A genuinely thin artist still fails the
-        # minimum and is still deleted — with the real reason.
-        if len(_above) < _ESSENTIAL_MIN_TRACKS:
-            # ⚠️ IDENTITY, not equality: two rows can be value-equal (the same
-            # track imported twice) and ``in`` would drop both from the restore
-            # pool, silently leaving the count short again.
-            _above_ids = {id(row) for row in _above}
-            _excluded_by_gate = [
-                row for row in rows if id(row) not in _above_ids
-            ]
-            _excluded_by_gate.sort(key=lambda r: -float(_essential_reach(r) or 0.0))
-            _needed = _ESSENTIAL_MIN_TRACKS - len(_above)
-            _restored = _excluded_by_gate[:_needed]
-            _above.extend(_restored)
-            logger.debug(
-                "Essential: percentile gate restored tracks to reach the minimum",
-                artist=artist,
-                above_gate=len(_above) - len(_restored),
-                restored=len(_restored),
-                required=_ESSENTIAL_MIN_TRACKS,
-            )
+        # The tracks it set aside are reused AFTER the duplicate grouping (see
+        # ``_gate_set_aside`` below) — filling to 12 ROWS here is not enough,
+        # because grouping then collapses duplicates and can still leave 11.
         _gated = _above
     if len(_gated) != len(rows):
         logger.debug(
@@ -4154,6 +4133,18 @@ def _sync_essential_playlist(
             threshold=round(_percentile_80 or 0, 1),
             basis=len(_primary_reach),
         )
+
+    # ⚠️ THE TRACKS THE GATE SET ASIDE ARE KEPT FOR A SECOND CHANCE BELOW.
+    #
+    # The restore-to-minimum happens AFTER the duplicate grouping, because
+    # grouping REDUCES the count: filling to 12 rows and then collapsing two
+    # copies of one song yields 11 winners, and the collection is deleted
+    # anyway. That is exactly the reported "A Perfect Circle winners=11
+    # required=12" — the gate had restored them to 12 rows.
+    _gate_set_aside = [
+        row for row in rows if id(row) not in {id(r) for r in _gated}
+    ]
+    _gate_set_aside.sort(key=lambda r: -float(_essential_reach(r) or 0.0))
     rows = _gated
 
     winners: list[dict[str, Any]] = []
@@ -4183,6 +4174,45 @@ def _sync_essential_playlist(
             ),
         )
         winners.append(group[0])
+
+    # ⭐ THE RESTORE-TO-MINIMUM, AFTER GROUPING.
+    #
+    # Reported: "A Perfect Circle winners=11 required=12" with 16 eligible
+    # tracks. The gate had already been relaxed to fill 12 ROWS — but grouping
+    # collapsed two copies of one song, leaving 11 distinct winners, and the
+    # collection was deleted. The minimum is a count of SONGS, so it has to be
+    # satisfied after duplicates are merged.
+    #
+    # Tracks the gate set aside are re-admitted highest-reach first, skipping
+    # any that duplicate a song already chosen, until the minimum is met or the
+    # evidence is exhausted. A genuinely thin artist still fails.
+    if len(winners) < _ESSENTIAL_MIN_TRACKS and _gate_set_aside:
+        _chosen_songs = {
+            str(r.get("canonical_song_id") or _normalise_essential_title(str(r.get("title") or "")))
+            for r in winners
+        }
+        _added = 0
+        for row in _gate_set_aside:
+            if len(winners) >= _ESSENTIAL_MIN_TRACKS:
+                break
+            song_key = str(
+                row.get("canonical_song_id")
+                or _normalise_essential_title(str(row.get("title") or ""))
+            )
+            if song_key in _chosen_songs:
+                continue  # a second copy of a song already in the list
+            _chosen_songs.add(song_key)
+            winners.append(row)
+            _added += 1
+        if _added:
+            logger.debug(
+                "Essential: restored tracks from below the percentile gate to "
+                "reach the minimum",
+                artist=artist,
+                restored=_added,
+                winners=len(winners),
+                required=_ESSENTIAL_MIN_TRACKS,
+            )
 
     if len(winners) < _ESSENTIAL_MIN_TRACKS:
         if dry_run:
@@ -5481,6 +5511,12 @@ def _verify_playlist_membership(
         synced["needs_navidrome_import"] = True
     elif verification.get("status") == "FAILED":
         synced["failed"] = max(int(synced.get("failed") or 0), 1)
+    elif verification.get("status") == "UNVERIFIED":
+        # ⚠️ NOT A FAILURE — the write was not CHECKED. A Navidrome read timeout
+        # returns no ids, which is not evidence that the playlist is empty. It
+        # is counted separately so the summary says "could not verify" instead
+        # of "failed", and so the push signature is not recorded on a guess.
+        synced["unverified"] = max(int(synced.get("unverified") or 0), 1)
     try:
         publish_service.record_verified_membership(
             playlist_name,
