@@ -593,6 +593,49 @@ def resync_genres(
     needs_evidence: list[str] = []
     with_evidence = 0
 
+    # ⭐ WHY A ROW WAS LEFT ALONE — counted, not guessed.
+    #
+    # Reported: "explain why the resync preview leaves 51k rows without
+    # genre_source: are they excluded, skipped as MATCHES, or not reached?"
+    # The summary only exposed ``tracks`` and ``skipped_no_evidence``, so the
+    # difference between "no provider evidence" and "recomputed and identical"
+    # was invisible — and those two mean very different things:
+    #
+    #   * ``no_evidence``    — no provider column has a value. ``genre_source``
+    #                          is deliberately NOT stamped (a row with no
+    #                          evidence is not "Popularr generated" output), so
+    #                          these are the rows that keep a NULL source.
+    #   * ``user_manual``    — a real user edit; never touched.
+    #   * ``excluded_no_album`` — dropped by ``_load_rows``' album filter, so
+    #                          the pass never even reached them.
+    #   * ``proposed_empty`` — evidence existed but the selector produced no
+    #                          final genre.
+    #   * ``unchanged``      — recomputed and byte-identical to the stored
+    #                          value. THIS is the only "skipped as a match", and
+    #                          it is the safe, expected majority on a re-run.
+    #   * ``applied`` / ``held`` — would change; applied or held for review.
+    unchanged_reasons: Counter[str] = Counter()
+    _rows_without_album = 0
+    if not artist and not album:
+        # ``_load_rows`` filters ``COALESCE(album, '') <> ''``. Count what that
+        # excluded, so "not reached" is a REPORTED number rather than a silent
+        # subtraction. Only meaningful for a whole-library pass.
+        try:
+            with db_session() as session:
+                _rows_without_album = int(
+                    session.execute(
+                        text(
+                            "SELECT COUNT(*) FROM tracks "
+                            "WHERE COALESCE(album, '') = ''"
+                        )
+                    ).scalar()
+                    or 0
+                )
+        except Exception as exc:
+            logger.debug("Rows-without-album count failed", error=str(exc))
+            _rows_without_album = 0
+        unchanged_reasons["excluded_no_album"] += _rows_without_album
+
     total_rows = len(rows)
 
     def _report(done: int, files_written: int = 0, stage: str = "aggregate") -> None:
@@ -648,12 +691,19 @@ def resync_genres(
             # ⭐ A GENUINE USER EDIT IS NEVER OVERWRITTEN. ``genre_source`` is the
             # only way to tell a real user choice from Popularr-generated output.
             if str(row.get("genre_source") or "").strip().casefold() == "user_manual":
+                unchanged_reasons["user_manual"] += 1
                 continue
             source_map = _source_map(row)
             if not source_map:
                 # No provider evidence. Never keep a >3-core legacy blend just
                 # because there is no replacement: canonicalise what is there,
                 # mark it NEEDS_EVIDENCE, and re-evaluate when evidence arrives.
+                # ⚠️ ``genre_source`` is NOT stamped here — a row with no
+                # evidence was not "generated" by this pipeline, and marking it
+                # so would make a never-processed row indistinguishable from a
+                # deliberate output. These rows are exactly the NULL-source
+                # population the report asks about.
+                unchanged_reasons["no_evidence"] += 1
                 existing_value = str(row.get("genres") or "").strip()
                 if existing_value:
                     cleaned = _canonical_cleanup_genres(existing_value)
@@ -689,9 +739,11 @@ def resync_genres(
 
             proposed_str = final_by_id.get(track_id) or ""
             if not proposed_str:
+                unchanged_reasons["proposed_empty"] += 1
                 continue
             existing = row.get("genres")
             if _same_genre_value(existing, proposed_str):
+                unchanged_reasons["unchanged"] += 1
                 continue
 
             # ⭐ APPROVAL CLASS. A generic-Alternative/mood/stale-blend proposal
@@ -758,6 +810,9 @@ def resync_genres(
             )
             if _apply:
                 changes.append((track_id, proposed_str))
+                unchanged_reasons["applied"] += 1
+            else:
+                unchanged_reasons["held_for_review"] += 1
             try:
                 from services.popularity.rating_v2.identity import genre_input_hash
 
@@ -824,6 +879,7 @@ def resync_genres(
         "Genre resync finished",
         tracks=len(rows), with_evidence=with_evidence,
         changed=len(changes), dry_run=dry_run,
+        unchanged_reasons=dict(sorted(unchanged_reasons.items())),
         files_written=pushed.get("files_written"),
         files_failed=pushed.get("files_failed"),
         navidrome=pushed.get("navidrome"),
@@ -849,6 +905,11 @@ def resync_genres(
             Counter(str(r.get("approval") or AUTO_APPLY) for r in changed_rows)
         ),
         "skipped_no_evidence": len(rows) - with_evidence,
+        # ⭐ WHY each row was left alone, counted. The report needs the split
+        # between "no provider evidence" (→ NULL genre_source, by design) and
+        # "recomputed and identical" (a genuine match), plus anything the pass
+        # never reached. Keys are stable so the UI/report can rely on them.
+        "unchanged_reasons": dict(sorted(unchanged_reasons.items())),
         "changed_tracks": changed_rows,
         # What actually reached the library, not just the database.
         "files_written": int(pushed.get("files_written") or 0),
