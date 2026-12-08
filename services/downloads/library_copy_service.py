@@ -212,6 +212,15 @@ def try_library_copy(item: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     target_album = str(item.get("album") or "").strip().casefold()
+    # ⚠️ THE ROW THIS DOWNLOAD REPLACES IS NOT A CANDIDATE FOR ITSELF.
+    #
+    # A "Redownload correct version" is queued precisely because the library
+    # copy is WRONG (wrong length, wrong take). ``_candidate_rows`` returns every
+    # row for the artist+title, so without this the queue could "satisfy" the
+    # redownload by copying the very file it was asked to replace — importing
+    # the same audio under the target album and leaving the bad version in
+    # place.
+    _replace_id = str(item.get("replace_track_id") or "").strip()
     # The length is part of the identity. With no expected length there is
     # nothing to verify, so the copy is not taken and Soulseek decides.
     expected_duration = queue_duration_seconds(item.get("duration"))
@@ -240,6 +249,9 @@ def try_library_copy(item: dict[str, Any]) -> dict[str, Any] | None:
         _already_rejected = set()
 
     for candidate in _candidate_rows(item):
+        if _replace_id and str(candidate.get("id") or "").strip() == _replace_id:
+            # The file being replaced cannot be its own replacement.
+            continue
         candidate_album = str(candidate.get("album") or "").strip().casefold()
         # The track is already on the target album — there is nothing to import.
         if target_album and candidate_album == target_album:

@@ -1729,6 +1729,38 @@ def _new_import_track_id() -> str:
     return f"dlimport-{uuid.uuid4().hex}"
 
 
+#: Columns that describe a RELEASE, not a recording.
+#:
+#: ⚠️ They are only valid on a tracks row that belongs to that release. A
+#: "replace this track" import can adopt a row on a DIFFERENT album (the library
+#: copy path copies the owned file into /downloads, retags it and moves it back),
+#: and writing these onto that row is the reported "added the MusicBrainz Release
+#: ID and Release Group ID into the original Hottest 100 album".
+#:
+#: Track-level facts (recording_mbid, isrc, writer/composer, genres) are NOT
+#: listed: they describe the performance and are the same on any album.
+_ALBUM_IDENTITY_COLUMNS: frozenset[str] = frozenset({
+    "musicbrainz_album_mbid",
+    "musicbrainz_releasegroupid",
+    "musicbrainz_albumtype",
+    "musicbrainz_albumstatus",
+    "musicbrainz_albumartistid",
+    "release_title",
+    "release_year",
+    "releasecountry",
+    "releasedate",
+    "originalyear",
+    "originaldate",
+    "recordlabel",
+    "catalognumber",
+    "barcode",
+    "media",
+    "disctotal",
+    "tracktotal",
+    "musicbrainz_releasetrackid",
+})
+
+
 def _apply_stored_metadata(
     item: dict[str, Any], file_path: str, *, allow_insert: bool = False
 ) -> bool:
@@ -2033,9 +2065,26 @@ def _apply_stored_metadata(
             # stops proposing a value the import already stored.
             "mbid",
         }
+        # ⚠️⚠️ RELEASE IDENTITY BELONGS TO ONE ALBUM — DO NOT STAMP IT ON ANOTHER.
+        #
+        # REPORTED (Grinspoon - Repeat):
+        #   file : .../Various Artists/Hottest 100/Hottest 100 (1997)/63 - ....mp3
+        #   row  : gained MTV Alternative Nation's MusicBrainz Release ID,
+        #          Release Group ID and Release Name.
+        #
+        # The row was the RIGHT one (the file really is in Hottest 100), but
+        # every album-level field in ``_mb_cols`` comes from the QUEUE ROW's
+        # release — and the queue was created while viewing MTV. So the path and
+        # the release identity came from different albums, and the allow-list
+        # below wrote all of them unconditionally.
+        #
+        # ⚠️ THIS BLOCK USED TO RUN BEFORE THE ROW WAS RESOLVED, so it could not
+        # see the row's own album. It now runs after ``_resolve_track_id_for_import``
+        # (below) which reports that album.
         for _col in _mb_cols:
-            if meta.get(_col) not in (None, ""):
-                _db_payload[_col] = meta[_col]
+            if meta.get(_col) in (None, ""):
+                continue
+            _db_payload[_col] = meta[_col]
 
         # ``disc_number`` is decided ONCE above by ``stored_disc_number``.
         # Empty means "single-disc release: clear the position", and that clear
@@ -2062,12 +2111,19 @@ def _apply_stored_metadata(
             _db_payload["musicbrainz_album_mbid"] = release_mbid
 
         if recording_mbid or release_mbid or file_path:
+            #: The adopted row's OWN album (empty when a new row is created).
+            _existing_album = ""
             # ⚠️ The PATH is enough to identify the row the import is about to
             # create/adopt. Requiring an MBID here meant a queue row that had
             # neither one dropped the stored credits/ISRC/album fields onto the
             # FILE but never persisted them, so the track page showed empty
             # until a later scan happened to re-resolve it.
-            _track_id = _resolve_track_id_for_import(
+            #
+            # ``with_album`` also returns the adopted row's OWN album, which the
+            # release-identity guard below needs: a row that names a different
+            # album must not be stamped with this import's Release ID / Group ID
+            # / Release Name.
+            _resolved = _resolve_track_id_for_import(
                 file_path=file_path,
                 recording_mbid=recording_mbid,
                 release_mbid=release_mbid,
@@ -2077,7 +2133,21 @@ def _apply_stored_metadata(
                 replace_track_id=(
                     str(item.get("replace_track_id") or "").strip() or None
                 ),
+                with_album=True,
             )
+            # ⚠️ TOLERATE A BARE ID. ``_resolve_track_id_for_import`` is a seam
+            # every import test replaces with ``lambda **kw: "t1"``, and a
+            # patched seam returns whatever it likes. Unpacking blindly turned
+            # that into "too many values to unpack" and swallowed the whole
+            # metadata write — a test-only concern, but the production path must
+            # also survive a caller that passes the older one-value form.
+            if isinstance(_resolved, tuple):
+                _track_id, _existing_album = (
+                    _resolved[0],
+                    str(_resolved[1] or ""),
+                )
+            else:
+                _track_id, _existing_album = _resolved, ""
             if _track_id:
                 _db_payload["id"] = _track_id
             elif allow_insert:
@@ -2104,6 +2174,35 @@ def _apply_stored_metadata(
                         _db_payload.setdefault(_col, _val)
 
             if _track_id:
+                # ⭐ WITHHOLD RELEASE IDENTITY FROM A ROW ON ANOTHER ALBUM.
+                #
+                # Everything above built ``_db_payload`` from THIS import's
+                # release. That is right only when the adopted row belongs to
+                # that album. A library-copy import ("copy the owned file into
+                # /downloads, retag, move it back") deliberately adopts a row on
+                # a DIFFERENT album, and stamping MTV's Release ID / Group ID /
+                # Release Name onto a Hottest 100 row is the reported defect.
+                #
+                # Withheld: the album-level identity columns. Kept: track-level
+                # facts (recording_mbid, isrc, credits, genres) — those describe
+                # the PERFORMANCE, which is the same on any album.
+                _row_album = str(_existing_album or "").strip().casefold()
+                _meta_album = str(meta.get("album") or "").strip().casefold()
+                if _row_album and _meta_album and _row_album != _meta_album:
+                    _withheld = [
+                        _c for _c in _ALBUM_IDENTITY_COLUMNS if _c in _db_payload
+                    ]
+                    for _c in _withheld:
+                        _db_payload.pop(_c, None)
+                    if _withheld:
+                        logger.info(
+                            "Import kept the row's own album identity — this "
+                            "release belongs to a different album",
+                            queue_id=item.get("id"),
+                            row_album=_existing_album,
+                            import_album=meta.get("album"),
+                            withheld=_withheld[:6],
+                        )
                 from db.repositories.tracks import insert_or_update_track
                 insert_or_update_track(_track_id, _db_payload)
     except Exception as exc:
@@ -2191,8 +2290,14 @@ def _resolve_track_id_for_import(
     title: str | None,
     album: str | None = None,
     replace_track_id: str | None = None,
-) -> str | None:
+    with_album: bool = False,
+) -> Any:
     """The tracks row this imported file should update (or None for a new row).
+
+    ``with_album=True`` returns ``(track_id, row_album)`` instead of just the id.
+    The caller needs the row's OWN album to decide whether this import's release
+    identity (Release ID / Group ID / Release Name) describes the release that
+    row belongs to — see ``_ALBUM_IDENTITY_COLUMNS``.
 
     ⚠️ A RECORDING MBID IS NOT ALBUM IDENTITY. ``recording_mbid`` is identical
     on every album that contains the same recording, so the old fallback
@@ -2222,6 +2327,21 @@ def _resolve_track_id_for_import(
         candidate_album = str(row[2] or "").strip().casefold()
         if candidate_id and candidate_id == replace_id:
             return True
+        if wanted_album and candidate_album and candidate_album != wanted_album:
+            # ⚠️⚠️ A ROW ON A DIFFERENT ALBUM IS NEVER THIS TRACK'S ROW.
+            #
+            # Reported: a "Redownload correct version" queued for a track on
+            # "MTV Alternative Nation" updated the rows to
+            # "Triple J's Hottest 100" instead. The same RECORDING appears on
+            # both compilations, so the recording_mbid lookup returned the
+            # Triple J row, and the catch-all below ("its file is missing, so it
+            # must be stale metadata for our track") then approved it — because
+            # the stored path is a CONTAINER path and never exists on the host,
+            # making that branch true for EVERY row.
+            #
+            # Album identity is the one thing the caller always knows. If the
+            # row names a DIFFERENT album, adopting it re-homes the import.
+            return False
         if not candidate_path:
             return True  # placeholder: it exists to be adopted by this import
         if wanted_path and candidate_path == wanted_path:
@@ -2230,9 +2350,19 @@ def _resolve_track_id_for_import(
         # is MOVING/renaming its file. Updating it is correct.
         if wanted_album and candidate_album == wanted_album:
             return True
-        # A row pointing at a file that no longer exists is stale metadata for
-        # the track we are importing, not another album's live copy.
-        return not os.path.exists(str(row[1]))
+        # ⚠️ ONLY WHEN THE ALBUM IS UNKNOWN. A row pointing at a missing file was
+        # meant to mean "stale metadata for the track we are importing", but a
+        # missing path cannot distinguish that from another album's row (see
+        # above). With no album to compare, adopt it; with one, the check above
+        # has already decided.
+        return not wanted_album and not os.path.exists(str(row[1]))
+
+    def _result(row: Any) -> Any:
+        """``(id, album)`` or ``id``, per ``with_album``."""
+        if row is None:
+            return (None, None) if with_album else None
+        tid = str(row[0])
+        return (tid, str(row[2] or "").strip()) if with_album else tid
 
     try:
         with db_session() as session:
@@ -2242,17 +2372,43 @@ def _resolve_track_id_for_import(
                     {"p": file_path},
                 ).fetchone()
                 if row:
-                    return str(row[0])
+                    return _result(row)
             if recording_mbid:
+                # ⚠️ SAME RECORDING IS NOT THE SAME RELEASE.
+                #
+                # ``recording_mbid`` is identical on every album containing the
+                # recording, so ``LIMIT 1`` with no ordering returned an
+                # ARBITRARY row — whichever the planner happened to yield. The
+                # function's own docstring warns about exactly this, yet the
+                # query still trusted the mbid to pick the row.
+                #
+                # Two rows can match (MTV Alternative Nation and Triple J's
+                # Hottest 100 both carry the song), so ORDER BY prefers:
+                #   1. the row being replaced (the whole point of a redownload);
+                #   2. the row on the album this import targets;
+                #   3. the one with a release identity, then a stable id.
+                # The album-preference is the fix: it makes the choice
+                # DETERMINISTIC and correct instead of arbitrary.
                 row = session.execute(
                     text(
-                        "SELECT id, file_path, album FROM tracks "
-                        "WHERE recording_mbid = :m LIMIT 1"
+                        """
+                        SELECT id, file_path, album FROM tracks
+                        WHERE recording_mbid = :m
+                        ORDER BY
+                            CASE WHEN CAST(id AS TEXT) = :replace_id THEN 0 ELSE 1 END,
+                            CASE WHEN LOWER(COALESCE(album, '')) = LOWER(:album) THEN 0 ELSE 1 END,
+                            id
+                        LIMIT 1
+                        """
                     ),
-                    {"m": recording_mbid},
+                    {
+                        "m": recording_mbid,
+                        "replace_id": replace_id,
+                        "album": str(album or "").strip(),
+                    },
                 ).fetchone()
                 if _adoptable(row):
-                    return str(row[0])
+                    return _result(row)
             if artist and title:
                 # Match EITHER credit column: on a Various Artists compilation
                 # the performer is in ``artist`` while ``album_artist`` is
@@ -2273,10 +2429,10 @@ def _resolve_track_id_for_import(
                 sql += " LIMIT 1"
                 row = session.execute(text(sql), params).fetchone()
                 if _adoptable(row):
-                    return str(row[0])
+                    return _result(row)
     except Exception:
         pass
-    return None
+    return (None, None) if with_album else None
 
 
 def _move_and_import(item: dict[str, Any], abs_path: str, match_source: str) -> dict[str, Any]:

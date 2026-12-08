@@ -82,9 +82,18 @@ def test_a_live_copy_on_another_album_is_not_adopted(db_session, tmp_path):
     )
 
 
-def test_a_stale_row_for_a_missing_file_is_still_adopted(db_session, tmp_path):
-    """The row exists for this track but its file is gone — adopt it."""
-    _seed(db_session, "stale-row", str(tmp_path / "gone.mp3"), album="Live & Rare")
+def test_a_stale_row_on_the_SAME_album_is_still_adopted(db_session, tmp_path):
+    """The row exists for this track on THIS album and its file is gone.
+
+    ⚠️ This test used to seed the row on a DIFFERENT album ("Live & Rare") and
+    still expect adoption. That is the reported defect: the same recording sits
+    on many compilations, and adopting a row from another album re-homes the
+    import — "it copied a file to replace, but updated the tracks to Triple J's
+    Hottest 100 rather than MTV Alternative Nation". Album identity is now part
+    of the decision, so the legitimate case is the SAME album with a vanished
+    file.
+    """
+    _seed(db_session, "stale-row", str(tmp_path / "gone.mp3"), album=ALBUM)
 
     copied = tmp_path / "downloads" / "copy.mp3"
     copied.parent.mkdir(parents=True)
@@ -99,6 +108,35 @@ def test_a_stale_row_for_a_missing_file_is_still_adopted(db_session, tmp_path):
         album=ALBUM,
     )
     assert got == "stale-row"
+
+
+def test_a_stale_row_on_ANOTHER_album_is_not_adopted(db_session, tmp_path):
+    """⭐ THE REPORTED BUG.
+
+    The file is gone, which used to mean "stale metadata for our track" — but a
+    missing path cannot tell that apart from another album's row, and container
+    paths never exist on the host, so the old catch-all was true for every row.
+
+    A row naming a different album must be left alone regardless.
+    """
+    _seed(db_session, "other-row", str(tmp_path / "gone.mp3"), album="Live & Rare")
+
+    copied = tmp_path / "downloads" / "copy.mp3"
+    copied.parent.mkdir(parents=True)
+    copied.write_bytes(b"audio")
+
+    got = _resolve(
+        file_path=str(copied),
+        recording_mbid=RECORDING,
+        release_mbid=None,
+        artist="Korn",
+        title="Freak on a Leash",
+        album=ALBUM,
+    )
+    assert got is None, (
+        "the row belongs to another album, so adopting it would stamp this "
+        "release's identity onto a track that is not on it"
+    )
 
 
 def test_the_same_path_is_always_the_same_row(db_session, tmp_path):
