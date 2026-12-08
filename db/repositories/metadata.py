@@ -389,78 +389,12 @@ def ignore_missing_track_db(
         return result.rowcount or 0
 
 
-# -----------------------------------------------------------------------------
-# Provider-specific album genres
-# -----------------------------------------------------------------------------
-
-def get_album_provider_genres(conn: Any = None, artist: str = "", album: str = "") -> dict[str, list[str]]:
-    """Retrieve distinct provider genres for an album from musicbrainz_releases."""
-    result = {"lastfm": [], "discogs": [], "musicbrainz": []}
-    try:
-        with db_session() as session:
-            row = session.execute(
-                text("""
-                    SELECT lastfm_genres, discogs_genres, musicbrainz_genres 
-                    FROM musicbrainz_releases
-                    WHERE LOWER(artist) = LOWER(:artist)
-                      AND LOWER(release_title) = LOWER(:album)
-                    LIMIT 1
-                """),
-                {"artist": artist, "album": album},
-            ).first()
-            if row:
-                if row[0]:
-                    result["lastfm"] = [g.strip() for g in str(row[0]).split(",") if g.strip()]
-                if row[1]:
-                    result["discogs"] = [g.strip() for g in str(row[1]).split(",") if g.strip()]
-                if row[2]:
-                    result["musicbrainz"] = [g.strip() for g in str(row[2]).split(",") if g.strip()]
-    except Exception as exc:
-        logger.error("Failed to fetch provider genres for album %s - %s: %s", artist, album, exc)
-    return result
-
-
-def update_album_provider_genres(
-    conn: Any = None,
-    artist: str = "",
-    album: str = "",
-    lastfm_genres: list[str] | None = None,
-    discogs_genres: list[str] | None = None,
-    mb_genres: list[str] | None = None,
-) -> bool:
-    """Update individual provider genre columns for an album in musicbrainz_releases."""
-    updates = []
-    params: dict[str, Any] = {"artist": artist, "album": album}
-    
-    if lastfm_genres is not None:
-        updates.append("lastfm_genres = :lf")
-        params["lf"] = ", ".join(str(g).strip() for g in lastfm_genres if g)
-    if discogs_genres is not None:
-        updates.append("discogs_genres = :disc")
-        params["disc"] = ", ".join(str(g).strip() for g in discogs_genres if g)
-    if mb_genres is not None:
-        updates.append("musicbrainz_genres = :mb")
-        params["mb"] = ", ".join(str(g).strip() for g in mb_genres if g)
-        
-    if not updates:
-        return False
-        
-    try:
-        with db_session() as session:
-            set_clause = ", ".join(updates)
-            session.execute(
-                text(f"""
-                    UPDATE musicbrainz_releases
-                    SET {set_clause}, updated_at = CURRENT_TIMESTAMP
-                    WHERE LOWER(artist) = LOWER(:artist)
-                      AND LOWER(release_title) = LOWER(:album)
-                """),
-                params,
-            )
-            return True
-    except Exception as exc:
-        logger.error("Failed to update provider genres for album %s - %s: %s", artist, album, exc)
-        return False
+# ``get_album_provider_genres`` / ``update_album_provider_genres`` were removed
+# here: both were dead (no caller anywhere) and read/wrote genre columns on
+# ``musicbrainz_releases``, which is the DOWNLOAD PIPELINE's record — wiped by
+# ``queue_admin.clear_queue`` / ``purge_all``. The genre evidence every consumer
+# actually uses is per-track on ``tracks``, blended by
+# ``genre_aggregation_service``, so nothing needed migrating.
 
 
 # -----------------------------------------------------------------------------

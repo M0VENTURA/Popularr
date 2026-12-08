@@ -2,9 +2,9 @@
 
 WHY THIS EXISTS — and why it is a NEW table
 -------------------------------------------
-There was already a cache: ``musicbrainz_releases`` / ``musicbrainz_release_tracks``
-(``db/repositories/musicbrainz_cache.py``). It could not be repaired in place,
-for two reasons found by tracing it:
+A previous cache lived on ``musicbrainz_releases`` / ``musicbrainz_release_tracks``
+(``db/repositories/musicbrainz_cache.py``, since removed). It could not be
+repaired in place, for two reasons found by tracing it:
 
 1. **It is LOSSY.** The track table has 8 content columns, while
    ``_flatten_release`` returns ~25 fields per track. Reading a release back
@@ -22,10 +22,10 @@ for two reasons found by tracing it:
    ``db_cleanup_service`` ages them out. So it mixes two lifecycles: the queue
    side is PRUNED by retention policy, and the cache side must not be.
 
-⚠️ WORSE: the two writers disagree about the shape of the same release.
-``musicbrainz_cache.cache_release_metadata`` does
-``DELETE ... WHERE release_id`` then re-inserts with ``queue_id`` NULL, which
-deletes the per-track queue rows for that release. And the two write DIFFERENT
+⚠️ WORSE: the two writers disagreed about the shape of the same release.
+The removed ``musicbrainz_cache.cache_release_metadata`` did
+``DELETE ... WHERE release_id`` then re-inserted with ``queue_id`` NULL, which
+deleted the per-track queue rows for that release. And the two wrote DIFFERENT
 track lists — ``_flatten_release`` returns ``medium.get("track-count")`` as
 ``tracktotal`` (a per-MEDIUM count, so 3 on disc 1 of a 3-disc set) while
 ``tracktotal`` on the release is ``len(tracks)``; the frozen ``_flatten_release``

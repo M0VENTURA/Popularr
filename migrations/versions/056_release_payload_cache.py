@@ -5,8 +5,8 @@ Revises: 055_duplicate_verdict
 
 WHY A NEW TABLE
 ---------------
-``musicbrainz_releases`` / ``musicbrainz_release_tracks`` already cached release
-metadata, but could not be repaired in place:
+``musicbrainz_releases`` / ``musicbrainz_release_tracks`` previously doubled as
+a metadata cache, but could not be repaired in place:
 
   * that table is LOSSY — 8 content columns for the ~25 fields
     ``_flatten_release`` returns, so a cache hit silently dropped

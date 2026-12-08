@@ -1,11 +1,20 @@
 """MusicBrainz release metadata service.
 
-Provides release-level queries from the cached MusicBrainz tables:
+Provides release-level queries over the download pipeline's release records:
 - ``get_release_details`` – Full release metadata including track list.
 - ``get_active_releases_with_progress`` – Releases with download status.
 - ``get_cached_missing_releases`` – Releases identified as missing.
 
-All data comes from ``musicbrainz_releases`` / ``musicbrainz_release_tracks`` tables.
+⚠️ ``musicbrainz_releases`` / ``musicbrainz_release_tracks`` are the download
+PIPELINE's records — a release being downloaded, its monitoring folder and its
+per-track discovery state — NOT a metadata cache. The metadata cache is
+``db/repositories/release_payload_cache.py``, reached through
+``fetch_musicbrainz_release_metadata``.
+
+``get_active_musicbrainz_releases`` lives here rather than in a repository
+module of its own: it was the last surviving function of
+``db/repositories/musicbrainz_cache.py``, whose caching half was replaced by
+the payload cache and has been removed.
 """
 
 from __future__ import annotations
@@ -17,9 +26,29 @@ import structlog
 from sqlalchemy import text
 
 from db.engine import db_session
-from db.repositories.musicbrainz_cache import get_active_musicbrainz_releases
 
 logger = structlog.get_logger(__name__)
+
+
+def get_active_musicbrainz_releases() -> list[dict[str, Any]]:
+    """Active / finalizing releases with their download progress counters."""
+    try:
+        with db_session() as session:
+            result = session.execute(
+                text("""
+                    SELECT id, release_id, release_title, artist, release_year,
+                           total_tracks, discovered_count, organized_count,
+                           finalized_count, status, monitoring_folder_path,
+                           created_at, updated_at
+                    FROM musicbrainz_releases
+                    WHERE status IN ('active', 'finalizing')
+                    ORDER BY created_at DESC
+                """)
+            )
+            return [dict(row._mapping) for row in result.fetchall()]
+    except Exception as exc:
+        logger.error("Error fetching active releases", error=str(exc))
+        return []
 
 
 def get_release_details(release_id: str) -> dict[str, Any] | None:

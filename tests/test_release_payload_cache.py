@@ -186,3 +186,24 @@ class TestItIsTheSingleReferencePoint:
         )
         # Only the explanatory comment may mention it now.
         assert "def _cache_fm_release_metadata" not in source
+
+    def test_the_old_cache_repository_module_is_deleted(self):
+        """Its caching half is gone; its one live function moved to its owner."""
+        import pathlib
+
+        assert not pathlib.Path("db/repositories/musicbrainz_cache.py").exists(), (
+            "the lossy cache module must not come back"
+        )
+        # The surviving queue-progress reader lives with the service that uses it.
+        from services.metadata.release_service import (
+            get_active_musicbrainz_releases,
+        )
+
+        assert callable(get_active_musicbrainz_releases)
+
+    def test_the_dead_provider_genre_helpers_are_gone(self):
+        """They were uncalled and pointed at the queue's wipable table."""
+        from db.repositories import metadata as repo_metadata
+
+        assert not hasattr(repo_metadata, "get_album_provider_genres")
+        assert not hasattr(repo_metadata, "update_album_provider_genres")
