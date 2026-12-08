@@ -4167,7 +4167,22 @@
     const reasonById = new Map();   // track id -> why (shown in the tooltip)
     ((data && data.duplicates) || []).forEach((group) => {
       const rec = group.recommendation || {};
-      const keepId = String(rec.keep_track_id || '');
+      let keepId = String(rec.keep_track_id || '');
+      let reason = rec.reason || '';
+      // ⭐ FALL BACK TO THE STORED VERDICT.
+      //
+      // The recommendation can return a TIE when this pass cannot prove which
+      // copy is right (the audio could not be scored, or the lengths disagree
+      // with no reference). The database may still hold a verdict from a pass
+      // that COULD decide, so use it rather than downgrading the badge to a
+      // bare "×N" and losing the answer the user already had.
+      if (!keepId) {
+        (group.positions || []).forEach((p) => {
+          const stored = String(p.duplicate_verdict || '');
+          if (stored === 'keep') keepId = String(p.track_id || '');
+          if (!reason && p.duplicate_reason) reason = String(p.duplicate_reason);
+        });
+      }
       (group.track_ids || []).forEach((id) => {
         counts.set(String(id), Number(group.count) || 0);
         if (keepId) keepById.set(String(id), keepId);
@@ -4175,7 +4190,7 @@
         // run to different lengths — compare them" is exactly the case where
         // the user needs the explanation, and it used to be dropped with the
         // verdict, leaving a bare "×2".
-        if (rec.reason) reasonById.set(String(id), rec.reason);
+        if (reason) reasonById.set(String(id), reason);
       });
     });
     if (!counts.size) return;

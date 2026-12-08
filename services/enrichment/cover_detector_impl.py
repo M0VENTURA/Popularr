@@ -1185,11 +1185,24 @@ class CoverDetector:
                 }
             )
 
+        # Is the performer's own recording able to prove they came first?
+        # ``performer_is_cover_act`` matters: when the performer's own recording
+        # is itself a flagged cover (Kidz Bop), their date is not evidence.
+        performer_can_be_original = performer_on_work and not performer_is_cover_act
+
         if detail_available:
             if not unflagged:
-                # Every inspected recording is a flagged cover. Without a
-                # genuine performance to name, do not guess.
-                return None
+                # Every inspected recording is a flagged cover, or provably
+                # later than the performer's own. With the performer present on
+                # the work (and not themselves a cover act) that is a conclusive
+                # NEGATIVE: they are not covering someone else.
+                #
+                # ⚠️ The old code returned ``None`` for both cases, so a
+                # performer demonstrably present on the work fell through to the
+                # deep pipeline and was answered by weaker heuristics — one half
+                # of the reported "picked up a song was a cover when it was the
+                # original".
+                return {} if performer_can_be_original else None
             best = self._best_unflagged_candidate(
                 unflagged, use_popularity=len(recordings) >= 100
             )
@@ -1336,25 +1349,46 @@ class CoverDetector:
         most-listened performer (huge works only — dates are unreliable there),
         then an artist-owned release, then the canonical release count, then the
         earliest date.
+
+        ⚠️ THE BARE WRITER CASE. Reported: on Various Artists compilations a
+        track was attributed to a LATER artist, because the true original's
+        recording carried no release data at all and was therefore not ranked as
+        a writer-original. A writer-performer whose recording has NO release
+        information (``release_count == 0``) is now still eligible.
+
+        It is deliberately NOT "every writer wins". A COMPOSER's own score
+        recording is also 'a writer performing the work', but it is not the
+        song's commercial original: James Horner performs "My Heart Will Go On"
+        in the film score while Céline Dion's single IS the original. Ranking
+        Horner first would resurrect the reported "attributed to James Horner".
+        A recording WITH release data is therefore judged by the rules below,
+        which already prefer the song's own single and the canonical release.
         """
         if not unflagged:
             return None
+
+        def _writer_rank(c: dict[str, Any]) -> tuple:
+            return (
+                0 if c.get("single_release") else 1,
+                0 if c.get("own_release") else 1,
+                c.get("key") or "9999-99-99",
+            )
 
         writer_originals = [
             c
             for c in unflagged
             if c.get("is_writer")
-            and (c.get("own_release") or c.get("single_release"))
+            and (
+                c.get("own_release")
+                or c.get("single_release")
+                # No release data at all: MusicBrainz cannot say where this
+                # recording appeared, so the songwriter performing it is the
+                # best available answer rather than a later cover.
+                or int(c.get("release_count") or 0) == 0
+            )
         ]
         if writer_originals:
-            return min(
-                writer_originals,
-                key=lambda c: (
-                    0 if c.get("single_release") else 1,
-                    0 if c.get("own_release") else 1,
-                    c.get("key") or "9999-99-99",
-                ),
-            )
+            return min(writer_originals, key=_writer_rank)
 
         singles = [c for c in unflagged if c.get("single_release")]
         if singles:

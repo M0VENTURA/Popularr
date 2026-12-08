@@ -258,6 +258,21 @@ TABLES_TO_ENSURE: dict[str, str] = {
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, finalized_at TIMESTAMP
         )
     """,
+    # Lossless cache of a FLATTENED MusicBrainz release payload (verbatim JSONB).
+    #
+    # ⚠️ DELIBERATELY SEPARATE from musicbrainz_releases/musicbrainz_release_tracks,
+    # which are ALSO the download queue's tracking tables (they carry queue_id,
+    # status, file_path and are FK'd to download_queue, and are aged out by
+    # db_cleanup_service). That pairing made the old cache lossy — 8 columns for
+    # ~25 fields — and its writer deletes the queue's rows. See
+    # db/repositories/release_payload_cache.py.
+    "musicbrainz_release_payloads": """
+        CREATE TABLE IF NOT EXISTS musicbrainz_release_payloads (
+            release_id TEXT PRIMARY KEY,
+            payload JSONB NOT NULL,
+            fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
     "missing_releases": """
         CREATE TABLE IF NOT EXISTS missing_releases (
             id BIGSERIAL PRIMARY KEY, artist TEXT NOT NULL, release_id TEXT NOT NULL, 
@@ -445,6 +460,25 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         # column (already fully reconciled by the old deferred flush) are not
         # forced through a full re-scan on upgrade.
         "stars_reconciled": "BOOLEAN DEFAULT TRUE",
+        # ── Duplicate-version verdict (2026-12-08) ────────────────────────
+        # ``recommend_duplicate_keeper`` decides which copy of a track that was
+        # downloaded twice should be kept, and why. It used to be recomputed on
+        # every page render and thrown away, so a NEWLY imported copy had no
+        # verdict until something asked again, and nothing could answer "is
+        # this row the wrong copy?" from the database.
+        #
+        # ``duplicate_verdict``   — 'keep' / 'delete' / NULL (no verdict yet).
+        # ``duplicate_reason``    — the user-facing explanation.
+        # ``duplicate_checked_at``— when this row was last scored.
+        # ``duplicate_group_ids`` — the other copies it was judged against.
+        #                           A verdict is stale when the group changes.
+        #
+        # ⚠️ ADVISORY ONLY. These never cause a delete; removal stays an
+        # explicit action (or the replace-on-redownload flow).
+        "duplicate_verdict": "TEXT",
+        "duplicate_reason": "TEXT",
+        "duplicate_checked_at": "TIMESTAMP",
+        "duplicate_group_ids": "TEXT",
         # ── Local metadata authority / Navidrome reconciliation ───────────
         # When Popularr writes a correction into the FILE tags, the local DB
         # value must win over an older Navidrome index until Navidrome has

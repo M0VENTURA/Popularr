@@ -38,6 +38,7 @@ logger = structlog.get_logger(__name__)
 __all__ = [
     "score_duplicate_copies",
     "recommend_duplicate_keeper",
+    "persist_duplicate_verdict",
 ]
 
 #: Metadata fields that make a row genuinely better tagged. Chosen because they
@@ -425,3 +426,77 @@ def _quality_reason(winner: dict[str, Any], others: list[dict[str, Any]]) -> str
     ):
         return f"This copy is lossless ({ext.lstrip('.')}) and the other is not."
     return "This copy has the higher audio quality (bitrate / sample rate)."
+
+
+def persist_duplicate_verdict(
+    recommendation: dict[str, Any],
+    group_track_ids: list[str],
+) -> int:
+    """Store one duplicate group's verdict on every involved row.
+
+    ⭐ WHY THIS IS STORED RATHER THAN RECOMPUTED. ``recommend_duplicate_keeper``
+    is expensive (it reads each copy's file to score audio quality) and was
+    called per page render, so:
+
+      * the album page had to re-score every duplicate on every load;
+      * a NEWLY imported copy carried no verdict at all until something asked
+        again — the reported "duplicate tracks aren't easily showing the correct
+        and wrong one after an album lookup";
+      * nothing could answer "is this row the wrong copy?" from the database.
+
+    Writes ``duplicate_verdict`` ('keep' / 'delete' / NULL on a tie),
+    ``duplicate_reason``, ``duplicate_group_ids`` (so a verdict can be
+    invalidated when the group changes) and ``duplicate_checked_at``.
+
+    ⚠️ ADVISORY. Never deletes anything. A tie writes a NULL verdict plus the
+    reason, so the page can still explain WHY there is no recommendation.
+
+    Returns the number of rows written; never raises.
+    """
+    try:
+        from sqlalchemy import text
+
+        from db.engine import db_session
+    except Exception:
+        return 0
+
+    ids = [str(t).strip() for t in (group_track_ids or []) if str(t or "").strip()]
+    if not ids:
+        return 0
+
+    keep_id = str(recommendation.get("keep_track_id") or "").strip()
+    reason = str(recommendation.get("reason") or "").strip()
+    group_value = ",".join(ids)
+
+    def _verdict_for(track_id: str) -> str | None:
+        if not keep_id:
+            return None  # a tie: no recommendation either way
+        return "keep" if track_id == keep_id else "delete"
+
+    written = 0
+    try:
+        with db_session() as session:
+            for track_id in ids:
+                result = session.execute(
+                    text(
+                        "UPDATE tracks SET "
+                        "  duplicate_verdict = :verdict, "
+                        "  duplicate_reason = :reason, "
+                        "  duplicate_group_ids = :group_ids, "
+                        "  duplicate_checked_at = CURRENT_TIMESTAMP "
+                        "WHERE CAST(id AS TEXT) = :id"
+                    ),
+                    {
+                        "verdict": _verdict_for(track_id),
+                        "reason": reason or None,
+                        "group_ids": group_value,
+                        "id": track_id,
+                    },
+                )
+                written += int(result.rowcount or 0)
+    except Exception as exc:
+        # A missing column on an un-migrated database must not break the page's
+        # duplicate list — the verdict is advisory.
+        logger.debug("Could not persist duplicate verdict", error=str(exc))
+        return 0
+    return written

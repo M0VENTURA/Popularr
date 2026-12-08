@@ -1,0 +1,271 @@
+"""A durable, LOSSLESS cache of MusicBrainz release payloads.
+
+WHY THIS EXISTS — and why it is a NEW table
+-------------------------------------------
+There was already a cache: ``musicbrainz_releases`` / ``musicbrainz_release_tracks``
+(``db/repositories/musicbrainz_cache.py``). It could not be repaired in place,
+for two reasons found by tracing it:
+
+1. **It is LOSSY.** The track table has 8 content columns, while
+   ``_flatten_release`` returns ~25 fields per track. Reading a release back
+   from it silently drops ``artist_mbid``, ``release_track_mbid``,
+   ``work_mbid``, ``tracktotal``, ``writer``, ``composer``, ``lyricist`` and
+   ``musicbrainz_genres`` — which are exactly the fields a download import
+   reported as empty. And ``get_musicbrainz_release_metadata`` returns a cache
+   hit EARLY, so a cached release permanently starves every later caller of
+   them.
+
+2. **It is also the download QUEUE's tracking table.** The same rows carry
+   ``queue_id``, ``status`` ('queued'/'completed'/'cached'), ``file_path``,
+   ``found_filename``, and are FK'd to ``download_queue``;
+   ``release_finalizer_service`` reads them to move files and
+   ``db_cleanup_service`` ages them out. So it mixes two lifecycles: the queue
+   side is PRUNED by retention policy, and the cache side must not be.
+
+⚠️ WORSE: the two writers disagree about the shape of the same release.
+``musicbrainz_cache.cache_release_metadata`` does
+``DELETE ... WHERE release_id`` then re-inserts with ``queue_id`` NULL, which
+deletes the per-track queue rows for that release. And the two write DIFFERENT
+track lists — ``_flatten_release`` returns ``medium.get("track-count")`` as
+``tracktotal`` (a per-MEDIUM count, so 3 on disc 1 of a 3-disc set) while
+``tracktotal`` on the release is ``len(tracks)``; the frozen ``_flatten_release``
+output is the authority, so anything reconstructing it from flattened columns
+can disagree.
+
+So this module owns a SEPARATE table that stores the flattened payload as JSONB,
+verbatim. Two consequences:
+
+* it cannot drift from ``_flatten_release`` — there are no columns to map;
+* a cache hit is byte-identical to a live fetch, so "download tracks and live
+  tracks use the same reference point" is true by construction.
+
+FRESHNESS
+---------
+A release is cached with the time it was fetched and served while younger than
+``_TTL_SECONDS``. Past that it is still returned when MusicBrainz cannot be
+reached (stale-but-better-than-nothing), and refreshed when it can. That is what
+makes "only updated when the release changes" safe: a corrected MusicBrainz
+release is picked up within a TTL rather than being frozen forever.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
+
+import structlog
+from sqlalchemy import text
+
+logger = structlog.get_logger(__name__)
+
+__all__ = [
+    "get_cached_release_payload",
+    "store_release_payload",
+    "invalidate_release_payload",
+    "TTL_SECONDS",
+]
+
+#: How long a cached release is served without re-asking MusicBrainz.
+#: 30 days: long enough that repeat imports cost nothing, short enough that a
+#: corrected release or added ISRC is picked up within a month.
+TTL_SECONDS = 30 * 24 * 60 * 60
+
+#: Marks a cache read that found nothing, so "no row" is distinguishable from
+#: "a row that is not fresh".
+_MISS = object()
+
+
+def _decode(payload: Any) -> dict[str, Any] | None:
+    if payload is None:
+        return None
+    if isinstance(payload, dict):
+        return payload
+    if isinstance(payload, (bytes, bytearray)):
+        try:
+            payload = payload.decode("utf-8")
+        except Exception:
+            return None
+    try:
+        parsed = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _age_seconds(fetched_at: Any) -> float | None:
+    """Seconds since ``fetched_at``, or None when it cannot be read.
+
+    ⚠️ COMPUTED IN PYTHON, NOT SQL. ``EXTRACT(EPOCH FROM ...)`` is
+    PostgreSQL-only, and a syntax error here is not harmless: the test engine
+    disposes the SHARED in-memory database on any ``OperationalError``, which
+    wiped ``tracks`` and broke unrelated suites. Subtracting here is portable.
+    """
+    if fetched_at is None:
+        return None
+    try:
+        from datetime import datetime, timezone
+
+        if isinstance(fetched_at, str):
+            fetched_at = datetime.fromisoformat(str(fetched_at).replace("Z", "+00:00"))
+        if not isinstance(fetched_at, datetime):
+            return None
+        if fetched_at.tzinfo is None:
+            return (datetime.now() - fetched_at).total_seconds()
+        return (datetime.now(timezone.utc) - fetched_at).total_seconds()
+    except Exception:
+        return None
+
+
+def _cache_table_exists(session: Any) -> bool:
+    """True when the cache table is present.
+
+    ⚠️ REQUIRED, NOT DEFENSIVE. ``db.engine.db_session`` DISPOSES the shared
+    engine on any ``OperationalError`` — including "no such table" — which for
+    the in-memory test database erases EVERY table and fails unrelated suites
+    five queries later. Checking first means a database without this migration
+    reads as "no cache" instead of detonating the connection pool.
+    """
+    try:
+        from sqlalchemy import inspect
+
+        return bool(
+            inspect(session.get_bind()).has_table("musicbrainz_release_payloads")
+        )
+    except Exception:
+        return False
+
+
+def get_cached_release_payload(
+    release_id: str,
+    *,
+    max_age_seconds: float = TTL_SECONDS,
+) -> dict[str, Any] | None:
+    """The cached flattened release payload, or None.
+
+    ``max_age_seconds`` is the freshness window. ``None`` for the argument
+    means "any age" — used as the last-resort fallback when MusicBrainz is
+    unreachable.
+    """
+    release_id = str(release_id or "").strip()
+    if not release_id:
+        return None
+    try:
+        from db.engine import db_session
+    except Exception:
+        return None
+
+    try:
+        with db_session() as session:
+            if not _cache_table_exists(session):
+                return None
+            row = session.execute(
+                text(
+                    "SELECT payload, fetched_at "
+                    "FROM musicbrainz_release_payloads "
+                    "WHERE release_id = :release_id"
+                ),
+                {"release_id": release_id},
+            ).mappings().first()
+    except Exception as exc:
+        # A missing table (un-migrated DB) must read as "no cache", never an
+        # error: the caller simply fetches live.
+        logger.debug("Release payload cache read failed", release_id=release_id, error=str(exc))
+        return None
+
+    if row is None:
+        return None
+
+    if max_age_seconds is not None:
+        age = _age_seconds(row.get("fetched_at"))
+        if age is not None and age > float(max_age_seconds):
+            logger.debug(
+                "Release payload cache is stale",
+                release_id=release_id,
+                age_days=round(age / 86400, 1),
+                ttl_days=round(float(max_age_seconds) / 86400, 1),
+            )
+            return None
+
+    payload = _decode(row.get("payload"))
+    if not payload:
+        return None
+    # A payload without tracks is useless to every caller (they all reconstruct
+    # the tracklist); treat it as a miss so it is refreshed.
+    if not payload.get("tracks"):
+        return None
+    return payload
+
+
+def store_release_payload(release_id: str, payload: dict[str, Any]) -> bool:
+    """Persist a flattened release payload verbatim. Returns True on success.
+
+    Never raises: a cache write failing must not fail the fetch that produced
+    the payload.
+    """
+    release_id = str(release_id or "").strip()
+    if not release_id or not isinstance(payload, dict) or not payload.get("tracks"):
+        return False
+    try:
+        from db.engine import db_session
+    except Exception:
+        return False
+
+    try:
+        serialised = json.dumps(payload, default=str)
+    except (TypeError, ValueError) as exc:
+        logger.debug("Release payload is not serialisable", release_id=release_id, error=str(exc))
+        return False
+
+    try:
+        with db_session() as session:
+            if not _cache_table_exists(session):
+                return False
+            # ⚠️ ``CAST(:payload AS JSONB)`` is PostgreSQL-only and raises a
+            # syntax error on the SQLite test engine — which DISPOSES the shared
+            # in-memory database, wiping ``tracks`` and breaking unrelated
+            # suites. ``CAST(... AS TEXT)`` lets the driver's own type coercion
+            # store the JSON in either dialect (PostgreSQL converts TEXT to
+            # JSONB on assignment to a JSONB column).
+            session.execute(
+                text(
+                    "INSERT INTO musicbrainz_release_payloads "
+                    "  (release_id, payload, fetched_at) "
+                    "VALUES (:release_id, CAST(:payload AS TEXT), CURRENT_TIMESTAMP) "
+                    "ON CONFLICT (release_id) DO UPDATE SET "
+                    "  payload = CAST(:payload AS TEXT), "
+                    "  fetched_at = CURRENT_TIMESTAMP"
+                ),
+                {"release_id": release_id, "payload": serialised},
+            )
+        return True
+    except Exception as exc:
+        logger.debug("Release payload cache write failed", release_id=release_id, error=str(exc))
+        return False
+
+
+def invalidate_release_payload(release_id: str) -> bool:
+    """Drop one release's cached payload (a forced refresh).
+
+    ⚠️ Guarded like the read/write paths: an un-migrated database must read as
+    "nothing to drop". A bare ``DELETE`` against a missing table raises
+    ``OperationalError``, which disposes the shared engine and wipes every table
+    in the in-memory test database.
+    """
+    release_id = str(release_id or "").strip()
+    if not release_id:
+        return False
+    try:
+        from db.engine import db_session
+
+        with db_session() as session:
+            if not _cache_table_exists(session):
+                return False
+            session.execute(
+                text("DELETE FROM musicbrainz_release_payloads WHERE release_id = :release_id"),
+                {"release_id": release_id},
+            )
+        return True
+    except Exception as exc:
+        logger.debug("Release payload cache delete failed", release_id=release_id, error=str(exc))
+        return False

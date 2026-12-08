@@ -255,46 +255,9 @@ def _ensure_musicbrainz_release_conflict_target(cursor) -> None:
         _fme_conflict_target_checked = True
 
 
-def _cache_fm_release_metadata(conn, release_id: str, tracks: list) -> bool:
-    """Cache MusicBrainz release tracks for a given release ID."""
-    cursor = conn.cursor()
-    placeholder = "%s"
-    try:
-        for track in tracks:
-            cursor.execute(
-                f"""
-                INSERT INTO musicbrainz_release_tracks
-                (release_id, queue_id, disc_number, track_number, track_title, track_artist,
-                 duration, isrc, recording_title, recording_mbid, status, created_at, updated_at)
-                VALUES ({placeholder}, NULL, {placeholder}, {placeholder}, {placeholder}, {placeholder},
-                        {placeholder}, {placeholder}, {placeholder}, {placeholder}, 'cached', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                """,
-                (
-                    release_id,
-                    _safe_int(track.get('disc_number'), 1),
-                    _safe_int(track.get('track_number'), None),
-                    track.get('title') or '',
-                    track.get('artist') or '',
-                    _safe_int(track.get('duration'), None),
-                    track.get('isrc') or '',
-                    track.get('recording_title') or '',
-                    track.get('recording_mbid') or '',
-                ),
-            )
-
-        conn.commit()
-        return True
-    except Exception as cache_err:
-        if conn is not None:
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-        logger.debug(f"Could not cache MusicBrainz metadata for {release_id}: {cache_err}")
-        return False
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+# ⚠️ ``_cache_fm_release_metadata`` was removed: it wrote the flattened tracklist
+# into ``musicbrainz_release_tracks``, which is the download QUEUE's tracking
+# table (queue_id/status/file_path), and stored only 8 of the ~25 fields the
+# release payload carries. It had no callers. Release payloads are now cached
+# losslessly in ``musicbrainz_release_payloads`` by
+# ``fetch_musicbrainz_release_metadata`` — the single reference point.

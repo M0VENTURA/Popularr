@@ -143,6 +143,18 @@ class Track(Base):
     # Read as a GROUP over an album's tracks — see db/schema.py.
     stars_reconciled: Mapped[bool | None] = mapped_column(server_default=text("TRUE"))
 
+    # Duplicate-version verdict (2026-12-08). ``recommend_duplicate_keeper``
+    # decides which copy of a track downloaded twice should be kept, and why.
+    # Stored so a NEWLY imported copy has a verdict immediately, and so the
+    # album page can show it without re-scoring every file. Advisory only —
+    # these never cause a delete. See db/schema.py.
+    duplicate_verdict: Mapped[str | None] = mapped_column(Text)
+    duplicate_reason: Mapped[str | None] = mapped_column(Text)
+    duplicate_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    #: The other copies this row was judged against (comma-separated ids), so a
+    #: verdict can be recognised as stale when the group changes.
+    duplicate_group_ids: Mapped[str | None] = mapped_column(Text)
+
     # Genres & Classifications
     genres: Mapped[str | None] = mapped_column(Text)
     #: Provenance of ``genres``: ``user_manual`` (a genuine user edit, preserved
@@ -627,6 +639,37 @@ class MusicbrainzReleaseTrack(Base):
 
     def __repr__(self) -> str:
         return f"<MusicbrainzReleaseTrack(id={self.id}, title={self.track_title!r})>"
+
+
+# =============================================================================
+# musicbrainz_release_payloads
+# =============================================================================
+
+class MusicbrainzReleasePayload(Base):
+    """A flattened MusicBrainz release payload, stored verbatim as JSON.
+
+    ⚠️ DELIBERATELY NOT ``musicbrainz_release_tracks``. That table is ALSO the
+    download queue's tracking table (queue_id/status/file_path, FK'd to
+    download_queue, pruned by retention), and it stores only 8 of the ~25
+    fields ``_flatten_release`` returns — so reading a release back from it
+    silently dropped ``artist_mbid``, ``release_track_mbid``, ``work_mbid``,
+    ``writer``/``composer``/``lyricist`` and the totals. Storing the payload as
+    JSON means a cache hit is identical to a live fetch, and nothing can drift
+    when ``_flatten_release`` grows a field.
+
+    See ``db/repositories/release_payload_cache.py``.
+    """
+
+    __tablename__ = "musicbrainz_release_payloads"
+
+    release_id: Mapped[str] = mapped_column(String, primary_key=True)
+    payload: Mapped[dict | None] = mapped_column(JSON)
+    fetched_at: Mapped[datetime | None] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP")
+    )
+
+    def __repr__(self) -> str:
+        return f"<MusicbrainzReleasePayload(release_id={self.release_id!r})>"
 
 
 # =============================================================================

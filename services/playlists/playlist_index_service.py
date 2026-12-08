@@ -44,12 +44,45 @@ from services.playlists.playlist_taxonomy import classify_managed_playlist
 _SOURCE_FILE = "file"
 _SOURCE_NAVIDROME = "navidrome"
 
+#: Server-side ``lock_timeout`` applied to every PostgreSQL connection (see
+#: ``db.engine._build_connect_args``). Kept here only for the message that tells
+#: the operator how long the competing writer held the index lock.
+_LOCK_TIMEOUT_SECONDS = 15
+
 
 def _logger():
     """Module logger, resolved lazily (structlog is not always configured)."""
     import logging
 
     return logging.getLogger(__name__)
+
+
+def _is_lock_timeout_error(exc: BaseException) -> bool:
+    """True when a playlist write failed because the index lock was held too long.
+
+    ⚠️ THIS IS THE REAL CAUSE BEHIND THE ``InFailedSqlTransaction`` FLOOD.
+    ``pg_advisory_xact_lock`` waits, and PostgreSQL kills the wait at
+    ``lock_timeout`` with "canceling statement due to lock timeout". That
+    aborts the transaction, so the caller's subsequent statements fail with
+    ``InFailedSqlTransaction`` — which is what the log actually showed, once per
+    playlist. Matching BOTH means the pass can name the cause and stop instead
+    of repeating the symptom hundreds of times.
+    """
+    seen: set[int] = set()
+    current: Any = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        # psycopg2/psycopg SQLSTATE 55P03 = lock_not_available.
+        if str(getattr(current, "pgcode", "") or "") == "55P03":
+            return True
+        text_value = str(current).lower()
+        if "lock timeout" in text_value or "lock_not_available" in text_value:
+            return True
+        # A transaction already aborted by the lock timeout surfaces here.
+        if "infailedsqltransaction" in text_value:
+            return True
+        current = getattr(current, "orig", None)
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -585,6 +618,9 @@ def sync_playlist_index(clients: list[Any] | None = None) -> dict[str, int]:
         "pruned": 0,
         "unresolved": 0,
         "errors": 0,
+        #: Why the write phase stopped early, when it did (see the lock-timeout
+        #: branch below). Empty means every playlist was attempted.
+        "error_reason": "",
     }
     clients = list(clients or [])
 
@@ -689,10 +725,44 @@ def sync_playlist_index(clients: list[Any] | None = None) -> dict[str, int]:
                 managed_type=entry.get("managed_type"),
             )
         except Exception as exc:
+            stats["errors"] += 1
+            # ⚠️ A LOCK TIMEOUT AFFECTS EVERY REMAINING PLAYLIST, SO STOP.
+            #
+            # Reported: dozens of consecutive lines reading
+            #   could not store playlist X: (psycopg2.errors.InFailedSqlTransaction)
+            #   current transaction is aborted …
+            # — the SYMPTOM, once per playlist, while the cause was one writer
+            # holding the playlist-index advisory lock (a genre rebuild or the
+            # popularity export). Each iteration re-opened a session, waited out
+            # the same 15 s ``lock_timeout``, and failed the same way, so a
+            # 340-playlist pass produced ~340 identical errors and took hours to
+            # say nothing.
+            #
+            # The whole write phase is serialised behind ONE advisory lock, so a
+            # lock timeout cannot be a per-playlist problem: abort the pass and
+            # name the cause once. The entries already written stay (each
+            # playlist is its own transaction), and the next pass resumes.
+            if _is_lock_timeout_error(exc):
+                stats["error_reason"] = "lock_timeout"
+                _logger().warning(
+                    "Playlist index: write phase stopped after %s playlist(s) — "
+                    "another writer holds the index lock for longer than the %s s "
+                    "lock timeout (a genre rebuild or an export). The remaining "
+                    "%s playlist(s) are unchanged and will be indexed next pass.",
+                    stats["changed"],
+                    _LOCK_TIMEOUT_SECONDS,
+                    len(changed_entries) - changed_entries.index(entry) - 1,
+                )
+                log_unified(
+                    "🎧 Playlists: index write ABORTED — the index lock is held "
+                    "by another job; the library is unchanged and the next pass "
+                    "will finish it"
+                )
+                break
+
             _logger().warning(
                 "Playlist index: could not store playlist %s: %s", entry.get("name"), exc
             )
-            stats["errors"] += 1
             continue
 
         stats["changed"] += 1
@@ -715,7 +785,18 @@ def sync_playlist_index(clients: list[Any] | None = None) -> dict[str, int]:
     # client supplied there is no proof a server playlist is gone, so deleting
     # one is never safe. An unchanged library is still fully indexed from the
     # files it can see; only the destructive half is skipped.
-    if errors == 0 and clients:
+    if stats["error_reason"]:
+        # ⚠️ AN ABORTED PASS MUST NOT PRUNE. ``seen_ids`` is still complete (the
+        # enumeration finished; only the WRITES were cut short), but refusing to
+        # prune keeps this path identical to every other "partial view" case: a
+        # destructive sweep must never run off a pass that could not finish.
+        if stored or clients:
+            _logger().warning(
+                "Playlist index: prune SKIPPED — the write phase stopped early "
+                "(%s), so this pass does not prove which playlists still exist",
+                stats["error_reason"],
+            )
+    elif errors == 0 and clients:
         try:
             stats["pruned"] = _repo.delete_playlists_not_in(seen_ids)
         except Exception as exc:
@@ -733,7 +814,15 @@ def sync_playlist_index(clients: list[Any] | None = None) -> dict[str, int]:
             "and pruning on a partial view would delete playlists that still exist"
         )
 
-    if stats["changed"] or stats["pruned"] or stats.get("typed"):
+    if stats["error_reason"]:
+        # The pass did real work but did not finish. Say so plainly instead of
+        # reporting a clean index that is still missing the remaining playlists.
+        _logger().warning(
+            "Playlist index: incomplete — %s playlist(s) updated, %s entr(ies) "
+            "written, write phase aborted (%s)",
+            stats["changed"], stats["entries"], stats["error_reason"],
+        )
+    elif stats["changed"] or stats["pruned"] or stats.get("typed"):
         log_unified(
             f"🎧 Playlists: indexed {stats['playlists']} playlist(s) "
             f"({stats['changed']} updated, {stats['typed']} type(s) recorded, "

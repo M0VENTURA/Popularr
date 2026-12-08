@@ -2262,6 +2262,55 @@ class MusicBrainzService:
 
         return {role: list(dict.fromkeys(names)) for role, names in roles.items()}
 
+    def get_track_identity_for_recording(
+        self, recording_mbid: str, **kwargs: Any
+    ) -> dict[str, str]:
+        """ISRC + artist MBID for one RECORDING — no release needed.
+
+        ⭐ WHY THIS EXISTS. Reported: a track imported from the download queue
+        arrived with these still empty:
+
+            MusicBrainz Artist ID: empty -> 142b343d-…
+            ISRC:                  empty -> US5TA1800090
+
+        Both are RECORDING-level facts, but the import only ever filled them
+        from a RELEASE tracklist (``_apply_stored_metadata`` gates that fill on
+        ``release_mbid``). A single-track download often has a recording MBID
+        and no release at all, so nothing filled them.
+
+        ⚠️ The RELEASE TRACK ID is deliberately NOT returned here: it is the
+        entity that ties a recording to a POSITION on a specific release, so it
+        is meaningless without knowing which release the file now belongs to.
+        Guessing one would write a position on the wrong album; the caller's
+        release path (or the album import) remains the only writer of it.
+
+        Empty values are omitted rather than returned as "", so the caller can
+        merge the result with ``setdefault`` semantics.
+        """
+        out: dict[str, str] = {}
+        recording_mbid = str(recording_mbid or "").strip()
+        if not recording_mbid or not self.enabled:
+            return out
+        try:
+            recording = self.http.get_recording(recording_mbid) or {}
+        except Exception as exc:
+            logger.debug(
+                "Recording identity fetch failed",
+                recording_mbid=recording_mbid,
+                error=str(exc),
+            )
+            return out
+        if not isinstance(recording, dict) or not recording:
+            return out
+
+        isrc = _first_isrc(recording)
+        if isrc:
+            out["isrc"] = isrc
+        artist_mbid = credit_artist_mbid(recording.get("artist-credit"))
+        if artist_mbid:
+            out["musicbrainz_artistid"] = artist_mbid
+        return out
+
 
     def get_recording_genres(self, title: str, artist: str, **kwargs: Any) -> list[str]:
         if not self.enabled or not title or not artist:
@@ -2602,17 +2651,68 @@ def _fetch_raw_release(release_id: str, client: Any = None) -> dict[str, Any] | 
 
 
 def fetch_musicbrainz_release_metadata(release_id: str) -> dict[str, Any] | None:
+    """The ONE reference point for a release payload.
+
+    ⭐⭐ EVERY caller — the download import, the album page, the missing-track
+    resolution, the scan, the Lookup flow — goes through here, so a live fetch
+    and a cached one are the SAME object rather than two shapes that can drift.
+
+    ⚠️ WHY THE CACHE LIVES HERE AND NOT IN A WRAPPER. It used to live in
+    ``download_matching_service.get_musicbrainz_release_metadata``, which
+    returned a cache hit EARLY and reconstructed it from an 8-column table — so
+    a cached release permanently lost ``artist_mbid``, ``release_track_mbid``,
+    ``work_mbid``, the writing credits and the totals, and only the callers that
+    happened to use that wrapper ever benefited. 17 call sites called THIS
+    function directly and always went to the network. Both halves of that are
+    fixed by caching the flattened payload verbatim here.
+
+    Freshness: a cached payload is served while younger than
+    ``release_payload_cache.TTL_SECONDS``. Past that it is refreshed, and only
+    used as a fallback when MusicBrainz cannot be reached — so a corrected
+    release is picked up within the TTL instead of being frozen forever.
+    """
+    release_id = str(release_id or "").strip()
     if not release_id:
         return None
+
+    from db.repositories import release_payload_cache
+
+    cached = release_payload_cache.get_cached_release_payload(release_id)
+    if cached is not None:
+        # ⚠️ ``Logger`` (capital), not ``logger`` — this module defines
+        # ``Logger = structlog.get_logger(__name__)``. Using the wrong name
+        # raised NameError here, which only surfaced on a CACHE MISS and was
+        # swallowed by the callers' try/except.
+        Logger.debug("Release metadata served from cache", release_id=release_id)
+        return cached
+
     try:
         release = _fetch_raw_release(release_id)
-    except Exception:
-        return None
+    except Exception as exc:
+        # MusicBrainz unreachable: an expired cache entry still beats nothing.
+        stale = release_payload_cache.get_cached_release_payload(
+            release_id, max_age_seconds=None
+        )
+        if stale is not None:
+            Logger.debug(
+                "Release metadata served from STALE cache (fetch failed)",
+                release_id=release_id,
+                error=str(exc),
+            )
+        return stale
 
     if not isinstance(release, dict) or not release.get("id"):
-        return None
+        stale = release_payload_cache.get_cached_release_payload(
+            release_id, max_age_seconds=None
+        )
+        return stale
 
-    return _flatten_release(release, release_id)
+    flattened = _flatten_release(release, release_id)
+    # Only a payload with a tracklist is worth caching (every caller
+    # reconstructs the release tracklist from it).
+    if isinstance(flattened, dict) and flattened.get("tracks"):
+        release_payload_cache.store_release_payload(release_id, flattened)
+    return flattened
 
 
 def _join_genre_names(raw: Any) -> str:

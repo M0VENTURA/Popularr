@@ -892,8 +892,11 @@ def find_duplicate_tracks(
                 # NOT here because it is not a stored column — file quality is
                 # read from the file itself by the shared scorer.
                 "duration, stars, recording_mbid, isrc, musicbrainz_albumid, "
-                "year, composer, writer, genres, recordlabel, last_scanned "
-                "FROM tracks "
+                "year, composer, writer, genres, recordlabel, last_scanned, "
+                # A previously stored verdict, so a duplicate group keeps its
+                # recommendation even on a pass that cannot re-score (a moved
+                # file, an unavailable network mount).
+                "duplicate_verdict, duplicate_reason FROM tracks "
                 "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist)"
             ),
             {"artist": artist},
@@ -1036,6 +1039,25 @@ def find_duplicate_tracks(
         # The first row's is kept for the badge and the sort, which predate the
         # key change and still expect a single value.
         _first = tracks[0]
+        _recommendation = _version_recommendation(
+            tracks, _expected_duration.get(_title_match_key(title), 0.0)
+        )
+        _group_ids = [str(t.get("id") or "") for t in tracks]
+        # ⭐ STORE THE VERDICT ON THE ROWS. Reported: "duplicate tracks aren't
+        # easily showing the correct and wrong one". The recommendation was
+        # computed here and then discarded, so it existed only for this one
+        # response — a newly imported copy had none until a page re-requested
+        # the list, and nothing could answer "is this row the wrong copy?"
+        # from the database. Advisory only: this never deletes.
+        try:
+            from services.metadata.duplicate_version_service import (
+                persist_duplicate_verdict,
+            )
+
+            persist_duplicate_verdict(_recommendation, _group_ids)
+        except Exception as exc:
+            logger.debug("Duplicate verdict persistence skipped", error=str(exc))
+
         duplicates.append({
             "title": title,
             "track_artist": track_artist,
@@ -1047,18 +1069,21 @@ def find_duplicate_tracks(
                     "track_number": str(t.get("track_number") or "").strip(),
                     "disc_number": str(t.get("disc_number") or "").strip(),
                     "duration": t.get("duration"),
+                    # The verdict stored on this row by a previous pass, so a
+                    # group whose copies cannot be re-scored still shows the
+                    # answer the database already holds.
+                    "duplicate_verdict": t.get("duplicate_verdict"),
+                    "duplicate_reason": t.get("duplicate_reason"),
                 }
                 for t in tracks
             ],
             "count": len(tracks),
-            "track_ids": [str(t.get("id") or "") for t in tracks],
+            "track_ids": _group_ids,
             # WHICH copy to keep, and why. A duplicate badge that only says
             # "×2" leaves the user to compare durations and tags by eye; the
             # recommendation names the better copy and the reason, and NEVER
             # deletes anything.
-            "recommendation": _version_recommendation(
-                tracks, _expected_duration.get(_title_match_key(title), 0.0)
-            ),
+            "recommendation": _recommendation,
         })
 
     # ``disc_number``/``track_number`` are TEXT (and stored as TEXT in this

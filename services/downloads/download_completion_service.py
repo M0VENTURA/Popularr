@@ -1901,6 +1901,20 @@ def _apply_stored_metadata(
                 error=str(_track_exc),
             )
 
+    # ⚠️ ONE shared MusicBrainz service per import, not one per lookup. Each
+    # ``get_shared_mb_service()`` is cheap, but the CLIENT is what caches the
+    # recording fetches process-wide — resolving it once keeps both refreshes
+    # below on the same client and makes the number of lookups predictable.
+    _mb_service: Any = None
+
+    def _mb() -> Any:
+        nonlocal _mb_service
+        if _mb_service is None:
+            from services.enrichment.musicbrainz_service import get_shared_mb_service
+
+            _mb_service = get_shared_mb_service()
+        return _mb_service
+
     # A single-song download often has a recording id but no release id. Fetch
     # the ROLE-AWARE credits straight from the recording (the work relations
     # distinguish composer from lyricist, which a flat "composers" list cannot).
@@ -1914,11 +1928,7 @@ def _apply_stored_metadata(
     ]
     if _role_missing and recording_mbid and not release_mbid:
         try:
-            from services.enrichment.musicbrainz_service import get_shared_mb_service
-
-            _roles = get_shared_mb_service().get_credit_roles_for_recording(
-                str(recording_mbid)
-            ) or {}
+            _roles = _mb().get_credit_roles_for_recording(str(recording_mbid)) or {}
             for _k in _role_missing:
                 _names = _roles.get(_k) or []
                 if _names:
@@ -1929,6 +1939,42 @@ def _apply_stored_metadata(
                 queue_id=item.get("id"),
                 recording_mbid=recording_mbid,
                 error=str(_role_exc),
+            )
+
+    # ⭐ ISRC + ARTIST MBID FROM THE RECORDING ITSELF.
+    #
+    # Reported: an imported download still showed
+    #   MusicBrainz Artist ID: empty -> 142b343d-bf5a-428c-a64f-6d1a7566bbe9
+    #   ISRC:                  empty -> US5TA1800090
+    # Both are RECORDING-level facts, but every fill above comes from a RELEASE
+    # tracklist, and that whole block is gated on ``release_mbid``. A
+    # single-track download routinely has a recording MBID and no release, so
+    # nothing ever filled them.
+    #
+    # ⚠️ THE RELEASE TRACK ID IS NOT FILLED HERE, and must not be. It names a
+    # POSITION on one specific release; inventing one from the recording would
+    # stamp a position on an album the file may not belong to. Only a release
+    # tracklist (above) or the album import may write it.
+    #
+    # The recording fetch is cached by the client, so when the role refresh
+    # above already read this recording this costs no extra request.
+    _recording_fillable = [
+        _k for _k in ("isrc", "musicbrainz_artistid") if not meta.get(_k)
+    ]
+    if _recording_fillable and recording_mbid:
+        try:
+            _identity = _mb().get_track_identity_for_recording(
+                str(recording_mbid)
+            ) or {}
+            for _k in _recording_fillable:
+                if _identity.get(_k) not in (None, ""):
+                    meta[_k] = str(_identity[_k])
+        except Exception as _ident_exc:
+            logger.debug(
+                "Recording identity refresh failed — stored values only",
+                queue_id=item.get("id"),
+                recording_mbid=recording_mbid,
+                error=str(_ident_exc),
             )
 
     if not meta:
@@ -2411,6 +2457,39 @@ def _move_and_import(item: dict[str, Any], abs_path: str, match_source: str) -> 
                     "Replaced-track cleanup failed",
                     queue_id=queue_id,
                     replace_track_id=item.get("replace_track_id"),
+                    error=str(exc),
+                )
+
+            # ⭐ RE-DERIVE THIS ALBUM'S LOCAL FINDINGS.
+            #
+            # The row now exists but the album's duplicate verdicts and
+            # missing-track list are both stale:
+            #   * a copy that only appeared now has no Keep/Delete verdict
+            #     until something re-scores the album (the reported "duplicate
+            #     tracks aren't easily showing the correct and wrong one");
+            #   * the missing list still contains the track just imported.
+            #
+            # Both are DATABASE-ONLY reads, so this is deliberately NOT
+            # ``run_album_pipeline``: that starts with a Navidrome import, which
+            # would run before Navidrome has re-scanned the new file and match
+            # nothing, and costs a full popularity pass per album.
+            #
+            # Debounced per album, so an N-track import runs it once, after the
+            # last track. Fire-and-forget: a failure here must not affect the
+            # import, which has already succeeded.
+            try:
+                from services.metadata.album_findings_refresh_service import (
+                    schedule_album_findings_refresh,
+                )
+
+                schedule_album_findings_refresh(
+                    str(item.get("album_artist") or item.get("artist") or ""),
+                    str(item.get("album") or ""),
+                )
+            except Exception as exc:
+                logger.debug(
+                    "Could not schedule album findings refresh",
+                    queue_id=queue_id,
                     error=str(exc),
                 )
 

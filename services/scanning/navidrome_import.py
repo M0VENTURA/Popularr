@@ -1709,6 +1709,35 @@ def scan_artist_to_db(
                         error=str(exc),
                     )
 
+            # ⭐ SAY WHAT WAS ACTUALLY WRITTEN, NOT JUST WHAT WAS ATTEMPTED.
+            #
+            # Reported: "Navidrome import log is only showing this, but should
+            # show what's being imported". The only per-album line fires BEFORE
+            # any work is done, so the log announced an import and never
+            # confirmed one: an album that stored 0 rows (every track skipped,
+            # or the batch refused by the database) looked exactly like a
+            # successful import, and the next album announcement was all the
+            # operator got.
+            #
+            # This is still ONE line per album — deliberately not per track,
+            # which would flood the log — but it is the half that answers
+            # "did it import?".
+            _album_label = (
+                f"[NAVIDROME_IMPORT] {album_artist_value} - Album "
+                f"{album_index}/{len(albums)} '{album_name}'"
+            )
+            if not _album_payloads:
+                log_unified(f"{_album_label}: no importable tracks")
+            elif _bulk_ok:
+                log_unified(
+                    f"{_album_label}: {len(_album_payloads)} track(s) written"
+                )
+            else:
+                log_unified(
+                    f"{_album_label}: {len(_album_payloads)} track(s) NOT written "
+                    "(database refused the batch)"
+                )
+
             # ⭐ ONE FOLDER, ONE RELEASE. Mixed MUSICBRAINZ_ALBUMID values inside
             # one album split it in Navidrome (Korn — Untouchables: Canadian
             # release on most tracks, a Japanese bonus edition on one, and one

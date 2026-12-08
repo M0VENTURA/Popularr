@@ -81,9 +81,16 @@ def circuit_drop_count() -> int:
 #: recording instead of each paying ~1.2 s for its own include variant.
 #: ``work-level-rels`` brings each work's composer/lyricist into the
 #: recording's work relation (writers for the cover detector's writer step).
+#:
+#: ⚠️ ``isrcs`` IS INCLUDED ON PURPOSE. The ISRC is a RECORDING-level fact, and
+#: a download import that has only a recording MBID (a single-track Soulseek
+#: download, no release) has no other route to it: the release-tracklist fill
+#: in ``download_completion_service._apply_stored_metadata`` is gated on
+#: ``release_mbid``. Without this the imported track showed an empty ISRC even
+#: though one request could have supplied it.
 _RECORDING_INC_SUPERSET = (
     "artist-credits+releases+release-groups+work-rels+work-level-rels"
-    "+recording-rels+artist-rels+genres+tags"
+    "+recording-rels+artist-rels+genres+tags+isrcs"
 )
 _RECORDING_INC_TOKENS = frozenset(_RECORDING_INC_SUPERSET.split("+"))
 

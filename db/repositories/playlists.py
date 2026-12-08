@@ -350,16 +350,32 @@ def _acquire_write_lock(session: Any) -> None:
 
     ⚠️ SILENTLY SKIPPED OFF POSTGRESQL. SQLite (the test engine) has no advisory
     locks and needs none — it serialises writers anyway.
+
+    ⚠️⚠️ A FAILED LOCK ACQUISITION MUST PROPAGATE. It used to be swallowed with a
+    debug line, which produced the reported:
+
+        could not store playlist <name>:
+        (psycopg2.errors.InFailedSqlTransaction) current transaction is aborted,
+        commands ignored until end of transaction block
+
+    ...once per playlist, dozens in a row, with the REAL cause nowhere in the
+    log. In PostgreSQL a failed statement aborts the whole transaction: catching
+    it here and continuing means the caller's next ``DELETE`` fails with
+    "transaction is aborted", so the operator sees the SYMPTOM on every playlist
+    and never the cause. The usual cause is ``lock_timeout`` (15 s, set in
+    ``db.engine._build_connect_args``) while another writer — a genre rebuild or
+    the popularity export — holds the index lock.
+
+    Raising lets ``db_session`` roll the aborted transaction back and the
+    caller log the actionable message ("canceling statement due to lock
+    timeout"), which is exactly what the caller's retry/report path expects.
     """
     if not _is_postgres(session):
         return
-    try:
-        session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:name))"),
-            {"name": _PLAYLIST_INDEX_LOCK_NAME},
-        )
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.debug("Playlist index lock unavailable", error=str(exc))
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:name))"),
+        {"name": _PLAYLIST_INDEX_LOCK_NAME},
+    )
 
 
 def delete_playlists_not_in(playlist_ids: list[str]) -> int:

@@ -407,6 +407,18 @@
         release_id: null, // queueMissingTrack falls back to the linked release
         recording_mbid: check.recording_mbid || null,
         duration: check.duration ? parseInt(check.duration, 10) : null,
+        // ⭐ THE FILE THIS DOWNLOAD REPLACES.
+        //
+        // The whole replacement chain already existed — the queue column
+        // (``download_queue.replace_track_id``), ``_delete_replaced_track`` and
+        // its call site after a verified import — but NOTHING ever set the
+        // value, so the cleanup always no-opped and the wrong-length file
+        // stayed beside the new one.
+        //
+        // Sending it makes "Redownload correct version" do what it says: when
+        // the new file verifies and imports, the old library file and its row
+        // are removed automatically.
+        replace_track_id: check.track_id || null,
       };
       global.albumDetail.queueMissingTrack(payload, btn);
     });

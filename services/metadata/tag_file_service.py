@@ -537,6 +537,43 @@ def _write_tags_to_file_impl(
         if not tags:
             return False
 
+    # ── Derive the album-artist SORT name ──────────────────────────────────
+    #
+    # ⭐ Reported: a Various Artists compilation carried
+    #       albumartist:     Various Artists
+    #       albumartistsort: Franz Ferdinand
+    # — the TRACK artist's sort name, written by whatever tagged the source
+    # file. Nothing in this app ever derived a sort name, so the wrong value
+    # survived every import AND the album "resave" (which only forwards what
+    # the payload contains, and never contains a sort name at all).
+    #
+    # Runs AFTER the ``fill_missing_only`` filter, deliberately: that filter
+    # drops any key the file already has, which would discard the correction
+    # for exactly the corrupted value this exists to repair.
+    #
+    # The helper returns "" unless the current value is missing or provably
+    # names ANOTHER artist, so a MusicBrainz-supplied or hand-curated sort name
+    # is respected and an already-correct file is not churned.
+    try:
+        from services.metadata.sort_names import (
+            read_existing_albumartistsort,
+            sort_name_for_album_artist,
+        )
+
+        _sort_album_artist = str(
+            tags.get("album_artist") or tags.get("albumartist") or ""
+        ).strip()
+        if _sort_album_artist:
+            _derived_sort = sort_name_for_album_artist(
+                _sort_album_artist,
+                existing_sort=read_existing_albumartistsort(file_path),
+                track_artist=str(tags.get("artist") or "").strip(),
+            )
+            if _derived_sort:
+                tags["albumartistsort"] = _derived_sort
+    except Exception as exc:
+        logger.debug("[TAG] Album-artist sort derivation skipped: %s", exc)
+
     # Timestamp policy (Navidrome compatibility):
     #
     # Navidrome's scanner detects file changes by path + mtime, so a file

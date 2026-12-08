@@ -182,6 +182,20 @@ class _FakeMbClient:
 @pytest.fixture
 def mb(monkeypatch):
     from services.enrichment import musicbrainz_service as mbs
+
+    # ⚠️ DROP ANY CACHED PAYLOAD FOR THIS RELEASE FIRST.
+    #
+    # ``fetch_musicbrainz_release_metadata`` now serves a fresh cached payload
+    # WITHOUT calling MusicBrainz (that is the point of the cache). These tests
+    # exist to assert what the FETCH returns — the flatten shape and the
+    # ``+isrcs`` include — so a cache entry left by an earlier test would make
+    # them pass or fail for the wrong reason.
+    try:
+        from db.repositories import release_payload_cache
+
+        release_payload_cache.invalidate_release_payload("rel-va-1")
+    except Exception:
+        pass
     monkeypatch.setattr(mbs, "get_shared_mb_client", lambda: _FakeMbClient())
     return mbs
 

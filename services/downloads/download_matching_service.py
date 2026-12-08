@@ -230,15 +230,11 @@ def search_and_update_musicbrainz(
 # =============================================================================
 # Optional MusicBrainz cache compatibility
 # =============================================================================
-
-try:
-    from db.repositories.musicbrainz_cache import (
-        cache_release_metadata,
-        get_cached_release_metadata,
-    )
-except ImportError:
-    get_cached_release_metadata = None
-    cache_release_metadata = None
+#
+# The old cache imports were removed with the lossy cache path: release
+# metadata is now cached losslessly inside ``fetch_musicbrainz_release_metadata``
+# (``db/repositories/release_payload_cache.py``), which every caller already
+# uses, so this module no longer needs a cache of its own.
 
 
 # =============================================================================
@@ -476,34 +472,25 @@ def _expand_release_tracks(
 def get_musicbrainz_release_metadata(
     release_id: str,
 ) -> Optional[Dict[str, Any]]:
-    """Fetch release metadata from cache first, then MusicBrainz live service."""
+    """Release metadata — now a thin pass-through to the ONE cached reference.
+
+    ⚠️ THIS USED TO BE A SEPARATE CACHE PATH, AND IT WAS LOSSY.
+
+    It read ``musicbrainz_release_tracks`` (8 content columns) and returned a
+    hit EARLY, so a cached release permanently dropped ``artist_mbid``,
+    ``release_track_mbid``, ``work_mbid``, ``writer``/``composer``/``lyricist``
+    and the totals — the exact fields a download import reported as empty. It
+    also wrote that table with ``DELETE ... WHERE release_id``, which wiped the
+    download QUEUE's per-track rows for the same release.
+
+    Caching now lives in ``fetch_musicbrainz_release_metadata`` (the function
+    every caller already uses), on a lossless payload table separate from the
+    queue's. This wrapper is kept only so existing callers and tests keep
+    working; it performs no caching of its own.
+    """
     if not release_id:
         return None
-
-    cached_metadata = None
-
-    if get_cached_release_metadata:
-        try:
-            cached_metadata = get_cached_release_metadata(release_id)
-            if cached_metadata and cached_metadata.get("tracks"):
-                return cached_metadata
-        except Exception as cache_err:
-            logger.debug("Could not read cached MusicBrainz metadata", release_id=release_id, error=str(cache_err))
-
-    try:
-        live_metadata = fetch_musicbrainz_release_metadata(release_id)
-
-        if live_metadata and live_metadata.get("tracks") and cache_release_metadata:
-            try:
-                cache_release_metadata(release_id, live_metadata)
-            except Exception as cache_write_err:
-                logger.debug("Could not cache MusicBrainz metadata", release_id=release_id, error=str(cache_write_err))
-
-        return live_metadata or cached_metadata
-
-    except Exception as live_err:
-        logger.error("Error fetching MusicBrainz release metadata", release_id=release_id, error=str(live_err))
-        return cached_metadata
+    return fetch_musicbrainz_release_metadata(release_id)
 
 
 def get_release_tracks(
