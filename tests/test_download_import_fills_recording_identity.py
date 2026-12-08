@@ -69,14 +69,6 @@ def capture(monkeypatch):
     return written
 
 
-def _use_service(monkeypatch, svc) -> None:
-    """Patch the shared service where the import looks it up."""
-    monkeypatch.setattr(
-        "services.enrichment.musicbrainz_service.get_shared_mb_service",
-        lambda: svc,
-    )
-
-
 def _item(**overrides):
     base = {
         "id": 42,

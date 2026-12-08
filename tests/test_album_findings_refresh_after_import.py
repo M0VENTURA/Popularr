@@ -17,7 +17,6 @@ nothing, at the cost of a full popularity pass per album.
 from __future__ import annotations
 
 import inspect
-import threading
 
 import pytest
 

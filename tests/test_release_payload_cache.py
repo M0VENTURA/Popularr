@@ -17,7 +17,6 @@ These tests pin the replacement: a payload table of its own, stored verbatim.
 from __future__ import annotations
 
 import inspect
-import json
 
 import pytest
 from sqlalchemy import text
@@ -108,7 +107,7 @@ class TestTheRoundTripIsLossless:
 class TestStoring:
     def test_a_second_store_replaces_the_payload(self):
         cache.store_release_payload("rel-2", _payload())
-        updated = _payload(title_override=None)
+        updated = _payload()
         updated["tracks"][0]["title"] = "Renamed Song"
         cache.store_release_payload("rel-2", updated)
 

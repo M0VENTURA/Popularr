@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 7,
   "_comment": [
     "Canonical genre/mood/geography/attribute vocabulary for genre aggregation.",
     "",
@@ -46,9 +46,10 @@
     "  Alternative Metal + Nu Metal is NOT redundant (kept together by design).",
     "  evidence_policy.collection_policy holds the new selection rules.",
     "",
-    "Adding an entry is enough to make it selectable; nothing is hardcoded in Python."
+    "Adding an entry is enough to make it selectable; nothing is hardcoded in Python.",
+    "v7 notes (genre review 26): built from the CLEAN v5 file. The reviewed v6 draft was NOT used — it carried 10 mojibake sequences (U+00C3 U+00A4 etc) which would have been written straight into file tags, so no v6 content is inherited. Added: pirate_metal, symphonic_death_metal, melodic_thrash. DELIBERATELY NOT CHANGED, because each reverses a tested decision: post_punk stays in the punk family (Punk/Rock and Punk Rock remain ONE genre, one playlist); punk_rock is NOT created for the same reason; and 'indie' is NOT an indie_rock alias — it is used loosely for indie pop, indie folk and singer-songwriters and was removed for that reason.",
+    "v7 measured change (report 26, 69,094 tracks): on 'single_source_ok'. Pagan Metal, Progressive Death Metal, Traditional Doom Metal, Epic Doom Metal, Celtic Metal, Melodic Metalcore and Viking Metal lost 71-100% of their tracks to the SINGLE_SOURCE gate. The evidence exists but MusicBrainz and ListenBrainz share ONE source group, so a two-group gate cannot see it as two voices. The exemption only fires when a DIFFERENT source group independently supports the genre's PARENT or FAMILY (e.g. MusicBrainz 'Traditional Doom Metal' beside Discogs 'Doom Metal'), and artist-only evidence never qualifies. No family support -> the candidate is gated exactly as before."
   ],
-
   "tokenizer": {
     "_comment": [
       "How a composite source value is split into genres.",
@@ -58,8 +59,16 @@
       "protected_values: real names that contain a hard delimiter. Matched whole BEFORE",
       "  splitting, so \"Folk, World, & Country\" stays one genre."
     ],
-    "hard_delimiters": [";", ",", "|"],
-    "soft_joiners": ["/", "&", "+"],
+    "hard_delimiters": [
+      ";",
+      ",",
+      "|"
+    ],
+    "soft_joiners": [
+      "/",
+      "&",
+      "+"
+    ],
     "protected_values": [
       "Folk, World, & Country",
       "Stage & Screen",
@@ -67,7 +76,6 @@
       "Children's"
     ]
   },
-
   "genres": [
     {
       "id": "rock",
@@ -771,6 +779,16 @@
       ]
     },
     {
+      "id": "melodic_thrash",
+      "display": "Melodic Thrash",
+      "parent": "thrash_metal",
+      "specificity": 3,
+      "family": "metal",
+      "aliases": [
+        "melodic thrash metal"
+      ]
+    },
+    {
       "id": "crossover_thrash",
       "display": "Crossover Thrash",
       "parents": [
@@ -825,6 +843,20 @@
       ]
     },
     {
+      "id": "symphonic_death_metal",
+      "display": "Symphonic Death Metal",
+      "parents": [
+        "death_metal",
+        "symphonic_metal"
+      ],
+      "specificity": 3,
+      "family": "metal",
+      "aliases": [
+        "symphonic death",
+        "symphonic melodeath"
+      ]
+    },
+    {
       "id": "progressive_death_metal",
       "display": "Progressive Death Metal",
       "parents": [
@@ -835,7 +867,8 @@
       "family": "metal",
       "aliases": [
         "prog death"
-      ]
+      ],
+      "single_source_ok": true
     },
     {
       "id": "black_metal",
@@ -887,7 +920,8 @@
       "specificity": 3,
       "aliases": [
         "traditional doom"
-      ]
+      ],
+      "single_source_ok": true
     },
     {
       "id": "epic_doom_metal",
@@ -896,7 +930,8 @@
       "specificity": 3,
       "aliases": [
         "epic doom"
-      ]
+      ],
+      "single_source_ok": true
     },
     {
       "id": "death_doom",
@@ -1036,13 +1071,25 @@
       "id": "viking_metal",
       "display": "Viking Metal",
       "parent": "folk_metal",
-      "specificity": 3
+      "specificity": 3,
+      "single_source_ok": true
+    },
+    {
+      "id": "pirate_metal",
+      "display": "Pirate Metal",
+      "parent": "folk_metal",
+      "specificity": 3,
+      "family": "metal",
+      "aliases": [
+        "pirate folk metal"
+      ]
     },
     {
       "id": "pagan_metal",
       "display": "Pagan Metal",
       "parent": "folk_metal",
-      "specificity": 3
+      "specificity": 3,
+      "single_source_ok": true
     },
     {
       "id": "celtic_metal",
@@ -1052,7 +1099,8 @@
         "celtic"
       ],
       "specificity": 3,
-      "family": "metal"
+      "family": "metal",
+      "single_source_ok": true
     },
     {
       "id": "medieval_metal",
@@ -1222,7 +1270,8 @@
       "specificity": 3,
       "aliases": [
         "alternative metalcore"
-      ]
+      ],
+      "single_source_ok": true
     },
     {
       "id": "progressive_metalcore",
@@ -3821,7 +3870,8 @@
       "spotify": "artist",
       "essentia": "track",
       "navidrome": "track",
-      "manual": "track"
+      "manual": "track",
+      "_unused": "NOT IMPLEMENTED — this block is never read. The provider -> evidence level mapping is compiled into the selector's own defaults; editing this object changes nothing."
     },
     "source_groups": {
       "_comment": "Sources in one group count as ONE voice for corroboration (ListenBrainz genres derive from MusicBrainz).",
@@ -3861,7 +3911,8 @@
         "album",
         "artist"
       ],
-      "slot": "genre"
+      "slot": "genre",
+      "_unused": "NOT IMPLEMENTED — this block is never read. The default scope is the module constant DEFAULT_GENRE_SCOPE in genre_vocabulary.py; editing this object changes nothing. Per-genre `scope` blocks ARE honoured."
     },
     "positions": [
       {
@@ -3899,7 +3950,8 @@
     "artist_only": {
       "_comment": "A genre backed ONLY by artist-level evidence may fill position 1 for a track with no other evidence, never more.",
       "max_positions": 1,
-      "min_source_groups": 2
+      "min_source_groups": 2,
+      "_unused": "NOT IMPLEMENTED as declared. The selector applies a different rule under the same name: `artist_only_penalty` (a score penalty in config.yaml's genre_selection block) plus `artist_only_same_family`. `max_positions` and `min_source_groups` here are read by NOTHING. Position 1's exemption is hardcoded in select_genres, not driven by this."
     },
     "corroboration": {
       "single_group_multiplier": 0.7,
@@ -3907,17 +3959,20 @@
       "multi_group_bonus_cap": 0.25,
       "exempt_sources": [
         "manual"
-      ]
+      ],
+      "_unused": "NOT IMPLEMENTED as declared. Corroboration is scored through the `agreement_2`/`agreement_3` bonuses in config.yaml; `single_group_multiplier`, `multi_group_bonus_per_extra_group`, `multi_group_bonus_cap` and `exempt_sources` are read by NOTHING. `min_independent_sources` (config) is what gates a lone source."
     },
     "tag_dilution": {
-      "_comment": "When one source lists more than 'threshold' tags for a track, each is weighted sqrt(threshold/n).",
+      "_comment": "UNUSED SPEC. If one source lists more than 'threshold' tags for a track, each would be weighted sqrt(threshold/n) — nothing applies this today.",
       "threshold": 8,
-      "mode": "sqrt"
+      "mode": "sqrt",
+      "_unused": "NOT IMPLEMENTED. No code reads this key — evidence = provider_trust x level_weight x tag_dilution is described here but only the first two factors are applied. Kept as a spec, not as behaviour. tests/test_evidence_policy_keys_are_read.py asserts every non-'_' key has a reader, so this must stay marked until it is wired up."
     },
     "hybrid_support": {
       "_comment": "A multi-parent genre needs direct evidence above this score, or support in at least this many of its parents' families.",
       "min_parent_families_supported": 1,
-      "direct_evidence_min_score": 0.35
+      "direct_evidence_min_score": 0.35,
+      "_unused": "NOT IMPLEMENTED. Parent support is credited by apply_parent_support from `parent_support_*` settings in config.yaml; `min_parent_families_supported` and `direct_evidence_min_score` are read by NOTHING."
     },
     "markers": {
       "_comment": "Genres with scope.slot = 'marker' are written on top of the selected genres and never take a slot.",

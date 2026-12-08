@@ -30,8 +30,6 @@ import inspect
 import textwrap
 from pathlib import Path
 
-import pytest
-
 
 def _dedent_source(source: str) -> str:
     """``inspect.getsource`` on a method returns an indented block, which

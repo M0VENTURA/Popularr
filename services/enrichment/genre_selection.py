@@ -1897,6 +1897,7 @@ def require_source_corroboration(
     *,
     settings: SelectionSettings | None = None,
     reasons: list[dict[str, Any]] | None = None,
+    vocab: "Vocabulary | None" = None,
 ) -> list[Candidate]:
     """Drop genres that only ONE independent source claims.
 
@@ -1998,6 +1999,71 @@ def require_source_corroboration(
     if len(provider_sources) < 2:
         return candidates
 
+    # ⭐ THE ``single_source_ok`` EXEMPTION — see ``GenreEntry.single_source_ok``.
+    #
+    # Built ONCE from the whole candidate set: the point of the rule is that
+    # DIFFERENT source groups agreed about the genre's BROADER identity (Doom
+    # Metal, Folk Metal, Metalcore) even though only one named the narrow one.
+    # That support lives on the parent/family candidates, not on this one, so it
+    # cannot be read off the candidate being judged.
+    try:
+        from services.enrichment.genre_gates import independent_source_groups
+
+        # ⚠️ THE CALLER'S VOCABULARY, not ``get_vocabulary()``. Reading the global
+        # here would ignore the ``vocab=`` the caller passed and make the rule
+        # impossible to test — the first version did exactly that, and a
+        # before/after measurement compared the exemption against itself.
+        by_id = (vocab or get_vocabulary()).genres
+    except Exception:  # pragma: no cover - defensive
+        independent_source_groups = None  # type: ignore[assignment]
+        by_id = {}
+
+    supported_genres: dict[str, set[str]] = {}
+    if independent_source_groups is not None and any(
+        by_id.get(c.genre_id) and by_id[c.genre_id].single_source_ok
+        for c in candidates
+    ):
+        for candidate in candidates:
+            if candidate.manual:
+                continue
+            # ⚠️ ONE GROUP IS ENOUGH HERE. The requirement is that the support
+            # comes from a group DIFFERENT from the candidate's own — not that
+            # the parent was itself corroborated. Requiring two groups made the
+            # rule unreachable for the exact case it exists for (Discogs says
+            # Doom Metal, MusicBrainz says Traditional Doom Metal), since Discogs
+            # alone is a single group.
+            groups = independent_source_groups(candidate.sources)
+            if not groups:
+                continue
+            supported_genres.setdefault(candidate.genre_id, set()).update(groups)
+
+    def _exempt(candidate: "Candidate") -> bool:
+        """A narrow genre backed by a second group's support for its ANCESTRY.
+
+        ⚠️ ARTIST-ONLY EVIDENCE NEVER QUALIFIES. An artist tag is one value for a
+        whole act, so it is exactly what the gate exists to suppress — exempting
+        it would put the same genre on every track of every album again.
+
+        ⚠️ ANCESTRY, NOT BARE FAMILY. Keying on the family alone made ANY metal
+        tag corroborate ANY metal microgenre — Discogs "Death Metal" would have
+        revived Pagan Metal, which it says nothing about. The support must name
+        the genre's parent or a broader genre of the same branch.
+        """
+        if independent_source_groups is None or not by_id:
+            return False
+        entry = by_id.get(candidate.genre_id)
+        if entry is None or not entry.single_source_ok:
+            return False
+        if not (candidate.has_entity(ENTITY_TRACK) or candidate.has_entity(ENTITY_ALBUM)):
+            return False
+        own = independent_source_groups(candidate.sources)
+        for key in (*entry.parents, *entry.ancestors(by_id)):
+            if not key:
+                continue
+            if supported_genres.get(key, set()) - own:
+                return True
+        return False
+
     kept: list[Candidate] = []
     for candidate in candidates:
         if candidate.manual:
@@ -2018,6 +2084,20 @@ def require_source_corroboration(
         # ``select_genres``), which is the only position this may fill.
         if settings.position3_new_family and _named_by_metabrainz_at_track(candidate):
             candidate.metabrainz_pair = True
+            kept.append(candidate)
+            continue
+        # ⭐ A NARROW GENRE WITH CORROBORATED ANCESTRY — see ``single_source_ok``.
+        # Checked LAST so every ordinary route above keeps its own reason string,
+        # and so the exemption can never mask a candidate the gate would have
+        # kept for a stronger reason.
+        if _exempt(candidate):
+            logger.debug(
+                "Genre kept on single-source exemption — its parent or family "
+                "is corroborated by another source group",
+                genre=candidate.display,
+                sources=sorted(candidate.sources),
+            )
+            candidate.rescue_route = "SINGLE_SOURCE_OK"
             kept.append(candidate)
             continue
         if reasons is not None:
@@ -3057,7 +3137,7 @@ def select_album_or_track_genres(
     # tag must not delete a corroborated ancestor (see the ordering note in
     # ``require_source_corroboration``) and must not consume one of the pool's
     # alternatives either.
-    ranked = require_source_corroboration(ranked, settings=settings, reasons=removed)
+    ranked = require_source_corroboration(ranked, settings=settings, reasons=removed, vocab=vocab)
 
     # ── 3. The pool: more candidates than the final count, so the policy has
     # something to promote when it removes a genre.

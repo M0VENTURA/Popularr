@@ -16,8 +16,6 @@ applies it at the single funnel every tag write passes through.
 
 from __future__ import annotations
 
-import pytest
-
 from services.metadata import sort_names
 
 

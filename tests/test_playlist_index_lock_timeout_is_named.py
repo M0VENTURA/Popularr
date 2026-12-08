@@ -133,16 +133,39 @@ class TestTheWritePhaseAbortsOnOneLockTimeout:
         )
         assert stats["error_reason"] == "lock_timeout"
 
-    def test_it_names_the_cause_rather_than_the_symptom(self, repo, caplog):
-        playlists = [
-            {"id": f"p{i}", "name": f"P{i}", "songCount": 1, "changed": "1"}
-            for i in range(5)
-        ]
-        with caplog.at_level("WARNING"):
-            svc.sync_playlist_index([_Client(playlists)])
+    def test_it_names_the_cause_rather_than_the_symptom(self, repo):
+        """The operator must be told what to act on, not the PostgreSQL symptom.
 
-        messages = [r.getMessage() for r in caplog.records]
-        combined = "\n".join(messages)
+        ⚠️ CAPTURED VIA A HANDLER, NOT ``caplog``. The suite is routinely run
+        with ``-p no:logging`` (which this project uses to silence structlog
+        noise), and that disables pytest's ``caplog`` fixture entirely — the test
+        then ERRORS with "fixture 'caplog' not found" rather than testing
+        anything. Attaching a handler to the module logger works in both modes.
+        """
+        import logging
+
+        records: list[str] = []
+
+        class _Grab(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        handler = _Grab(level=logging.WARNING)
+        target = logging.getLogger("services.playlists.playlist_index_service")
+        previous_level = target.level
+        target.addHandler(handler)
+        target.setLevel(logging.WARNING)
+        try:
+            playlists = [
+                {"id": f"p{i}", "name": f"P{i}", "songCount": 1, "changed": "1"}
+                for i in range(5)
+            ]
+            svc.sync_playlist_index([_Client(playlists)])
+        finally:
+            target.removeHandler(handler)
+            target.setLevel(previous_level)
+
+        combined = "\n".join(records)
         assert "another writer holds the index lock" in combined, (
             "the operator must be told what to act on, not shown "
             "InFailedSqlTransaction once per playlist"

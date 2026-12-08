@@ -213,6 +213,22 @@ class GenreEntry:
     #: id is also selected, this entry is dropped.
     redundant_with: tuple[str, ...] = ()
 
+    #: A TRACK or ALBUM level tag may create this genre without a second
+    #: independent source group.
+    #:
+    #: ⚠️ NOT A BLANKET EXEMPTION. Measured on report 26, seven specific genres
+    #: (Pagan Metal, Progressive Death Metal, Traditional Doom Metal, Epic Doom
+    #: Metal, Celtic Metal, Melodic Metalcore, Viking Metal) lost 71-100% of their
+    #: tracks to ``SINGLE_SOURCE``: the evidence exists, but MusicBrainz and
+    #: ListenBrainz share ONE source group, so the two-group gate cannot see it.
+    #:
+    #: The exemption only fires when a DIFFERENT source group independently
+    #: supports the genre's PARENT or FAMILY — e.g. MusicBrainz "Traditional Doom
+    #: Metal" beside Discogs "Doom Metal". With no such support the candidate is
+    #: gated exactly as before, so this cannot turn one lone tag into a genre.
+    #: Artist-only evidence never qualifies, at either level.
+    single_source_ok: bool = False
+
     def ancestors(self, by_id: dict[str, "GenreEntry"]) -> list[str]:
         """Every ancestor id, nearest first. Breadth-first, cycle-safe, bounded."""
         chain: list[str] = []
@@ -635,7 +651,80 @@ def validate_vocabulary(data: Any) -> list[str]:
     if geo is not None and not isinstance(geo, dict):
         errors.append("'geography' must be an object when present")
 
+    errors.extend(_mojibake_problems(data))
+
     return errors
+
+
+#: The signature of UTF-8 text that was decoded as Latin-1 and re-encoded.
+#:
+#: ⚠️ THESE ARE CODE POINTS, NOT A DISPLAY CHECK. ``"Ã¤"`` in this source file is
+#: U+00C3 U+00A4 — the two characters you get when UTF-8 bytes C3 A4 (``ä``) are
+#: read as Latin-1. A genre review found a whole draft vocabulary carrying these:
+#:
+#:     "Neue Deutsche HÃ¤rte"   U+00C3 U+00A4
+#:     "nÃ¼ metal"              U+00C3 U+00BC
+#:     "reggaetÃ³n"             U+00C3 U+00B3
+#:     "no[eÃ«]l"               U+00C3 U+00AB
+#:     "1â€“4 wochen"           U+00E2 U+20AC U+201C
+#:     "TÃ¼rkiye", "amÃ©ricain"
+#:
+#: ``display`` is written STRAIGHT INTO FILE TAGS, so saving a file like that
+#: corrupts every affected track's metadata. Caught here, before the write.
+_MOJIBAKE_SEQUENCES: tuple[tuple[str, str], ...] = (
+    ("\u00c3\u00a4", "ä"),
+    ("\u00c3\u00bc", "ü"),
+    ("\u00c3\u00b3", "ó"),
+    ("\u00c3\u00ab", "ë"),
+    ("\u00c3\u00a9", "é"),
+    ("\u00c3\u00b1", "ñ"),
+    ("\u00c3\u00a7", "ç"),
+    ("\u00c3\u00b6", "ö"),
+    ("\u00c3\u00a0", "à"),
+    ("\u00c3\u00a8", "è"),
+    ("\u00c3\u009f", "ß"),
+    ("\u00e2\u20ac\u201c", "– (en dash)"),
+    ("\u00e2\u20ac\u201d", "— (em dash)"),
+    ("\u00e2\u20ac\u2122", "’ (apostrophe)"),
+    ("\u00e2\u20ac\u0153", "“ (open quote)"),
+    ("\u00e2\u20ac\u009d", "” (close quote)"),
+)
+
+
+def _mojibake_problems(data: Any) -> list[str]:
+    """Report strings that look like double-decoded UTF-8.
+
+    Walks every string in the document rather than only the obvious fields: the
+    corruption appears in ``display``, ``aliases``, ``noise_values``, geography
+    values and regex patterns, and any one of them is enough to write a broken
+    tag or stop a confirmation rule from matching.
+    """
+    problems: list[str] = []
+    seen: set[str] = set()
+
+    def _walk(value: Any, path: str) -> None:
+        if isinstance(value, str):
+            for sequence, intended in _MOJIBAKE_SEQUENCES:
+                if sequence in value and value not in seen:
+                    seen.add(value)
+                    problems.append(
+                        f"mojibake at {path}: {value!r} contains bytes that decode "
+                        f"to {intended!r} — re-save the file as UTF-8"
+                    )
+                    break
+            return
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if str(key) == "_comment":
+                    continue  # prose, never written to a tag
+                _walk(item, f"{path}.{key}" if path else str(key))
+            return
+        if isinstance(value, (list, tuple)):
+            for index, item in enumerate(value):
+                _walk(item, f"{path}[{index}]")
+
+    _walk(data, "")
+    return problems
 
 
 def _string_tuple(value: Any) -> tuple[str, ...]:
@@ -786,6 +875,7 @@ def _build(
                 str(r).strip() for r in (raw.get("redundant_with") or [])
                 if r and str(r).strip()
             ),
+            single_source_ok=bool(raw.get("single_source_ok", False)),
         )
 
     # A genre that declares no family INHERITS the nearest declared one from its
@@ -805,6 +895,7 @@ def _build(
             # empty at the selector).
             scope=entry.scope,
             redundant_with=entry.redundant_with,
+            single_source_ok=entry.single_source_ok,
         )
         for gid, entry in genres.items()
     }

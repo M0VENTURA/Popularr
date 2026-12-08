@@ -37,8 +37,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
-
 from db.models import Track
 from db.schema import COLUMN_REGISTRY
 
