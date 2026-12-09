@@ -62,6 +62,9 @@
           <button class="nav-link text-start" data-bs-toggle="pill" data-bs-target="#tab-downloads" type="button" role="tab">
             <i class="bi bi-cloud-download"></i> Downloads
           </button>
+          <button class="nav-link text-start" data-bs-toggle="pill" data-bs-target="#tab-scan" type="button" role="tab">
+            <i class="bi bi-arrow-repeat"></i> Scan
+          </button>
           <button class="nav-link text-start" data-bs-toggle="pill" data-bs-target="#tab-files" type="button" role="tab">
             <i class="bi bi-folder-symlink"></i> File Management
           </button>
@@ -944,6 +947,11 @@
     </div>
   </div>
 
+        </div><!-- /tab-downloads -->
+
+        <!-- ===== TAB: SCAN ===== -->
+        <div class="tab-pane fade" id="tab-scan" role="tabpanel">
+
   <div class="card shadow-sm mb-3" id="scan-skip-behaviour">
     <div class="card-header bg-secondary bg-opacity-10 border-bottom">
       <h5 class="mb-0"><i class="bi bi-skip-forward-circle"></i> Scan Behaviour</h5>
@@ -996,6 +1004,9 @@
               </tr>
               {% set n_meta = rw.get('metadata_skip_days', 0) %}
               {% set o_meta = rw.get('metadata_old_album_skip_days', 30) %}
+              {# Finalise is dispatched as a singles pass, so it uses the Singles windows. #}
+              {% set n_fin = rw.get('singles_skip_days', 7) %}
+              {% set o_fin = rw.get('singles_old_album_skip_days', 30) %}
               <tr class="border-bottom">
                 <td><strong>Metadata</strong></td>
                 <td>{% if n_meta|int == 0 %}<span class="text-success">always</span>{% else %}{{ n_meta }} days{% endif %}</td>
@@ -1004,8 +1015,9 @@
               </tr>
               <tr>
                 <td><strong>Finalise</strong></td>
-                <td colspan="2" class="text-info">window ignored — always every album</td>
-                <td class="text-muted">Visits every album by design, but only fills in popularity / singles values that are <strong>missing</strong>. It never runs metadata, and it never runs Essentia.</td>
+                <td>{% if n_fin|int == 0 %}<span class="text-success">always</span>{% else %}{{ n_fin }} days{% endif %}</td>
+                <td>{% if o_fin|int == 0 %}<span class="text-success">always</span>{% else %}{{ o_fin }} days{% endif %}</td>
+                <td class="text-muted">Follows the <strong>Singles</strong> windows above, because it is dispatched as a singles pass. It only fills in popularity / singles values that are <strong>missing</strong> — it never runs metadata, and never runs Essentia.</td>
               </tr>
               <tr>
                 <td><strong>Essentia</strong></td>
@@ -1021,14 +1033,14 @@
           <strong>How it works:</strong> each scan option has its own rescan window — an album is only re-processed by
           that scan once its window has passed. Set any window to <strong>0</strong> and that scan always re-processes
           the whole library (slower, more API calls). <strong>Force</strong> and an individual album scan always
-          re-scan regardless of these settings. <strong>Finalise ignores every window</strong> — it always visits
-          every album, which is why it can take a while on a large library even when nothing is due.
+          re-scan regardless of these settings. A non-forced <strong>Finalise</strong> pass follows the
+          <strong>Singles</strong> window, because it is dispatched as a singles pass.
         </small>
       </div>
     </div>
   </div>
 
-        </div><!-- /tab-downloads -->
+        </div><!-- /tab-scan -->
 
         <!-- ===== TAB: FILE MANAGEMENT ===== -->
         <div class="tab-pane fade" id="tab-files" role="tabpanel">

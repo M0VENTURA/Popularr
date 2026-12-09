@@ -367,19 +367,46 @@ class TestTheRescanWindowSummary:
             f"the summary must read {key} from config with its real default"
         )
 
-    def test_finalise_and_essentia_rows_explain_they_have_no_window(self):
+    def test_finalise_uses_the_singles_window_and_essentia_has_none(self):
+        """⚠️ THIS TEST USED TO PIN THE OPPOSITE, AND IT WAS WRONG.
+
+        It asserted ``"window ignored — always every album"`` for Finalise. But
+        a finalise pass is dispatched with BOTH ``singles_only`` and
+        ``finalise_only`` (``popularity_pipeline.py``), so ``_resolve_scan_type``
+        maps it to ``singles`` and ``scan_stage_runner`` applies
+        ``singles_skip_days`` / ``singles_old_album_skip_days`` to it. The
+        runner's own comment records the change: "FINALISE USED TO BYPASS THESE
+        GATES ENTIRELY … It now follows the CONFIG RULES for the scan type it
+        runs".
+
+        The summary table told the operator the opposite, so a user reading it
+        would set the Singles window expecting Finalise to ignore it.
+        """
         source = _read(CONFIG_HTML)
         idx = source.index('id="rescan-windows-summary"')
         window = source[idx: idx + 9000]
-        assert "window ignored — always every album" in window
-        assert "It never runs metadata, and it never runs Essentia." in window
 
-    def test_the_old_help_text_no_longer_implies_finalise_is_covered(self):
+        # Finalise follows the Singles window — not "no window".
+        assert "window ignored — always every album" not in window
+        assert "Follows the <strong>Singles</strong> windows above" in window
+
+        # Essentia genuinely has none: it is its own scan.
+        assert "its own scan" in window
+        assert "It has no rescan window." in window
+
+    def test_the_help_text_does_not_claim_finalise_ignores_windows(self):
+        """The old wording listed four modes and omitted Finalise; the fix for
+        that then over-corrected into telling the operator Finalise ignores
+        every window, which the code stopped being true the moment finalise was
+        dispatched as a singles pass."""
         source = _read(CONFIG_HTML)
         assert "each scan option on the Scan page (Full, Popularity, Singles, Metadata)" not in source, (
             "the old wording listed four modes and omitted Finalise entirely"
         )
-        assert "Finalise ignores every window" in source
+        assert "Finalise ignores every window" not in source, (
+            "finalise follows the Singles window — see _resolve_scan_type"
+        )
+        assert "A non-forced <strong>Finalise</strong> pass follows the" in source
 
 
 # ---------------------------------------------------------------------------
