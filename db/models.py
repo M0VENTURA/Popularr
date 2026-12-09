@@ -412,6 +412,40 @@ class ScanHistory(Base):
 
 
 # =============================================================================
+# album_scan_state
+# =============================================================================
+
+class AlbumScanState(Base):
+    """When each (scan_type, artist, album) last COMPLETED.
+
+    ⚠️ A PROJECTION OF ``scan_history``, not a second source of truth. The scan
+    asks "is this album due?" 1-3 times per album; ``scan_history`` is unbounded
+    and cannot answer from an index, so the answer is read from here in ONE
+    query per scan. ``artist_key``/``album_key`` are casefolded, matching the
+    case-insensitive lookups the history query had to do in SQL.
+    """
+
+    __tablename__ = "album_scan_state"
+
+    scan_type: Mapped[str] = mapped_column(String, primary_key=True)
+    artist_key: Mapped[str] = mapped_column(String, primary_key=True)
+    album_key: Mapped[str] = mapped_column(String, primary_key=True)
+    artist: Mapped[str | None] = mapped_column(String)
+    album: Mapped[str | None] = mapped_column(String)
+    last_status: Mapped[str | None] = mapped_column(String)
+    last_scanned_at: Mapped[datetime | None] = mapped_column(DateTime)
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP")
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<AlbumScanState({self.scan_type!r}, {self.artist_key!r}, "
+            f"{self.album_key!r}, at={self.last_scanned_at!r})>"
+        )
+
+
+# =============================================================================
 # scan_states 
 # =============================================================================
 

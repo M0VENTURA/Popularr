@@ -137,6 +137,25 @@ TABLES_TO_ENSURE: dict[str, str] = {
             completed_at TIMESTAMP, duration_seconds DOUBLE PRECISION
         )
     """,
+    #: One row per (scan_type, artist, album): when it last COMPLETED.
+    #:
+    #: ⚠️ DERIVED FROM ``scan_history``, not a second source of truth. The scan
+    #: asks "is this album due?" 1-3 times per album, and ``scan_history`` is
+    #: unbounded and cannot answer it from an index (see migration 057), so the
+    #: answer is projected here and read in ONE query per scan.
+    "album_scan_state": """
+        CREATE TABLE IF NOT EXISTS album_scan_state (
+            scan_type TEXT NOT NULL,
+            artist_key TEXT NOT NULL,
+            album_key TEXT NOT NULL,
+            artist TEXT,
+            album TEXT,
+            last_status TEXT,
+            last_scanned_at TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (scan_type, artist_key, album_key)
+        )
+    """,
     "download_queue": """
         CREATE TABLE IF NOT EXISTS download_queue (
             id BIGSERIAL PRIMARY KEY, artist TEXT, title TEXT, album TEXT, 

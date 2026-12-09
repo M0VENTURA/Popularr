@@ -126,6 +126,9 @@ def scan_history_table(app):
     engine = get_engine()
     with engine.begin() as conn:
         conn.execute(text(TABLES_TO_ENSURE["scan_history"]))
+        # The skip-gate projection (migration 057). ``was_album_scanned`` reads
+        # THIS, so a completion seeded only into scan_history would be invisible.
+        conn.execute(text(TABLES_TO_ENSURE["album_scan_state"]))
     return True
 
 
@@ -155,6 +158,30 @@ def _seed_completed(
             ),
             {"t": scan_type, "a": artist, "al": album, "s": started_at},
         )
+        # ⚠️ A completion is ONE EVENT. ``was_album_scanned`` now reads the
+        # projection, so seeding only the history row would prove nothing about
+        # the path under test (it would just report "never scanned").
+        conn.execute(
+            text(
+                "INSERT INTO album_scan_state "
+                "(scan_type, artist_key, album_key, artist, album, "
+                " last_status, last_scanned_at) "
+                "VALUES (:t, :ak, :alk, :a, :al, 'completed', :s) "
+                "ON CONFLICT (scan_type, artist_key, album_key) DO UPDATE "
+                "SET last_scanned_at = EXCLUDED.last_scanned_at"
+            ),
+            {
+                "t": scan_type,
+                "ak": artist.strip().casefold(),
+                "alk": album.strip().casefold(),
+                "a": artist,
+                "al": album,
+                "s": started_at,
+            },
+        )
+    from services.scanning.scan_history_service import invalidate_album_scan_state
+
+    invalidate_album_scan_state()
 
 
 class TestWasAlbumScanned:

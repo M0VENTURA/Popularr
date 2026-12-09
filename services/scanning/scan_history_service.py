@@ -14,12 +14,221 @@ Architecture:
 """
 
 from datetime import datetime, timedelta, timezone
+import threading
+import time
+
 from sqlalchemy import text
 import structlog
 
 from db.engine import db_session
 
 logger = structlog.get_logger(__name__)
+
+#: ``{(scan_type, artist_key, album_key): last_completed_at}`` for the WHOLE
+#: library, loaded once per scan instead of probed per album.
+#:
+#: ⚠️ THE WHOLE POINT OF THE PROJECTION. ``was_album_scanned`` ran 1-3 times per
+#: album against ``scan_history`` — ~5,500-16,000 queries on a 5,526-album
+#: library, each of which may seq-scan an unbounded table. One read of a small
+#: table replaces all of them.
+_STATE_CACHE: dict[tuple[str, str, str], datetime] | None = None
+_STATE_AT: float = 0.0
+_STATE_LOCK = threading.Lock()
+
+#: How long the loaded map is trusted. Short: other workers write completions
+#: too, and a stale map would re-scan an album that just finished. The
+#: write-through in ``_upsert_album_scan_state`` covers this process.
+_STATE_TTL_SECONDS = 120.0
+
+#: Set when ``album_scan_state`` does not exist yet (pre-migration), so the
+#: helper falls back to the historical SQL instead of raising per album.
+#:
+#: ⚠️ DELIBERATELY NOT DETECTED BY REFLECTION. ``inspect(bind).has_table`` opens
+#: a connection of its own; in the test harness (in-memory SQLite) a foreign
+#: connection can see a DIFFERENT, empty database, so it reported the table as
+#: missing while a direct query found it — and running it mid-transaction
+#: discarded an uncommitted ``scan_history`` INSERT. The table is created by
+#: ``TABLES_TO_ENSURE`` on every boot and by migration 057, so "present" is the
+#: right default; a true absence is learned from the first failing statement.
+_STATE_TABLE_MISSING = False
+
+
+def _as_datetime(value: object) -> datetime | None:
+    """Coerce a timestamp read through ``text()`` into a ``datetime``.
+
+    ⚠️ ``text()`` HAS NO COLUMN TYPES, so the raw driver value comes back
+    unchanged: on SQLite a TIMESTAMP is a STRING. A plain ``isinstance(v,
+    datetime)`` therefore discarded every row and the loaded map was always
+    empty — the projection was written and then ignored.
+    """
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        text_value = value.strip().replace("Z", "")
+        for fmt in (
+            "%Y-%m-%d %H:%M:%S.%f",
+            "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%dT%H:%M:%S.%f",
+            "%Y-%m-%dT%H:%M:%S",
+        ):
+            try:
+                return datetime.strptime(text_value, fmt)
+            except ValueError:
+                continue
+    return None
+
+
+def invalidate_album_scan_state() -> None:
+    """Drop the cached map. Called when a scan session starts or config changes."""
+    global _STATE_CACHE, _STATE_AT
+    with _STATE_LOCK:
+        _STATE_CACHE = None
+        _STATE_AT = 0.0
+
+
+def album_scan_state() -> dict[tuple[str, str, str], datetime] | None:
+    """The whole ``album_scan_state`` map, cached for ``_STATE_TTL_SECONDS``.
+
+    ``None`` means "could not read it" (table absent, database down) — the
+    caller then falls back to the historical per-album query. An EMPTY DICT is a
+    real answer ("nothing has been scanned yet") and must NOT trigger that
+    fallback, or a fresh library would probe ``scan_history`` for every album,
+    which is exactly the cost this replaced.
+    """
+    global _STATE_CACHE, _STATE_AT, _STATE_TABLE_MISSING
+
+    now = time.monotonic()
+    with _STATE_LOCK:
+        if _STATE_CACHE is not None and (now - _STATE_AT) < _STATE_TTL_SECONDS:
+            return _STATE_CACHE
+    if _STATE_TABLE_MISSING:
+        return None
+
+    try:
+        with db_session() as session:
+            rows = session.execute(
+                text(
+                    "SELECT scan_type, artist_key, album_key, last_scanned_at "
+                    "FROM album_scan_state"
+                )
+            ).fetchall() or []
+    except Exception as exc:
+        message = str(exc).lower()
+        if "album_scan_state" in message and (
+            "does not exist" in message or "no such table" in message
+        ):
+            # Pre-migration deployment: remember and use the SQL fallback.
+            _STATE_TABLE_MISSING = True
+            logger.warning(
+                "album_scan_state is missing — falling back to per-album history "
+                "queries (run the migration to restore the fast path)"
+            )
+            return None
+        if _is_outage_error(exc):
+            logger.debug("album_scan_state not loaded — database unavailable")
+            return None
+        logger.exception("album_scan_state load failed", error=str(exc))
+        return None
+
+    state: dict[tuple[str, str, str], datetime] = {}
+    for scan_type, artist_key, album_key, when in rows:
+        parsed = _as_datetime(when)
+        if scan_type and artist_key and album_key and parsed is not None:
+            state[(str(scan_type), str(artist_key), str(album_key))] = parsed
+    with _STATE_LOCK:
+        _STATE_CACHE = state
+        _STATE_AT = time.monotonic()
+    return state
+
+
+def scanned_within(
+    state: dict[tuple[str, str, str], datetime],
+    scan_type: str,
+    artist: str | None,
+    album: str | None,
+    days: int,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """True when the map says this album completed within ``days`` days.
+
+    The in-memory equivalent of ``was_album_scanned``: same rules (no artist/
+    album or ``days <= 0`` is False; only a COMPLETED scan counts).
+    """
+    if days <= 0:
+        return False
+    artist_key = _album_key(artist)
+    album_key = _album_key(album)
+    if not artist_key or not album_key:
+        return False
+    when = state.get((scan_type, artist_key, album_key))
+    if not isinstance(when, datetime):
+        return False
+    reference = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    return when > reference - timedelta(days=int(days))
+
+
+def _album_key(value: str | None) -> str:
+    """Identity key for an album/artist name, matching the tolerant lookup.
+
+    ``was_album_scanned`` used to compare with ``LOWER(COALESCE(...))`` in SQL;
+    the projection stores this key instead, so the two spellings of one album
+    update ONE row rather than creating two.
+    """
+    return str(value or "").strip().casefold()
+
+
+def _upsert_album_scan_state(
+    session, scan_type: str, artist: str | None, album: str | None,
+    *, status: str,
+) -> None:
+    """Project a COMPLETED album scan into ``album_scan_state``.
+
+    ⚠️ ONLY ``completed`` ADVANCES ``last_scanned_at``. A started or failed row
+    must not make an album look "recently scanned": ``was_album_scanned`` has
+    always required ``status = 'completed'``, and skipping an album because a
+    previous attempt CRASHED would silently leave it unscanned forever.
+    """
+    if status != "completed":
+        return
+    artist_key = _album_key(artist)
+    album_key = _album_key(album)
+    if not artist_key or not album_key:
+        return
+    # ⚠️ A deployment without migration 057 must not take a failing statement
+    # per album. The flag is learned once (see _project_completion).
+    if _STATE_TABLE_MISSING:
+        return
+    now = datetime.utcnow()
+    session.execute(
+        text("""
+            INSERT INTO album_scan_state
+                (scan_type, artist_key, album_key, artist, album,
+                 last_status, last_scanned_at, updated_at)
+            VALUES
+                (:scan_type, :artist_key, :album_key, :artist, :album,
+                 'completed', :now, :now)
+            ON CONFLICT (scan_type, artist_key, album_key) DO UPDATE
+                SET artist = EXCLUDED.artist,
+                    album = EXCLUDED.album,
+                    last_status = 'completed',
+                    last_scanned_at = EXCLUDED.last_scanned_at,
+                    updated_at = EXCLUDED.updated_at
+        """),
+        {
+            "scan_type": scan_type,
+            "artist_key": artist_key,
+            "album_key": album_key,
+            "artist": artist,
+            "album": album,
+            "now": now,
+        },
+    )
+    # Write-through, so THIS process sees its own completion immediately even
+    # though the shared cache is TTL-based.
+    with _STATE_LOCK:
+        if _STATE_CACHE is not None:
+            _STATE_CACHE[(scan_type, artist_key, album_key)] = now
 
 
 def _is_outage_error(exc: BaseException) -> bool:
@@ -155,6 +364,63 @@ def record_scan(
             error=str(exc),
         )
 
+    # ⭐⭐ PROJECT THE COMPLETION FOR THE SKIP GATES — IN ITS OWN TRANSACTION.
+    #
+    # ``album_scan_state`` is what ``was_album_scanned`` reads, so it has to be
+    # maintained on the same event that records the history row, or the two
+    # disagree and an album is skipped for a scan that never finished (or
+    # re-scanned for one that did).
+    #
+    # ⚠️⚠️ NOT IN THE SAME TRANSACTION. ``_album_scan_table_exists`` reflects the
+    # schema (``inspect(...).has_table``), and running that while the history
+    # INSERT is still uncommitted DESTROYED the INSERT: the reflection opens its
+    # own connection and the pending row was lost, so ``record_scan`` silently
+    # recorded NOTHING. Committing the history first and then upserting keeps the
+    # history write safe from anything the projection does.
+    _project_completion(scan_type, artist, album, status=status)
+
+
+def _project_completion(
+    scan_type: str, artist: str | None, album: str | None, *, status: str
+) -> None:
+    """Upsert the skip-gate projection in its OWN transaction. Never raises."""
+    if status != "completed":
+        # Only a COMPLETED scan may make an album look recently scanned.
+        return
+    if not artist or not album:
+        return
+    try:
+        with db_session() as session:
+            _upsert_album_scan_state(
+                session, scan_type, artist, album, status=status
+            )
+    except Exception as exc:
+        global _STATE_TABLE_MISSING
+        message = str(exc).lower()
+        if "album_scan_state" in message and (
+            "does not exist" in message or "no such table" in message
+        ):
+            # Pre-migration deployment. Remember it so the next completion does
+            # not pay for the same failing statement, and stop projecting.
+            _STATE_TABLE_MISSING = True
+            logger.warning(
+                "album_scan_state is missing — the skip-gate projection is off "
+                "until migration 057 is applied"
+            )
+            return
+        if _is_outage_error(exc):
+            logger.debug(
+                "album_scan_state projection skipped — database unavailable",
+                scan_type=scan_type, artist=artist, album=album,
+            )
+            return
+        # Non-fatal: the history row is the record of truth, and the next
+        # successful run repairs the projection.
+        logger.debug(
+            "album_scan_state projection failed",
+            scan_type=scan_type, artist=artist, album=album, error=str(exc),
+        )
+
 
 def get_recent_album_scans(limit: int = 50):
     with db_session() as session:
@@ -208,38 +474,29 @@ def get_recent_album_scans(limit: int = 50):
 def was_album_scanned(artist: str, album: str, scan_type: str, days: int = 7) -> bool:
     """Return True when an album was successfully scanned within ``days`` days.
 
-    Mirrors the legacy ``was_album_scanned`` helper used by ``album_skip_days``:
-    an album whose most recent scan of the given type completed within the
-    window is treated as already scanned and can be skipped.
+    ⭐ ANSWERED FROM ``album_scan_state`` — ONE CACHED READ FOR THE WHOLE SCAN.
 
-    ⚠️ TWO STATEMENTS, ON PURPOSE — this is the per-album hot spot.
+    ⚠️ THIS USED TO PROBE ``scan_history`` PER ALBUM, 1-3 TIMES. The function's
+    own note recorded the cost: the tolerant match wraps artist/album in
+    ``LOWER(COALESCE(...))``, which cannot use ``idx_scan_history_scope``, so on
+    a grown (unbounded) table the planner may seq-scan it for EVERY album —
+    "~45s of dead time between an album's header line and its first track". At
+    5,526 albums this was ~5,500-16,000 queries to decide what to skip.
 
-    The tolerant one wraps ``artist``/``album`` in ``LOWER(COALESCE(...))``,
-    and an EXPRESSION predicate cannot use ``idx_scan_history_scope
-    (scan_type, artist, album, status, started_at DESC)``: the index can only
-    serve the leading ``scan_type`` equality, so every row of that scan type
-    has to be read and filtered (and for a type that is a large slice of the
-    table the planner seq-scans the WHOLE table instead).  This runs three
-    times per album — the skip check plus two popularity-due checks — so on a
-    grown ``scan_history`` that was ~45s of dead time between an album's
-    header line and its first track.
-
-    The exact match runs FIRST because it constrains the whole index prefix
-    plus the range on ``started_at``, so Postgres answers it from the index
-    alone.  It almost always hits — the artist/album are the same values the
-    ``record_scan`` writer was handed by the same loop iteration — and the
-    tolerant statement stays as the fallback, so differing casing or an
-    edition-marker rewrite still resolves.
-
-    The cutoff is computed here rather than as ``NOW() - INTERVAL``: it matches
-    the ``utcnow()`` timestamps ``record_scan`` stamps, and it parses on every
-    dialect (the old form was PostgreSQL-only, so this helper could never be
-    exercised by the SQLite test suite).
+    The projection table holds exactly "last COMPLETED scan per (scan_type,
+    artist, album)", so the first call in a scan loads it once (``album_scan_state
+    ()``) and every later call is a dict lookup. The historical query remains as
+    a fallback for a pre-migration deployment, so behaviour never changes.
     """
     if not artist or not album or days <= 0:
         return False
 
-    # Naive UTC — exactly what ``record_scan`` writes into ``started_at``.
+    state = album_scan_state()
+    if state is not None:
+        return scanned_within(state, scan_type, artist, album, days)
+
+    # ---- fallback: the table is absent (pre-migration) or unavailable ------
+    # Unchanged behaviour; only reached when the fast path cannot answer.
     cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=int(days))
     params = {
         "scan_type": scan_type,

@@ -166,6 +166,11 @@ def _recreate_test_schema():
                       # The dashboard scan-history panel. ``record_scan`` is
                       # exercised by tests/test_scan_history_completion.py.
                       "scan_history",
+                      # The skip-gate projection (migration 057). ``record_scan``
+                      # writes it and ``was_album_scanned`` reads it; without the
+                      # table the helper correctly falls back to scan_history, so
+                      # a test for the fast path would silently prove nothing.
+                      "album_scan_state",
                       # Rating V2 crash-resume checkpoint (migration 046).
                       "rating_v2_progress"):
             _ddl = _sqlite_ddl_overrides.get(_name) or TABLES_TO_ENSURE.get(_name)
