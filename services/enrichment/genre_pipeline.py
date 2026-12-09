@@ -131,6 +131,7 @@ def run_genre_pipeline(
     exact_recording: bool = False,
     config_fingerprint: str = "",
     max_genres: int | None = None,
+    album_family_majority: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Run the documented pipeline and return the result + diagnostics."""
     from services.enrichment.genre_selection import select_album_or_track_genres
@@ -153,6 +154,7 @@ def run_genre_pipeline(
         release_types=release_types,
         existing_genres=existing_genres,
         max_genres=max_genres,
+        album_family_majority=album_family_majority,
     )
     candidates = list(result.get("candidates") or [])
     removed = list(result.get("removed") or [])

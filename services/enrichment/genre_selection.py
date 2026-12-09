@@ -48,7 +48,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 import structlog
 
@@ -1184,6 +1184,7 @@ def apply_metal_over_rock_policy(
     candidates: list[Candidate],
     *,
     settings: SelectionSettings | None = None,
+    album_family_majority: Mapping[str, float] | None = None,
 ) -> tuple[list[Candidate], list[dict[str, Any]]]:
     """The collection policy: metal outranks rock. Returns ``(kept, removed)``.
 
@@ -1211,6 +1212,20 @@ def apply_metal_over_rock_policy(
     collection policy, which is the whole point of it being manual.
     """
     settings = settings or _settings_from_config(None)
+
+    #: ⭐ ALBUM-LEVEL GATE (rule 2). ``album_family_majority`` is the share of
+    #: the album's TRACKS whose own evidence favours each family. When it is
+    #: supplied, a family may only strip its rival if a MAJORITY of the tracks
+    #: favour it; ``None`` (the per-track call, and every existing caller) leaves
+    #: today's behaviour untouched.
+    def _majority_allows(family: str) -> bool | None:
+        if album_family_majority is None:
+            return None
+        try:
+            return float(album_family_majority.get(family, 0.0)) > 0.5
+        except (TypeError, ValueError):
+            return False
+
     if not settings.metal_suppresses_rock:
         return candidates, []
 
@@ -1282,17 +1297,9 @@ def apply_metal_over_rock_policy(
         _share = (_metal_total / _combined) if _combined > 0 else 0.0
         _threshold = settings.metal_over_rock_min_share
 
-        if _combined > 0 and _share < _threshold and (1.0 - _share) < _threshold:
-            # NO MAJORITY EITHER WAY — the evidence does not settle it, so both
-            # readings stand. Only the same-sound duplicates are still redundant.
-            logger.debug(
-                "Genre metal-over-rock policy declined — neither side holds a "
-                "majority of the evidence",
-                metal_share=round(_share, 3),
-                required=_threshold,
-                metal=[c.display for c in _metal_pool],
-                rival_rock=[c.display for c in _rivals],
-            )
+        def _decline(reason: str, **fields: Any):
+            """Keep BOTH readings; only same-sound duplicates are redundant."""
+            logger.debug(reason, **fields)
             if not _same_sound_rock:
                 return candidates, []
             _trigger = max(metal, key=lambda c: (c.confidence, c.score)).display
@@ -1306,7 +1313,31 @@ def apply_metal_over_rock_policy(
                 c for c in candidates if c.genre_id not in _drop_same
             ], _removed_same
 
+        if _combined > 0 and _share < _threshold and (1.0 - _share) < _threshold:
+            # NO MAJORITY EITHER WAY — the evidence does not settle it, so both
+            # readings stand. Only the same-sound duplicates are still redundant.
+            return _decline(
+                "Genre metal-over-rock policy declined — neither side holds a "
+                "majority of the evidence",
+                metal_share=round(_share, 3),
+                required=_threshold,
+                metal=[c.display for c in _metal_pool],
+                rival_rock=[c.display for c in _rivals],
+            )
+
         if _combined > 0 and _share < _threshold:
+            # ALBUM MAJORITY GATE: rock only wins on an album whose TRACKS
+            # individually favour rock. Without this, one strong rock tag on one
+            # track could swing the whole album (the Bad Religion / Misfits
+            # "punk -> metal" misfire is the mirror image).
+            if _majority_allows(FAMILY_ROCK) is False:
+                return _decline(
+                    "Genre rock-over-metal policy declined — the ALBUM's tracks do "
+                    "not majority-favour rock",
+                    album_rock_majority=(album_family_majority or {}).get(FAMILY_ROCK),
+                    metal=[c.display for c in _metal_pool],
+                    rival_rock=[c.display for c in _rivals],
+                )
             # ROCK holds the majority: the metal side loses.
             logger.debug(
                 "Genre rock-over-metal policy applied — rock holds most of the "
@@ -1336,6 +1367,19 @@ def apply_metal_over_rock_policy(
             return [
                 c for c in candidates if c.genre_id not in _drop_metal
             ], _removed_metal + _removed_same_rock
+
+    # ⭐ ALBUM MAJORITY GATE (metal side). Reached only when the share gate above
+    # let metal win (or no share could be computed). Metal may replace rock on an
+    # album only when a MAJORITY of the album's TRACKS individually favour metal.
+    if (
+        settings.metal_over_rock_mode == "share"
+        and _majority_allows(FAMILY_METAL) is False
+    ):
+        return _decline(
+            "Genre metal-over-rock policy declined — the ALBUM's tracks do not "
+            "majority-favour metal",
+            album_metal_majority=(album_family_majority or {}).get(FAMILY_METAL),
+        )
 
     # ⭐⭐ THE POLICY IS MUTUAL, BUT ARBITRATED PER PAIR — NOT ON FAMILY TOTALS.
     #
@@ -3030,6 +3074,89 @@ def rescue_specific_evidence(
     )
 
 
+def enforce_album_family_majority(
+    selected: list[Candidate],
+    considered: list[Candidate],
+    *,
+    album_family_majority: Mapping[str, float] | None,
+    reasons: list[dict[str, Any]],
+    max_core: int,
+) -> list[Candidate]:
+    """GENERAL SAFEGUARD: a minority family must not dominate a majority album.
+
+    ``apply_metal_over_rock_policy`` arbitrates metal against rock only. The
+    album-first model resolves ONE genre set for every track, so any family can
+    be displaced: the confirmed Bad Religion / Misfits case is a PUNK album whose
+    tracks all say punk, pushed to a metal reading by one provider's "Hardcore".
+
+    When ``album_family_majority`` names a family that a MAJORITY (>50%) of the
+    album's tracks favour, that family must lead the selected set. If another
+    family outnumbers it, the best unslected candidates of the majority family
+    are restored and the weakest minority genres are dropped until it leads and
+    the core cap holds. With no majority family — or no map at all — this is a
+    no-op, so every existing caller is unaffected.
+    """
+    if not album_family_majority:
+        return selected
+
+    majority, best = "", 0.0
+    for fam, share in album_family_majority.items():
+        try:
+            share = float(share)
+        except (TypeError, ValueError):
+            continue
+        if share > 0.5 and share > best:
+            best, majority = share, fam
+    if not majority:
+        return selected
+
+    def _family(candidate: Candidate) -> str:
+        return candidate.family or ""
+
+    def _counts(items: list[Candidate]) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for item in items:
+            counts[_family(item)] = counts.get(_family(item), 0) + 1
+        return counts
+
+    def _others(counts: dict[str, int]) -> int:
+        return max((n for f, n in counts.items() if f != majority), default=0)
+
+    if _counts(selected).get(majority, 0) > _others(_counts(selected)):
+        return selected
+
+    chosen = {c.genre_id for c in selected}
+    restore = [
+        c for c in considered
+        if _family(c) == majority and c.genre_id not in chosen
+    ]
+    restore.sort(key=lambda c: (float(c.score or 0.0), c.confidence), reverse=True)
+
+    out = list(selected)
+    need = _others(_counts(out)) - _counts(out).get(majority, 0) + 1
+    _restored = restore[:max(0, need)]
+    for candidate in _restored:
+        out.append(candidate)
+    # A restored genre is no longer "removed"; drop the stale reason so the
+    # diagnostics do not claim it was both restored and dropped.
+    _restored_ids = {c.genre_id for c in _restored}
+    if _restored_ids:
+        reasons[:] = [r for r in reasons if r.get("id") not in _restored_ids]
+
+    while True:
+        counts = _counts(out)
+        if counts.get(majority, 0) > _others(counts) and len(out) <= max_core:
+            break
+        minority = [(i, c) for i, c in enumerate(out) if _family(c) != majority]
+        if not minority:
+            break
+        index, weakest = min(minority, key=lambda ic: float(ic[1].score or 0.0))
+        out.pop(index)
+        reasons.append(_removal(weakest, "ALBUM_FAMILY_MAJORITY", majority))
+
+    return out
+
+
 def select_album_or_track_genres(
     source_map: dict[str, Any],
     *,
@@ -3040,6 +3167,7 @@ def select_album_or_track_genres(
     track_title: str = "",
     release_types: Iterable[str] = (),
     existing_genres: Any = None,
+    album_family_majority: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """The whole pipeline. Returns the selection plus what was set aside.
 
@@ -3146,7 +3274,9 @@ def select_album_or_track_genres(
     overflow = ranked[pool_size:]
 
     # ── 4. Collection policy ─────────────────────────────────────────────
-    pool, policy_removed = apply_metal_over_rock_policy(pool, settings=settings)
+    pool, policy_removed = apply_metal_over_rock_policy(
+        pool, settings=settings, album_family_majority=album_family_majority
+    )
     removed.extend(policy_removed)
 
     # ⭐ Artist-only evidence may CONFIRM a family, never INTRODUCE one. Runs after
@@ -3280,6 +3410,17 @@ def select_album_or_track_genres(
         )
 
     removed.extend(trim_removed)
+
+    # ── 5c. Album family majority (general safeguard) ────────────────────
+    # ⭐ ONLY when the caller is resolving an ALBUM's pooled evidence and has
+    # told us which family a majority of its tracks favour.
+    selected = enforce_album_family_majority(
+        selected,
+        considered,
+        album_family_majority=album_family_majority,
+        reasons=removed,
+        max_core=settings.final_core_genres,
+    )
 
     # Musical genres first, markers last — the contract the playlist builder
     # reads. ``_pool_markers`` was split out before the trim.
