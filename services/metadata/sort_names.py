@@ -40,6 +40,7 @@ __all__ = [
     "derive_sort_name",
     "sort_name_for_album_artist",
     "read_existing_albumartistsort",
+    "read_existing_sort_and_artist",
 ]
 
 #: Leading articles that sort AFTER the rest of the name, with the separator a
@@ -140,6 +141,87 @@ def sort_name_for_album_artist(
         ):
             return derived
 
+    return ""
+
+
+def read_existing_sort_and_artist(file_path: str) -> tuple[str, str]:
+    """``(albumartistsort, artist)`` currently on disk, in ONE open.
+
+    ⚠️ WHY THE ARTIST IS READ FROM THE FILE. The contamination test needs the
+    TRACK artist, and an album save payload often carries only the album-level
+    fields it is editing — so ``tags.get("artist")`` is empty and the check
+    silently never fires. That is precisely the reported "albumartist still
+    isn't updating on save": the albumartist was corrected, but the sort name
+    was left because the writer was never told which artist it had to differ
+    from.
+
+    Reads the file's own tags, so it works for every format the tag writer
+    supports. Best-effort: an unreadable file returns ``("", "")``.
+    """
+    if not file_path:
+        return "", ""
+    suffix = Path(file_path).suffix.lower()
+    try:
+        if suffix == ".mp3":
+            from mutagen.id3 import ID3
+
+            tags: Any = ID3(file_path)
+            sort_frames = tags.getall("TSO2") or tags.getall("TXXX:albumartistsort")
+            artist_frames = tags.getall("TPE1")
+            return (
+                _first_text(sort_frames),
+                _first_text(artist_frames),
+            )
+        if suffix == ".flac":
+            from mutagen.flac import FLAC
+
+            audio = FLAC(file_path)
+            sort = audio.get("albumartistsort") or audio.get("ALBUMARTISTSORT")
+            artist = audio.get("artist") or audio.get("ARTIST")
+            return (
+                str(sort[0]).strip() if sort else "",
+                str(artist[0]).strip() if artist else "",
+            )
+        if suffix in (".m4a", ".mp4"):
+            from mutagen.mp4 import MP4
+
+            audio = MP4(file_path)
+            tags = audio.tags or {}
+            sort = tags.get("soaa")
+            artist = tags.get("\u00a9ART")
+            return (
+                str(sort[0]).strip() if sort else "",
+                str(artist[0]).strip() if artist else "",
+            )
+        if suffix in (".ogg", ".opus"):
+            try:
+                from mutagen.oggvorbis import OggVorbis
+
+                audio: Any = OggVorbis(file_path)
+            except Exception:
+                from mutagen.oggopus import OggOpus
+
+                audio = OggOpus(file_path)
+            sort = audio.get("albumartistsort") or audio.get("ALBUMARTISTSORT")
+            artist = audio.get("artist") or audio.get("ARTIST")
+            return (
+                str(sort[0]).strip() if sort else "",
+                str(artist[0]).strip() if artist else "",
+            )
+    except Exception:
+        return "", ""
+    return "", ""
+
+
+def _first_text(frames: Any) -> str:
+    for frame in frames or []:
+        values = getattr(frame, "text", None)
+        if isinstance(values, str):
+            return values.strip()
+        if values:
+            value = str(values[0]).strip()
+            if value:
+                return value
     return ""
 
 

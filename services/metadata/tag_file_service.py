@@ -70,7 +70,8 @@ try:
     from mutagen.id3 import (
         ID3,
         APIC, COMM, POPM, TALB, TBPM, TCOM, TCON,
-        TDRC, TIT2, TMOO, TPE1, TPE2, TPOS, TRCK, TSRC, TXXX, USLT
+        TDRC, TIT2, TMOO, TPE1, TPE2, TPOS, TRCK, TSRC, TXXX, USLT,
+        TSO2, TSOA, TSOC, TSOP, TSOT,
     )
     from mutagen.mp3 import MP3
 
@@ -87,6 +88,7 @@ except Exception:
     ID3 = _MissingMutagen
     APIC = COMM = POPM = TALB = TBPM = TCOM = TCON = _MissingMutagen
     TDRC = TIT2 = TMOO = TPE1 = TPE2 = TPOS = TRCK = TSRC = TXXX = USLT = _MissingMutagen
+    TSO2 = TSOA = TSOC = TSOP = TSOT = _MissingMutagen
     MP3 = _MissingMutagen
 
 # =============================================================================
@@ -227,6 +229,30 @@ def _write_lock(file_path: str, timeout: float | None = None):
 # PUBLIC
 # =============================================================================
 
+#: The ID3 SORT frames, by internal tag field.
+#:
+#: ⚠️ ``albumartistsort`` HAD NO FRAME AT ALL. The derivation in
+#: ``services.metadata.sort_names`` computed the right value and handed it to
+#: ``write_id3_tags``, which fell through to the album-extended branch — and
+#: ``albumartistsort`` is not in ``_EXTENDED_ALBUM_TAG_FIELDS`` — so it was
+#: SILENTLY DROPPED. That is the reported "albumartist still isn't updating on
+#: save": the file kept ``albumartistsort = Franz Ferdinand`` next to
+#: ``albumartist = Various Artists`` no matter how often it was resaved.
+#:
+#: These are the standard ID3v2.4 sort frames (and the ones Navidrome reads);
+#: TSO2 is the album-artist sort, which mutagen also exposes as the EasyID3
+#: ``albumartistsort`` key the tag dump shows.
+_ID3_SORT_FRAME = {
+    "albumartistsort": "TSO2",
+    "albumartistssort": "TSO2",
+    "artistsort": "TSOP",
+    "artistssort": "TSOP",
+    "albumsort": "TSOA",
+    "titlesort": "TSOT",
+    "composersort": "TSOC",
+}
+
+
 # MP3 frame ids per tag key (used by the fill-missing-only pre-check). Fields
 # mapped to "TXXX" — and any field not listed — are checked by their TXXX
 # description instead (see ``_txxx_desc_for_field``).
@@ -244,6 +270,11 @@ _MP3_FRAME_FOR_FIELD = {
     "musicbrainz_releasegroupid": "TXXX",
     "musicbrainz_releasetrackid": "TXXX",
     "musicbrainz_workid": "TXXX",
+    # Sort frames are REAL frames, not TXXX — the pre-check must look at the
+    # frame the writer actually sets.
+    "albumartistsort": "TSO2", "albumartistssort": "TSO2",
+    "artistsort": "TSOP", "artistssort": "TSOP",
+    "albumsort": "TSOA", "titlesort": "TSOT", "composersort": "TSOC",
 }
 
 # MusicBrainz entity IDs — the ONLY fields with a dedicated TXXX branch.
@@ -556,7 +587,7 @@ def _write_tags_to_file_impl(
     # is respected and an already-correct file is not churned.
     try:
         from services.metadata.sort_names import (
-            read_existing_albumartistsort,
+            read_existing_sort_and_artist,
             sort_name_for_album_artist,
         )
 
@@ -564,10 +595,19 @@ def _write_tags_to_file_impl(
             tags.get("album_artist") or tags.get("albumartist") or ""
         ).strip()
         if _sort_album_artist:
+            # ⚠️ BOTH VALUES COME FROM THE FILE WHEN THE PAYLOAD LACKS THEM.
+            # An album save often carries only the album-level fields it is
+            # editing, so ``tags.get("artist")`` is empty — and with no track
+            # artist the contamination test cannot fire, which is exactly the
+            # reported "albumartist still isn't updating on save".
+            _existing_sort, _existing_artist = read_existing_sort_and_artist(
+                file_path
+            )
             _derived_sort = sort_name_for_album_artist(
                 _sort_album_artist,
-                existing_sort=read_existing_albumartistsort(file_path),
-                track_artist=str(tags.get("artist") or "").strip(),
+                existing_sort=_existing_sort,
+                track_artist=str(tags.get("artist") or "").strip()
+                or _existing_artist,
             )
             if _derived_sort:
                 tags["albumartistsort"] = _derived_sort
@@ -739,6 +779,43 @@ def _clear_txxx_variants(tag_obj: ID3Type, normalized_target: str) -> None:
     """
     clear_id3_variants(tag_obj, normalized_target)
 
+
+def _clear_id3_sort_frame(
+    tag_obj: ID3Type, frame_id: str, field: str, value: Any
+) -> None:
+    """Write an ID3 SORT frame (TSO2/TSOP/...), removing stale alternatives.
+
+    The value is the source of truth, so BOTH spellings are cleared first:
+    the real frame (``TSO2``) and the TXXX form a previous writer may have used
+    (``TXXX:ALBUMARTISTSORT``). Without the second delete, a file carrying the
+    old value as a TXXX comment would keep showing it — mutagen reports both on
+    read — even though the proper frame was corrected.
+
+    An empty value is an explicit CLEAR, matching the other branches.
+    """
+    try:
+        tag_obj.delall(frame_id)
+    except Exception:
+        pass
+    # The TXXX spelling. ``canonical_tag_name`` has no entry for the sort
+    # fields, so the writer's own fallback naming applies.
+    for desc in {
+        str(field).replace("_", " ").upper(),
+        str(field).upper(),
+    }:
+        try:
+            tag_obj.delall(f"TXXX:{desc}")
+        except Exception:
+            pass
+    if value is None or str(value).strip() == "":
+        return
+    frame_cls = {
+        "TSO2": TSO2, "TSOP": TSOP, "TSOA": TSOA, "TSOT": TSOT, "TSOC": TSOC,
+    }.get(frame_id)
+    if frame_cls is None:
+        return
+    tag_obj.add(frame_cls(encoding=3, text=[str(value)]))
+
 # =============================================================================
 # MP3 / ID3
 # =============================================================================
@@ -871,6 +948,14 @@ def write_id3_tags(file_path: str, tags: Dict[str, Any]) -> bool:
                                 data=data,
                             )
                         )
+            elif field in _ID3_SORT_FRAME:
+                # ⚠️ A DEDICATED BRANCH, because the generic album-extended
+                # branch below does NOT contain these fields — so a derived
+                # albumartistsort reached the writer and was silently dropped.
+                # TSO2 is the frame Navidrome reads for the album-artist sort.
+                _clear_id3_sort_frame(
+                    tag_obj, _ID3_SORT_FRAME[field], field, value
+                )
             else:
                 # ── Album-extended fields ───────────────────────────────────
                 # Standard MusicBrainz / album fields that have no native ID3
