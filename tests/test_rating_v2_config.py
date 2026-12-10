@@ -41,7 +41,9 @@ def test_apply_performance_defaults_and_overrides():
     assert apply_cfg["sync_navidrome"] is True
     assert apply_cfg["persist_diagnostics"] is True
     assert apply_cfg["workers"] == 4
-    assert apply_cfg["write_batch_size"] == 2000
+    # 500 (not 2000): each UPDATE transaction is kept short enough to commit
+    # between other writers on a large, memory-constrained database.
+    assert apply_cfg["write_batch_size"] == 500
 
     fast = get_rating_v2_config({
         "rating_v2": {

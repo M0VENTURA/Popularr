@@ -1447,6 +1447,20 @@ _FEATURE_FIELDS = _FEATURE_FIELDS + (
              "makes later artists time out. Set to <strong>0</strong> to never wait. "
              "Default: <strong>1</strong>",
     ),
+    ConfigField(
+        key="max_concurrent_scans",
+        id="max_concurrent_scans",
+        label="Max Concurrent Scans", kind="number", default=2,
+        min=1, max=8, step=1, group="pop_abandoned", section="features",
+        layout="row",
+        help="Hard cap on scan workers running at once across the whole app "
+             "(targeted artist/album scans, the scheduled scan, and any abandoned "
+             "artist still winding down). Every scan holds database-pool "
+             "connections and an API-budget slot; too many at once is what drove "
+             "PostgreSQL out of memory on a large library. A scan that cannot get "
+             "a slot within ten minutes fails with a clear message instead of "
+             "piling on. Default: <strong>2</strong>",
+    ),
 )
 
 #: Analytics & Scoring → Popularity Weights, Age-Adjusted Popularity and the
@@ -3098,10 +3112,11 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
     ),
     ConfigField(
         key="apply.write_batch_size", id="rating_v2_apply_batch",
-        label="Write Batch Size", kind="number", default=2000,
+        label="Write Batch Size", kind="number", default=500,
         min=100, max=5000, step=100, group="apply", section="rating_v2", layout="row",
         help="Rows per UPDATE. Larger is fewer round trips but holds locks longer. "
-             "Default: <strong>2000</strong>.",
+             "Default: <strong>500</strong> — the safe value for a large library on "
+             "a memory-constrained PostgreSQL.",
     ),
     ConfigField(
         key="live.star_penalty", id="rating_v2_live_penalty",

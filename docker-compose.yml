@@ -16,7 +16,23 @@ services:
     image: postgres:16-alpine
     container_name: popularr-db
     restart: unless-stopped
-    shm_size: 256mb
+    # Parallel query workers are killed when they exceed /dev/shm, which shows
+    # up as "terminated abnormally". 256mb is too small for this library size.
+    shm_size: 1gb
+    # Memory settings are documented in documentation/POSTGRES_MEMORY_TUNING.md.
+    # Uncomment and size to the host's RAM (the values below target 4-8GB):
+    # command:
+    #   - postgres
+    #   - -c
+    #   - max_connections=100
+    #   - -c
+    #   - shared_buffers=1GB
+    #   - -c
+    #   - effective_cache_size=3GB
+    #   - -c
+    #   - maintenance_work_mem=256MB
+    #   - -c
+    #   - work_mem=8MB
     environment:
       POSTGRES_DB: ${PG_DATABASE:-popularr}
       POSTGRES_USER: ${PG_USER:-popularr}

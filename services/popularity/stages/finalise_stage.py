@@ -10969,12 +10969,15 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                     _apply_cfg.get("persist_diagnostics", True)
                 ),
             )
+            _v2_files = _v2_result.get("file_tags") or {}
             log_unified(
                 "[FINALISE_STAGE] Rating V2: "
                 f"{_v2_result.get('changed', 0)} rating(s) changed across "
                 f"{_v2_result.get('tracks', 0)} track(s); "
-                f"files={(_v2_result.get('file_tags') or {}).get('files', 0)}, "
-                f"navidrome={(_v2_result.get('file_tags') or {}).get('navidrome', 0)}"
+                f"files={_v2_files.get('files', 0)}, "
+                f"navidrome={_v2_files.get('navidrome', 0)}, "
+                f"queued={_v2_files.get('navidrome_queued', 0)}, "
+                f"backlog={_v2_files.get('navidrome_backlog', 0)}"
             )
     except Exception as _v2_exc:
         # ⚠️ DO NOT fall back to V1 when V2 is enabled. Falling back made a V2

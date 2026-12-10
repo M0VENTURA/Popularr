@@ -363,6 +363,7 @@ _JOB_LOCK_KEY_MAP = {
     "navidrome_import": "popularr_scheduler_navidrome_import",
     "download_queue_processor": "popularr_scheduler_download_queue",
     "queue_processor_watchdog": "popularr_scheduler_queue_watchdog",
+    "rating_push_drain": "popularr_scheduler_rating_push",
     "missing_releases_scan": "popularr_scheduler_missing_releases",
     "upcoming_wikipedia_scrape": "popularr_scheduler_upcoming_wikipedia",
     "upcoming_musicbrainz_scan": "popularr_scheduler_upcoming_musicbrainz",
@@ -942,6 +943,31 @@ def _register_default_jobs(
     except Exception as exc:
         logger.warning("APScheduler failed to register queue_processor_watchdog", error=str(exc))
 
+    # ── Navidrome rating push drain ──
+    #
+    # The rating apply commits the DB stars FIRST and treats the Navidrome push
+    # as a resumable side effect: every change is written to
+    # ``rating_push_queue`` and a bounded slice is drained immediately. When
+    # Navidrome is mid-scan (the import gate answers ``deferred``) the
+    # immediate drain pushes nothing, leaving the whole batch as backlog —
+    # which is exactly the "full-library V2 apply finished but navidrome=0 for
+    # 86 changes" report. Nothing retried that backlog until the NEXT apply, so
+    # it could sit for hours. This job drains it on a short interval.
+    rating_push_interval = _interval("rating_push_drain", "interval_minutes", 5)
+    if rating_push_interval <= 0 or not _enabled("rating_push_drain", None, True):
+        _remove_job("rating_push_drain")
+    else:
+        try:
+            _put(
+                "rating_push_drain", "Drain queued Navidrome rating pushes",
+                IntervalTrigger(minutes=rating_push_interval),
+                func=_run_rating_push_drain_job,
+                max_instances=1,
+                coalesce=True,
+            )
+        except Exception as exc:
+            logger.warning("APScheduler failed to register rating_push_drain", error=str(exc))
+
     # ── Missing releases scan ──
     try:
         from helpers.config_helpers import get_config as _get_config
@@ -1121,6 +1147,42 @@ def _run_queue_processor_watchdog_job() -> None:
         )
 
         queue_processor_watchdog_tick()
+
+
+def _run_rating_push_drain_job() -> None:
+    """Push ratings left in ``rating_push_queue`` by a deferred/failed apply.
+
+    Guarded across workers like every other job, because all of them would
+    otherwise push the SAME tracks to Navidrome. Cheap when the queue is empty
+    (one COUNT): the common case is nothing to do.
+    """
+    with _job_tick_lock("rating_push_drain") as _acquired:
+        if not _acquired:
+            logger.debug("Skipping rating_push_drain tick — another worker holds the lock")
+            return
+        try:
+            from services.navidrome.rating_push_queue import backlog_count, drain
+
+            if backlog_count() <= 0:
+                return
+            try:
+                from services.popularity.rating_v2.config import get_rating_v2_config
+
+                _apply = get_rating_v2_config().get("apply") or {}
+                _limit = int(_apply.get("navidrome_push_limit") or 200)
+                _workers = int(_apply.get("navidrome_workers") or 4)
+            except Exception:
+                _limit, _workers = 200, 4
+            stats = drain(limit=max(200, _limit), workers=_workers)
+            logger.info(
+                "Drained the Navidrome rating push queue",
+                pushed=stats.get("pushed", 0),
+                retry=stats.get("retry", 0),
+                failed=stats.get("failed", 0),
+                backlog=stats.get("backlog", 0),
+            )
+        except Exception as exc:
+            logger.warning("rating_push_drain tick failed", error=str(exc))
 
 
 def _run_missing_releases_job() -> None:

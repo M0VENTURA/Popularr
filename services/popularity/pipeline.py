@@ -304,7 +304,15 @@ def run_popularity_scan(
     log_unified(f"Running popularity scan via {scanner_module.__name__}")
 
     try:
-        result = scanner(**kwargs)
+        # Cap concurrent scan workers process-wide (default 2). Every
+        # popularity scan — targeted, scheduled, or one artist of the full
+        # scan — funnels through here, so this is the one place the cap has to
+        # hold. Abandoned-but-running workers keep their slot on purpose: they
+        # are the resource (DB pool + provider budget) the cap protects.
+        from services.scanning.scan_concurrency import scan_slot
+
+        with scan_slot(f"popularity:{artist_filter or 'ALL'}"):
+            result = scanner(**kwargs)
 
         # A False return means the scan did not run to completion. There are
         # now TWO reasons for that, and they must not be conflated:

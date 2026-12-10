@@ -68,6 +68,14 @@ from services.scanning.abandoned_workers import (
 #: actually HUNG artist is still bounded.
 _ARTIST_FIXED_OVERHEAD_SECONDS = 1800.0
 
+#: How long the full-scan loop will wait for abandoned artists to unwind before
+#: it STOPS starting new work. Bounded on purpose: waiting for a worker stuck in
+#: a blocked syscall for ever would reintroduce the frozen scan the per-artist
+#: budget exists to prevent. 20s is long enough for a cooperative worker to hit
+#: its next track/album boundary and short enough that a genuinely stuck one is
+#: detected before more work is launched.
+_ABANDONED_CAP_WAIT_SECONDS = 20.0
+
 
 def is_popularity_scan_active() -> bool:
     """Return True when a popularity-family scan is already running.
@@ -894,13 +902,50 @@ def _run_full_scan_as_artist_pipeline(
                 # a deadline and an iteration ceiling.
                 try:
                     _drain_stats = _drain_abandoned_workers(
-                        _abandoned_workers, i, _max_live_abandoned
+                        _abandoned_workers,
+                        i,
+                        _max_live_abandoned,
+                        grace_seconds=_ABANDONED_CAP_WAIT_SECONDS,
                     )
                     if _drain_stats.get("forced"):
                         log_unified(
                             f"[FULL_SCAN] {_drain_stats['forced']} abandoned artist(s) "
                             "still running — see the warning above"
                         )
+                    # ⭐ DO NOT START ANOTHER ARTIST PAST THE CAP.
+                    #
+                    # The report measured "12/13 abandoned artists still
+                    # running" against a cap of 1: the drain waited its grace
+                    # period and then the loop started the next artist anyway,
+                    # so every straggler became another concurrent scan holding
+                    # a DB pool and rate-limiter slots — the cascade, and the
+                    # connection pressure behind the PostgreSQL crashes.
+                    #
+                    # If cooperative cancellation has not brought the live
+                    # count back under the cap, STOP here. A partially-finished
+                    # scan is checkpointed and resumable; a crashed database is
+                    # not. (cap == 0 explicitly means "never wait", which keeps
+                    # the pre-fix behaviour.)
+                    if (
+                        _max_live_abandoned > 0
+                        and _drain_stats.get("live", 0) > _max_live_abandoned
+                    ):
+                        status = "error"
+                        log_unified(
+                            "[FULL_SCAN] STOPPING: "
+                            f"{_drain_stats.get('live', 0)} abandoned artist(s) are "
+                            f"still running (cap {_max_live_abandoned}) — not "
+                            "starting more work. Progress is checkpointed; the "
+                            "scan can be resumed once they unwind."
+                        )
+                        logger.warning(
+                            "[FULL_SCAN] Abandoned-worker cap still exceeded — "
+                            "halting before launching another artist",
+                            live=_drain_stats.get("live", 0),
+                            cap=_max_live_abandoned,
+                            position=i,
+                        )
+                        break
                 except Exception as _drain_exc:
                     logger.debug(
                         "[FULL_SCAN] Abandoned-worker drain failed",

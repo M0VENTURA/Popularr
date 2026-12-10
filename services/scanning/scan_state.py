@@ -192,10 +192,31 @@ def reset_stale_scan_states() -> int:
                 if state.status == "stop_requested":
                     state.status = "idle"
             session.commit()
-            return len(stale)
+            interrupted = len(stale)
     except Exception as exc:
         logger.warning("Failed to reset stale scan states", error=str(exc))
         return 0
+
+    # ⭐ The scan_history rows for the scans we just interrupted are still
+    # `started`. Left that way, a scan killed by a restart looked like a
+    # completed one (the dashboard renders any non-failed session row as
+    # "completed") and the album it was on was never retried as failed.
+    # Marking them failed is also the requeue: the skip gates only treat
+    # `completed` as done, so the next scan picks them up. Done OUTSIDE the
+    # session above — the test harness uses a single shared SQLite connection,
+    # and opening a nested session on it would collide.
+    try:
+        from services.scanning.scan_history_service import (
+            fail_orphaned_started_scans,
+        )
+
+        fail_orphaned_started_scans()
+    except Exception as exc:
+        logger.debug(
+            "Orphaned scan_history rows not marked failed",
+            error=str(exc),
+        )
+    return interrupted
 
 # -------------------------------------------------------------------------
 # Stop / cancel helpers

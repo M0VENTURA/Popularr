@@ -118,7 +118,11 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
         "workers": 4,
         "navidrome_workers": 4,
         "navidrome_push_limit": 200,
-        "write_batch_size": 2000,
+        # 500 rows per UPDATE keeps each transaction (and its row locks) short
+        # enough to commit between other writers. The old 2000 held locks across
+        # a much larger slice, which is one of the contributors to the
+        # PostgreSQL memory/lock pressure seen on a 69k-track library.
+        "write_batch_size": 500,
     },
     "base_curve": {
         "star_5_candidate": 0.80,

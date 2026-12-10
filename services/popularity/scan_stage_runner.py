@@ -2180,10 +2180,33 @@ def _execute_track_jobs_safely(
     """
     Executes track processing synchronously inside an isolated thread pool.
     Removed timeouts to prevent zombie thread leaks and DB connection pool starvation.
+
+    ⚠️ COOPERATIVE CANCELLATION IS CHECKED BETWEEN TRACKS.
+
+    The artist boundary is the safe place to *stop* the whole pipeline, but it
+    is only reached once the current album has fully finished. An abandoned
+    artist that is mid-album therefore kept working every remaining track of
+    that album — and on a large compilation that can be minutes of DB and
+    provider work after the full-scan loop has already given up on it. Checking
+    here, before each track is submitted, lets the straggler unwind at the
+    next track boundary instead.
+
+    Cancellation is reported as ``{"abandoned": True}`` rather than a partial
+    list: the callers treat a non-list as an incomplete phase and skip the
+    album, which is exactly right for an artist that was told to stop.
     """
     results = [None] * len(track_jobs)
     if not track_jobs:
         return results
+
+    def _cancelled() -> bool:
+        try:
+            return bool(_scan_cancellation.is_cancelled(artist))
+        except Exception:
+            return False
+
+    if _cancelled():
+        return {"ok": False, "abandoned": True, "reason": "artist scan cancelled"}
 
     def _run_single(job_tuple):
         _prepared, _tc, _opts, _frozen = job_tuple
@@ -2209,17 +2232,34 @@ def _execute_track_jobs_safely(
             logger.error(f"[TRACK-WORKER] Error processing track '{title}': {exc}")
             return None
 
+    cancelled = False
     with concurrent.futures.ThreadPoolExecutor(
         max_workers=max_workers,
         thread_name_prefix="track_worker"
     ) as pool:
-        future_to_idx = {pool.submit(_run_single, job): i for i, job in enumerate(track_jobs)}
+        future_to_idx = {}
+        for i, job in enumerate(track_jobs):
+            if _cancelled():
+                cancelled = True
+                break
+            future_to_idx[pool.submit(_run_single, job)] = i
         for future in concurrent.futures.as_completed(future_to_idx.keys()):
             idx = future_to_idx[future]
             try:
                 results[idx] = future.result()
             except Exception as exc:
                 logger.warning("Track worker crashed", artist=artist, album=album, error=str(exc))
+            if _cancelled():
+                cancelled = True
+                break
+
+    if cancelled:
+        logger.info(
+            "Track phase cancelled between tracks — abandoning the album",
+            artist=artist,
+            album=album,
+        )
+        return {"ok": False, "abandoned": True, "reason": "artist scan cancelled"}
 
     return results
 
@@ -2916,6 +2956,26 @@ def run_scan(
         except Exception as exc:
             logger.debug("Navidrome call stats unavailable", error=str(exc))
 
+    # The artist the heartbeat is currently watching. Updated at each album
+    # boundary (see the album loop); the stall callback uses it to ask the RIGHT
+    # artist to unwind. A frozen album never advances to the next boundary, so
+    # without a stall callback the heartbeat only ever WARNED about a 17-hour
+    # freeze and the worker kept running.
+    _stall_artist: dict[str, str | None] = {"name": artist_filter}
+
+    def _on_stall_cancel(label: str) -> None:
+        _name = _stall_artist.get("name") or artist_filter
+        if not _name:
+            return
+        try:
+            if _scan_cancellation.request_cancel(_name):
+                log_unified(
+                    f"Scan stalled at {label} — cancelling artist '{_name}' so its "
+                    "worker unwinds"
+                )
+        except Exception as exc:
+            logger.debug("Stall cancellation request failed", artist=_name, error=str(exc))
+
     try:
         if _scan_log:
             try:
@@ -2927,6 +2987,7 @@ def run_scan(
             _scan_heartbeat = _scan_log.ScanHeartbeat(
                 activity=lambda: f"{albums_processed}/{total_albums} albums complete",
                 on_stop=_log_navidrome_call_stats,
+                on_stall_cancel=_on_stall_cancel,
             )
             _scan_heartbeat.start()
     except Exception as _heartbeat_exc:
@@ -3974,6 +4035,7 @@ def run_scan(
                             artist=artist,
                         )
                     if _scan_heartbeat:
+                        _stall_artist["name"] = artist
                         _scan_heartbeat.touch()
                         _scan_heartbeat.set_activity(
                             f"{album_index}/{total_albums} albums · {artist} — {album}"

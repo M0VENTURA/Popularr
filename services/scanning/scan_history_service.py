@@ -422,6 +422,91 @@ def _project_completion(
         )
 
 
+#: Message recorded on a scan that was still ``started`` when the process came
+#: back up. The scan's worker died with the process (or the database), so its
+#: normal completion path never ran.
+ORPHANED_SCAN_MESSAGE = "scan failed: process/DB restart (no completion recorded)"
+
+
+def fail_orphaned_started_scans(
+    reason: str = ORPHANED_SCAN_MESSAGE,
+) -> int:
+    """Mark every ``started`` scan_history row FAILED after a restart.
+
+    WHY THIS EXISTS
+    ---------------
+    ``reset_stale_scan_states`` already cleared the ``scan_states`` "is a scan
+    running?" flag on a crash/reboot, but the ``scan_history`` rows it left
+    behind stayed ``started`` for ever. The dashboard renders any non-failed
+    ``_SCAN_SESSION_`` group as "completed", so a scan killed by a database
+    restart (the reported Corrs / Creepshow / Dark Element runs that stopped at
+    14:02:26) looked like a completed scan with no completion line — and the
+    history had no evidence it was interrupted.
+
+    REQUEUE / RESUME SEMANTICS
+    --------------------------
+    Marking the row ``failed`` is what requeues the work. Every skip gate
+    (``was_album_scanned`` and the ``album_scan_state`` projection) only treats
+    ``status = 'completed'`` as done, so a failed album is picked up by the next
+    scan automatically. Nothing else needs to be inserted: the queue for a scan
+    is "everything not completed", derived from the library, not a table.
+
+    Only rows that are STILL ``started`` are touched, so this is idempotent and
+    safe to call from every worker on boot. Called before any scan can start.
+
+    Returns the number of rows marked failed.
+    """
+    try:
+        with db_session() as session:
+            rows = session.execute(
+                text(
+                    "SELECT id, started_at, message FROM scan_history "
+                    "WHERE status = 'started'"
+                )
+            ).fetchall() or []
+            if not rows:
+                return 0
+            completed_at = datetime.utcnow()
+            updated = 0
+            for row in rows:
+                scan_id, started_at, message = row[0], row[1], row[2]
+                duration_seconds = None
+                if isinstance(started_at, datetime):
+                    duration_seconds = max(
+                        0.0, (completed_at - started_at).total_seconds()
+                    )
+                base = str(message or "").strip()
+                suffix = f"{base} · {reason}" if base else reason
+                session.execute(
+                    text(
+                        "UPDATE scan_history SET status = 'failed', message = :message, "
+                        "completed_at = :completed_at, duration_seconds = :duration "
+                        "WHERE id = :id"
+                    ),
+                    {
+                        "id": scan_id,
+                        "message": suffix,
+                        "completed_at": completed_at,
+                        "duration": duration_seconds,
+                    },
+                )
+                updated += 1
+            session.commit()
+            if updated:
+                logger.warning(
+                    "Marked orphaned scan history rows FAILED after restart",
+                    count=updated,
+                    reason=reason,
+                )
+            return updated
+    except Exception as exc:
+        if _is_outage_error(exc):
+            logger.debug("Orphaned scan history not marked — database unavailable")
+            return 0
+        logger.warning("Could not mark orphaned scan history rows", error=str(exc))
+        return 0
+
+
 def get_recent_album_scans(limit: int = 50):
     with db_session() as session:
         # NULLS LAST: legacy rows (created under the old ``scan_timestamp``
