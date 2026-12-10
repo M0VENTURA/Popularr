@@ -43,6 +43,28 @@ class TestQuietNeverResetsOnEmit:
         assert quiets == sorted(quiets), f"quiet must be monotonic: {quiets}"
 
 
+class TestStopCallback:
+    def test_on_stop_runs_exactly_once(self, events):
+        calls = []
+        hb = scan_log.ScanHeartbeat(
+            interval=1.0, activity="checking tracks",
+            on_stop=lambda: calls.append(1),
+        )
+        hb.start()
+        hb.stop()
+        hb.stop()
+        assert calls == [1], "the end-of-scan summary must not run twice"
+
+    def test_a_failing_on_stop_does_not_escape(self, events):
+        def _boom():
+            raise RuntimeError("stats unavailable")
+
+        hb = scan_log.ScanHeartbeat(interval=1.0, activity="checking tracks",
+                                    on_stop=_boom)
+        hb.start()
+        hb.stop()  # must not raise
+
+
 class TestStallWatchdog:
     def test_warns_once_at_the_warn_threshold(self, events):
         hb = scan_log.ScanHeartbeat(

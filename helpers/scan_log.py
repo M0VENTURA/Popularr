@@ -285,6 +285,7 @@ class ScanHeartbeat:
         stall_warn_seconds: float | None = None,
         stall_cancel_seconds: float | None = None,
         on_stall_cancel: Callable[[str], None] | None = None,
+        on_stop: Callable[[], None] | None = None,
     ):
         cfg = config or _logging_config()
         self._interval = max(
@@ -305,6 +306,8 @@ class ScanHeartbeat:
             stall_cancel_seconds if stall_cancel_seconds is not None else 1800.0
         )
         self._on_stall_cancel = on_stall_cancel
+        self._on_stop = on_stop
+        self._stopped = False
         self._warned = False
         self._cancelled = False
 
@@ -418,10 +421,19 @@ class ScanHeartbeat:
             # reported "no new result for 15s" on every line.
 
     def stop(self) -> None:
+        if self._stopped:
+            return
+        self._stopped = True
         self._stop.set()
         thread = self._thread
         if thread and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=max(0.2, min(2.0, self._interval)))
+        #: Runs exactly once, on every exit path (completion, cancel, failure).
+        if self._on_stop is not None:
+            try:
+                self._on_stop()
+            except Exception:
+                logger.warning("scan.on_stop_callback_failed")
 
 
 # ---------------------------------------------------------------------------

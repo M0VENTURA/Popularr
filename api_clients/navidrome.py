@@ -297,6 +297,72 @@ def _log_subsonic_status(result: dict[str, Any], endpoint: str) -> None:
         logger.warning("Navidrome API returned a failed status", endpoint=endpoint, code=code, message=message)
 
 
+# ---------------------------------------------------------------------------
+# Process-wide call statistics
+# ---------------------------------------------------------------------------
+#
+# The per-instance stats below answer "what did THIS client do". A scan builds
+# several clients (art, ratings, playlists), and a shared accessor is not always
+# reachable from where the summary belongs, so the same accumulation is mirrored
+# into a module-level registry. It is read-only instrumentation: nothing here
+# changes a request.
+_GLOBAL_STATS: dict[str, dict[str, float]] = {}
+_GLOBAL_STATS_LOCK = threading.Lock()
+
+
+def _accumulate(stats: dict[str, dict[str, float]], key: str, elapsed_s: float, ok: bool) -> None:
+    row = stats.get(key)
+    if row is None:
+        row = {"calls": 0.0, "ok": 0.0, "failed": 0.0, "total_s": 0.0, "max_s": 0.0}
+        stats[key] = row
+    row["calls"] += 1.0
+    row["total_s"] += elapsed_s
+    if elapsed_s > row["max_s"]:
+        row["max_s"] = elapsed_s
+    if ok:
+        row["ok"] += 1.0
+    else:
+        row["failed"] += 1.0
+
+
+def _format_stats_snapshot(stats: dict[str, dict[str, float]], top: int) -> str:
+    if not stats:
+        return ""
+    total_calls = sum(row.get("calls", 0.0) for row in stats.values())
+    total_s = sum(row.get("total_s", 0.0) for row in stats.values())
+    failed = sum(row.get("failed", 0.0) for row in stats.values())
+    ordered = sorted(stats.items(), key=lambda item: item[1].get("total_s", 0.0), reverse=True)
+    parts: list[str] = []
+    for key, row in ordered[: max(1, top)]:
+        calls = int(row.get("calls", 0) or 0)
+        spent = float(row.get("total_s", 0.0) or 0.0)
+        avg = spent / calls if calls else 0.0
+        parts.append(
+            f"{key} {calls}x {spent:.1f}s "
+            f"(avg {avg:.3f}s, max {row.get('max_s', 0.0):.1f}s, "
+            f"{int(row.get('failed', 0) or 0)} failed)"
+        )
+    return (
+        f"{int(total_calls)} call(s), {total_s:.1f}s total, "
+        f"{int(failed)} failed — " + "; ".join(parts)
+    )
+
+
+def get_global_api_call_stats() -> dict[str, dict[str, float]]:
+    with _GLOBAL_STATS_LOCK:
+        return {key: dict(row) for key, row in _GLOBAL_STATS.items()}
+
+
+def reset_global_api_call_stats() -> None:
+    with _GLOBAL_STATS_LOCK:
+        _GLOBAL_STATS.clear()
+
+
+def format_global_api_call_stats(*, top: int = 6) -> str:
+    """Busiest Navidrome endpoints since the last reset, for the scan log."""
+    return _format_stats_snapshot(get_global_api_call_stats(), top)
+
+
 class NavidromeClient:
     """HTTP client for Navidrome's Subsonic/OpenSubsonic API."""
 
@@ -366,21 +432,9 @@ class NavidromeClient:
         """Accumulate one call's count/timing. Never changes behaviour."""
         key = f"{method} {endpoint}"
         with self._api_stats_lock:
-            row = self._api_stats.get(key)
-            if row is None:
-                row = {
-                    "calls": 0.0, "ok": 0.0, "failed": 0.0,
-                    "total_s": 0.0, "max_s": 0.0,
-                }
-                self._api_stats[key] = row
-            row["calls"] += 1.0
-            row["total_s"] += elapsed_s
-            if elapsed_s > row["max_s"]:
-                row["max_s"] = elapsed_s
-            if ok:
-                row["ok"] += 1.0
-            else:
-                row["failed"] += 1.0
+            _accumulate(self._api_stats, key, elapsed_s, ok)
+        with _GLOBAL_STATS_LOCK:
+            _accumulate(_GLOBAL_STATS, key, elapsed_s, ok)
         if elapsed_s >= _SLOW_CALL_SECONDS:
             logger.debug(
                 "Slow Navidrome call",
@@ -400,31 +454,7 @@ class NavidromeClient:
 
     def format_api_call_stats(self, *, top: int = 6) -> str:
         """One-line summary, busiest endpoints first. Empty when no calls."""
-        stats = self.get_api_call_stats()
-        if not stats:
-            return ""
-        total_calls = sum(row.get("calls", 0.0) for row in stats.values())
-        total_s = sum(row.get("total_s", 0.0) for row in stats.values())
-        failed = sum(row.get("failed", 0.0) for row in stats.values())
-        ordered = sorted(
-            stats.items(),
-            key=lambda item: item[1].get("total_s", 0.0),
-            reverse=True,
-        )
-        parts: list[str] = []
-        for key, row in ordered[: max(1, top)]:
-            calls = int(row.get("calls", 0) or 0)
-            spent = float(row.get("total_s", 0.0) or 0.0)
-            avg = spent / calls if calls else 0.0
-            parts.append(
-                f"{key} {calls}x {spent:.1f}s "
-                f"(avg {avg:.3f}s, max {row.get('max_s', 0.0):.1f}s, "
-                f"{int(row.get('failed', 0) or 0)} failed)"
-            )
-        return (
-            f"{int(total_calls)} call(s), {total_s:.1f}s total, "
-            f"{int(failed)} failed — " + "; ".join(parts)
-        )
+        return _format_stats_snapshot(self.get_api_call_stats(), top)
 
     def _defer_for_import(self, endpoint: str) -> bool:
         """True when this request should be skipped because an import is running.

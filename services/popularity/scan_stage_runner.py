@@ -2905,10 +2905,28 @@ def run_scan(
     # The heartbeat starts immediately before the album loop — after every
     # pre-loop setup step — so a setup exception cannot leave a daemon thread
     # emitting after the scan.
+    def _log_navidrome_call_stats() -> None:
+        """One Navidrome call summary per scan — which endpoint spent the time."""
+        try:
+            from api_clients.navidrome import format_global_api_call_stats
+
+            summary = format_global_api_call_stats()
+            if summary:
+                log_scan_detail(f"[NAVIDROME] {summary}")
+        except Exception as exc:
+            logger.debug("Navidrome call stats unavailable", error=str(exc))
+
     try:
         if _scan_log:
+            try:
+                from api_clients.navidrome import reset_global_api_call_stats
+
+                reset_global_api_call_stats()
+            except Exception:
+                pass
             _scan_heartbeat = _scan_log.ScanHeartbeat(
                 activity=lambda: f"{albums_processed}/{total_albums} albums complete",
+                on_stop=_log_navidrome_call_stats,
             )
             _scan_heartbeat.start()
     except Exception as _heartbeat_exc:
