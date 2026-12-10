@@ -2287,6 +2287,34 @@
     </div>
   </div>
 
+  {# ── Album-first Genre Dry Run ───────────────────────────────────────────
+     The validation command for the album-family-majority selection rule
+     (tools/album_first_dry_run.py). READ-ONLY: it reports what the current
+     engine would produce and writes nothing, so there is no preview/apply
+     step — the button simply runs the command and shows its output. #}
+  <div class="card shadow-sm mb-3" id="album-first-dry-run">
+    <div class="card-header bg-secondary bg-opacity-10 border-bottom">
+      <h5 class="mb-0"><i class="bi bi-clipboard-data"></i> Album-first Genre Dry Run</h5>
+      <small class="text-muted">Read-only report of the album-family-majority selection</small>
+    </div>
+    <div class="card-body config-section">
+      <p class="text-muted small mb-3">
+        Runs <code>tools/album_first_dry_run.py</code> against the current library. It recomputes each album's
+        genres with the album-first + v2 rules and reports consistency, the change categories, retention of the
+        targeted sub-genres, the top family-change albums and the fixture checks.
+        <strong>It writes nothing</strong> — the tool rolls its read transaction back.
+      </p>
+      <div class="d-flex align-items-center flex-wrap gap-2">
+        <button type="button" class="btn btn-outline-secondary btn-sm" id="album_first_dry_run_btn">
+          <i class="bi bi-play-fill"></i> Run Dry Run
+        </button>
+        <span class="small text-muted" id="album_first_dry_run_state"></span>
+      </div>
+      <pre id="album_first_dry_run_output" class="small mt-2 mb-0 p-2 bg-body-tertiary border rounded"
+           style="max-height:32rem;overflow:auto;white-space:pre-wrap;"></pre>
+    </div>
+  </div>
+
   <!-- Essential Playlists Section -->
   <div class="card shadow-sm mb-3" id="playlists">
     <div class="card-header bg-secondary bg-opacity-10 border-bottom">
@@ -2567,6 +2595,7 @@
 <script src="{{ versioned_static('js/pages/config/star-resync.js') }}"></script>
 <script src="{{ versioned_static('js/pages/config/rating-v2.js') }}"></script>
 <script src="{{ versioned_static('js/pages/config/genre-playlist-resync.js') }}"></script>
+<script src="{{ versioned_static('js/pages/config/album-first-dry-run.js') }}"></script>
 <script src="{{ versioned_static('js/pages/config/file-preview.js') }}"></script>
 <script src="{{ versioned_static('js/pages/config/ratings-sync.js') }}"></script>
 <script src="{{ versioned_static('js/pages/config.js') }}"></script>

@@ -3012,6 +3012,59 @@ def api_genre_playlist_resync_status() -> Any:
     return jsonify({"ok": True, **state}), 200
 
 
+# ---------------------------------------------------------------------------
+# Album-first genre dry run (tools/album_first_dry_run.py)
+# ---------------------------------------------------------------------------
+
+@misc_api_bp.route("/genres/album-first-dry-run", methods=["POST"])
+async def api_album_first_dry_run() -> Any:
+    """Run the READ-ONLY album-first + v2 report in the background.
+
+    The Config page used to require ``python tools/album_first_dry_run.py``
+    inside the container. It writes nothing (the tool rolls back its read
+    transaction), so there is no apply step or confirmation — this only exposes
+    the command.
+
+    ``202`` means ACCEPTED, not done — the Config card polls
+    ``/genres/album-first-dry-run/status`` for the report text.
+    """
+    from services.enrichment.album_first_dry_run_service import (
+        is_running,
+        start_album_first_dry_run,
+    )
+
+    if is_running():
+        return jsonify({
+            "ok": False,
+            "error": "An album-first dry run is already running — wait for it to finish.",
+        }), 409
+
+    try:
+        result = await asyncio.to_thread(start_album_first_dry_run)
+    except Exception as exc:
+        logger.error("Album-first dry run failed to start", error=str(exc))
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+    if not result.get("ok"):
+        return jsonify(result), 400
+    return jsonify(result), 202
+
+
+@misc_api_bp.route("/genres/album-first-dry-run/status", methods=["GET"])
+def api_album_first_dry_run_status() -> Any:
+    """The dry run's progress row (report text included when complete)."""
+    try:
+        from services.scanning.scan_state import read_progress_file
+        from services.enrichment.album_first_dry_run_service import PROGRESS_FILE
+
+        state = read_progress_file(PROGRESS_FILE) or {}
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    if not state:
+        return jsonify({"ok": True, "is_running": False, "status": "idle"}), 200
+    return jsonify({"ok": True, **state}), 200
+
+
 # ===========================================================================
 # DATABASE CLEANUP
 # ===========================================================================
