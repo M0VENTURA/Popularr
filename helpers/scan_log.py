@@ -12,8 +12,10 @@ DEBUG, next to the progress line it belongs to.
 from __future__ import annotations
 
 import re
+import sys
 import threading
 import time
+import traceback
 from typing import Any, Callable
 
 import structlog
@@ -257,9 +259,16 @@ class ScanHeartbeat:
     """One coordinator heartbeat for quiet, long-running work.
 
     Emits after ``heartbeat_seconds`` without ``touch()``, repeating while the
-    operation remains active. It never decides that work is "stalled" — it only
-    proves activity monitoring is alive. ``stop()`` is safe from any thread and
-    from the completion/cancellation/failure paths.
+    operation remains active. ``quiet`` is measured from the last REAL progress,
+    so a frozen scan reports a growing interval instead of resetting to the
+    heartbeat period on every line (the 17-hour "no new result for 15s" bug).
+
+    Stall watchdog: after ``stall_warn_seconds`` (default 600) it logs ONE
+    WARNING with the current activity and a stack dump; after
+    ``stall_cancel_seconds`` (default 1800) it logs a final WARNING, dumps the
+    stacks and invokes ``on_stall_cancel(label)`` so the caller can abandon the
+    album and release its slot. ``stop()`` is safe from any thread and from the
+    completion/cancellation/failure paths.
 
     ``quiet`` is the time since the last visible progress; ``total`` is the
     lifetime of this heartbeat. They are reported separately because the old
@@ -273,6 +282,9 @@ class ScanHeartbeat:
         interval: float | None = None,
         activity: Callable[[], str | None] | str | None = None,
         config: dict[str, Any] | None = None,
+        stall_warn_seconds: float | None = None,
+        stall_cancel_seconds: float | None = None,
+        on_stall_cancel: Callable[[str], None] | None = None,
     ):
         cfg = config or _logging_config()
         self._interval = max(
@@ -284,6 +296,17 @@ class ScanHeartbeat:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        #: Stall watchdog. ``quiet`` is measured from the last REAL progress
+        #: (``touch()``), never from the last heartbeat.
+        self._stall_warn = float(
+            stall_warn_seconds if stall_warn_seconds is not None else 600.0
+        )
+        self._stall_cancel = float(
+            stall_cancel_seconds if stall_cancel_seconds is not None else 1800.0
+        )
+        self._on_stall_cancel = on_stall_cancel
+        self._warned = False
+        self._cancelled = False
 
     def set_activity(self, activity: Callable[[], str | None] | str | None) -> None:
         with self._lock:
@@ -291,6 +314,8 @@ class ScanHeartbeat:
 
     def touch(self) -> None:
         self._last_progress = time.monotonic()
+        self._warned = False
+        self._cancelled = False
 
     def start(self) -> "ScanHeartbeat":
         if self._thread and self._thread.is_alive():
@@ -302,12 +327,36 @@ class ScanHeartbeat:
         self._thread.start()
         return self
 
+    @staticmethod
+    def dump_stacks() -> list[str]:
+        """Log the blocking frame of every thread (diagnostics on stall)."""
+        frames = sys._current_frames()
+        tops: list[str] = []
+        for thread in threading.enumerate():
+            frame = frames.get(thread.ident)
+            if frame is None:
+                continue
+            stack = traceback.extract_stack(frame)
+            if not stack:
+                continue
+            last = stack[-1]
+            where = f"{last.filename}:{last.lineno} in {last.name}"
+            tops.append(f"{thread.name} @ {where}")
+            log_event(
+                "scan.stall_stack",
+                f"thread {thread.name} blocked at {where}",
+                level=_WARN,
+                thread=thread.name,
+                file=last.filename,
+                line=last.lineno,
+                function=last.name,
+            )
+        return tops
+
     def _run(self) -> None:
         wait_for = max(0.2, self._interval / 2.0)
         while not self._stop.wait(wait_for):
             quiet = time.monotonic() - self._last_progress
-            if quiet < self._interval:
-                continue
             with self._lock:
                 activity = self._activity
             try:
@@ -318,6 +367,44 @@ class ScanHeartbeat:
             if not label.lower().startswith(("waiting", "checking", "still")):
                 label = f"checking {label}"
             total = time.monotonic() - self._started_at
+
+            # ── 30 min: cancel this album, release the slot, continue ────────
+            if quiet >= self._stall_cancel and not self._cancelled:
+                self._cancelled = True
+                self.dump_stacks()
+                log_event(
+                    "scan.stalled",
+                    f"STALLED for {_format_elapsed(quiet)} at {label} — "
+                    "cancelling this album and continuing",
+                    level=_WARN,
+                    quiet_seconds=round(quiet, 1),
+                    elapsed_seconds=round(total, 1),
+                    activity=label,
+                )
+                callback = self._on_stall_cancel
+                if callback is not None:
+                    try:
+                        callback(label)
+                    except Exception:
+                        logger.warning("scan.stall_cancel_callback_failed")
+                return
+
+            # ── 10 min: warn once, dump the stuck stacks ─────────────────────
+            if quiet >= self._stall_warn and not self._warned:
+                self._warned = True
+                self.dump_stacks()
+                log_event(
+                    "scan.stall_warning",
+                    f"No result for {_format_elapsed(quiet)} at {label} — still "
+                    f"running, will cancel at {_format_elapsed(self._stall_cancel)}",
+                    level=_WARN,
+                    quiet_seconds=round(quiet, 1),
+                    elapsed_seconds=round(total, 1),
+                    activity=label,
+                )
+
+            if quiet < self._interval:
+                continue
             log_event(
                 "scan.heartbeat",
                 f"Still {label}... · no new result for {int(quiet)}s "
@@ -326,7 +413,9 @@ class ScanHeartbeat:
                 elapsed_seconds=round(total, 1),
                 activity=label,
             )
-            self._last_progress = time.monotonic()
+            # ⚠️ DO NOT reset ``_last_progress`` here. That was the bug: every
+            # heartbeat restarted the quiet clock, so a scan frozen for 17 hours
+            # reported "no new result for 15s" on every line.
 
     def stop(self) -> None:
         self._stop.set()
