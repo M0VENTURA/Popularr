@@ -131,7 +131,9 @@ class TestTheArtworkRule:
 
             url = payload["owned"]
             assert url.startswith("/api/album/"), f"{name}: not the local endpoint: {url}"
-            decoded = urllib.parse.unquote(url)
+            # Double-encoded: the ASGI decode leaves %2F/intact, the route's
+            # unquote restores the raw name — two decodes total.
+            decoded = urllib.parse.unquote(urllib.parse.unquote(url))
             assert decoded == "/api/album/a-ha/Take On Me/art?s=250", (
                 f"{name}: artist/album are not encoded into the path as expected: {decoded}"
             )

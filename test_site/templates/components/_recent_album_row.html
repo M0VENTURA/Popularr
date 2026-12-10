@@ -13,6 +13,19 @@
   the same HTML and did not need changing.
 #}
 {% macro recent_album_row(al) %}
+                    {#
+                      ⚠️ BUILD THE HREF FROM path_segment, NOT url_for.
+
+                      url_for with a `path` converter leaves slashes LITERAL, so
+                      an artist "AC/DC" or an album "Live/Die" produced
+                      /album/AC/DC/Alb — which the album route parses as a
+                      different artist/album/year. path_segment double-encodes
+                      each component, so the slash survives the ASGI decode and
+                      the route's unquote() restores the real name.
+                    #}
+                    {% set _album_href = '/album/' ~ (al.artist|path_segment)
+                        ~ '/' ~ (al.album|path_segment)
+                        ~ (('/' ~ (al.album_year|path_segment)) if al.album_year else '') %}
                     <div class="list-group-item bg-transparent border-secondary p-2 d-flex align-items-center gap-2">
                     {#
                       ⚠️ The row is a DIV, not an <a>. It carries a PLAY button, and
@@ -31,7 +44,7 @@
                       truncates on its own line, and the second line holds
                       artist · year with the badge as a NON-shrinking sibling.
                     #}
-                      <a href="{{ url_for('ui.album_detail', album_path=al.artist ~ '/' ~ al.album ~ (('/' ~ al.album_year) if al.album_year else '')) }}"
+                      <a href="{{ _album_href }}"
                          class="d-flex align-items-center gap-2 min-w-0 flex-grow-1 text-decoration-none">
                         {#
                           Real artwork when we have it. `album_in_collection` is
@@ -74,7 +87,7 @@
                           a real <button>. The two neighbours look alike and are
                           deliberately different elements.
                         #}
-                        <a href="{{ url_for('ui.album_detail', album_path=al.artist ~ '/' ~ al.album ~ (('/' ~ al.album_year) if al.album_year else '')) }}"
+                        <a href="{{ _album_href }}"
                            class="btn btn-sm btn-outline-secondary py-0 px-2"
                            aria-label="Open {{ al.album }} by {{ al.artist }}">Open</a>
                         {#

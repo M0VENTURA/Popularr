@@ -1205,7 +1205,7 @@
 
     const run = async () => {
       const data = await global.api.postJson(
-        `/api/album/${encodeURIComponent(artist)}/${encodeURIComponent(album)}/rename-files`,
+        `/api/album/${global.encodePathSegment(artist)}/${global.encodePathSegment(album)}/rename-files`,
         {}
       );
       if (!data || data.success !== true) {
@@ -1260,7 +1260,7 @@
 
     const run = async () => {
       const data = await global.api.postJson(
-        `/api/album/${encodeURIComponent(artist)}/${encodeURIComponent(album)}/rename-files`,
+        `/api/album/${global.encodePathSegment(artist)}/${global.encodePathSegment(album)}/rename-files`,
         { track_ids: ids }
       );
       if (!data || data.success !== true) {
@@ -2216,8 +2216,8 @@
         // Path-based, matching api_v1's
         // /albums/<path:artist>/<path:album>/… convention.
         const data = await global.api.postJson(
-          `${API_V1}/albums/${encodeURIComponent(pageArtist())}` +
-          `/${encodeURIComponent(pageAlbum())}/musicbrainz-compare`,
+          `${API_V1}/albums/${global.encodePathSegment(pageArtist())}` +
+          `/${global.encodePathSegment(pageAlbum())}/musicbrainz-compare`,
           { release_mbid: releaseMbid }
         );
 
@@ -3252,8 +3252,8 @@
 
     try {
       const data = await global.api.postJson(
-        `${API_V1}/albums/${encodeURIComponent(pageArtist())}` +
-        `/${encodeURIComponent(pageAlbum())}/bulk-delete`,
+        `${API_V1}/albums/${global.encodePathSegment(pageArtist())}` +
+        `/${global.encodePathSegment(pageAlbum())}/bulk-delete`,
         { track_ids: ids, delete_files: deleteFiles }
       );
 
@@ -3307,7 +3307,7 @@
     card.addEventListener('mouseout', () => { card.style.transform = 'scale(1)'; });
     card.addEventListener('click', () => {
       if (inCollection) {
-        global.location.href = '/artist/' + encodeURIComponent(artist.name);
+        global.location.href = '/artist/' + global.encodePathSegment(artist.name);
       } else if (typeof global.openGlobalMbSearch === 'function') {
         global.openGlobalMbSearch(artist.name, '');
       } else {
@@ -3364,7 +3364,7 @@
 
     let data;
     try {
-      data = await global.api.getJson(`/api/artist/${encodeURIComponent(artist)}/similar`);
+      data = await global.api.getJson(`/api/artist/${global.encodePathSegment(artist)}/similar`);
     } catch (_error) {
       container.innerHTML =
         '<div class="text-danger small py-3 text-center">Failed to load similar artists.</div>';

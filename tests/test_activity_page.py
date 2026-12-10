@@ -153,8 +153,9 @@ class TestTheRowIsShared:
         text = ROW_PARTIAL.read_text(encoding="utf-8")
         assert 'class="list-group-item bg-transparent border-secondary' in text
         assert "js-play-album" in text
-        # The play button must not be inside the album anchor.
-        anchor_start = text.index('<a href="{{ url_for(\'ui.album_detail\'')
+        # The play button must not be inside the album anchor. The href is
+        # built from path_segment (not url_for) so a slash in a name survives.
+        anchor_start = text.index('<a href="{{ _album_href }}"')
         anchor_end = text.index("</a>", anchor_start)
         assert "js-play-album" not in text[anchor_start:anchor_end]
 

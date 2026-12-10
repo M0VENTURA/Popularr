@@ -213,9 +213,9 @@
       .join(', ');
 
     const isSession = entry.artist === '_SCAN_SESSION_' || !entry.artist;
-    const artistUrl = `/artist/${encodeURIComponent(entry.artist || '')}`;
+    const artistUrl = `/artist/${global.encodePathSegment(entry.artist || '')}`;
     const albumUrl = (entry.album && entry.album !== '…')
-      ? `/album/${encodeURIComponent(entry.artist || '')}/${encodeURIComponent(entry.album)}`
+      ? `/album/${global.encodePathSegment(entry.artist || '')}/${global.encodePathSegment(entry.album)}`
       : artistUrl;
 
     const artistHtml = isSession
@@ -277,9 +277,9 @@
    * (the dashboard hides a tab).
    */
   function approvalRow(album) {
-    const artist = encodeURIComponent(album.artist || '');
-    const title = encodeURIComponent(album.album || '');
-    const year = album.album_year ? `/${encodeURIComponent(album.album_year)}` : '';
+    const artist = global.encodePathSegment(album.artist || '');
+    const title = global.encodePathSegment(album.album || '');
+    const year = album.album_year ? `/${global.encodePathSegment(album.album_year)}` : '';
     const url = `/album/${artist}/${title}${year}`;
 
     const changes = Number(album.change_count) || 0;

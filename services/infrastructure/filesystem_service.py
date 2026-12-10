@@ -296,9 +296,13 @@ def is_under_music_root(path_value: str, music_root: str) -> bool:
 
 def sanitize_collection_segment(value: str) -> str:
     value = str(value or "").strip()
-    invalid = '<>:"|?*\\'
+    # "/" is a directory separator too — see _sanitize_path_component. A
+    # collection folder named "Live/Die" must stay ONE comparison segment, or
+    # the existing-folder check can never match the folder the writer created.
+    invalid = '<>:"/\\|?*'
     for ch in invalid:
         value = value.replace(ch, "_")
+    value = "".join(ch for ch in value if ord(ch) >= 32)
     return value.strip(". ").lower()
 
 

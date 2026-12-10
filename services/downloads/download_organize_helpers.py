@@ -208,9 +208,19 @@ def _read_track_file_name_format() -> str:
 def _sanitize_path_component(value: str) -> str:
     if not value:
         return ""
-    invalid = '<>:"|?*\\'
+    # ⚠️ "/" AND "\\" ARE DIRECTORY SEPARATORS, NOT LEGAL NAME CHARACTERS.
+    #
+    # This list omitted "/", so an album like "Live/Die" (or an artist like
+    # "AC/DC") produced a relative path with an EXTRA directory level: the
+    # format expanded to "Artist/2020 - Live/Die/01. …", and the splitter below
+    # then treated "Die" as its own folder. The file was written somewhere the
+    # album page never looks, and the "one album, one folder" invariant broke.
+    # Every name that becomes a path segment must have BOTH separators replaced.
+    invalid = '<>:"/\\|?*'
     for char in invalid:
         value = value.replace(char, "_")
+    # Control characters cannot appear in a path on any platform.
+    value = "".join(ch for ch in value if ord(ch) >= 32)
     return value.strip().strip(".")
 
 

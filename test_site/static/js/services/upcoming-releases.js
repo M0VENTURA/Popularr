@@ -137,8 +137,8 @@
     const rel = release || {};
     if (rel.album_in_collection) {
       return '/api/album/' +
-        encodeURIComponent(rel.artist_name || '') + '/' +
-        encodeURIComponent(rel.album_name || '') +
+        global.encodePathSegment(rel.artist_name || '') + '/' +
+        global.encodePathSegment(rel.album_name || '') +
         '/art?s=' + (size || 200);
     }
     if (rel.release_group_mbid) {

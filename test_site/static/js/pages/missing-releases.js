@@ -86,6 +86,20 @@
     return encodeURIComponent(String(value == null ? '' : value));
   }
 
+  /**
+   * Encode a NAME for a URL PATH (not a query string).
+   *
+   * Double-encoded, like the server's ``path_segment`` filter: the ASGI server
+   * decodes ``%2F`` once, so an artist/album containing a slash ("AC/DC",
+   * "Live/Die") would otherwise split into extra path segments. Query values
+   * keep using ``seg`` — they are decoded once and need no second layer.
+   */
+  function pathSeg(value) {
+    return global.encodePathSegment
+      ? global.encodePathSegment(value)
+      : seg(seg(value));
+  }
+
   // ── Main load ───────────────────────────────────────────────────────────
 
   async function loadOverview() {
@@ -156,7 +170,7 @@
         <h2 class="accordion-header" id="hdr_${esc(safeId)}">
           <button class="accordion-button" type="button" data-bs-toggle="collapse"
                   data-bs-target="#col_${esc(safeId)}" aria-expanded="true" aria-controls="col_${esc(safeId)}">
-            <a href="/artist/${seg(artist)}" class="fw-bold me-2 text-decoration-none"
+            <a href="/artist/${pathSeg(artist)}" class="fw-bold me-2 text-decoration-none"
                data-stop-propagation>${esc(names.sortName(artist))}</a>
             <span class="badge bg-warning text-dark ms-1">${albums.length} album${albums.length !== 1 ? 's' : ''}</span>
           </button>
@@ -171,7 +185,7 @@
   }
 
   function renderGapAlbumCard(album, cardId) {
-    const albumUrl = `/album/${seg(album.artist)}/${seg(album.album)}`;
+    const albumUrl = `/album/${pathSeg(album.artist)}/${pathSeg(album.album)}`;
     return `
       <div class="card mb-2">
         <div class="card-header d-flex align-items-center justify-content-between py-2 px-3">
@@ -489,7 +503,7 @@
                   data-action="mr-expand-artist"
                   data-artist="${esc(entry.artist)}"
                   data-safe-id="${esc(safeId)}">
-            <a href="/artist/${seg(entry.artist)}" class="fw-bold me-2 text-decoration-none"
+            <a href="/artist/${pathSeg(entry.artist)}" class="fw-bold me-2 text-decoration-none"
                data-stop-propagation>${esc(names.sortName(entry.artist))}</a>
             <span class="badge bg-info ms-1">${esc(String(entry.missing_count ?? 0))} missing</span>
           </button>

@@ -167,7 +167,7 @@
       // its own artist page so the release can be fixed there instead.
       const variationsHtml = variations.map((v) =>
         `<a class="badge bg-secondary me-1 mb-1 text-decoration-none" ` +
-        `href="/artist/${encodeURIComponent(v)}" ` +
+        `href="/artist/${global.encodePathSegment(v)}" ` +
         `title="Open ${esc(v)} to correct its releases instead of merging">` +
         `${esc(v)} ` +
         `<span class="opacity-50 ms-1">(${esc(String(trackCounts[v] || 0))})</span></a>`
@@ -181,7 +181,7 @@
         <td class="text-center" data-label="Total Tracks"><span class="badge bg-info text-dark">${totalTracks}</span></td>
         <td class="text-end" data-label="Action">
           <a class="btn btn-sm btn-outline-secondary"
-             href="/artist/${encodeURIComponent(artistName)}"
+             href="/artist/${global.encodePathSegment(artistName)}"
              title="Open this artist to correct a release instead of merging"
              data-action="ac-open-artist">
             <i class="bi bi-box-arrow-up-right me-1"></i> Open

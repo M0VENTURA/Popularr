@@ -108,7 +108,14 @@ const harness = [
 ].join('\n');
 
 globalThis.__doc = document_;
-globalThis.__global = { ActivityFeed: {} };
+globalThis.__global = {
+  ActivityFeed: {},
+  // The row builder double-encodes path segments (utils/dom.js's
+  // encodePathSegment) so a slash in a name cannot split the URL.
+  encodePathSegment: function (v) {
+    return encodeURIComponent(encodeURIComponent(String(v == null ? '' : v)));
+  },
+};
 globalThis.__esc = function (v) {
   return String(v == null ? '' : v)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -164,8 +171,8 @@ render([{
 let snap = snapshot();
 results.one_visible = !snap.hidden;
 results.one_count = snap.count;
-results.one_links_album = /href="\/album\/Ricky%20Martin\/17%3A%20Greatest%20Hits\/1999"/.test(snap.html);
-results.one_encodes_segments = snap.html.indexOf('/album/Ricky%20Martin/') !== -1;
+results.one_links_album = /href="\/album\/Ricky%2520Martin\/17%253A%2520Greatest%2520Hits\/1999"/.test(snap.html);
+results.one_encodes_segments = snap.html.indexOf('/album/Ricky%2520Martin/') !== -1;
 results.one_shows_change_count = snap.html.indexOf('4 change') !== -1;
 results.one_shows_timestamp = snap.html.indexOf('REFORMATTED(2026-09-27T10:00:00)') !== -1;
 results.one_body = snap.html;

@@ -434,7 +434,7 @@
           var album = row.album || '';
           var count = row.track_count || 0;
           html += '<a class="list-group-item list-group-item-action bg-transparent border-secondary text-light d-flex justify-content-between align-items-center gap-2"'
-            + ' href="/album/' + encodeURIComponent(artist) + '/' + encodeURIComponent(album) + '">'
+            + ' href="/album/' + global.encodePathSegment(artist) + '/' + global.encodePathSegment(album) + '">'
             + '<span class="text-truncate">' + esc(album) + '</span>'
             + '<span class="badge bg-secondary flex-shrink-0">' + esc(String(count)) + ' track' + (count === 1 ? '' : 's') + '</span>'
             + '</a>';

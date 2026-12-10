@@ -1638,6 +1638,25 @@ _RG_SEGMENT_RE = re.compile(
 )
 
 
+def _album_href(artist: str, album: str, scope: str = "") -> str:
+    """Build an /album/... URL with each component DOUBLE-encoded.
+
+    ``url_for(..., album_path="artist/album")`` leaves slashes LITERAL, so a
+    name containing one ("AC/DC", "Live/Die") splits into extra segments and
+    the redirect lands on the wrong album (or a 404). ``encode_path_segment``
+    encodes twice — the ASGI server decodes ``%2F`` once, the route's
+    ``unquote()`` restores the raw name — which is the same convention every
+    template uses.
+    """
+    from helpers.template_filters import encode_path_segment
+
+    parts = [encode_path_segment(artist), encode_path_segment(album)]
+    scope = str(scope or "").strip().strip("/")
+    if scope:
+        parts.append(encode_path_segment(scope))
+    return "/album/" + "/".join(parts)
+
+
 @ui_bp.route("/album/<path:album_path>", methods=["GET", "POST"])
 async def album_detail(album_path: str) -> Any:
     raw_path = str(album_path or "")
@@ -1827,10 +1846,7 @@ async def album_detail(album_path: str) -> Any:
     if request.method != "POST" and explicit_year:
         _scope = album_rg_filter or ""
         if _scope != album_year_seg:
-            _canonical = url_for(
-                "ui.album_detail",
-                album_path=f"{artist_name}/{album_name}/{_scope}".rstrip("/"),
-            )
+            _canonical = _album_href(artist_name, album_name, _scope)
             _qs = request.query_string.decode() if request.query_string else ""
             return redirect(f"{_canonical}?{_qs}" if _qs else _canonical)
 
@@ -2125,12 +2141,10 @@ async def album_detail(album_path: str) -> Any:
             except Exception:
                 pass
             return redirect(
-                url_for(
-                    "ui.album_detail",
-                    album_path=(
-                        f"{new_artist or artist_name}/{new_title or album_name}"
-                        f"{_redirect_scope}"
-                    ),
+                _album_href(
+                    new_artist or artist_name,
+                    new_title or album_name,
+                    _redirect_scope,
                 )
                 + "#tab-details"
             )
@@ -2295,10 +2309,7 @@ async def album_detail(album_path: str) -> Any:
         # affordance waiting ("saves once, then asks to save twice").  The JS
         # in both album pages restores the tab from this hash.
         return redirect(
-            url_for(
-                "ui.album_detail",
-                album_path=f"{redirect_artist}/{redirect_album}{_redirect_scope}",
-            )
+            _album_href(redirect_artist, redirect_album, _redirect_scope)
             + "#tab-details"
         )
 

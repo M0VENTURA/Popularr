@@ -562,7 +562,7 @@
   function artistRows(artists) {
     return artists.map((a) => {
       const isVarious = String(a.name || '').trim().toLowerCase() === 'various artists';
-      return `<a class="us-row" href="/artist/${encodeURIComponent(a.name)}">` +
+      return `<a class="us-row" href="/artist/${global.encodePathSegment(a.name)}">` +
         thumbHtml('/api/artist/image?name=' + encodeURIComponent(a.name),
           'rounded-circle border border-secondary', a.name) +
         '<span class="us-row-main">' +
@@ -642,8 +642,8 @@
 
       if (it.local || it.owned) {
         const yearPath = it.year ? '/' + it.year : '';
-        const href = `/album/${encodeURIComponent(it.artist)}/${encodeURIComponent(it.title)}${yearPath}`;
-        const localArt = `/api/album/${encodeURIComponent(it.artist)}/${encodeURIComponent(it.title)}/art`;
+        const href = `/album/${global.encodePathSegment(it.artist)}/${global.encodePathSegment(it.title)}${yearPath}`;
+        const localArt = `/api/album/${global.encodePathSegment(it.artist)}/${global.encodePathSegment(it.title)}/art`;
         return `<a class="us-row" href="${href}">` +
           thumbWithBadge(thumbHtml(localArt, 'rounded border border-secondary', it.title),
             '<i class="bi bi-music-note-fill"></i>', 'accent-library-bg') +

@@ -32,7 +32,10 @@
   }
 
   function albumUrl(artist, album) {
-    return '/album/' + encodeURIComponent(artist) + '/' + encodeURIComponent(album);
+    // Path segments must be DOUBLE-encoded (see utils/dom.js): the ASGI server
+    // decodes %2F once, so a name with a slash ("AC/DC", "Live/Die") would
+    // otherwise split into extra path segments and open the wrong album.
+    return '/album/' + global.encodePathSegment(artist) + '/' + global.encodePathSegment(album);
   }
 
   async function load() {

@@ -617,7 +617,7 @@
     const name = card.dataset.artist || '';
     if (!name) return;
     if (card.dataset.inCollection === '1') {
-      global.location.href = `/artist/${encodeURIComponent(name)}`;
+      global.location.href = `/artist/${global.encodePathSegment(name)}`;
       return;
     }
     if (typeof global.openGlobalMbSearch === 'function') {
@@ -645,7 +645,7 @@
 
     try {
       const data = await global.api.getJson(
-        `/api/artist/${encodeURIComponent(trackArtist)}/similar`
+        `/api/artist/${global.encodePathSegment(trackArtist)}/similar`
       );
       const payload = data.similar_artists || {};
       const serverSplit = Array.isArray(payload.in_collection) || Array.isArray(payload.missing);
@@ -760,7 +760,7 @@
     }
 
     if (exists) {
-      global.location.href = `/artist/${encodeURIComponent(name)}`;
+      global.location.href = `/artist/${global.encodePathSegment(name)}`;
       return;
     }
     if (typeof global.openGlobalMbSearch === 'function') {

@@ -693,7 +693,7 @@
         artist: t.artist || artist,
         // The same art URL the row already loaded, so the player reuses the
         // browser cache instead of requesting it a second time.
-        albumArtUrl: `/api/album/${encodeURIComponent(artist)}/${encodeURIComponent(album)}/art?s=160`,
+        albumArtUrl: `/api/album/${global.encodePathSegment(artist)}/${global.encodePathSegment(album)}/art?s=160`,
       })));
     } catch (error) {
       global.toast.error(`Could not play "${album}": ${error.message}`);

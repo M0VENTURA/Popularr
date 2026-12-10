@@ -254,7 +254,9 @@ class TestTheEditModalIsScoped:
         PRIMARY release, so editing card #2 wrote its values onto card #1's
         tracks."""
         js = path.read_text(encoding="utf-8")
-        assert "+ (rgid ? '/' + encodeURIComponent(rgid) : '')" in js
+        # Path segments are DOUBLE-encoded (global.encodePathSegment) so a
+        # slash inside a name cannot split the URL — see tests/test_slash_in_names.py.
+        assert "+ (rgid ? '/' + global.encodePathSegment(rgid) : '')" in js
 
 
 # ---------------------------------------------------------------------------

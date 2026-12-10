@@ -341,7 +341,7 @@ window.searchMusicBrainzForAllReleases = window.artistPage.searchAllReleases;
 function loadSimilarArtists(artist) {
   const container = document.getElementById('artistSimilarArtistsContainer');
   if (!container) return;
-  artistGetJson(`/api/artist/${encodeURIComponent(artist)}/similar`)
+  artistGetJson(`/api/artist/${window.encodePathSegment(artist)}/similar`)
     .then((data) => {
       // `similar_artists` may be absent entirely, and `lastfm` may be too —
       // reading `.lastfm.filter` on either threw an unhandled TypeError, which
@@ -353,7 +353,7 @@ function loadSimilarArtists(artist) {
         return;
       }
       container.innerHTML = '<div class="d-flex flex-wrap gap-2">'
-        + inCollection.map((a) => `<a href="/artist/${encodeURIComponent(a.name)}" class="badge bg-success text-decoration-none">${escapeHtml(a.name)}</a>`).join('')
+        + inCollection.map((a) => `<a href="/artist/${window.encodePathSegment(a.name)}" class="badge bg-success text-decoration-none">${escapeHtml(a.name)}</a>`).join('')
         + '</div>';
     })
     .catch(() => {

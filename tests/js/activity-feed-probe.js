@@ -37,6 +37,11 @@ const window_ = {
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   },
+  // The row builders double-encode path segments so a slash in a name cannot
+  // split the URL. Mirrors utils/dom.js.
+  encodePathSegment: function (v) {
+    return encodeURIComponent(encodeURIComponent(String(v == null ? '' : v)));
+  },
   statusBadge: {
     render: function (status) {
       return '<span class="badge">' + String(status == null ? '' : status) + '</span>';
@@ -106,7 +111,7 @@ if (scenario === 'grouping') {
     latest_timestamp: '2026-10-16T10:00:00',
   });
   out.escapes_html = html.indexOf('<img src=x') === -1;
-  out.encodes_path = html.indexOf('/artist/%3Cimg%20src%3Dx') !== -1;
+  out.encodes_path = html.indexOf('/artist/%253Cimg%2520src%253Dx') !== -1;
   out.html = html;
 } else {
   out.error = 'unknown scenario: ' + scenario;

@@ -369,22 +369,48 @@ def main(argv=None):
     total = sum(cat.values())
     for k, v in cat.most_common():
         print(f"  {k:16s} {v:>7d}  ({v/total:.1%})")
-    print("\nRETENTION")
-    for t in TARGETS:
-        c = retention[t]
-        if c["named"]:
-            print(f"  {t:26s} {c['kept']/c['named']:>6.1%}  (named {c['named']:,})")
     print("\nTOP 20 FAMILY-CHANGE ALBUMS (studio only)")
     for _k, fe in sorted(((k, f) for k, f in fam_albums.items() if f["kind"] == "studio"),
                          key=lambda kv: -kv[1]["n"])[:20]:
         b = fe["before"].most_common(1)[0][0] if fe["before"] else "?"
         a = fe["after"].most_common(1)[0][0] if fe["after"] else "?"
         print(f"  {fe['n']:>4d}  {fe['artist'][:22]:22s} | {fe['album'][:30]:30s} | {b} -> {a}")
+    print("\nRETENTION")
+    # ⚠️ PRINT EVERY TARGET, not only the ones with a non-zero ``named`` count.
+    #
+    # The old loop skipped a target with no DIRECT source value, which made the
+    # report look like the library simply had none of it. In fact a target can
+    # be absent from ``named`` yet still appear in an album's composed core (the
+    # selection engine derives it from parent/child evidence) — and, conversely,
+    # a fixture can MISS precisely because the sub-genre is never NAMED for that
+    # artist. Hiding the zeros made those two cases indistinguishable, which is
+    # what this section exists to diagnose.
+    for t in TARGETS:
+        c = retention[t]
+        if c["named"]:
+            print(f"  {t:26s} {c['kept']/c['named']:>6.1%}  (named {c['named']:,})")
+        else:
+            print(f"  {t:26s}      —  (never named by a source)")
     print("\nFIXTURES")
     for artist, expect in FIXTURES:
-        hit = any(expect in (album_core[k] or set()) for k in albums
-                  if albums[k][0]["album_artist"].casefold() == artist and kind[k] == "studio")
+        studio = [
+            (albums[k][0]["album"], sorted(album_core[k] or set()))
+            for k in albums
+            if albums[k][0]["album_artist"].casefold() == artist
+            and kind[k] == "studio"
+        ]
+        hit = any(expect in genres for _name, genres in studio)
         print(f"  {artist:18s} {expect:24s} {'OK' if hit else 'MISS'}")
+        if not hit:
+            # ⭐ SAY WHAT WAS CHOSEN INSTEAD. A bare "MISS" cannot distinguish
+            # "the artist has no studio albums in the library" from "the
+            # evidence never names this sub-genre" from "the family majority
+            # swung elsewhere" — three very different fixes.
+            if not studio:
+                print(f"      {'':18s} (no STUDIO album for this artist in the library)")
+            for album_name, genres in studio[:3]:
+                shown = ", ".join(genres) if genres else "<none resolved>"
+                print(f"      {'':18s} {album_name[:34]:34s} -> {shown}")
 
 
 if __name__ == "__main__":

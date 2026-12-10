@@ -2631,7 +2631,11 @@ def sanitize_path(value: str) -> str:
     """Sanitize any string to be safe for OS file systems."""
     if not value:
         return "Unknown"
-    clean = re.sub(r'[<>:"|?*\\]', '_', value)
+    # ⚠️ BOTH separators are replaced: "/" is a directory separator on every
+    # platform, so leaving it in a segment turned a name like "AC/DC" into two
+    # directories.
+    clean = re.sub(r'[<>:"|?*\\/]', '_', value)
+    clean = "".join(ch for ch in clean if ord(ch) >= 32)
     return clean.strip().strip(".")
 
 

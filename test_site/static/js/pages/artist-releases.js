@@ -996,8 +996,8 @@
         // editing the second card wrote its values onto the FIRST release's
         // tracks, which is data loss, not just a confusing view.
         var rgid = get('editReleaseRgid');
-        var url = '/album/' + encodeURIComponent(artist) + '/' + encodeURIComponent(original)
-          + (rgid ? '/' + encodeURIComponent(rgid) : '');
+        var url = '/album/' + global.encodePathSegment(artist) + '/' + global.encodePathSegment(original)
+          + (rgid ? '/' + global.encodePathSegment(rgid) : '');
         fetch(url, {
           method: 'POST',
           headers: { Accept: 'application/json' },

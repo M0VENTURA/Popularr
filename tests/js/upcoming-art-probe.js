@@ -33,7 +33,13 @@ function escapeHtmlStub(value) {
 }
 
 // The module is an IIFE taking `window`, so a stub global is enough to load it.
-const window_ = { escapeHtml: escapeHtmlStub };
+// encodePathSegment mirrors utils/dom.js (double-encoded path segments).
+const window_ = {
+  escapeHtml: escapeHtmlStub,
+  encodePathSegment: function (v) {
+    return encodeURIComponent(encodeURIComponent(String(v == null ? '' : v)));
+  },
+};
 new Function('window', source)(window_);
 
 const service = window_.UpcomingReleasesService || {};

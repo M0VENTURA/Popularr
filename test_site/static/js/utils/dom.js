@@ -150,6 +150,28 @@
       : `${mins}:${pad(secs)}`;
   }
 
+  /**
+   * Percent-encode a value for use as a SINGLE URL path segment.
+   *
+   * Encodes TWICE on purpose, exactly like the server-side `path_segment`
+   * filter. An ASGI server (hypercorn) fully decodes `%2F` back to a real `/`
+   * before routing, so a single-encoded slash SPLITS the segment: an artist
+   * "AC/DC" arrives as artist="AC" + album="DC/…", and a name like "Live/Die"
+   * lands on the wrong album page. Double-encoding leaves `%2F` intact through
+   * that decode; the route's own `unquote()` restores the raw name.
+   *
+   * ⚠️ Use this for PATH segments only. Values in a QUERY string (`?artist=`)
+   * must use plain `encodeURIComponent` — a query value is decoded once and
+   * does not need the second layer.
+   *
+   * @param {*} value
+   * @returns {string}
+   */
+  function encodePathSegment(value) {
+    if (value === null || value === undefined) return '';
+    return encodeURIComponent(encodeURIComponent(String(value)));
+  }
+
   // Exposed on window so the existing inline onclick="" handlers keep working
   // during the migration. Once those are converted to addEventListener this
   // can become a real ES module with named exports.
@@ -158,4 +180,5 @@
   global.sanitizeBio = sanitizeBio;
   global.formatBytes = formatBytes;
   global.formatDuration = formatDuration;
+  global.encodePathSegment = encodePathSegment;
 })(window);
