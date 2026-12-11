@@ -1896,12 +1896,24 @@
     }
 
     if (staged) {
-      const counts = staged.counts || {};
-      notifySuccess(
-        `Release matched. ${counts.album_changes || 0} album field(s) and ` +
-        `${counts.tracks_changed || 0} track(s) have MusicBrainz updates to review — ` +
-        'check the Edit Album tab and the orange bars, then click "Save Metadata".'
-      );
+      const hasUpdates = global.albumMetadataReview
+        && typeof global.albumMetadataReview.proposalHasUpdates === 'function'
+        ? global.albumMetadataReview.proposalHasUpdates(staged)
+        : true;
+      if (hasUpdates) {
+        const counts = staged.counts || {};
+        notifySuccess(
+          `Release matched. ${counts.album_changes || 0} album field(s) and ` +
+          `${counts.tracks_changed || 0} track(s) have MusicBrainz updates to review — ` +
+          'check the Edit Album tab and the orange bars, then click "Save Metadata".'
+        );
+      } else {
+        // Nothing the import could write differs — do not leave a review panel
+        // (or its save affordance) sitting there over an empty diff.
+        notifySuccess(
+          'No metadata updates to apply — this album already matches MusicBrainz.'
+        );
+      }
     } else {
       notifySuccess(
         'Release matched and metadata filled in. Review the Edit Album tab, then click "Save Metadata".'
@@ -2066,12 +2078,22 @@
       global.albumMetadataReview.applyProposal(mbid)
         .then((staged) => {
           if (staged) {
-            const counts = staged.counts || {};
-            notifySuccess(
-              `MusicBrainz ID applied. ${counts.album_changes || 0} album field(s) and ` +
-              `${counts.tracks_changed || 0} track(s) have updates to review — ` +
-              'check the orange bars, then click "Save Metadata".'
-            );
+            const hasUpdates = typeof global.albumMetadataReview.proposalHasUpdates
+              === 'function'
+              ? global.albumMetadataReview.proposalHasUpdates(staged)
+              : true;
+            if (hasUpdates) {
+              const counts = staged.counts || {};
+              notifySuccess(
+                `MusicBrainz ID applied. ${counts.album_changes || 0} album field(s) and ` +
+                `${counts.tracks_changed || 0} track(s) have updates to review — ` +
+                'check the orange bars, then click "Save Metadata".'
+              );
+            } else {
+              notifySuccess(
+                'MusicBrainz ID applied — no metadata updates to apply.'
+              );
+            }
           } else {
             notifySuccess('MusicBrainz ID applied. Click "Save Metadata" to persist it.');
           }

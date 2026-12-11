@@ -103,7 +103,7 @@ def stash_album_recommendations(
     track_changes = {
         _as_text(entry.get("track_id")): (entry.get("changes") or [])
         for entry in (proposal.get("track_changes") or [])
-        if _as_text(entry.get("track_id"))
+        if _as_text(entry.get("track_id")) and (entry.get("changes") or [])
     }
 
     if not album_changes and not track_changes:

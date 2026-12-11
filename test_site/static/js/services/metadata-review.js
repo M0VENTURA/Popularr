@@ -550,10 +550,29 @@
   // ── Entry points ────────────────────────────────────────────────────────
 
   /**
+   * Does this proposal actually contain anything a save would write?
+   *
+   * ⚠️ Duration checks are NOT updates: a file's length cannot be changed by a
+   * metadata import, so a proposal whose only content is length notes must
+   * read as "nothing to apply". Counts are authoritative when present; the
+   * arrays are a fallback for older payloads.
+   */
+  function proposalHasUpdates(data) {
+    if (!data || data.success === false) return false;
+    const counts = data.counts || {};
+    if (Number(counts.album_changes || 0) > 0) return true;
+    if (Number(counts.tracks_changed || 0) > 0) return true;
+    if ((data.album_changes || []).length) return true;
+    return (data.track_changes || []).some(
+      (entry) => entry && (entry.changes || []).length
+    );
+  }
+
+  /**
    * Fetch the full import proposal for a release and render it.
    *
    * Returns the server's payload (or null on failure) so a caller can tell
-   * whether anything was staged.
+   * whether anything was staged. ``data.has_updates`` is always set.
    */
   async function applyProposal(releaseMbid) {
     const mbid = String(releaseMbid || '').trim();
@@ -585,6 +604,26 @@
     }
 
     reportStashWarning(data);
+
+    const hasUpdates = proposalHasUpdates(data);
+    data.has_updates = hasUpdates;
+
+    // ⭐ NOTHING TO APPLY.
+    //
+    // Reported: after a lookup on an album that already matches MusicBrainz,
+    // the review banner still sat there saying "0 album fields and 0 tracks
+    // can be updated" with a save/discard affordance. A review of nothing is
+    // not a review — clear any bars/banner, keep the informational length
+    // notes, and let the caller say "no updates to apply".
+    if (!hasUpdates) {
+      clearAll();
+      // Drop any payload a PREVIOUS proposal left in the hidden input, or the
+      // form would still post (and "save") that older review.
+      const pendingInput = document.getElementById('pending_recommendations');
+      if (pendingInput) pendingInput.value = '';
+      renderDurationChecks(data.duration_checks || []);
+      return data;
+    }
 
     (data.album_changes || []).forEach((change) => {
       const id = change.field;
@@ -680,6 +719,9 @@
     }
 
     if (!data || !data.success || !data.has_any) return null;
+    // A stale stash with nothing that a save could write must not render a
+    // review either — same rule as a lookup with no field/track changes.
+    if (!proposalHasUpdates(data)) return null;
 
     // Reuse the lookup renderer so both sources look and behave identically.
     (data.album_changes || []).forEach((change) => {
@@ -775,6 +817,7 @@
    */
   global.albumMetadataReview = {
     applyProposal,
+    proposalHasUpdates,
     loadPendingRecommendations,
     loadDurationChecks,
     discardPendingRecommendations,

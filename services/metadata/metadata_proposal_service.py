@@ -1291,11 +1291,21 @@ def propose_album_metadata(
     # exactly what a metadata review should draw attention to.
     duration_checks = _duration_checks(comparison)
 
+    # Does a save actually have something to write? Duration checks are
+    # INFORMATIONAL (a length cannot be written), so they never count here. A
+    # lookup on an album that already matches MusicBrainz must return "no
+    # updates to apply" rather than an empty review the page still offers to
+    # save.
+    has_updates = bool(album_changes) or any(
+        (entry.get("changes") or []) for entry in track_changes
+    )
+
     return {
         "success": True,
         "artist": artist,
         "album": album,
         "release_mbid": resolved_release_id or release_mbid,
+        "has_updates": has_updates,
         "release_group_mbid": _as_text(
             comparison_result.get("mb_release_group_mbid")
             or comparison_result.get("release_group_mbid")
