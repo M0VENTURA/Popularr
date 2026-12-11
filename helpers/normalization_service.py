@@ -1819,9 +1819,29 @@ def edition_annotations_compatible(title_a: str, title_b: str) -> bool:
     """True when the edition annotations on two titles are compatible."""
     ann_a = extract_edition_annotation(title_a)
     ann_b = extract_edition_annotation(title_b)
-    if ann_a in _NEUTRAL_STUDIO_ANNOTATIONS:
+    # ⚠️ A FILENAME TAIL CAN SWALLOW THE SONG TITLE INTO THE "ANNOTATION".
+    #
+    # `extract_edition_annotation("Loreen - Euphoria - 04 - Euphoria single
+    # version")` reads the whole last dash segment as the annotation —
+    # "euphoria single version" — because it contains the edition keyword
+    # "version". The queue title is "Euphoria (single version)", whose
+    # annotation is the NEUTRAL "single version". Comparing the two strings
+    # rejects the file even though both say the same thing.
+    #
+    # Narrow on purpose: this only helps when one side is a NEUTRAL studio
+    # annotation ("single version", "album version", …) and the other merely
+    # contains it. Non-neutral editions ("deluxe edition" vs "live version")
+    # are compared exactly as before, so a genuinely different release is
+    # still rejected.
+    _neutral_a = bool(ann_a) and ann_a in _NEUTRAL_STUDIO_ANNOTATIONS
+    _neutral_b = bool(ann_b) and ann_b in _NEUTRAL_STUDIO_ANNOTATIONS
+    if ann_a and ann_b and (_neutral_a or _neutral_b):
+        _neutral, _other = (ann_a, ann_b) if _neutral_a else (ann_b, ann_a)
+        if _neutral in _other:
+            return True
+    if _neutral_a:
         ann_a = None
-    if ann_b in _NEUTRAL_STUDIO_ANNOTATIONS:
+    if _neutral_b:
         ann_b = None
     if ann_a is None and ann_b is None:
         return True

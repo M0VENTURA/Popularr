@@ -218,3 +218,109 @@ class TestEditionDetectionIsUnchanged:
             "Song - Part 2",
         ):
             assert extract_edition_annotation(name) is None
+
+    def test_a_dash_tail_that_swallows_the_title_still_matches(self):
+        """⭐ THE LOREEN CASE.
+
+        The filename's last dash segment is "Euphoria single version", so the
+        dash extractor reports the annotation as "euphoria single version" —
+        the song title plus the neutral marker. The queue item is
+        "Euphoria (single version)". Comparing the strings rejected a file that
+        says exactly the same thing, and it was discarded/re-downloaded in a
+        loop (reported four times over three hours).
+        """
+        assert edition_annotations_compatible(
+            "Euphoria (single version)",
+            "Loreen - Euphoria - 04 - Euphoria single version",
+        )
+
+    def test_a_dash_tail_naming_a_different_form_still_mismatches(self):
+        """CONTROL: a live cut is a different recording, not the single."""
+        assert not edition_annotations_compatible(
+            "Euphoria (single version)",
+            "Loreen - Euphoria - 04 - Euphoria (Live Version)",
+        )
+
+    def test_the_loreen_file_matches_end_to_end(self):
+        """The reported file — discarded four times — must now match."""
+        from services.downloads.match_engine import filename_matches_queue_item
+
+        item = {
+            "artist": "Loreen",
+            "album_artist": "Loreen",
+            "title": "Euphoria (single version)",
+        }
+        for path in (
+            "Music/Loreen/Euphoria (2012)/Loreen - Euphoria - 04 - Euphoria single version.flac",
+            "Music/Loreen/Loreen - Euphoria - 04 - Euphoria single version.flac",
+        ):
+            assert filename_matches_queue_item(path, item), path
+
+
+# ---------------------------------------------------------------------------
+# 5. A filename-confirmed file gets extra length headroom
+# ---------------------------------------------------------------------------
+
+
+class TestFilenameConfirmedLengthVariance:
+    """Reported (unified_scan (17) discard list):
+
+        Northlane – The Otherside   4:33 vs 4:44 (10.9s, tolerance 5s)
+        Northlane – NEED2FEEL       4:09 vs 4:00 (9.2s)
+        In Flames – Eye of the Beholder  5:26 vs 5:20 (5.8s)
+
+    In every case the artist, album folder and filename matched, yet the file
+    was deleted and re-queued — a loop. The filename-confirmed band existed but
+    was (a) only consulted in three special branches and (b) applied as
+    ``max(tolerance, 5)``, which added nothing at the 5s default.
+    """
+
+    @staticmethod
+    def _metadata(**over):
+        values = {
+            "title": "The Otherside",
+            "artist": "Northlane",
+            "album_artist": "Northlane",
+            "duration_ms": 273_000,  # 4:33
+        }
+        values.update(over)
+        return values
+
+    @staticmethod
+    def _item(**over):
+        values = {
+            "artist": "Northlane",
+            "album_artist": "Northlane",
+            "title": "The Otherside",
+            "duration": 284,  # 4:44 → 11s gap
+        }
+        values.update(over)
+        return values
+
+    def _verdict(self, monkeypatch, file_path, *, metadata=None, item=None):
+        from services.queue import queue_metadata_matcher as qmm
+
+        monkeypatch.setattr(qmm, "read_mp3_metadata", lambda _p: metadata or self._metadata())
+        # Pin the base tolerance so the assertion is about the ADDITIONAL band.
+        monkeypatch.setattr(qmm, "_length_tolerance_seconds", lambda: 5.0)
+        detail: dict = {}
+        verdict = qmm._metadata_matches_queue_item(
+            file_path, item or self._item(), detail=detail
+        )
+        return verdict, detail
+
+    def test_the_filename_confirmed_file_is_accepted(self, monkeypatch):
+        verdict, detail = self._verdict(
+            monkeypatch,
+            "/music/Northlane/Anemoia (2026)/08 - The Otherside.flac",
+        )
+        assert verdict is True, detail
+
+    def test_an_unconfirmed_filename_still_rejects_the_gap(self, monkeypatch):
+        """CONTROL: the extra band is only for a file we can identify by name."""
+        verdict, detail = self._verdict(
+            monkeypatch,
+            "/music/Northlane/Anemoia (2026)/08 - Not This Song.flac",
+        )
+        assert verdict is False
+        assert detail.get("reason") == "wrong_length"

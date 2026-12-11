@@ -260,17 +260,19 @@ class TestAFilenameMatchWidensTheLengthBand:
             title="Scream at the Walls",  # exact title tag
             artist="10 Years",
             album="Division",
-            duration_ms=246_000,  # 4:06, i.e. 8s over the queue's 3:58
+            duration_ms=258_000,  # 4:18, i.e. 20s over the queue's 3:58
         )
 
-        # A confirming name gets the widened band, and 8s still fails it.
+        # A confirming name gets the widened band, and 20s still fails it.
         named_verdict, named_detail = _verdict(
             qmm, self.PATH, artist="10 Years", title="Scream at the Walls",
             duration=238,
         )
         assert named_verdict is False
         assert named_detail["reason"] == "wrong_length"
-        assert named_detail["length_tolerance_seconds"] == TOLERANCE
+        assert named_detail["length_tolerance_seconds"] == (
+            TOLERANCE + qmm._FILENAME_CONFIRMED_LENGTH_TOLERANCE_SECONDS
+        ), "a filename-confirmed file did not get the extra headroom"
 
         # Without a confirming name the CONFIGURED tolerance is what applies —
         # never the widened one.
@@ -284,20 +286,21 @@ class TestAFilenameMatchWidensTheLengthBand:
             "the widened band was applied without a filename match"
         )
 
-    def test_an_eight_second_gap_is_rejected_even_with_a_name_match(
+    def test_a_twenty_second_gap_is_rejected_even_with_a_name_match(
         self, qmm, matcher
     ):
-        """CONTROL: the widened band is 5s, not unlimited.
+        """CONTROL: the widened band is bounded, not unlimited.
 
-        The reported case was 5.0s. An 8s gap is a different take, and must still
-        be discarded — this is what stops the rule from becoming "accept any
-        overrun when the filename looks right".
+        Reported cases now accepted are up to ~11s (Northlane "The Otherside"
+        10.9s, "NEED2FEEL" 9.2s, In Flames 5.8s). A 20s gap is a different take
+        and must still be discarded — this is what stops the rule from becoming
+        "accept any overrun when the filename looks right".
         """
         matcher(
             title="Scream at the Walls",
             artist="10 Years",
             album="Division",
-            duration_ms=246_000,  # 4:06, i.e. 8s over the queue's 3:58
+            duration_ms=258_000,  # 4:18, i.e. 20s over the queue's 3:58
         )
         verdict, detail = _verdict(
             qmm, self.PATH, artist="10 Years", title="Scream at the Walls",
@@ -305,7 +308,9 @@ class TestAFilenameMatchWidensTheLengthBand:
         )
         assert verdict is False
         assert detail["reason"] == "wrong_length"
-        assert detail["length_tolerance_seconds"] == TOLERANCE
+        assert detail["length_tolerance_seconds"] == (
+            TOLERANCE + qmm._FILENAME_CONFIRMED_LENGTH_TOLERANCE_SECONDS
+        )
 
     def test_a_genuinely_wrong_length_still_rejects(self, qmm, matcher):
         """CONTROL: 600s against 120s is not measurement noise."""

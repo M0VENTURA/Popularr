@@ -42,18 +42,30 @@ THRESHOLD = _config["threshold"]
 PARTIAL_MATCH = _config["partial_match"]
 STRICT_DURATION_SEC = _config["strict_duration_sec"]
 
-#: Extra length headroom when the FILENAME independently names the queue's song.
+#: EXTRA length headroom, ON TOP of the configured tolerance, when the FILENAME
+#: independently names the queue's song.
 #:
 #: 5s is the user's own rule — *"a 5 second variance should be ok, as long as the
 #: filename is a match"* — and it exists because two encoders disagree about the
 #: length of the same recording by a few seconds (silence padding, gapless flags,
 #: a slightly different lead-in). A file whose name matches the requested song
-#: exactly is not a different take just because its duration tag is 5s longer.
+#: exactly is not a different take just because its duration tag is a few seconds
+#: longer.
+#:
+#: ⚠️ ADDITIVE, NOT A FLOOR. It was applied as ``max(tolerance, 5)``, which with
+#: the default 5s tolerance added NOTHING — so the "wider band" never widened.
+#: Reported from the discard list: Northlane "The Otherside" (4:33 vs 4:44,
+#: 10.9s) and "NEED2FEEL" (4:09 vs 4:00, 9.2s) were deleted and re-downloaded in
+#: a loop even though the filename, artist and album all matched. 10s of extra
+#: headroom accepts those while a genuinely different recording (a live take, a
+#: different master) still has to pass normally — an edition disagreement is
+#: rejected earlier by the edition gate.
 #:
 #: ⚠️ It does NOT relax the check for a file we cannot otherwise identify: the
-#: band only widens when ``filename_evidence`` confirmed the TITLE, so a
-#: genuinely different recording still has to pass the configured tolerance.
-_FILENAME_CONFIRMED_LENGTH_TOLERANCE_SECONDS = 5.0
+#: band only widens when ``filename_evidence`` confirmed the TITLE and the
+#: filename matched, so a different song still has to pass the configured
+#: tolerance.
+_FILENAME_CONFIRMED_LENGTH_TOLERANCE_SECONDS = 10.0
 TOLERANCE_DURATION_SEC = _config["tolerance_duration_sec"]
 
 _SPLIT_CONTRACTION_RE = re.compile(r"\b([a-z]+)\s+(s|t|m|re|ve|ll|d)\b")
@@ -239,9 +251,29 @@ def _metadata_matches_queue_item(
     # ⚠️ Also asked when the EDITION annotations disagree: the filename is what
     # distinguishes editions of the same track, so it is the deciding evidence
     # there (see the edition gate below).
+    #
+    # ⚠️⚠️ AND WHEN THE DURATION IS OUTSIDE THE PLAIN TOLERANCE. This was the
+    # missing case: the wider filename-confirmed band was only ever reachable
+    # through the three special branches below, so a CLEAN tag match whose length
+    # differed by more than the tolerance never consulted the filename at all and
+    # rejected. Reported from the discard list: Northlane "The Otherside"
+    # (10.9s) and "NEED2FEEL" (9.2s), both with the right artist, album and
+    # filename — deleted and re-downloaded in a loop. The filename is exactly the
+    # evidence that says "this is the requested song", so ask it here too.
     _edition_disagrees = not edition_annotations_compatible(file_title, queue_title)
+    _base_len_sec = _length_tolerance_seconds()
+    _duration_outside_tolerance = bool(
+        queue_duration
+        and file_duration
+        and abs(file_duration - queue_duration) > _base_len_sec
+    )
     _filename_confirms_title = False
-    if _title_is_album_name or _artist_tag_is_title or _edition_disagrees:
+    if (
+        _title_is_album_name
+        or _artist_tag_is_title
+        or _edition_disagrees
+        or _duration_outside_tolerance
+    ):
         if file_path:
             try:
                 from services.downloads.match_engine import filename_evidence
@@ -473,7 +505,8 @@ def _metadata_matches_queue_item(
         # a length check is trying to do.
         _tolerance = _length_tolerance_seconds()
         if _filename_confirms_title:
-            _tolerance = max(_tolerance, _FILENAME_CONFIRMED_LENGTH_TOLERANCE_SECONDS)
+            # ADDITIVE headroom (see the constant) — max() added nothing at 5s.
+            _tolerance = _tolerance + _FILENAME_CONFIRMED_LENGTH_TOLERANCE_SECONDS
         # ⚠️⚠️ COMPARE THE NUMBER THAT GETS DISPLAYED, NOT THE RAW FLOAT.
         #
         # Reported: *"Wrong length — the file is 4:24 but the queue item is 4:29
