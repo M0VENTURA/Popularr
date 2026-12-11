@@ -587,30 +587,36 @@ def _write_tags_to_file_impl(
     # is respected and an already-correct file is not churned.
     try:
         from services.metadata.sort_names import (
-            read_existing_sort_and_artist,
+            read_existing_tags_for_sort,
             sort_name_for_album_artist,
         )
 
-        _sort_album_artist = str(
-            tags.get("album_artist") or tags.get("albumartist") or ""
-        ).strip()
-        if _sort_album_artist:
-            # ⚠️ BOTH VALUES COME FROM THE FILE WHEN THE PAYLOAD LACKS THEM.
-            # An album save often carries only the album-level fields it is
-            # editing, so ``tags.get("artist")`` is empty — and with no track
-            # artist the contamination test cannot fire, which is exactly the
-            # reported "albumartist still isn't updating on save".
-            _existing_sort, _existing_artist = read_existing_sort_and_artist(
-                file_path
+        # ⚠️ ``ratings_only`` means ratings ONLY — correcting a sort frame as a
+        # side effect of a star update is not what that mode promises.
+        if not cfg.get("ratings_only"):
+            # BOTH the album artist and the existing values come from the FILE
+            # when the payload lacks them. A save payload carries only the
+            # fields it is changing, so ``albumartist`` is usually absent (it
+            # already matches) — and the derivation then did nothing, which is
+            # the reported "albumartistsort still isn't updating on save".
+            _existing_sort, _existing_artist, _existing_album_artist = (
+                read_existing_tags_for_sort(file_path)
             )
-            _derived_sort = sort_name_for_album_artist(
-                _sort_album_artist,
-                existing_sort=_existing_sort,
-                track_artist=str(tags.get("artist") or "").strip()
-                or _existing_artist,
-            )
-            if _derived_sort:
-                tags["albumartistsort"] = _derived_sort
+            _sort_album_artist = str(
+                tags.get("album_artist")
+                or tags.get("albumartist")
+                or _existing_album_artist
+                or ""
+            ).strip()
+            if _sort_album_artist:
+                _derived_sort = sort_name_for_album_artist(
+                    _sort_album_artist,
+                    existing_sort=_existing_sort,
+                    track_artist=str(tags.get("artist") or "").strip()
+                    or _existing_artist,
+                )
+                if _derived_sort:
+                    tags["albumartistsort"] = _derived_sort
     except Exception as exc:
         logger.debug("[TAG] Album-artist sort derivation skipped: %s", exc)
 

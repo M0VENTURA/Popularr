@@ -129,6 +129,24 @@ def _read_file_values(file_path: str) -> dict[str, str]:
                         if text:
                             _put(key, str(text[0]))
                         break
+
+            # The album-artist SORT frame. Read so the sync can SEE a
+            # contaminated value (track artist's sort beside a different album
+            # artist) and schedule a correction even when nothing else differs.
+            sort_frames = tag_obj.getall("TSO2")
+            if sort_frames:
+                for f in sort_frames:
+                    text = getattr(f, "text", None)
+                    if text:
+                        _put("albumartistsort", str(text[0]))
+                        break
+            else:
+                for f in tag_obj.getall("TXXX"):
+                    if _norm_desc(getattr(f, "desc", "")) == "albumartistsort":
+                        text = getattr(f, "text", None)
+                        if text:
+                            _put("albumartistsort", str(text[0]))
+                        break
         elif suffix == ".flac":
             from mutagen.flac import FLAC as _FLAC
 
@@ -136,6 +154,7 @@ def _read_file_values(file_path: str) -> dict[str, str]:
             _VORBIS_KEY = {
                 "title": "title", "artist": "artist", "album": "album",
                 "album_artist": "albumartist", "composer": "composer",
+                "albumartistsort": "albumartistsort",
                 "track_number": "tracknumber", "disc_number": "discnumber",
                 "year": "date", "genres": "genre", "isrc": "isrc",
                 "lyrics": "lyrics",
@@ -1411,6 +1430,33 @@ def run_deferred_tag_write(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _album_artist_sort_correction(
+    db_candidates: dict[str, str], file_values: dict[str, str]
+) -> str:
+    """The album-artist sort to CORRECT, or ``""`` to leave the file alone.
+
+    Extracted from the sync loop so the rule is testable on its own. The
+    contamination test needs the album artist, the existing sort AND the track
+    artist; any of them may be missing from the DB row, so the file's own tags
+    are the fallback.
+    """
+    try:
+        from services.metadata.sort_names import sort_name_for_album_artist
+
+        return sort_name_for_album_artist(
+            db_candidates.get("album_artist")
+            or file_values.get("album_artist")
+            or "",
+            existing_sort=file_values.get("albumartistsort", ""),
+            track_artist=db_candidates.get("artist")
+            or file_values.get("artist")
+            or "",
+        )
+    except Exception as exc:
+        logger.debug("Album-artist sort check skipped", error=str(exc))
+        return ""
+
+
 def _write_album_track_file_tags(
     *,
     artist: str,
@@ -1479,6 +1525,14 @@ def _write_album_track_file_tags(
             edition_year=album_edition_year,
         )
 
+        # ⭐ A CONTAMINATED albumartistsort must be corrected even when every
+        # other tag already matches — otherwise nothing here schedules a write,
+        # and the wrong sort survives every save (reported: albumartist
+        # "Various Artists" with albumartistsort "Franz Ferdinand").
+        _derived_sort = _album_artist_sort_correction(db_candidates, file_values)
+        if _derived_sort:
+            db_candidates["albumartistsort"] = _derived_sort
+
         # A dirty row is a local correction the import has not been able to
         # confirm. Its recording identity is what Navidrome echoes as the
         # song's MBID, so it MUST reach the file even when the album is not a
@@ -1508,6 +1562,12 @@ def _write_album_track_file_tags(
                     fill[k] = v
             elif k == "title" and _title_was_corrected:
                 # The scan corrected this title; the file must follow.
+                if _norm(file_val) != _norm(v):
+                    fill[k] = v
+            elif k == "albumartistsort":
+                # Verified correction, never merely filled: a stale sort frame
+                # is the reported contamination and fill-if-missing could never
+                # replace it.
                 if _norm(file_val) != _norm(v):
                     fill[k] = v
             elif k in _FILE_IDENTITY_TAGS:

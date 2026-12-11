@@ -207,6 +207,99 @@ class TestItIsReadFromTheFileWhenThePayloadIsSilent:
         assert read_existing_sort_and_artist(str(tmp_path / "nope.mp3")) == ("", "")
 
 
+class TestAPayloadWithoutTheAlbumArtistStillCorrectsTheSort:
+    """REPORTED: a normal file save (whose payload only carries the fields it is
+    changing) left ``albumartistsort = Franz Ferdinand`` beside
+    ``albumartist = Various Artists``. The payload had no album artist at all,
+    so the derivation never ran."""
+
+    def test_the_album_artist_comes_from_the_file_when_the_payload_omits_it(
+        self, tmp_path
+    ):
+        from services.metadata.tag_file_service import _write_tags_to_file_impl
+
+        path = tmp_path / "track.mp3"
+        _make_mp3(
+            path,
+            tags={"artist": "Franz Ferdinand", "albumartistsort": "Franz Ferdinand"},
+        )
+
+        # A track-level write: no ``album_artist`` / ``albumartist`` key.
+        ok = _write_tags_to_file_impl(str(path), {"genre": "Rock"})
+
+        assert ok is True
+        assert _read_sort(path, "TSO2") == "Various Artists", (
+            "the writer must read the album artist from the FILE when the "
+            "payload does not carry it"
+        )
+
+    def test_a_hand_curated_sort_is_not_replaced(self, tmp_path):
+        """CONTROL: an existing sort that is neither the derived value nor the
+        track artist's is treated as deliberate and left alone."""
+        from services.metadata.tag_file_service import _write_tags_to_file_impl
+
+        path = tmp_path / "track.mp3"
+        _make_mp3(
+            path,
+            tags={"artist": "Franz Ferdinand", "albumartistsort": "Zzz Custom"},
+        )
+
+        _write_tags_to_file_impl(str(path), {"genre": "Rock"})
+
+        assert _read_sort(path, "TSO2") == "Zzz Custom"
+
+    def test_the_reader_returns_the_album_artist_too(self, tmp_path):
+        from services.metadata.sort_names import read_existing_tags_for_sort
+
+        path = tmp_path / "track.mp3"
+        _make_mp3(
+            path,
+            tags={"artist": "Franz Ferdinand", "albumartistsort": "Franz Ferdinand"},
+        )
+
+        assert read_existing_tags_for_sort(str(path)) == (
+            "Franz Ferdinand",
+            "Franz Ferdinand",
+            "Various Artists",
+        )
+
+
+class TestTheSyncNoticesASortOnlyDifference:
+    """The album sync only writes the fields that DIFFER, so a stale sort would
+    never trigger a write on its own. These pin the correction into that loop."""
+
+    def test_the_sync_reader_sees_the_sort_frame(self, tmp_path):
+        from services.metadata.album_tag_sync_service import _read_file_values
+
+        path = tmp_path / "track.mp3"
+        _make_mp3(
+            path,
+            tags={"artist": "Franz Ferdinand", "albumartistsort": "Franz Ferdinand"},
+        )
+
+        assert _read_file_values(str(path)).get("albumartistsort") == "Franz Ferdinand"
+
+    def test_the_correction_is_scheduled_from_the_db_and_file_values(self):
+        from services.metadata.album_tag_sync_service import (
+            _album_artist_sort_correction,
+        )
+
+        assert _album_artist_sort_correction(
+            {"album_artist": "Various Artists", "artist": "Franz Ferdinand"},
+            {"albumartistsort": "Franz Ferdinand", "artist": "Franz Ferdinand"},
+        ) == "Various Artists"
+
+    def test_a_correct_sort_needs_no_write(self):
+        from services.metadata.album_tag_sync_service import (
+            _album_artist_sort_correction,
+        )
+
+        assert _album_artist_sort_correction(
+            {"album_artist": "Various Artists", "artist": "Franz Ferdinand"},
+            {"albumartistsort": "Various Artists", "artist": "Franz Ferdinand"},
+        ) == ""
+
+
 class TestThePreCheckKnowsTheFrames:
     def test_sort_fields_map_to_real_frames_not_TXXX(self):
         from services.metadata.tag_file_service import _MP3_FRAME_FOR_FIELD

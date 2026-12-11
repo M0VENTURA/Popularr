@@ -41,6 +41,7 @@ __all__ = [
     "sort_name_for_album_artist",
     "read_existing_albumartistsort",
     "read_existing_sort_and_artist",
+    "read_existing_tags_for_sort",
 ]
 
 #: Leading articles that sort AFTER the rest of the name, with the separator a
@@ -144,22 +145,21 @@ def sort_name_for_album_artist(
     return ""
 
 
-def read_existing_sort_and_artist(file_path: str) -> tuple[str, str]:
-    """``(albumartistsort, artist)`` currently on disk, in ONE open.
+def read_existing_tags_for_sort(file_path: str) -> tuple[str, str, str]:
+    """``(albumartistsort, artist, albumartist)`` on disk, in ONE open.
 
-    ⚠️ WHY THE ARTIST IS READ FROM THE FILE. The contamination test needs the
-    TRACK artist, and an album save payload often carries only the album-level
-    fields it is editing — so ``tags.get("artist")`` is empty and the check
-    silently never fires. That is precisely the reported "albumartist still
-    isn't updating on save": the albumartist was corrected, but the sort name
-    was left because the writer was never told which artist it had to differ
-    from.
+    ⚠️ WHY THE ALBUM ARTIST IS READ FROM THE FILE. The writer often receives
+    only the fields a save is *changing*; ``albumartist`` is frequently absent
+    because it already matches. The derivation then had no album artist to
+    sort, so a wrong ``albumartistsort`` survived every save. Reading it here
+    lets the writer correct the sort from the file's own (correct) album
+    artist. A payload value, when present, still wins.
 
     Reads the file's own tags, so it works for every format the tag writer
-    supports. Best-effort: an unreadable file returns ``("", "")``.
+    supports. Best-effort: an unreadable file returns ``("", "", "")``.
     """
     if not file_path:
-        return "", ""
+        return "", "", ""
     suffix = Path(file_path).suffix.lower()
     try:
         if suffix == ".mp3":
@@ -168,9 +168,13 @@ def read_existing_sort_and_artist(file_path: str) -> tuple[str, str]:
             tags: Any = ID3(file_path)
             sort_frames = tags.getall("TSO2") or tags.getall("TXXX:albumartistsort")
             artist_frames = tags.getall("TPE1")
+            album_artist_frames = (
+                tags.getall("TPE2") or tags.getall("TXXX:ALBUMARTIST")
+            )
             return (
                 _first_text(sort_frames),
                 _first_text(artist_frames),
+                _first_text(album_artist_frames),
             )
         if suffix == ".flac":
             from mutagen.flac import FLAC
@@ -178,9 +182,11 @@ def read_existing_sort_and_artist(file_path: str) -> tuple[str, str]:
             audio = FLAC(file_path)
             sort = audio.get("albumartistsort") or audio.get("ALBUMARTISTSORT")
             artist = audio.get("artist") or audio.get("ARTIST")
+            album_artist = audio.get("albumartist") or audio.get("ALBUMARTIST")
             return (
                 str(sort[0]).strip() if sort else "",
                 str(artist[0]).strip() if artist else "",
+                str(album_artist[0]).strip() if album_artist else "",
             )
         if suffix in (".m4a", ".mp4"):
             from mutagen.mp4 import MP4
@@ -189,9 +195,11 @@ def read_existing_sort_and_artist(file_path: str) -> tuple[str, str]:
             tags = audio.tags or {}
             sort = tags.get("soaa")
             artist = tags.get("\u00a9ART")
+            album_artist = tags.get("aART")
             return (
                 str(sort[0]).strip() if sort else "",
                 str(artist[0]).strip() if artist else "",
+                str(album_artist[0]).strip() if album_artist else "",
             )
         if suffix in (".ogg", ".opus"):
             try:
@@ -204,13 +212,25 @@ def read_existing_sort_and_artist(file_path: str) -> tuple[str, str]:
                 audio = OggOpus(file_path)
             sort = audio.get("albumartistsort") or audio.get("ALBUMARTISTSORT")
             artist = audio.get("artist") or audio.get("ARTIST")
+            album_artist = audio.get("albumartist") or audio.get("ALBUMARTIST")
             return (
                 str(sort[0]).strip() if sort else "",
                 str(artist[0]).strip() if artist else "",
+                str(album_artist[0]).strip() if album_artist else "",
             )
     except Exception:
-        return "", ""
-    return "", ""
+        return "", "", ""
+    return "", "", ""
+
+
+def read_existing_sort_and_artist(file_path: str) -> tuple[str, str]:
+    """``(albumartistsort, artist)`` currently on disk, in ONE open.
+
+    Thin wrapper over :func:`read_existing_tags_for_sort`, kept because the
+    contamination test only needs these two values.
+    """
+    sort, artist, _album_artist = read_existing_tags_for_sort(file_path)
+    return sort, artist
 
 
 def _first_text(frames: Any) -> str:
