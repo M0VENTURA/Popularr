@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import structlog
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from api_clients.slskd_http import get_slskd_client
 from db.engine import db_session
@@ -712,6 +712,79 @@ def queue_retry_all_failed() -> Dict[str, Any]:
                         updated_at = CURRENT_TIMESTAMP
                     WHERE status = 'failed'
                 """)
+            )
+            count = int(result.rowcount or 0)
+        return {"success": True, "updated_count": count}
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+#: Statuses a user-initiated "retry this album" may revive. ``backed_off`` and
+#: ``pending_release`` are ACTIVE rows (not failed), so the group retry used to
+#: ignore them entirely — they only came back when the scheduler's own due time
+#: passed, which can be days away.
+RETRYABLE_GROUP_STATUSES: tuple[str, ...] = (
+    "failed",
+    "backed_off",
+    "pending_release",
+)
+
+
+def queue_retry_group(
+    queue_ids: list[Any] | None,
+    statuses: list[str] | None = None,
+) -> Dict[str, Any]:
+    """Re-queue a set of queue ids NOW, including backed-off/pending rows.
+
+    The per-item ``queue_requeue`` already falls back for those statuses, but it
+    is one request per row and the download page groups an album into dozens.
+    This is the same semantics in ONE statement: clear the backoff window and
+    attempt counter, and restore the active status. A row that already has a
+    file (or is a local/discovered entry) goes back to ``unmatched`` exactly as
+    ``requeue_queue_item`` does; everything else becomes ``queued``.
+    """
+    ids: list[int] = []
+    for raw in queue_ids or []:
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            ids.append(value)
+    if not ids:
+        return {"success": False, "error": "queue_ids is required"}
+
+    allowed = {
+        str(status).strip().lower()
+        for status in (statuses or RETRYABLE_GROUP_STATUSES)
+        if str(status).strip()
+    } & set(RETRYABLE_GROUP_STATUSES)
+    if not allowed:
+        allowed = set(RETRYABLE_GROUP_STATUSES)
+
+    try:
+        with db_session() as session:
+            result = session.execute(
+                text("""
+                    UPDATE download_queue
+                    SET status = CASE
+                            WHEN file_path IS NOT NULL AND TRIM(file_path) <> ''
+                                THEN 'unmatched'
+                            WHEN LOWER(COALESCE(source, '')) IN ('local', 'discovered')
+                                THEN 'unmatched'
+                            ELSE 'queued'
+                        END,
+                        retry_count = 0,
+                        failure_reason = NULL,
+                        next_retry_at = NULL,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id IN :ids
+                      AND status IN :statuses
+                """).bindparams(
+                    bindparam("ids", expanding=True),
+                    bindparam("statuses", expanding=True),
+                ),
+                {"ids": ids, "statuses": sorted(allowed)},
             )
             count = int(result.rowcount or 0)
         return {"success": True, "updated_count": count}

@@ -32,6 +32,7 @@ from helpers.metadata_reader import read_mp3_metadata
 from services.downloads import (
     apply_musicbrainz_match,
     auto_match_folder,
+    auto_recommend_folder_match,
     check_folder_duplicates,
     discover_files,
     get_release_status,
@@ -409,6 +410,36 @@ async def api_match_folder_musicbrainz(folder_path: str) -> Any:
 async def api_auto_match_folder_route(folder_path: str) -> Any:
     payload = await request.get_json()
     return jsonify(await asyncio.to_thread(auto_match_folder, folder_path, payload))
+
+
+@downloads_bp.route("/api/downloads/folder/<path:folder_path>/auto-recommend", methods=["POST"])
+async def api_auto_recommend_folder_route(folder_path: str) -> Any:
+    """Recommend a MusicBrainz match for an album-sized folder (> 6 audio files).
+
+    Read-only: it searches, resolves each candidate to a concrete release,
+    scores the folder's tracks against the tracklist and returns the best
+    candidate above the confidence threshold. Nothing is associated until the
+    user applies the suggestion.
+    """
+    payload = (await request.get_json(silent=True)) or {}
+    folder_tracks = payload.get("folder_tracks")
+    if not isinstance(folder_tracks, list):
+        folder_tracks = [
+            {"title": str(title)}
+            for title in (payload.get("track_titles") or [])
+            if str(title or "").strip()
+        ]
+    return jsonify(
+        await asyncio.to_thread(
+            auto_recommend_folder_match,
+            folder_path,
+            artist=str(payload.get("artist") or ""),
+            album=str(payload.get("album") or ""),
+            album_artist=str(payload.get("album_artist") or ""),
+            audio_count=payload.get("audio_count") or 0,
+            folder_tracks=folder_tracks,
+        )
+    )
 
 
 @downloads_bp.route("/api/downloads/release/<source>/<release_id>/tracks")

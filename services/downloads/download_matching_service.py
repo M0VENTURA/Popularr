@@ -169,6 +169,98 @@ def auto_match_folder(folder_path: str, data: Dict[str, Any]) -> Any:
     return match_folder(folder_path, data)
 
 
+#: A folder is treated as an ALBUM (worth an automatic recommendation) only when
+#: it holds more than this many audio files — mirrors
+#: ``musicbrainz_service._ALBUM_SIZED_TRACK_COUNT``. A single or EP is not worth
+#: guessing at.
+_AUTO_RECOMMEND_MIN_TRACKS = 6
+
+
+def auto_recommend_folder_match(
+    folder_path: str,
+    *,
+    artist: str = "",
+    album: str = "",
+    album_artist: str = "",
+    audio_count: int = 0,
+    folder_tracks: List[Dict[str, Any]] | None = None,
+) -> Dict[str, Any]:
+    """Recommend a release match for a folder with more than six audio files.
+
+    READ-ONLY: it searches MusicBrainz, resolves each release-GROUP candidate to
+    a concrete release (the tracklist endpoint and ``score_folder_match`` both
+    need a release id, not a group id), scores the folder against each, and
+    returns the best candidate that clears the shared 0.75 confidence bar.
+
+    Nothing is associated or moved here — the caller stages the association and
+    the user confirms the import.
+    """
+    try:
+        count = int(audio_count or 0)
+    except (TypeError, ValueError):
+        count = 0
+    tracks = [t for t in (folder_tracks or []) if isinstance(t, dict)]
+
+    if count <= _AUTO_RECOMMEND_MIN_TRACKS:
+        return {"success": True, "recommendation": None, "reason": "too_few_tracks"}
+    if not str(album or "").strip():
+        return {"success": True, "recommendation": None, "reason": "no_album"}
+
+    result = match_folder_group_with_musicbrainz(
+        folder_path, artist, album, album_artist=album_artist
+    )
+    candidates = [
+        c for c in (result.get("candidates") or []) if isinstance(c, dict) and c.get("id")
+    ]
+    if not candidates:
+        return {"success": True, "recommendation": None, "reason": "no_candidates"}
+
+    try:
+        from services.downloads.match_engine import suggest_auto_match
+        from services.enrichment.musicbrainz_service import resolve_release_id
+    except Exception as exc:
+        return {"success": False, "error": str(exc), "recommendation": None}
+
+    # Resolve GROUP -> concrete RELEASE. Keep the group id for the association
+    # response, and point ``id`` at the concrete release so ``suggest_auto_match``
+    # fetches the right tracklist.
+    resolved: List[Dict[str, Any]] = []
+    for candidate in candidates:
+        group_id = str(candidate.get("id") or "").strip()
+        item = dict(candidate)
+        item["release_group_mbid"] = group_id
+        concrete_id = ""
+        try:
+            concrete_id = str(
+                resolve_release_id(group_id, expected_track_count=count) or ""
+            ).strip()
+        except Exception as exc:
+            logger.debug("Release-group resolve failed", group_id=group_id, error=str(exc))
+        if concrete_id:
+            item["id"] = concrete_id
+            item["release_id"] = concrete_id
+        resolved.append(item)
+
+    best = suggest_auto_match(artist, album, resolved, tracks)
+    if not best:
+        return {"success": True, "recommendation": None, "reason": "below_threshold"}
+
+    release_id = str(best.get("release_id") or best.get("id") or "").strip()
+    return {
+        "success": True,
+        "recommendation": {
+            "release_mbid": release_id,
+            "release_group_mbid": str(best.get("release_group_mbid") or "").strip(),
+            "title": best.get("title") or best.get("album") or album,
+            "artist": best.get("artist") or best.get("artist_name") or artist,
+            "date": best.get("date") or "",
+            "score": round(float(best.get("auto_match_confidence") or 0.0), 4),
+            "match_details": best.get("match_details") or {},
+            "audio_count": count,
+        },
+    }
+
+
 def search_and_update_musicbrainz(
     queue_id: int, artist: str, title: str, album: str,
     album_artist: str = "",

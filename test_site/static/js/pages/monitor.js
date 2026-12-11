@@ -155,23 +155,72 @@
   // the same release.
   const folderTrackKeys = Object.create(null);
 
+  // ⭐ A FAITHFUL FOLD, NOT A SUFFIX/PREFIX GUESS.
+  //
+  // Reported: "The matching of tracks is not quite correct too for this
+  // section, it's missing some tracks even though all are in the folder."
+  // The old key only stripped ``01 - ``-style prefixes and lowercased, so a
+  // file matched only when its FILENAME was almost the release title. This
+  // folds the way the server does: basename + extension, disc/track prefixes,
+  // typographic quotes/dashes, diacritics, ``&`` and other punctuation. It
+  // stays a FOLDING function — membership below is exact, never ``includes``.
   function _normaliseTrackKey(value) {
-    return String(value || '')
+    let text = String(value || '')
       .replace(/^.*[\\/]/, '')                       // ``files[].name`` is a relative PATH
       .replace(/\.[a-z0-9]{2,5}$/i, '')             // extension
+      .replace(/^\s*\d{1,3}\s*[-–.—_]\s*\d{1,3}\s*[-–.—_ ]\s*/, '') // "1-03 " / "1.03 "
       .replace(/^\s*\d{1,3}\s*[-–.—_]\s*/, '')     // leading track number
       .replace(/\s*\(\d{3}\)$/, '')                // trailing bitrate
+      .replace(/\s*\[\d{3}\]$/, '');               // trailing [320]
+    // Decompose diacritics (Sich Öffnen → Sich Offnen) when the engine can.
+    try {
+      text = text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+    } catch (_ignore) { /* no String.normalize */ }
+    return text
+      .replace(/[’‘]/g, "'")
+      .replace(/[“”]/g, '"')
+      .replace(/[–—]/g, '-')
+      .replace(/&/g, ' ')
+      .replace(/[^a-z0-9]+/gi, ' ')                // remaining punctuation → space
       .replace(/\s+/g, ' ')
       .trim()
       .toLowerCase();
+  }
+
+  /** Extra keys a file may be known by, beyond its single folded title. */
+  function _trackKeyVariants(value) {
+    const variants = Object.create(null);
+    const raw = String(value || '');
+    const add = (text) => {
+      const key = _normaliseTrackKey(text);
+      if (!key) return;
+      variants[key] = true;
+      // ``01 Song`` (track prefix with a SPACE) — an extra key only. Kept out
+      // of _normaliseTrackKey so a title that genuinely starts with a number
+      // ("28 Days") is not reduced to "days" on the release side.
+      const bare = key.replace(/^\d{1,3}\s+/, '');
+      if (bare && bare !== key) variants[bare] = true;
+    };
+    add(raw);
+    // "Artist - Album - 03 - Title": the last " - " segment is track + title.
+    const parts = raw.replace(/^.*[\\/]/, '').split(/\s+[-–—]\s+/);
+    if (parts.length > 1) add(parts[parts.length - 1]);
+    return Object.keys(variants);
   }
 
   function matchedTrackKeys(folder) {
     const keys = Object.create(null);
     const files = (folder && folder.files) || [];
     for (const file of files) {
-      const key = _normaliseTrackKey(file && file.name);
-      if (key) keys[key] = true;
+      if (file && file.is_audio === false) continue; // ignore cover art etc.
+      const nameKey = _normaliseTrackKey(file && file.name);
+      if (nameKey) keys[nameKey] = true;
+      for (const key of _trackKeyVariants(file && file.name)) keys[key] = true;
+      // The payload already carries the tag; using it catches files named
+      // ``01.flac`` or with an unrelated filename.
+      if (file && file.title) {
+        for (const key of _trackKeyVariants(file.title)) keys[key] = true;
+      }
     }
     return keys;
   }
@@ -348,14 +397,160 @@
     return buttons.join('');
   }
 
+  // ── Automatic MusicBrainz suggestion for album-sized folders ───────────
+  //
+  // Folders with more than 6 audio files that have no match get ONE lookup
+  // each (cached by a change signature so the 60 s poll does not re-hit
+  // MusicBrainz). Results are displayed inline with a "Use this match" button;
+  // nothing is associated or moved until the user clicks.
+  const FOLDER_SUGGESTION_CONCURRENCY = 2;
+  const folderSuggestions = new Map();
+  const folderSuggestionQueue = [];
+  let folderSuggestionsInFlight = 0;
+
+  function folderSuggestionSignature(folder) {
+    const files = folder.files || [];
+    const first = files.find((f) => f && f.is_audio) || {};
+    return [
+      folder.audio_count || 0,
+      files.length,
+      first.modified || '',
+      folder.artist || '',
+      folder.album || '',
+    ].join('|');
+  }
+
+  function folderSuggestionHtml(folderName) {
+    const entry = folderSuggestions.get(folderName);
+    if (!entry) return '';
+    if (entry.status === 'loading') {
+      return '<div class="text-muted small mt-1">'
+        + '<span class="spinner-border spinner-border-sm me-1"></span>'
+        + 'Looking up a MusicBrainz match…</div>';
+    }
+    if (entry.status === 'error') return '';
+    if (entry.status === 'none') {
+      return '<div class="text-muted small mt-1">'
+        + '<i class="bi bi-search me-1"></i>'
+        + 'No confident MusicBrainz match found — use Match to search.</div>';
+    }
+    const rec = entry.data || {};
+    const score = Math.round(Number(rec.score || 0) * 100);
+    const label = [rec.artist, rec.title].filter(Boolean).join(' — ')
+      || rec.title || 'release';
+    return '<div class="alert alert-info py-1 px-2 mt-1 mb-0 small d-flex align-items-center gap-2 flex-wrap">'
+      + '<i class="bi bi-stars"></i>'
+      + `<span>Suggested: <strong>${esc(label)}</strong>`
+      + (score ? ` <span class="text-muted">(${score}% match)</span>` : '')
+      + '</span>'
+      + '<button type="button" class="btn btn-sm btn-outline-success ms-auto folder-suggestion-apply"'
+      + ` data-folder-path="${esc(folderName)}"`
+      + ` data-release-mbid="${esc(rec.release_mbid || '')}">Use this match</button>`
+      + '</div>';
+  }
+
+  function paintFolderSuggestion(folderName) {
+    document.querySelectorAll('[data-folder-suggestion]').forEach((el) => {
+      if (el.getAttribute('data-folder-suggestion') === folderName) {
+        el.innerHTML = folderSuggestionHtml(folderName);
+      }
+    });
+  }
+
+  async function lookupFolderSuggestion(folder, signature) {
+    try {
+      const titles = (folder.files || [])
+        .filter((f) => f && f.is_audio)
+        .map((f) => String(f.title || f.name || '').trim())
+        .filter(Boolean);
+      const data = await global.api.postJson(
+        `/api/downloads/folder/${encodeURIComponent(folder.name)}/auto-recommend`,
+        {
+          audio_count: folder.audio_count || 0,
+          artist: folder.artist || '',
+          album: folder.album || '',
+          album_artist: folder.artist || '',
+          track_titles: titles,
+        },
+        { timeoutMs: 90000 }
+      );
+      const rec = data && data.recommendation ? data.recommendation : null;
+      folderSuggestions.set(folder.name, {
+        status: rec ? 'ready' : 'none',
+        signature,
+        data: rec,
+      });
+    } catch (error) {
+      console.error('[monitor] folder auto-recommend failed:', error);
+      folderSuggestions.set(folder.name, { status: 'error', signature, data: null });
+    }
+    paintFolderSuggestion(folder.name);
+  }
+
+  function pumpFolderSuggestionQueue() {
+    while (
+      folderSuggestionsInFlight < FOLDER_SUGGESTION_CONCURRENCY
+      && folderSuggestionQueue.length
+    ) {
+      const job = folderSuggestionQueue.shift();
+      folderSuggestionsInFlight += 1;
+      lookupFolderSuggestion(job.folder, job.signature)
+        .catch(() => { /* lookupFolderSuggestion already records errors */ })
+        .finally(() => {
+          folderSuggestionsInFlight -= 1;
+          pumpFolderSuggestionQueue();
+        });
+    }
+  }
+
+  function enqueueFolderSuggestions(folders) {
+    (folders || []).forEach((folder) => {
+      if (!folder || !(folder.audio_count > 6)) return;
+      if (folder.match || folder.release_mbid) return;
+      const signature = folderSuggestionSignature(folder);
+      const cached = folderSuggestions.get(folder.name);
+      // Keep a finished suggestion; retry a failed one; re-run when the folder
+      // changed (count/mtime) or its tags improved.
+      if (cached && cached.signature === signature && cached.status !== 'error') return;
+      folderSuggestions.set(folder.name, { status: 'loading', signature, data: null });
+      folderSuggestionQueue.push({ folder, signature });
+    });
+    pumpFolderSuggestionQueue();
+  }
+
   function buildFolderRow(folder) {
-    const badge = folder.status === 'matched'
-      ? global.itemGroups.statusBadge('complete', { label: 'Matched' })
-      : global.itemGroups.statusBadge('queued', { label: `${folder.audio_count || 0} audio` });
+    // ⭐ "In collection" outranks "Matched"/"N audio". A folder whose tracks are
+    // already in the library is redundant: the cleanup pass will free it on its
+    // next run (see auto_delete_imported_folders), so say why it is here rather
+    // than leaving a bare "N audio" row that reappears every poll.
+    let badge;
+    if (folder.in_library) {
+      badge = global.itemGroups.statusBadge('complete', { label: 'In collection' });
+    } else if (folder.status === 'matched') {
+      badge = global.itemGroups.statusBadge('complete', { label: 'Matched' });
+    } else {
+      badge = global.itemGroups.statusBadge('queued', { label: `${folder.audio_count || 0} audio` });
+    }
+
+    const libraryNote = folder.in_library && folder.audio_count
+      ? `<div class="text-success small mt-1"><i class="bi bi-check2-circle me-1"></i>` +
+        `${Number(folder.in_library_count) || folder.audio_count}/${folder.audio_count} ` +
+        `track${folder.audio_count === 1 ? '' : 's'} already in your library — will be removed by cleanup</div>`
+      : '';
+
+    const showSuggestion = !folder.in_library && !folder.match
+      && !folder.release_mbid && (folder.audio_count || 0) > 6;
+    const suggestionHolder = showSuggestion
+      ? `<div class="folder-suggestion" data-folder-suggestion="${esc(folder.name)}">`
+        + folderSuggestionHtml(folder.name)
+        + '</div>'
+      : '';
 
     const subtitle = (folder.artist && folder.album
       ? `<div class="text-muted small mt-1">${esc(folder.artist)} — ${esc(folder.album)}</div>`
       : '')
+      + libraryNote
+      + suggestionHolder
       + matchedReleaseHtml(folder);
 
     return global.itemGroups.rowShell({
@@ -526,6 +721,9 @@
         bindMatchedTracklistToggles(list);
         restoreOpenTracklists(list);
         honorFolderAnchor();
+        // Look up MusicBrainz only for album-sized folders that have no match;
+        // the cache/change-signature keeps the 60 s poll from re-requesting.
+        enqueueFolderSuggestions(withContent);
       } catch (error) {
         // Same reasoning as the ``success: false`` branch: a transport failure
         // (timeout, 500, gateway HTML) is NOT "no folders". Keep the card
@@ -667,6 +865,56 @@
             });
             await renderUnmatchedFolders({ force: true });
             if (typeof global.loadQueueStatus === 'function') global.loadQueueStatus();
+          } catch (error) {
+            global.toast.error(error.message);
+          }
+        });
+      },
+      '.folder-suggestion-apply': function () {
+        // Stage the association (writes folder_matches only), then import on
+        // confirmation. The suggestion is never applied automatically.
+        const btn = this;
+        return global.buttonState.withBusy(btn, '', async () => {
+          try {
+            const path = btn.dataset.folderPath || '';
+            const mbid = btn.dataset.releaseMbid || '';
+            if (!path || !mbid) {
+              global.toast.error('The suggested release is missing an id.');
+              return;
+            }
+            const staged = await global.api.postJson('/api/downloads/folder/associate', {
+              folder_path: path,
+              mb_id: mbid,
+            });
+            if (staged && staged.success === false) {
+              global.toast.error(staged.error || 'Could not associate the folder.');
+              return;
+            }
+
+            const accepted = await global.ui.confirm({
+              title: 'Import suggested match',
+              message: 'Move this folder into the music library using the suggested release?',
+              detail: 'The match has been staged. Cancel to keep it staged and press Confirm Match later.',
+              tone: 'warning',
+              confirmLabel: 'Import',
+            });
+            if (!accepted) {
+              await renderUnmatchedFolders({ force: true });
+              global.toast.info('Match staged — press Confirm Match to import.');
+              return;
+            }
+
+            const result = await global.api.postJson('/api/downloads/confirm-match', {
+              folder_path: path,
+              release_mbid: mbid,
+            });
+            if (result && result.success === false) {
+              global.toast.error(result.error || 'Import failed.');
+              return;
+            }
+            await renderUnmatchedFolders({ force: true });
+            if (typeof global.loadQueueStatus === 'function') global.loadQueueStatus();
+            global.toast.success('Folder imported.');
           } catch (error) {
             global.toast.error(error.message);
           }

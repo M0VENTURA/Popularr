@@ -439,6 +439,18 @@
           title: 'Cancel all active downloads',
         }));
       }
+      // ⭐ A BACKED-OFF / PENDING-RELEASE album gets a retry HERE, not only on
+      // the failed card. Those rows are ACTIVE (waiting on a backoff window or
+      // a release date), so before this they could only come back when the
+      // scheduler's own due time passed — days away for a weekly release.
+      const retryable = items.some((i) =>
+        ['failed', 'backed_off', 'pending_release'].includes(i.status));
+      if (retryable) {
+        buttons.push(global.itemGroups.actionButton({
+          className: 'btn-outline-warning group-retry', icon: 'bi-arrow-clockwise', data: keyData,
+          title: 'Retry all waiting/failed tracks in this album now',
+        }));
+      }
     }
     if (kind === 'completed') {
       // The album row owns the completed actions — see renderGroupedList.
@@ -1195,19 +1207,26 @@
     return btn && global.buttonState ? global.buttonState.withBusy(btn, '', run) : run();
   }
 
+  //: Statuses a group retry revives. ``backed_off`` and ``pending_release`` are
+  //: ACTIVE rows, not failures, and were previously excluded — so an album
+  //: waiting on a backoff/release date had no button at all.
+  const RETRYABLE_GROUP_STATUSES = ['failed', 'backed_off', 'pending_release'];
+
   async function retryGroup(kind, key, btn) {
     const group = lookupGroup(kind, key);
     if (!group || !group.items.length) return;
 
-    const failed = group.items.filter((i) => i.status === 'failed');
-    if (!failed.length) {
-      notifyError('No failed tracks in this album to retry.');
+    const retryable = group.items.filter((i) =>
+      RETRYABLE_GROUP_STATUSES.includes(i.status));
+    if (!retryable.length) {
+      notifyError('No waiting or failed tracks in this album to retry.');
       return;
     }
 
     const accepted = await confirmFn({
       title: 'Retry album',
-      message: `Re-queue ${failed.length} failed track${failed.length === 1 ? '' : 's'} in "${group.label || ''}"?`,
+      message: `Re-queue ${retryable.length} waiting/failed track${retryable.length === 1 ? '' : 's'} in "${group.label || ''}" now?`,
+      detail: 'This clears the backoff window and the release wait for these tracks.',
       tone: 'primary',
       confirmLabel: 'Retry',
     });
@@ -1215,10 +1234,16 @@
 
     const run = async () => {
       try {
-        for (const item of failed) {
-          await global.api.postJson(`/api/queue/${item.id}/requeue`, {});
+        // ONE request for the whole album instead of N per-item requeues.
+        const data = await global.api.postJson('/api/queue/retry-group', {
+          queue_ids: retryable.map((i) => i.id),
+          statuses: RETRYABLE_GROUP_STATUSES,
+        });
+        if (data && data.success === false) {
+          notifyError(data.error || 'Could not retry this album.');
+          return;
         }
-        notifySuccess(`Retrying ${failed.length} track(s)…`);
+        notifySuccess(`Retrying ${(data && data.updated_count) || retryable.length} track(s)…`);
         await loadQueueStatus();
       } catch (error) {
         notifyError('Error: ' + error.message);
@@ -1397,7 +1422,10 @@
 
     try {
       const data = await global.api.postJson('/api/queue/retry-all-failed', {});
-      notifySuccess(`Re-queued ${data.retried || 0} failed item(s)`);
+      // The server returns ``updated_count`` (see queue_retry_all_failed); the
+      // old ``data.retried`` read was always undefined, so the toast always
+      // claimed "0 failed item(s)" even when it had re-queued them.
+      notifySuccess(`Re-queued ${(data && data.updated_count) || 0} failed item(s)`);
       await loadQueueStatus();
     } catch (error) {
       notifyError('Error: ' + error.message);

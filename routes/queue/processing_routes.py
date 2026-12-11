@@ -31,6 +31,7 @@ from services.downloads.download_processing_service import (
     queue_requeue,
     queue_requeue_all_unmatched,
     queue_retry_all_failed,
+    queue_retry_group,
     queue_status,
     queue_update,
 )
@@ -127,6 +128,19 @@ def api_queue_requeue_all_unmatched() -> Any:
 @queue_processing_bp.route("/api/queue/retry-all-failed", methods=["POST"])
 def api_queue_retry_all_failed() -> Any:
     return _json_response(queue_retry_all_failed())
+
+
+@queue_processing_bp.route("/api/queue/retry-group", methods=["POST"])
+async def api_queue_retry_group() -> Any:
+    """Re-queue one album/group NOW (failed, backed off, or pending release).
+
+    Body: ``{"queue_ids": [int, ...], "statuses": [...]}`` — ``statuses`` is
+    optional and clamped server-side to the retryable set.
+    """
+    payload = (await request.get_json(silent=True)) or {}
+    return _json_response(
+        queue_retry_group(payload.get("queue_ids"), payload.get("statuses"))
+    )
 
 
 @queue_processing_bp.route("/api/queue/clear-outage-misses", methods=["POST"])

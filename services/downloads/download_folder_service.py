@@ -209,6 +209,86 @@ def _imported_source_paths() -> set[str]:
     return imported
 
 
+def _library_text(value: Any) -> str:
+    """Normalise a name/title for collection comparison (case/punctuation-insensitive)."""
+    try:
+        from helpers.normalization_service import normalize_string
+
+        return normalize_string(str(value or ""))
+    except Exception:
+        return str(value or "").strip().casefold()
+
+
+def _library_index() -> dict[str, Any]:
+    """One read of the collection: file paths + per-album title sets.
+
+    ⚠️ ONE QUERY, NOT ONE PER FILE. The downloads-folder endpoint is the slowest
+    on the page (20s walk + 6s tag budget); a per-file ``SELECT`` would blow it
+    up exactly as the old ``already_in_library`` loop did. The result is
+    materialised into sets and reused for every folder.
+
+    Returns ``{"paths": set[str], "album_titles": {(artist_key, album_key): {title_key}}}``.
+    """
+    paths: set[str] = set()
+    album_titles: dict[tuple[str, str], set[str]] = {}
+    try:
+        with db_session() as session:
+            rows = session.execute(text(
+                "SELECT file_path, COALESCE(NULLIF(album_artist, ''), artist) AS artist, "
+                "album, title FROM tracks"
+            )).fetchall() or []
+        for row in rows:
+            file_path, artist, album, title = row[0], row[1], row[2], row[3]
+            if file_path:
+                paths.add(os.path.normpath(str(file_path)))
+            artist_key = _library_text(artist)
+            album_key = _library_text(album)
+            if artist_key and album_key:
+                album_titles.setdefault((artist_key, album_key), set()).add(
+                    _library_text(title)
+                )
+    except Exception as exc:
+        logger.debug("Library index lookup failed", error=str(exc))
+    return {"paths": paths, "album_titles": album_titles}
+
+
+def _folder_is_in_library(
+    full: str,
+    entry: str,
+    audio: list[dict[str, Any]],
+    library: dict[str, Any],
+) -> tuple[bool, int]:
+    """Is EVERY audio file already in the collection? Marks each file ``in_library``.
+
+    A file counts as present when either
+      * its normalised path is a ``tracks.file_path`` (an exact re-download), or
+      * its normalised TITLE is one of the library titles for the folder's
+        derived (artist, album) — a re-download to a different path.
+
+    Requires ALL audio files to match, so a folder with different tracks (a
+    deluxe edition, a different pressing) is never treated as redundant.
+    """
+    count = 0
+    library_paths: set[str] = library.get("paths") or set()
+    album_titles: dict[tuple[str, str], set[str]] = library.get("album_titles") or {}
+
+    group = _derive_folder_group(entry, audio)
+    artist_key = _library_text(group.get("artist"))
+    album_key = _library_text(group.get("album"))
+    titles = album_titles.get((artist_key, album_key), set()) if artist_key and album_key else set()
+
+    for f in audio:
+        path_hit = os.path.normpath(
+            os.path.join(full, f.get("name") or "")
+        ) in library_paths
+        title_hit = bool(titles) and _library_text(f.get("title") or "") in titles
+        f["in_library"] = bool(path_hit or title_hit)
+        if f["in_library"]:
+            count += 1
+
+    return (bool(audio) and count == len(audio)), count
+
+
 def _read_audio_metadata(folder_path: str, file_name: str) -> dict[str, str]:
     try:
         from helpers.metadata_reader import read_mp3_metadata
@@ -629,6 +709,7 @@ def get_unmatched_folders() -> dict[str, Any]:
 
         archive_dir = resolve_original_archive_dir()
         imported = _imported_source_paths()
+        library = _library_index()
 
         # ⚠️ ONE QUERY, NOT TWO. ``_tracked_monitoring_folders()`` and the
         # tracked_releases loop below both called
@@ -710,6 +791,15 @@ def get_unmatched_folders() -> dict[str, Any]:
                     "group_key": group.get("group_key") or entry,
                 }
 
+            # ⭐ IS THIS ALREADY IN THE COLLECTION? The old ``status`` only looked
+            # at queue-import bookkeeping, folder_matches and tracked releases —
+            # never ``tracks`` — so a re-download of an owned album stayed in the
+            # list forever. Flag it (and the UI badges it); cleanup also uses the
+            # same verdict to free the folder (see auto_delete_imported_folders).
+            _in_library, _in_library_count = _folder_is_in_library(
+                full, entry, audio, library
+            )
+
             folders.append({
                 "type": "unmatched",
                 "name": full,
@@ -732,6 +822,8 @@ def get_unmatched_folders() -> dict[str, Any]:
                 "artist": group["artist"],
                 "album": group["album"],
                 "group_key": group["group_key"],
+                "in_library": bool(_in_library),
+                "in_library_count": int(_in_library_count),
             })
 
         folders.sort(
@@ -1019,7 +1111,8 @@ def auto_delete_imported_folders() -> int:
         archive_dir = resolve_original_archive_dir()
         tracked = _tracked_monitoring_folders()
         imported = _imported_source_paths()
-        
+        library = _library_index()
+
         for full, _entry in _iter_matched_folder_candidates(downloads_dir, archive_dir):
             if os.path.normpath(full) in tracked:
                 continue
@@ -1027,13 +1120,32 @@ def auto_delete_imported_folders() -> int:
             audio = [f for f in files if f.get("is_audio")]
             if not audio:
                 continue
-            if all(
+
+            # ⭐ ALSO FREE A FOLDER WHOSE TRACKS ARE ALREADY IN THE COLLECTION.
+            #
+            # Queue bookkeeping only records files THIS app moved. A re-download
+            # of an owned album (a different folder/path) never appears there, so
+            # it sat in the list forever. The library check uses the same verdict
+            # as the panel: exact path, or same album + normalised title for
+            # EVERY audio file. Tags are needed for the title half, and the
+            # shared (path, mtime, size) cache makes repeat passes cheap.
+            for f in audio:
+                f.update(_cached_audio_metadata(full, f.get("name") or ""))
+            in_library, _count = _folder_is_in_library(
+                full, _entry, audio, library
+            )
+
+            if in_library or all(
                 os.path.normpath(os.path.join(full, f["name"])) in imported
                 for f in audio
             ):
                 shutil.rmtree(full)
                 deleted += 1
-                logger.info("Auto-deleted fully-imported folder", path=full)
+                logger.info(
+                    "Auto-deleted fully-imported/in-collection folder",
+                    path=full,
+                    in_library=bool(in_library),
+                )
     except Exception as exc:
         logger.error("Error auto-deleting imported folders", error=str(exc), exc_info=True)
     return deleted
