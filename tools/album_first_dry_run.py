@@ -37,6 +37,7 @@ except Exception:
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from services.enrichment import genre_audit  # noqa: E402
 from services.enrichment import genre_selection as gs  # noqa: E402
 from services.enrichment.genre_vocabulary import get_vocabulary  # noqa: E402
 
@@ -202,6 +203,11 @@ def build_record(r):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="")
+    ap.add_argument(
+        "--audit-csv",
+        default="",
+        help="write one row per lost specific genre (child, parent, sources, core)",
+    )
     args = ap.parse_args(argv)
 
     raw = load_csv(args.csv) if args.csv else load_db()
@@ -296,6 +302,19 @@ def main(argv=None):
                                       "album": "", "artist": "", "kind": ""})
     needs_evidence = 0
 
+    # ── Audit accumulators (specific child vs selected parent) ───────────
+    # Named-but-dropped specific genres, broken down by the sources that named
+    # each side. This is what answers "would the lower-voted specific be more
+    # accurate?" and "is Discogs supplying the broad parent?".
+    ancestor_cache: dict[str, set[str]] = {}
+    specific_loss = Counter()                        # (child, parent) -> tracks
+    specific_loss_child_src = defaultdict(Counter)   # pair -> source -> tracks
+    specific_loss_parent_src = defaultdict(Counter)
+    specific_loss_votes = Counter()                  # lower / equal / higher
+    specific_loss_examples = defaultdict(list)
+    root_pressure = defaultdict(Counter)             # source -> counters
+    audit_rows: list[dict[str, str]] = []
+
     for key, recs in albums.items():
         assigned = []
         for rec in recs:
@@ -324,6 +343,57 @@ def main(argv=None):
             if not core and rec["cur"]:
                 core = set(rec["cur"])
                 needs_evidence += 1
+
+            # ── AUDIT: a specific genre was NAMED but a parent was selected ──
+            for audit_row in genre_audit.specific_loss_rows(
+                rec["prov"], core, vocab, ancestor_cache=ancestor_cache
+            ):
+                pair = (audit_row["child"], audit_row["parent"])
+                specific_loss[pair] += 1
+                for source in audit_row["child_sources"]:
+                    specific_loss_child_src[pair][source] += 1
+                for source in audit_row["parent_sources"]:
+                    specific_loss_parent_src[pair][source] += 1
+                if audit_row["lower_voted"]:
+                    specific_loss_votes["lower"] += 1
+                elif audit_row["equal_voted"]:
+                    specific_loss_votes["equal"] += 1
+                else:
+                    specific_loss_votes["higher"] += 1
+                if len(specific_loss_examples[pair]) < 2:
+                    specific_loss_examples[pair].append(
+                        {
+                            "artist": rec["album_artist"] or rec["artist"],
+                            "album": rec["album"],
+                            "title": rec["title"],
+                            "child_sources": audit_row["child_sources"],
+                            "parent_sources": audit_row["parent_sources"],
+                        }
+                    )
+                if args.audit_csv:
+                    audit_rows.append(
+                        {
+                            "artist": rec["album_artist"] or rec["artist"],
+                            "album": rec["album"],
+                            "title": rec["title"],
+                            "child": audit_row["child"],
+                            "parent": audit_row["parent"],
+                            "child_sources": ";".join(audit_row["child_sources"]),
+                            "parent_sources": ";".join(audit_row["parent_sources"]),
+                            "child_source_count": str(audit_row["child_source_count"]),
+                            "parent_source_count": str(audit_row["parent_source_count"]),
+                            "core": ";".join(sorted(core)),
+                        }
+                    )
+            for root_row in genre_audit.root_pressure_rows(rec["prov"], core, vocab):
+                bucket = root_pressure[root_row["source"]]
+                bucket["roots"] += 1
+                if root_row["same_family_specific_selected"]:
+                    bucket["redundant"] += 1
+                elif root_row["family_selected"]:
+                    bucket["sole_representative"] += 1
+                else:
+                    bucket["family_absent"] += 1
 
             assigned.append(core)
             cur, new = rec["cur"], core
@@ -411,6 +481,69 @@ def main(argv=None):
             for album_name, genres in studio[:3]:
                 shown = ", ".join(genres) if genres else "<none resolved>"
                 print(f"      {'':18s} {album_name[:34]:34s} -> {shown}")
+
+    print("\nSPECIFIC SUBGENRE LOSS (named specific, broader parent selected)")
+    total_loss = sum(specific_loss.values())
+    if not total_loss:
+        print("  none")
+    else:
+        votes = specific_loss_votes
+        print(
+            f"  {total_loss:,} track-genre losses across "
+            f"{len(specific_loss):,} child/parent pairs"
+        )
+        print(
+            "  specific had FEWER naming sources than the parent: "
+            f"{votes['lower']:,} ({votes['lower'] / total_loss:.1%}) · "
+            f"equal: {votes['equal']:,} · more: {votes['higher']:,}"
+        )
+        for (child, parent), count in specific_loss.most_common(15):
+            child_src = ", ".join(
+                f"{source}:{n}"
+                for source, n in specific_loss_child_src[(child, parent)].most_common()
+            )
+            parent_src = ", ".join(
+                f"{source}:{n}"
+                for source, n in specific_loss_parent_src[(child, parent)].most_common()
+            )
+            print(
+                f"  {count:>7d}  {child:28s} -> {parent:22s} "
+                f"child[{child_src}] parent[{parent_src}]"
+            )
+        print("  examples:")
+        for (child, parent), _count in specific_loss.most_common(3):
+            example = specific_loss_examples[(child, parent)][0]
+            print(
+                f"    {example['artist'][:20]:20s} | {example['album'][:28]:28s} | "
+                f"{example['title'][:26]:26s} | {child} <- "
+                f"{','.join(example['child_sources'])} ; {parent} <- "
+                f"{','.join(example['parent_sources'])}"
+            )
+
+    print("\nSOURCE ROOT PRESSURE (specificity-0 values)")
+    if not root_pressure:
+        print("  none")
+    else:
+        print(
+            f"  {'source':12s} {'roots':>8s} {'redundant':>18s} "
+            f"{'sole-family':>12s} {'family absent':>14s}"
+        )
+        for source in sorted(root_pressure):
+            bucket = root_pressure[source]
+            roots = bucket["roots"] or 1
+            print(
+                f"  {source:12s} {bucket['roots']:>8,} "
+                f"{bucket['redundant']:>10,} ({bucket['redundant'] / roots:>5.1%}) "
+                f"{bucket['sole_representative']:>12,} "
+                f"{bucket['family_absent']:>14,}"
+            )
+
+    if args.audit_csv and audit_rows:
+        with open(args.audit_csv, "w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(audit_rows[0]))
+            writer.writeheader()
+            writer.writerows(audit_rows)
+        print(f"\nAUDIT CSV: {args.audit_csv} ({len(audit_rows):,} rows)")
 
 
 if __name__ == "__main__":
