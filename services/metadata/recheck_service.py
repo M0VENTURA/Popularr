@@ -193,7 +193,11 @@ def recheck_pending_albums(limit: int = 200) -> dict[str, Any]:
 
 
 def apply_clean_proposal(
-    artist: str, album: str, proposal: dict[str, Any]
+    artist: str,
+    album: str,
+    proposal: dict[str, Any],
+    *,
+    exclude_fields: frozenset[str] = frozenset(),
 ) -> None:
     """Save one CLEAN proposal, then clear its stash.
 
@@ -201,6 +205,11 @@ def apply_clean_proposal(
     SHARED writer. Album-level fields fan out across the album first; each
     track's own proposed fields follow. Anything the proposal does not mention is
     left alone — a recheck must not "normalise" a field nobody proposed.
+
+    ``exclude_fields`` leaves named fields UNAPPLIED (they stay for review).
+    The scan uses it for ``title``: a title rename that failed the confidence
+    gate must not be written, while every other proposed change (recording and
+    release-track identities, composer, …) IS applied in apply mode.
 
     ⚠️ GENRES ARE FILLED, NOT OVERWRITTEN. ``apply_track_field_payloads`` fills
     the album's genre list only onto ids with no genre evidence of their own, the
@@ -215,7 +224,7 @@ def apply_clean_proposal(
         payload: dict[str, Any] = {"id": track_id}
         for change in track.get("changes") or []:
             field = str(change.get("field") or "").strip()
-            if not field:
+            if not field or field in exclude_fields:
                 continue
             # ⚠️ Identity columns are set by the explicit match/merge actions,
             # never by "this field differs". A recheck that repointed them would

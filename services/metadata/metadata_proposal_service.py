@@ -1343,6 +1343,42 @@ def propose_album_metadata(
     }
 
 
+def limit_proposal_to_fields(
+    proposal: dict[str, Any], fields: set[str] | frozenset[str]
+) -> dict[str, Any]:
+    """A copy of *proposal* containing only track changes in *fields*.
+
+    Used in APPLY mode: after the scan writes everything it can, only the
+    fields that genuinely need review (an unconfident title rename) are stashed.
+    Album-level changes and tracks left with no changes are dropped, and the
+    counts/``has_updates`` are recomputed so a page cannot offer an empty
+    review.
+    """
+    wanted = {str(field) for field in (fields or ())}
+    track_changes: list[dict[str, Any]] = []
+    for entry in proposal.get("track_changes") or []:
+        changes = [
+            change
+            for change in (entry.get("changes") or [])
+            if str(change.get("field") or "") in wanted
+        ]
+        if changes:
+            kept = dict(entry)
+            kept["changes"] = changes
+            track_changes.append(kept)
+
+    counts = dict(proposal.get("counts") or {})
+    counts["tracks_changed"] = len(track_changes)
+    counts["track_changes"] = sum(len(entry["changes"]) for entry in track_changes)
+
+    result = dict(proposal)
+    result["album_changes"] = []
+    result["track_changes"] = track_changes
+    result["counts"] = counts
+    result["has_updates"] = bool(track_changes)
+    return result
+
+
 def album_duration_checks(
     artist: str,
     album: str,

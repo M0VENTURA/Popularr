@@ -4826,6 +4826,7 @@ def run_scan(
                         # read must not silently re-point rows at another release
                         # or artist. ``apply_clean_proposal`` enforces that.
                         _album_fields_settled = False
+                        _album_apply_failed = False
                         if _release_mbid and not _recommend_only:
                             try:
                                 from services.metadata.metadata_proposal_service import (
@@ -4875,15 +4876,20 @@ def run_scan(
                                     error=str(_apply_exc),
                                 )
                                 _album_fields_settled = False
+                                _album_apply_failed = True
 
                         if _release_mbid and not _album_fields_settled and (
-                            _recommend_only or _has_title_gap
+                            _recommend_only or _has_title_gap or _album_apply_failed
                         ):
                             from services.metadata.metadata_proposal_service import (
+                                limit_proposal_to_fields,
                                 propose_album_metadata,
                             )
                             from services.metadata.pending_update_service import (
                                 stash_album_recommendations,
+                            )
+                            from services.metadata.recheck_service import (
+                                apply_clean_proposal,
                             )
 
                             _proposal = propose_album_metadata(
@@ -4895,11 +4901,75 @@ def run_scan(
                                 # every single-disc album in "needs review".
                                 include_disc_clear=False,
                             )
-                            _stash = stash_album_recommendations(artist, album, _proposal)
+                            if _recommend_only or _album_apply_failed:
+                                # Recommend-only, or the album-level apply
+                                # failed: offer the WHOLE proposal.
+                                _review_proposal = _proposal
+                            else:
+                                # ⭐ APPLY MODE + a title gap. Write every change
+                                # the scan can write (recording and release-track
+                                # identities, composer, …) and leave ONLY the
+                                # unconfident title for review.
+                                #
+                                # Reported: with apply_during_scan ON, albums
+                                # still showed "MusicBrainz Recording ID" and
+                                # "Release Track ID" rows waiting for review. The
+                                # full proposal was stashed verbatim, so values
+                                # the scan was supposed to apply sat behind a
+                                # save button that never applied them (the stash
+                                # is a review, not a writer).
+                                apply_clean_proposal(
+                                    artist,
+                                    album,
+                                    _proposal,
+                                    exclude_fields=frozenset({"title"}),
+                                )
+                                _review_proposal = limit_proposal_to_fields(
+                                    _proposal, {"title"}
+                                )
+
+                            _stash = stash_album_recommendations(
+                                artist, album, _review_proposal
+                            )
                             if _stash.get("stashed"):
                                 logger.debug(
                                     "[METADATA_REVIEW] stashed unapplied MusicBrainz changes for review",
                                     artist=artist, album=album, stashed=_stash.get("stashed"),
+                                )
+                        elif not _recommend_only and (
+                            _release_mbid or _album_fields_settled
+                        ):
+                            # ⭐ APPLY MODE WITH NOTHING TO OFFER. A stash left by
+                            # an earlier recommend-only scan must not keep the
+                            # album "waiting for review" forever. Only clear when
+                            # the scan actually resolved the release: an
+                            # unreachable MusicBrainz must not erase a review it
+                            # could not re-derive.
+                            try:
+                                from services.metadata.pending_update_service import (
+                                    discard_album_recommendations,
+                                )
+
+                                discard_album_recommendations(artist, album)
+                            except Exception as exc:
+                                logger.debug(
+                                    "Could not clear the album's stale review stash",
+                                    artist=artist, album=album, error=str(exc),
+                                )
+                            if _album_fields_settled:
+                                logger.debug(
+                                    "[METADATA_REVIEW] album fields applied and titles already correct — nothing to offer",
+                                    artist=artist, album=album,
+                                )
+                            elif _release_mbid:
+                                logger.debug(
+                                    "[METADATA_REVIEW] release titles already applied — nothing to offer",
+                                    artist=artist, album=album,
+                                )
+                            else:
+                                logger.debug(
+                                    "[METADATA_REVIEW] no release MBID resolved — nothing to recommend",
+                                    artist=artist, album=album,
                                 )
                         elif _album_fields_settled:
                             logger.debug(
