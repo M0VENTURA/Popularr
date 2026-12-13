@@ -734,6 +734,26 @@ async def api_album_musicbrainz_lookup() -> Any:
     return jsonify(result), status_code
 
 
+@album_bp.route("/<path:artist>/<path:album>/freshness", methods=["GET"])
+async def api_album_freshness(artist: str, album: str) -> Any:
+    """Compare the album's database timestamps with its files' newest mtime.
+
+    Backs the scan sheet's "Skip if files unchanged" control: the page shows
+    both times before a remote scan and can skip when nothing changed.
+    """
+    artist, album = unquote(artist), unquote(album)
+    from services.metadata.album_freshness_service import album_freshness
+
+    try:
+        result = await asyncio.wait_for(
+            asyncio.to_thread(album_freshness, artist, album),
+            timeout=_MB_LOOKUP_DEADLINE_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        return jsonify({"success": False, "error": "Timed out comparing files"}), 504
+    return jsonify({"success": True, **result})
+
+
 @album_bp.route("/musicbrainz/release-group/releases", methods=["POST"])
 async def api_release_group_releases() -> Any:
     """Fetch all specific releases in a MusicBrainz release group."""

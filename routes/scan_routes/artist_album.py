@@ -9,6 +9,7 @@ Routes should remain thin:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from urllib.parse import unquote
 
@@ -192,10 +193,30 @@ async def scan_album_custom():
     artist = (form.get("artist") or "").strip()
     album = (form.get("album") or "").strip()
     force = form_bool(form.get("force"))
+    # Opt-in: compare the album's database stamps with its files' mtimes and
+    # skip a rescan when nothing on disk changed since the last update.
+    skip_if_unchanged = form_bool(form.get("skip_if_unchanged"))
 
     if not artist or not album:
         await flash("Error: Artist and album name are required", "danger")
         return redirect(url_for("ui.dashboard"))
+
+    if skip_if_unchanged:
+        try:
+            from services.metadata.album_freshness_service import album_freshness
+
+            freshness = await asyncio.to_thread(album_freshness, artist, album)
+        except Exception as exc:
+            logger.debug("Album freshness check failed", exc_info=exc)
+            freshness = {}
+        if freshness.get("files_checked") and not freshness.get("files_changed"):
+            await flash(
+                "Skipped: the album's files have not changed since the last "
+                "database update "
+                f"(newest file {freshness.get('newest_file_mtime') or 'unknown'}).",
+                "info",
+            )
+            return redirect_for_album(artist, album)
 
     mode_label = "Forced" if force else "Changes Only"
 

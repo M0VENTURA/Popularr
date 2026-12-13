@@ -399,6 +399,15 @@
     add('artist', _context.artist || '');
     if (_scope === 'album') add('album', _context.album || '');
     if (force) add('force', '1');
+    // Album-only opt-in: the server compares the DB stamps with the files'
+    // mtimes and skips the rescan when nothing changed.
+    if (
+      _scope === 'album'
+      && el('scanSkipIfUnchanged')
+      && el('scanSkipIfUnchanged').checked
+    ) {
+      add('skip_if_unchanged', '1');
+    }
     Object.entries(stages || {}).forEach(([name, enabled]) => {
       if (enabled) add(name, '1');
     });
@@ -563,6 +572,42 @@
 
   let sheet = null;
 
+  /**
+   * Fill the album-only "skip if unchanged" line.
+   *
+   * Compares the last database update with the newest file mtime so the user
+   * can see, BEFORE forcing, whether a remote scan has anything new to read.
+   * Never throws: a failed comparison just leaves the line blank and the
+   * checkbox usable.
+   */
+  async function loadFreshness(artist, album) {
+    const line = el('scanFreshnessLine');
+    if (!line) return;
+    line.textContent = 'Checking the last database update and file timestamps…';
+    const fmt = (value) => {
+      if (!value) return 'unknown';
+      const parsed = new Date(value);
+      return isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+    };
+    try {
+      const url = '/api/album/' + encodeURIComponent(artist) + '/'
+        + encodeURIComponent(album) + '/freshness';
+      const data = await global.api.getJson(url);
+      if (!data || data.success === false) {
+        line.textContent = 'Could not compare the database and file timestamps.';
+        return;
+      }
+      const verdict = data.files_changed
+        ? 'Files changed since the last database update.'
+        : 'Files unchanged since the last database update.';
+      line.textContent =
+        `DB last updated: ${fmt(data.db_last_updated)} · ` +
+        `Newest file: ${fmt(data.newest_file_mtime)}. ${verdict}`;
+    } catch (_error) {
+      line.textContent = 'Could not compare the database and file timestamps.';
+    }
+  }
+
   function open(opts) {
     const config = opts || {};
     _scope = config.scope || 'library';
@@ -602,6 +647,19 @@
       if (box) box.checked = true;
     });
     syncOptionState();
+
+    // Album-only freshness comparison. The checkbox is opt-in and starts clear,
+    // matching Force — the user must choose to skip.
+    const freshnessWrap = el('scanSkipIfUnchangedWrap');
+    if (freshnessWrap) {
+      freshnessWrap.classList.toggle('d-none', _scope !== 'album');
+    }
+    if (el('scanSkipIfUnchanged')) el('scanSkipIfUnchanged').checked = false;
+    if (_scope === 'album' && _context.artist && _context.album) {
+      loadFreshness(_context.artist, _context.album);
+    } else if (el('scanFreshnessLine')) {
+      el('scanFreshnessLine').textContent = '';
+    }
 
     if (!sheet && global.bootstrap && global.bootstrap.Offcanvas) {
       sheet = global.bootstrap.Offcanvas.getOrCreateInstance(node);

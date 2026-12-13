@@ -463,21 +463,23 @@ async def api_musicbrainz_search() -> Any:
     # tables — the album-page lookup and universal search request it.
     with_tracklists = bool(payload.get("with_tracklists", False))
 
-    # ⭐ AN OUTAGE MUST NOT LOOK LIKE "NO RESULTS".
+    # ⭐ AN OUTAGE MUST NOT LOOK LIKE "NO RESULTS" — AND MUST NOT DISCARD THE
+    # LOCAL RESULTS EITHER.
     #
     # This endpoint merges a local cache with several MusicBrainz fallbacks
     # (exact → looser → artist-only). A dropped request returns ``[]`` without
     # raising, so an outage used to produce a DIFFERENT partial subset on every
     # refresh — the reported "1 result, refresh, 2 results" in the release modal.
-    # Fail fast with one clear error instead.
+    # Keep the search running against the local cache and flag it as degraded,
+    # rather than returning a hard error or a smaller, confident-looking list.
+    _degraded_reason = ""
     try:
         if not _get_mb_client().is_available():
-            return jsonify({
-                "success": False,
-                "error": "MusicBrainz is temporarily unavailable (overloaded). "
-                         "Please try again in a minute.",
-                "releases": [],
-            }), 503
+            _degraded_reason = (
+                "Search is slowed because MusicBrainz is temporarily "
+                "unavailable (circuit breaker open). Showing cached results "
+                "only; the list may be incomplete."
+            )
     except Exception:
         pass
 
@@ -747,7 +749,11 @@ async def api_musicbrainz_search() -> Any:
         except Exception as exc:
             logger.debug("Local missing-releases merge failed", error=str(exc))
 
-        if track:
+        if _degraded_reason:
+            # Keep the local/cached results; the MusicBrainz queries would only
+            # be dropped while the breaker is open.
+            pass
+        elif track:
             track_parts = [f'recording:"{_esc(track)}"']
             if artist:
                 track_parts.append(f'artist:"{_esc(artist)}"')
@@ -937,18 +943,26 @@ async def api_musicbrainz_search() -> Any:
             # A test double / older client without the breaker probe: treat it
             # as available and rely on the drop counter.
             _client_available = True
-        if circuit_drop_count() > _drops_before or not _client_available:
+        if not _degraded_reason and (
+            circuit_drop_count() > _drops_before or not _client_available
+        ):
             # A request was dropped by the breaker during this search, so the
-            # list is incomplete. Returning it would be indistinguishable from a
-            # genuine small result set and would change on the next refresh.
-            return jsonify({
-                "success": False,
-                "error": "MusicBrainz is temporarily unavailable (overloaded). "
-                         "Please try again in a minute.",
-                "releases": [],
-            }), 503
+            # list is incomplete. Returning it without a flag would be
+            # indistinguishable from a genuine small result set and would change
+            # on the next refresh; keep what we have, but say it is degraded.
+            _degraded_reason = (
+                "Search is slowed because MusicBrainz is temporarily "
+                "unavailable (circuit breaker open). Showing cached results "
+                "only; the list may be incomplete."
+            )
 
-        return jsonify({"success": True, "releases": releases})
+        response: dict[str, Any] = {"success": True, "releases": releases}
+        if _degraded_reason:
+            response["degraded"] = True
+            response["warning"] = _degraded_reason
+            # The breaker window; the page may retry once it has passed.
+            response["retry_after_seconds"] = 60
+        return jsonify(response)
     except Exception as exc:
         logger.error("MusicBrainz search failed", error=str(exc), exc_info=True)
         return jsonify({"error": str(exc)}), 500

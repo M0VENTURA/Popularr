@@ -40,6 +40,70 @@
 
   const SEARCH_ENDPOINT = '/api/musicbrainz/search';
   const MODAL_ID = 'musicBrainzModal';
+
+  // ⭐ CONTINUED POLLING WHILE MUSICBRAINZ IS DEGRADED.
+  //
+  // The server answers a search during a provider outage with
+  // ``degraded: true`` + ``retry_after_seconds`` and the cached results. Keep
+  // polling until the breaker closes, and let the user stop it. Every search
+  // bumps ``_mbPollToken``; a timer whose token no longer matches is stale and
+  // does nothing, so a new search or Stop cannot be overwritten by an old poll.
+  const DEGRADED_POLL_CAP_SECONDS = 60;
+  let _mbPollTimer = null;
+  let _mbPollToken = 0;
+  let _mbAbort = null;
+
+  function _cancelInFlight() {
+    if (_mbPollTimer) {
+      clearTimeout(_mbPollTimer);
+      _mbPollTimer = null;
+    }
+    if (_mbAbort) {
+      try { _mbAbort.abort(); } catch (_error) { /* already finished */ }
+      _mbAbort = null;
+    }
+  }
+
+  function _scheduleDegradedPoll(seconds, token) {
+    if (_mbPollTimer) clearTimeout(_mbPollTimer);
+    const wait = Math.max(
+      5, Math.min(Number(seconds) || 60, DEGRADED_POLL_CAP_SECONDS)
+    );
+    _mbPollTimer = setTimeout(function () {
+      _mbPollTimer = null;
+      if (token !== _mbPollToken) return; // a newer search or Stop superseded us
+      performSearch({ silent: true });
+    }, wait * 1000);
+    return wait;
+  }
+
+  function _degradedBanner(warning, waitSeconds) {
+    const when = waitSeconds
+      ? `<span class="text-muted ms-1">Retrying in ${waitSeconds}s…</span>`
+      : '';
+    return '<div class="alert alert-warning py-2 px-3 small mb-2">' +
+      `<i class="bi bi-exclamation-triangle me-1"></i>${esc(warning)}${when} ` +
+      '<button type="button" class="btn btn-sm btn-link p-0 align-baseline ms-1" ' +
+      'data-mb-stop>Stop</button></div>';
+  }
+
+  function _wireStop(container) {
+    const stop = container ? container.querySelector('[data-mb-stop]') : null;
+    if (stop) stop.addEventListener('click', stopSearch);
+  }
+
+  function stopSearch() {
+    _cancelInFlight();
+    _mbPollToken += 1; // invalidate the timer that was just cleared
+    const resultsEl = document.getElementById('mbSearchResults')
+      || document.getElementById('mbResults');
+    if (resultsEl) {
+      resultsEl.innerHTML =
+        '<div class="alert alert-secondary py-2 px-3 small">' +
+        '<i class="bi bi-stop-circle me-1"></i>Search stopped. MusicBrainz is ' +
+        'still unavailable; cached results may be incomplete.</div>';
+    }
+  }
   const DEFAULT_LIMIT = 25;
 
   /** Fields the shared form exposes, in payload order. */
@@ -177,6 +241,12 @@
     modalEl.addEventListener('shown.bs.modal', function runOnce() {
       performSearch();
     }, { once: true });
+
+    // A closed modal must not keep polling in the background.
+    modalEl.addEventListener('hidden.bs.modal', function cancelPolls() {
+      _cancelInFlight();
+      _mbPollToken += 1;
+    }, { once: true });
   }
 
   /**
@@ -251,7 +321,12 @@
    * Run a search from the current form state.
    * @returns {Promise<void>}
    */
-  async function performSearch() {
+  async function performSearch(options = {}) {
+    const silent = !!options.silent;
+    // A new search — or the next poll — supersedes any pending timer and aborts
+    // an in-flight request, so a stale response cannot overwrite a newer one.
+    _cancelInFlight();
+    const token = ++_mbPollToken;
     let artist = fieldValue('mbSearchArtist');
     const album = fieldValue('mbSearchAlbum');
     const track = fieldValue('mbSearchTrack');
@@ -282,7 +357,7 @@
 
     const resultsEl = document.getElementById('mbSearchResults')
       || document.getElementById('mbResults');
-    if (resultsEl) {
+    if (resultsEl && !silent) {
       resultsEl.innerHTML =
         '<div class="text-center mt-4"><div class="spinner-border text-info"></div>' +
         '<p class="mt-2 text-muted">Searching MusicBrainz…</p></div>';
@@ -306,7 +381,16 @@
         global._mbSearchWithReleases = false;
       }
 
-      const data = await global.api.postJson(SEARCH_ENDPOINT, payload);
+      const controller = typeof AbortController === 'function'
+        ? new AbortController()
+        : null;
+      _mbAbort = controller;
+      const data = await global.api.postJson(
+        SEARCH_ENDPOINT,
+        payload,
+        controller ? { signal: controller.signal } : {},
+      );
+      if (_mbAbort === controller) _mbAbort = null;
 
       if (data && data.error) {
         if (resultsEl) {
@@ -318,6 +402,23 @@
       }
 
       let releases = data.releases || [];
+
+      // ⭐ A DEGRADED RESPONSE STILL CARRIES RESULTS.
+      //
+      // When MusicBrainz's circuit breaker is open the server returns the local
+      // cache with ``degraded: true`` and a warning. Show those results and say
+      // the search is slowed — do not hide them as if nothing was found.
+      const warning = data.warning || (data.degraded
+        ? 'Search is slowed because MusicBrainz is temporarily unavailable.'
+        : '');
+
+      // Keep polling while the server says it is degraded; Stop cancels it.
+      let retrySeconds = 0;
+      if (data.degraded || warning) {
+        retrySeconds = _scheduleDegradedPoll(
+          data.retry_after_seconds || 60, token
+        );
+      }
 
       if (typeFilter) {
         const want = typeFilter.toLowerCase();
@@ -339,15 +440,18 @@
 
       if (!releases.length) {
         if (resultsEl) {
-          resultsEl.innerHTML =
+          const notice = warning ? _degradedBanner(warning, retrySeconds) : '';
+          resultsEl.innerHTML = notice +
             '<div class="alert alert-info"><i class="bi bi-info-circle"></i> ' +
             `No releases found for "${esc(query)}"</div>`;
+          _wireStop(resultsEl);
         }
         return;
       }
 
-      renderResults(resultsEl, releases);
+      renderResults(resultsEl, releases, warning, retrySeconds);
     } catch (error) {
+      if (error && error.name === 'AbortError') return; // superseded/stopped
       if (resultsEl) {
         resultsEl.innerHTML =
           `<div class="alert alert-danger"><i class="bi bi-exclamation-triangle"></i> Error: ${esc(error.message)}</div>`;
@@ -358,7 +462,7 @@
   /** Release objects for the rendered cards, keyed by index. */
   const resultCache = [];
 
-  function renderResults(container, releases) {
+  function renderResults(container, releases, warning = '', retrySeconds = 0) {
     if (!container) return;
 
     resultCache.length = 0;
@@ -426,7 +530,9 @@
         </div>`;
     }).join('');
 
-    container.innerHTML = `<div class="list-group">${cards}</div>`;
+    const notice = warning ? _degradedBanner(warning, retrySeconds) : '';
+    container.innerHTML = notice + `<div class="list-group">${cards}</div>`;
+    _wireStop(container);
 
     container.querySelectorAll('.mb-select-match').forEach((btn) => {
       btn.addEventListener('click', function () {
@@ -579,6 +685,8 @@
    * nowhere — clicking it threw ReferenceError and nothing cleared.
    */
   function clearSearch() {
+    _cancelInFlight();
+    _mbPollToken += 1;
     ['mbSearchArtist', 'mbSearchAlbum', 'mbSearchTrack', 'mbSearchYear', 'mbSearchInput']
       .forEach((id) => {
         const el = document.getElementById(id);

@@ -199,6 +199,83 @@ def _album_is_release_bound(tracks: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _provider_wait_max_seconds() -> float:
+    """Cap for one MusicBrainz pause. 0 disables the cap (wait indefinitely)."""
+    try:
+        value = float(
+            get_feature("provider_outage_max_wait_seconds", 6 * 3600) or 0
+        )
+    except Exception:
+        value = 6 * 3600.0
+    return max(0.0, value)
+
+
+def _wait_for_musicbrainz(
+    *,
+    artist: str,
+    album: str,
+    should_stop: Callable[[], bool] | None = None,
+) -> bool:
+    """Pause the scan while the MusicBrainz circuit breaker is open.
+
+    ⭐ COMPLETENESS OVER SPEED. Continuing while the breaker is open drops every
+    MusicBrainz request (no network, no progress) and leaves the album with
+    holes that force a whole extra scan later. The scan instead WAITS for the
+    breaker to close and then finishes the same album — the requested
+    behaviour for a scan that must complete fully.
+
+    The heartbeat is TOUCHED while waiting (with an explicit activity line) so
+    the stall watchdog does not cancel an artist for an outage it cannot fix.
+    Returns False only when the scan was stopped/cancelled. A very long outage is
+    capped by ``provider_outage_max_wait_seconds`` (default 6h); after that the
+    scan proceeds and the album is retried on the next run.
+    """
+    try:
+        from api_clients.musicbrainz_http import circuit_remaining_seconds
+    except Exception:
+        return True
+
+    max_wait = _provider_wait_max_seconds()
+    started = time.monotonic()
+    next_notice = 0.0
+    while True:
+        try:
+            remaining = float(circuit_remaining_seconds())
+        except Exception:
+            return True
+        if remaining <= 0:
+            return True
+        if should_stop and should_stop():
+            return False
+
+        elapsed = time.monotonic() - started
+        if max_wait and elapsed >= max_wait:
+            log_unified(
+                f"[SCAN] MusicBrainz still unavailable after {int(elapsed)}s — "
+                f"continuing; '{album}' will be retried on the next scan"
+            )
+            return True
+
+        _heartbeat = globals().get("_scan_heartbeat")
+        if _heartbeat:
+            try:
+                _heartbeat.set_activity(
+                    f"waiting for MusicBrainz to recover ({int(remaining) + 1}s)"
+                )
+                _heartbeat.touch()
+            except Exception:
+                pass
+
+        if elapsed >= next_notice:
+            log_unified(
+                f"[SCAN] Paused: waiting for MusicBrainz to recover before "
+                f"continuing '{artist} — {album}' (circuit breaker "
+                f"{int(remaining) + 1}s)"
+            )
+            next_notice = elapsed + 60.0
+        time.sleep(min(5.0, max(0.5, remaining)))
+
+
 def _recording_mbid_checked_recently(track: dict[str, Any]) -> bool:
     """Was this track's recording-MBID search completed within the window?
 
@@ -3201,6 +3278,13 @@ def run_scan(
 
             album = album_row.get("album") or ""
             tracks = album_row.get("tracks") or []
+
+            def _should_stop_scan() -> bool:
+                """User stop OR this artist's cancellation, checked while paused."""
+                return bool(
+                    (effective_stop_file and is_stop_requested(effective_stop_file))
+                    or _scan_cancellation.is_cancelled(artist)
+                )
             # Snapshot the genres as LOADED. The scan's genre writers update
             # the database, and comparing this with the rows at finalise time
             # is what catches a genre MOVE (old playlist AND new playlist).
@@ -3469,9 +3553,48 @@ def run_scan(
                     "(artist not reconciled) — running it to finalise ratings"
                 )
 
+            # ⭐ FILES CHANGED OUTSIDE POPULARR MUST NOT BE SKIPPED.
+            #
+            # The DB can look complete while a file was edited or replaced by an
+            # external tagger. Compare the newest file mtime with the newest DB
+            # stamp for this album: a newer file means the DB has not seen it, so
+            # the ordinary "recently scanned" skip would leave that edit
+            # unimported until the window elapsed. Only runs for an album that
+            # would otherwise be skipped, and fails OPEN (a stat failure keeps
+            # the normal skip).
+            if skip_album and not options.get("popularity_only"):
+                try:
+                    from services.metadata.album_freshness_service import (
+                        album_files_changed_since_scan,
+                    )
+
+                    _files_changed, _freshness = album_files_changed_since_scan(
+                        tracks, artist=artist, album=album
+                    )
+                except Exception:
+                    _files_changed, _freshness = False, {}
+                if _files_changed:
+                    skip_album = False
+                    force_metadata_for_this_album = True
+                    log_unified(
+                        "Popularity Scan - Album files changed since the last "
+                        f"scan ({_freshness.get('reason')}) — re-running "
+                        f"\"{str(album or '').strip()}\""
+                    )
+
             if skip_album:
                 skipped_albums += 1
                 continue
+
+            # ⭐ PAUSE, DON'T DROP. While the MusicBrainz breaker is open every
+            # request is discarded; processing this album now would leave it
+            # incomplete and force a later re-run. Wait for the provider to
+            # recover (heartbeat kept alive) and then run the same album.
+            if not _wait_for_musicbrainz(
+                artist=artist, album=album, should_stop=_should_stop_scan
+            ):
+                log_unified("Scan stopped while waiting for MusicBrainz")
+                break
 
             # -------------------------------------------------------------
             # Load-time snapshot of every track row.
@@ -3635,6 +3758,12 @@ def run_scan(
                     )
                 else:
                     log_scan_detail(f"[POPULARITY] Enriching album: {artist} - {album}")
+
+                    if not _wait_for_musicbrainz(
+                        artist=artist, album=album, should_stop=_should_stop_scan
+                    ):
+                        log_unified("Scan stopped while waiting for MusicBrainz")
+                        break
 
                     album_result = _bounded_album_phase(
                         enrich_album,
@@ -4413,25 +4542,52 @@ def run_scan(
                             pass
                         continue
 
-                _track_results_ordered = _bounded_album_phase(
-                    _execute_track_jobs_safely,
-                    track_jobs=_track_jobs,
-                    max_workers=_scan_threads,
-                    artist=artist,
-                    album=album,
-                    section="album_track_phase",
-                    log_context={"artist": artist, "album": album},
-                    # SCALE the per-album budget by the track count. A large album
-                    # (a compilation with no release MBIDs, say) legitimately needs
-                    # a full per-track online lookup per track; a flat 900 s cap
-                    # cuts it mid-progress and the runner then discards every
-                    # finished track's star rating (the reported "no-MBID albums
-                    # fail at the end before finalise"). ``_album_budget`` stays the
-                    # configured FLOOR, so this only ever gives slow albums room —
-                    # the enrich/post-singles phases keep the base (they have their
-                    # own per-artist prefetch budget).
-                    seconds=_scale_album_budget(_album_budget, len(_track_jobs)),
-                )
+                if not _wait_for_musicbrainz(
+                    artist=artist, album=album, should_stop=_should_stop_scan
+                ):
+                    log_unified("Scan stopped while waiting for MusicBrainz")
+                    break
+
+                def _run_track_phase():
+                    return _bounded_album_phase(
+                        _execute_track_jobs_safely,
+                        track_jobs=_track_jobs,
+                        max_workers=_scan_threads,
+                        artist=artist,
+                        album=album,
+                        section="album_track_phase",
+                        log_context={"artist": artist, "album": album},
+                        # SCALE the per-album budget by the track count. A large album
+                        # (a compilation with no release MBIDs, say) legitimately needs
+                        # a full per-track online lookup per track; a flat 900 s cap
+                        # cuts it mid-progress and the runner then discards every
+                        # finished track's star rating (the reported "no-MBID albums
+                        # fail at the end before finalise"). ``_album_budget`` stays the
+                        # configured FLOOR, so this only ever gives slow albums room —
+                        # the enrich/post-singles phases keep the base (they have their
+                        # own per-artist prefetch budget).
+                        seconds=_scale_album_budget(_album_budget, len(_track_jobs)),
+                    )
+
+                from api_clients.musicbrainz_http import circuit_drop_count
+
+                _drops_before_track = circuit_drop_count()
+                _track_results_ordered = _run_track_phase()
+                # An outage that starts MID-phase drops some requests. Wait for
+                # recovery and re-run the phase ONCE, so the album is not left
+                # with holes that force a whole extra scan later.
+                if (
+                    circuit_drop_count() > _drops_before_track
+                    and not _track_phase_is_incomplete(_track_results_ordered)
+                ):
+                    log_unified(
+                        "[SCAN] MusicBrainz dropped requests during the track "
+                        "phase — waiting and retrying this album once"
+                    )
+                    if _wait_for_musicbrainz(
+                        artist=artist, album=album, should_stop=_should_stop_scan
+                    ):
+                        _track_results_ordered = _run_track_phase()
 
                 # ⚠️ The track phase is where most of an album's wall-clock goes,
                 # so it MUST be bounded too — otherwise a hung album never reaches
@@ -4641,6 +4797,11 @@ def run_scan(
                             logger.debug("Post-singles enrichment failed", artist=artist, album=album, error=str(exc))
 
                     log_scan_detail(f"[POPULARITY] Post-singles enrichment for '{artist} - {album}' (covers, genres, artist metadata)")
+                    if not _wait_for_musicbrainz(
+                        artist=artist, album=album, should_stop=_should_stop_scan
+                    ):
+                        log_unified("Scan stopped while waiting for MusicBrainz")
+                        break
                     _bounded_album_phase(
                         _post_singles_enrichment_work,
                         section="post_singles_enrichment",
@@ -4721,6 +4882,11 @@ def run_scan(
                     )
                     _cover_title_ids: set[str] = set()
                 else:
+                    if not _wait_for_musicbrainz(
+                        artist=artist, album=album, should_stop=_should_stop_scan
+                    ):
+                        log_unified("Scan stopped while waiting for MusicBrainz")
+                        break
                     _cover_title_ids = _run_album_cover_detection(
                         artist=artist, album=album, tracks=tracks, options=options,
                     ) or set()

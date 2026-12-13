@@ -75,6 +75,16 @@ def circuit_drop_count() -> int:
     """Number of MusicBrainz requests dropped by the open circuit breaker."""
     return _CIRCUIT_DROP_COUNT
 
+
+def circuit_remaining_seconds() -> float:
+    """Seconds until the circuit breaker closes (0 when it is closed).
+
+    Scan orchestration uses this to PAUSE on a provider outage instead of
+    walking an album whose MusicBrainz calls would all be dropped.
+    """
+    with _CIRCUIT_LOCK:
+        return max(0.0, _CIRCUIT_OPEN_UNTIL - time.monotonic())
+
 #: ONE include set for every recording lookup. ``get_recording`` fetches this
 #: superset for any request it covers and caches it under the MBID alone, so
 #: the metadata scan, the album batch and the cover pass share ONE request per
