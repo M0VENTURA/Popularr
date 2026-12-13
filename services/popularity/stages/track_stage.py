@@ -19,7 +19,7 @@ import re
 from collections import Counter
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
-from typing import Any
+from typing import Any, Callable
 
 import structlog
 
@@ -425,6 +425,59 @@ def _genre_entries_by_vote(entries: list[Any]) -> list[str]:
             ranked.append((count, -index, name))
     ranked.sort(reverse=True)
     return list(dict.fromkeys(name for _, _, name in ranked))
+
+
+def _select_mb_genres(
+    *,
+    is_va_compilation: bool,
+    recording_genres: Callable[[], list[Any]],
+    release_group_genres: Callable[[], list[Any]],
+) -> list[Any]:
+    """Which MusicBrainz genre set one track may use.
+
+    ⭐ ON A VA COMPILATION THE RELEASE GROUP IS THE ALBUM. It must never stand in
+    for a recording that has no genres of its own: every track would inherit the
+    same compilation genres. Only the recording's genres count there; a track
+    with none stays empty.
+
+    Single-artist albums keep the release-group-first order (that release group
+    is the album context the track belongs to), falling back to the recording.
+    The callables are lazy so a release group with genres does not trigger an
+    extra recording lookup.
+    """
+    if is_va_compilation:
+        return list(recording_genres() or [])
+    return list(release_group_genres() or recording_genres() or [])
+
+
+def _discogs_release_genres_allowed(album_context: dict[str, Any] | None) -> bool:
+    """Whether the album-level Discogs genre lookup may run for this album.
+
+    Discogs genres/styles belong to the RELEASE. On a VA compilation that
+    release is the compilation, so its genres are album-wide and must not be
+    written onto each track. It also made the scan pathological: the cache key
+    includes the TRACK artist, so a 95-track compilation issued 95 Discogs
+    searches through the shared 1 req/s limiter and stalled the track phase.
+    """
+    return not bool((album_context or {}).get("is_va_compilation"))
+
+
+def _single_detection_discogs_token(
+    album_context: dict[str, Any] | None, token: str
+) -> str:
+    """The Discogs token single detection may use for this album.
+
+    ⭐ ON A VA COMPILATION THERE IS NO USEFUL ARTIST CACHE. Single detection
+    resolves the TRACK artist's Discogs releases; on a 95-track compilation that
+    is 95 different artists, so the per-artist cache never hits and every track
+    pays a Discogs artist/release lookup through the shared 1 req/s limiter.
+    That is the reported stall (`track_worker` blocked in ``throttle_discogs``).
+    MusicBrainz, ListenBrainz and Last.fm still run; only the Discogs arm is
+    skipped.
+    """
+    if (album_context or {}).get("is_va_compilation"):
+        return ""
+    return token
 
 
 def _release_types_for_scope(
@@ -3252,6 +3305,10 @@ def process_track(
             except Exception:
                 sd_discogs_token = ""
 
+            sd_discogs_token = _single_detection_discogs_token(
+                album_context, sd_discogs_token
+            )
+
             sd_lastfm_client = None
             try:
                 from helpers.config_helpers import get_config as _get_cfg
@@ -3452,6 +3509,9 @@ def process_track(
             artist = _genre_lookup_artist
             mb_data = (_mb_meta or {}).get("mb_data")
             _force_meta = bool((_mb_meta or {}).get("force_meta"))
+            _is_va_compilation = bool(
+                (album_context or {}).get("is_va_compilation")
+            )
 
             def _has_source_genres(column: str) -> bool:
                 raw = _build_effective_track(track, update_payload).get(column)
@@ -3517,15 +3577,16 @@ def process_track(
                         return list(cached[0] or cached[1] or [])
 
                     # ⭐ On a VA COMPILATION the release group is the album, not
-                    # the recording: preferring it painted every track with the
-                    # same album genres — the reported "genres matched to other
-                    # tracks on these compilations". Prefer the RECORDING's own
-                    # genres there. Single-artist albums keep the release-group-
-                    # first order (it is the album context the track belongs to).
-                    if bool((album_context or {}).get("is_va_compilation")):
-                        mb_genres = _recording_genres() or _release_group_genres()
-                    else:
-                        mb_genres = _release_group_genres() or _recording_genres()
+                    # the recording: using it painted every track with the same
+                    # album genres — the reported "genres matched to other
+                    # tracks on these compilations". Only the RECORDING's own
+                    # genres count there; a track with none stays empty.
+                    # Single-artist albums keep the release-group-first order.
+                    mb_genres = _select_mb_genres(
+                        is_va_compilation=_is_va_compilation,
+                        recording_genres=_recording_genres,
+                        release_group_genres=_release_group_genres,
+                    )
 
                     if mb_genres:
                         _mb_names = _genre_entries_by_vote(mb_genres)
@@ -3534,7 +3595,16 @@ def process_track(
                     logger.debug("MusicBrainz genre fetch failed", track_id=track_id, error=str(e))
 
             # Discogs Genres
-            if title and artist and (not _has_source_genres("discogs_genres") or _force_genres):
+            # ⭐ SKIP THE ALBUM-LEVEL LOOKUP ON A VA COMPILATION. The release is
+            # the compilation, so its genres are album-wide; the cache key also
+            # includes the TRACK artist, so a large VA album issued one Discogs
+            # search per track and stalled behind the shared 1 req/s limiter.
+            if (
+                title
+                and artist
+                and _discogs_release_genres_allowed(album_context)
+                and (not _has_source_genres("discogs_genres") or _force_genres)
+            ):
                 try:
                     from api_clients.discogs_http import DiscogsHttpClient
                     from helpers.config_helpers import get_config as _get_disc_cfg
