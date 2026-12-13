@@ -17,6 +17,7 @@ Architecture:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -553,6 +554,50 @@ def _save_essential_cover_state(state: dict) -> None:
         pass
 
 
+def _cover_marker_dir() -> str:
+    from helpers.config_helpers import get_state_directory
+
+    return os.path.join(get_state_directory(), "essential_playlist_covers")
+
+
+def _cover_marker_path(state_key: str) -> str:
+    digest = hashlib.sha1(state_key.encode("utf-8")).hexdigest()
+    return os.path.join(_cover_marker_dir(), f"{digest}.json")
+
+
+def _load_cover_marker(state_key: str) -> dict:
+    """Per-playlist success marker.
+
+    ⚠️ THE SHARED JSON STATE IS LOAD-MODIFY-WRITE WITHOUT A LOCK. Two finalise
+    workers can each read the old dict and save their own copy, losing the
+    other's entry — so already-applied covers were uploaded again on the next
+    pass ("it's updating the cover art each time"). One marker file per playlist
+    has no shared key to clobber.
+    """
+    try:
+        with open(_cover_marker_path(state_key), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_cover_marker(state_key: str, playlist_id: str, artist_name: str) -> None:
+    try:
+        path = _cover_marker_path(state_key)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        payload = {
+            "playlist_id": str(playlist_id or "").strip(),
+            "artist": str(artist_name or "").strip().casefold(),
+        }
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, sort_keys=True)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
 def attach_playlist_cover(
     playlist_name: str,
     artist_name: str,
@@ -606,12 +651,20 @@ def attach_playlist_cover(
             nav_users = [nav_cfg]
 
         state_key = str(playlist_name or "").strip().casefold()
+        artist_key = str(artist_name or "").strip().casefold()
         state = _load_essential_cover_state()
         prev_entry = state.get(state_key) if isinstance(state.get(state_key), dict) else {}
+        marker = _load_cover_marker(state_key)
         if (
             playlist_id
             and prev_entry.get("playlist_id") == str(playlist_id)
-            and prev_entry.get("artist") == str(artist_name or "").strip().casefold()
+            and prev_entry.get("artist") == artist_key
+        ):
+            return {"ok": True, "method": "navidrome_native", "reason": "cached"}
+        if (
+            playlist_id
+            and marker.get("playlist_id") == str(playlist_id)
+            and marker.get("artist") == artist_key
         ):
             return {"ok": True, "method": "navidrome_native", "reason": "cached"}
 
@@ -649,16 +702,23 @@ def attach_playlist_cover(
                     resolved_id = str(playlist["id"])
                 if (
                     prev_entry.get("playlist_id") == resolved_id
-                    and prev_entry.get("artist") == str(artist_name or "").strip().casefold()
+                    and prev_entry.get("artist") == artist_key
+                ):
+                    _save_cover_marker(state_key, resolved_id, artist_name)
+                    return {"ok": True, "method": "navidrome_native", "reason": "cached"}
+                if (
+                    marker.get("playlist_id") == resolved_id
+                    and marker.get("artist") == artist_key
                 ):
                     return {"ok": True, "method": "navidrome_native", "reason": "cached"}
                 ok, reason = client.upload_playlist_cover(resolved_id, image_bytes)
                 if ok:
                     state[state_key] = {
                         "playlist_id": resolved_id,
-                        "artist": str(artist_name or "").strip().casefold(),
+                        "artist": artist_key,
                     }
                     _save_essential_cover_state(state)
+                    _save_cover_marker(state_key, resolved_id, artist_name)
                     logger.info("[PLAYLISTS] Cover set for %s (%s)", playlist_name, artist_name)
                     return {"ok": True, "method": "navidrome_native", "reason": "ok"}
                 # Map the server's answer to something an operator can act on.

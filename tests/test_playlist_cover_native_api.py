@@ -33,6 +33,23 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+@pytest.fixture(autouse=True)
+def _isolated_cover_state(monkeypatch, tmp_path):
+    """Keep each test's cover cache in its own temp directory.
+
+    The success and rejection tests use the same playlist name; without this the
+    first test's marker legitimately makes the second a cached no-op.
+    """
+    from services.playlists import playlist_service as svc
+
+    monkeypatch.setattr(
+        svc, "_essential_cover_state_path", lambda: str(tmp_path / "covers.json")
+    )
+    monkeypatch.setattr(
+        svc, "_cover_marker_dir", lambda: str(tmp_path / "markers")
+    )
+
+
 class _FakeResponse:
     def __init__(self, status_code=200, payload=None, text=""):
         self.status_code = status_code
@@ -233,6 +250,52 @@ class TestAttachPlaylistCover:
         assert result["ok"] is True
         assert result["method"] == "navidrome_native"
         assert uploaded == [("pl-1", b"artist-art")]
+
+    def test_a_second_run_skips_a_cover_that_is_already_set(self, monkeypatch):
+        from services.playlists import playlist_service as svc
+
+        fetched: list[str] = []
+        monkeypatch.setattr(
+            svc,
+            "_fetch_artist_image_bytes",
+            lambda artist: fetched.append(artist) or b"artist-art",
+        )
+        monkeypatch.setattr(
+            "helpers.config_helpers.get_config",
+            lambda: {
+                "navidrome": {
+                    "playlist_cover_art": True,
+                    "base_url": "http://nav",
+                    "user": "navuser",
+                    "pass": "navpass",
+                },
+            },
+        )
+
+        uploaded: list[tuple] = []
+
+        class _Client:
+            def __init__(self, *a, **k):
+                pass
+
+            def find_playlist_by_name(self, name):
+                return {"id": "pl-1", "name": name}
+
+            def upload_playlist_cover(self, pid, data, *a, **k):
+                uploaded.append((pid, data))
+                return True, ""
+
+        monkeypatch.setattr("api_clients.navidrome.NavidromeClient", _Client)
+
+        first = svc.attach_playlist_cover("Artist - Essential Collection", "Artist")
+        second = svc.attach_playlist_cover(
+            "Artist - Essential Collection", "Artist", playlist_id="pl-1"
+        )
+
+        assert first["ok"] is True
+        assert second["reason"] == "cached"
+        assert uploaded == [("pl-1", b"artist-art")]
+        assert fetched == ["Artist"], "a cached cover must not fetch the artist image again"
 
     def test_a_rejected_upload_is_reported_with_its_reason(self, monkeypatch):
         from services.playlists import playlist_service as svc
