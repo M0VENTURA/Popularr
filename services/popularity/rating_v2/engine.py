@@ -593,6 +593,47 @@ def base_curve_star(adjusted_score: float, cfg: dict[str, Any]) -> int:
     return 1
 
 
+def apply_deep_cut_two_star(
+    result: RatingV2Result, cfg: Mapping[str, Any] | None
+) -> bool:
+    """Lower a true album deep cut from 3★ to 2★.
+
+    ⭐ THE 3★ FLOOR IS NOT ALWAYS RIGHT. A non-single track in the album's
+    lowest decile is a deep cut; V2's base curve/cap otherwise leaves it at 3★
+    on a strong album (the reported "no tracks under 3★"). Only a track that
+    is already 3★, sits at or below ``album_percentile_max``, and has no
+    high/medium single evidence is eligible. Real singles, 4★/5★ tracks, VA
+    compilations and preserved rows are untouched.
+    """
+    rule = (cfg or {}).get("deep_cut_two_star") or {}
+    if not bool(rule.get("enabled", False)):
+        return False
+    if result.preserved or not result.coverage_ok:
+        return False
+    if result.va_mode or result.single_artist_compilation:
+        return False
+    if int(result.stars or 0) != 3:
+        return False
+    pct = result.album_percentile
+    if pct is None:
+        return False
+    try:
+        threshold = float(rule.get("album_percentile_max", 0.15) or 0.0)
+    except (TypeError, ValueError):
+        threshold = 0.15
+    if float(pct) > threshold:
+        return False
+    if str(result.single_confidence or "").strip().casefold() in {
+        "high",
+        "medium",
+    }:
+        return False
+    result.stars = 2
+    result.tokens.append("DEEP_CUT_2")
+    result.demotion_reason = result.demotion_reason or "DEEP_CUT_2"
+    return True
+
+
 def upper_tier_max(core_count: int, cfg: dict[str, Any]) -> int:
     limits = cfg["upper_tier_limits"]
     for band in limits["track_bands"]:
@@ -1798,6 +1839,12 @@ def rate_library(
             result.stars = 4
             result.tokens.append("HIGH_SINGLE_FLOOR")
         result.tokens.append("LIVE_CAP_FINAL")
+
+    # ── Deep-cut 2★ (config) ────────────────────────────────────────────
+    for row in prepared:
+        result = results.get(track_id(row))
+        if result is not None:
+            apply_deep_cut_two_star(result, cfg)
 
     # Re-attach migration provenance AFTER every rule. The 4★/cap phases REPLACE
     # ``tokens`` rather than appending, so a token added when the row was first

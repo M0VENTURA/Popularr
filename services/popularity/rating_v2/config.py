@@ -130,6 +130,14 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
         "star_3": 0.35,
         "star_2": 0.12,
     },
+    # A 3★ track in the album's lowest decile with no high/medium single
+    # evidence is a deep cut, not an album-track floor. Lower it to 2★. Real
+    # singles and the rest of the album are untouched; this only removes the
+    # "nothing under 3★" floor for non-singles.
+    "deep_cut_two_star": {
+        "enabled": True,
+        "album_percentile_max": 0.15,
+    },
     "upper_tier_limits": {
         "track_bands": [
             {"min_tracks": 1, "max_tracks": 1, "max_4plus": 1,
