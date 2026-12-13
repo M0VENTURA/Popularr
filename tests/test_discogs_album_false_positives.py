@@ -122,6 +122,187 @@ class TestSplitSingleSimilarity:
         ) >= 0.95
 
 
+class TestPartNumberVariants:
+    """A sequel is not a title variant.
+
+    Reported: every track on blink-182's ONE MORE TIME… (2023) was flagged as a
+    high-confidence single. "Anthem Part Two"'s old single scored ~0.95 against
+    the album's "Anthem Part 3", and its 2019 release year then read as a
+    pre-album single. The part marker must agree.
+    """
+
+    def test_a_different_part_number_does_not_match(self):
+        assert _discogs_title_similarity("Anthem Part 3", "Anthem Part Two") == 0.0
+        assert _discogs_title_similarity("Anthem Part 3", "Anthem Pt. II") == 0.0
+
+    def test_a_bare_title_is_not_the_sequel(self):
+        assert _discogs_title_similarity("Anthem Part 3", "Anthem") == 0.0
+
+    def test_the_same_part_number_still_matches(self):
+        assert _discogs_title_similarity("Anthem Part 3", "Anthem Part 3") == 1.0
+        assert _discogs_title_similarity(
+            "Anthem Part 3 (Remastered)", "Anthem Part 3"
+        ) == 1.0
+
+
+class _FakeDiscogsHttp:
+    """Only the release-detail call the tracklist gate makes."""
+
+    def __init__(self, details):
+        self.details = details
+        self.calls: list[str] = []
+
+    def get_release(self, release_id, timeout=10.0):
+        self.calls.append(str(release_id))
+        return self.details.get(str(release_id), {})
+
+
+def _tracklist_svc(details):
+    return DiscogsService(
+        token="test-token", http_client=_FakeDiscogsHttp(details), enabled=True
+    )
+
+
+_OMT_CATALOGUE = [
+    {
+        "id": "10", "title": "Anthem Part Two", "format": ["CD", "Single"],
+        "track_count": 2, "role": "Main",
+    },
+    {
+        "id": "11", "title": "Dance With Me Tonight", "format": ["CD", "Single"],
+        "track_count": 1, "role": "Main",
+    },
+    {
+        "id": "12", "title": "Edging", "format": ["CD", "Single"],
+        "track_count": 1, "role": "Main",
+    },
+    {
+        "id": "13", "title": "All In My Head / No Fun",
+        "format": ["File", "FLAC", "Single"], "track_count": 2, "role": "Main",
+    },
+    {
+        "id": "14", "title": "One More Time",
+        "format": ["CDr", "Single", "Promo"], "track_count": 1, "role": "Main",
+    },
+]
+
+_OMT_DETAILS = {
+    "10": {"tracklist": [{"title": "Anthem Part Two"}, {"title": "Anthem"}]},
+    "11": {"tracklist": [{"title": "Another Song"}]},
+    "12": {"tracklist": [{"title": "Edging"}]},
+    "13": {"tracklist": [{"title": "All In My Head"}, {"title": "No Fun"}]},
+    "14": {"tracklist": [{"title": "One More Time"}]},
+}
+
+
+class TestReleaseTracklistVerification:
+    """A release TITLE is not a tracklist.
+
+    The artist-releases endpoint carries no tracklist, so a release whose title
+    merely resembles the track used to be accepted. A fuzzy title match now
+    requires the release detail's tracklist to actually contain the track.
+    """
+
+    def test_a_fuzzy_title_without_the_track_is_rejected(self):
+        svc = _tracklist_svc(_OMT_DETAILS)
+        assert svc._scan_releases(
+            "Dance With Me", _OMT_CATALOGUE, artist_verified=True
+        ) is None
+
+    def test_a_split_single_whose_tracklist_contains_the_track_is_accepted(self):
+        svc = _tracklist_svc(_OMT_DETAILS)
+        status = svc._scan_releases(
+            "All In My Head", _OMT_CATALOGUE, artist_verified=True
+        )
+        assert status is not None
+        assert status["is_single"] is True
+
+    def test_an_exact_single_still_confirms(self):
+        svc = _tracklist_svc(_OMT_DETAILS)
+        status = svc._scan_releases("Edging", _OMT_CATALOGUE, artist_verified=True)
+        assert status is not None
+        assert status["is_single"] is True
+
+    def test_an_unreadable_tracklist_rejects_a_fuzzy_match(self):
+        svc = _tracklist_svc({})  # get_release returns {}
+        assert svc._scan_releases(
+            "Dance With Me", _OMT_CATALOGUE, artist_verified=True
+        ) is None
+
+    def test_the_same_release_detail_is_reused_for_every_track(self):
+        http = _FakeDiscogsHttp(_OMT_DETAILS)
+        svc = DiscogsService(token="test-token", http_client=http, enabled=True)
+        svc._scan_releases("Dance With Me", _OMT_CATALOGUE, artist_verified=True)
+        svc._scan_releases("Dance With Me", _OMT_CATALOGUE, artist_verified=True)
+        assert http.calls.count("11") <= 1, "the release detail was fetched twice"
+
+
+class TestBlink182OneMoreTimeCatalogue:
+    """The real Discogs singles for ONE MORE TIME…, per the artist page.
+
+    The 2023 album has only six Discogs singles: Edging, One More Time,
+    More Than You Know, All In My Head, No Fun and Can't Go Back. Every other
+    track is a deep cut; the old fuzzy matcher credited them to older singles
+    (e.g. "Anthem Part Two") and the report showed 24 high-confidence singles.
+    """
+
+    _CATALOGUE = [
+        {"id": "20", "title": "Edging", "format": ["File", "Single"],
+         "track_count": 1, "role": "Main"},
+        {"id": "21", "title": "One More Time",
+         "format": ["CDr", "Single", "Promo"], "track_count": 1, "role": "Main"},
+        {"id": "22", "title": "More Than You Know", "format": ["File", "Single"],
+         "track_count": 1, "role": "Main"},
+        {"id": "23", "title": "All In My Head / No Fun",
+         "format": ["File", "FLAC", "Single"], "track_count": 2, "role": "Main"},
+        {"id": "24", "title": "No Fun", "format": ["CDr", "Single", "Promo"],
+         "track_count": 1, "role": "Main"},
+        {"id": "25", "title": "Can't Go Back",
+         "format": ["CDr", "Single", "Promo"], "track_count": 1, "role": "Main"},
+        # An older single with a NEARLY identical title — the source of the
+        # false "Anthem Part 3" match.
+        {"id": "26", "title": "Anthem Part Two", "format": ["CD", "Single"],
+         "track_count": 2, "role": "Main"},
+        # A release title that merely contains the deep cut's title, but whose
+        # tracklist does not contain it.
+        {"id": "27", "title": "Dance With Me Tonight", "format": ["CD", "Single"],
+         "track_count": 1, "role": "Main"},
+    ]
+    _DETAILS = {
+        "20": {"tracklist": [{"title": "Edging"}]},
+        "21": {"tracklist": [{"title": "One More Time"}]},
+        "22": {"tracklist": [{"title": "More Than You Know"}]},
+        "23": {"tracklist": [{"title": "All In My Head"}, {"title": "No Fun"}]},
+        "24": {"tracklist": [{"title": "No Fun"}]},
+        "25": {"tracklist": [{"title": "Can't Go Back"}]},
+        "26": {"tracklist": [{"title": "Anthem Part Two"}, {"title": "Anthem"}]},
+        "27": {"tracklist": [{"title": "Another Song"}]},
+    }
+
+    def _status(self, title):
+        return _tracklist_svc(self._DETAILS)._scan_releases(
+            title, self._CATALOGUE, artist_verified=True
+        )
+
+    def test_the_six_real_singles_are_detected(self):
+        for title in (
+            "Edging", "One More Time", "More Than You Know",
+            "All In My Head", "No Fun", "Can't Go Back",
+        ):
+            status = self._status(title)
+            assert status is not None, f"{title!r} is a real Discogs single"
+            assert status["is_single"] is True
+
+    def test_the_deep_cuts_are_not_singles(self):
+        for title in (
+            "Anthem Part 3", "Dance With Me", "Fell in Love", "Terrified",
+            "Turpentine", "You Don't Know What You've Got", "Blink Wave",
+            "When We Were Young", "Bad News", "Other Side", "Childhood",
+            "Take Me In",
+        ):
+            assert self._status(title) is None, f"{title!r} must not be a single"
+
+
 class TestHighConfidenceOnly:
     """Discogs confirms a single on a near-exact VERIFIED match (high band),
     or on an unverified global-search match in the MEDIUM band — the

@@ -239,11 +239,53 @@ def release_format_tokens(formats: Any) -> set[str]:
     return set(re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)?", key))
 
 
+_PART_WORD_NUMBERS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+}
+_PART_ROMAN_NUMBERS = {
+    "i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5,
+    "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10,
+}
+#: "Part 3", "Pt. 2", "Part Two", "Volume II" — a sequel marker. Two titles
+#: with DIFFERENT markers are different songs, however high the raw string
+#: similarity; the same marker (or none in both) is required.
+_PART_NUMBER_RE = re.compile(
+    r"\b(?:part|pt\.?|volume|vol\.?)\s*"
+    r"([0-9]+|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"i{1,3}|iv|v|vi{0,3}|ix|x)\b",
+    re.IGNORECASE,
+)
+
+
+def _part_number(title: str) -> int | None:
+    """The sequel number in a title ("Part 3", "Pt. II"), or None."""
+    match = _PART_NUMBER_RE.search(title or "")
+    if not match:
+        return None
+    raw = match.group(1).strip().lower().rstrip(".")
+    if raw.isdigit():
+        return int(raw)
+    if raw in _PART_WORD_NUMBERS:
+        return _PART_WORD_NUMBERS[raw]
+    return _PART_ROMAN_NUMBERS.get(raw)
+
+
 def _discogs_title_similarity(local_title: str, candidate_title: str) -> float:
     local_key = _clean_title_for_comparison(local_title)
     candidate_key = _clean_title_for_comparison(candidate_title)
     if not local_key or not candidate_key:
         return 0.0
+
+    # ⭐ A SEQUEL IS NOT A TITLE VARIANT. "Anthem Part Two" scored ~0.95
+    # against "Anthem Part 3", so every deep cut on blink-182's ONE MORE TIME…
+    # (2023) "matched" an older single and was flagged high-confidence. The
+    # release-year check then read the old single's 2019 year as a pre-album
+    # release and corroborated it. Require the part markers to agree; a bare
+    # title is not the sequel either.
+    if _part_number(local_title) != _part_number(candidate_title):
+        return 0.0
+
     if local_key == candidate_key:
         return 1.0
 
@@ -623,6 +665,31 @@ class DiscogsService:
             except (TypeError, ValueError):
                 pass
 
+            # ⭐ A MATCHING RELEASE *TITLE* IS ONLY A CANDIDATE. Unless the
+            # normalized title is EXACT, require the release tracklist to
+            # contain the track. The artist page mixes every era, so a fuzzy
+            # title match ("Anthem Part Two" vs the 2023 deep cut "Anthem
+            # Part 3", or "Dance With Me" vs "Dance With Me Tonight") must not
+            # be treated as proof — that false single, plus its old release
+            # year, pushed every track on ONE MORE TIME… to high confidence.
+            # ⚠️ Do not use ``sim`` for exactness: token_set_ratio returns 1.0
+            # for a title that is merely a SUBSET of the release title.
+            _exact_title = _clean_title_for_comparison(
+                title
+            ) == _clean_title_for_comparison(rel_title)
+            if not _exact_title:
+                contains = self._release_tracklist_contains(rel, title)
+                if contains is not True:
+                    logger.debug(
+                        "Discogs title matched but the release tracklist did "
+                        "not contain the track — rejecting",
+                        title=title,
+                        rel_title=rel_title,
+                        release_id=rel.get("id"),
+                        contains=contains,
+                    )
+                    continue
+
             formats = release_format_key(rel.get("format"))
             is_promo = "promo" in tokens
             status = _status(rel, formats, is_promo, is_single_format, is_ep_format, sim)
@@ -645,6 +712,65 @@ class DiscogsService:
 
         return best_commercial or best_promo or best_ep
 
+    def _release_detail(self, rel: dict[str, Any]) -> dict[str, Any] | None:
+        """The release detail (formats + tracklist), fetched once per release.
+
+        Cached on the artist-release row so every track on the album reuses one
+        call. A failed fetch is NOT cached — the next track may retry once the
+        API recovers.
+        """
+        cached = rel.get("_detail")
+        if isinstance(cached, dict):
+            return cached or None
+        release_id = rel.get("main_release") or rel.get("id")
+        if not release_id:
+            return None
+        try:
+            detail = self.http.get_release(release_id)
+        except Exception as exc:
+            logger.debug(
+                "Release detail lookup failed",
+                release_id=release_id,
+                error=str(exc),
+            )
+            return None
+        if not detail:
+            return None
+        rel["_detail"] = detail
+        return detail
+
+    def _release_tracklist_contains(
+        self, rel: dict[str, Any], title: str
+    ) -> bool | None:
+        """True when the release's tracklist really contains ``title``.
+
+        ⭐ A RELEASE *TITLE* IS NOT A TRACKLIST. The artist-releases endpoint
+        carries no tracklist, so the scanner used to treat a release whose
+        title merely RESEMBLED the track as a single of that track. That is how
+        "Anthem Part Two"'s old single was credited to the 2023 deep cut
+        "Anthem Part 3" — and, with the old release-year check, pushed every
+        track on ONE MORE TIME… to high-confidence single.
+
+        ``None`` means the tracklist could not be read; the caller rejects a
+        fuzzy title match unless this is True. An exact title match is strong
+        enough without the extra call.
+        """
+        detail = self._release_detail(rel)
+        tracklist = (detail or {}).get("tracklist") or []
+        if not tracklist:
+            return None
+        for entry in tracklist:
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("type_") or "").strip().lower() == "heading":
+                continue
+            entry_title = str(entry.get("title") or "").strip()
+            if not entry_title:
+                continue
+            if _discogs_title_similarity(title, entry_title) >= 0.90:
+                return True
+        return False
+
     def _resolve_release_format(self, rel: dict[str, Any]) -> bool:
         """Fetch ``format``/``track_count`` for one release and cache them on it.
 
@@ -666,15 +792,7 @@ class DiscogsService:
         release_id = rel.get("main_release") or rel.get("id")
         if not release_id:
             return False
-        try:
-            detail = self.http.get_release(release_id)
-        except Exception as exc:
-            logger.debug(
-                "Release format lookup failed",
-                release_id=release_id,
-                error=str(exc),
-            )
-            return False
+        detail = self._release_detail(rel)
         if not detail:
             return False
 

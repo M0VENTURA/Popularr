@@ -61,8 +61,8 @@ class _StubHttp:
             {"name": "CD", "descriptions": ["Single"]}
         ]
         self._tracklist = tracklist if tracklist is not None else [
-            {"position": "1"},
-            {"position": "2"},
+            {"position": "1", "title": DISCOGS_SINGLE},
+            {"position": "2", "title": "Other Song"},
         ]
         self.get_release_calls = 0
 
@@ -127,13 +127,15 @@ class TestScanReleasesResolvesMissingFormat:
         status = _svc()._scan_releases(REPORTED_TRACK, [rel], artist_verified=True)
         assert status is not None and status["is_single"] is True
 
-    def test_already_resolved_single_needs_no_extra_fetch(self):
+    def test_already_resolved_single_verifies_the_tracklist(self):
         http = _StubHttp()
         rel = _release(format=["CD", "Single"], track_count=2)
         status = _svc(http)._scan_releases(REPORTED_TRACK, [rel], artist_verified=True)
         assert status is not None and status["is_single"] is True
-        # The row already carried the type token — no release-detail call.
-        assert http.get_release_calls == 0
+        # A FUZZY release-title match now costs one release-detail call so the
+        # tracklist can prove it contains the track. The row's format no longer
+        # short-circuits that check — the title alone was the false-positive.
+        assert http.get_release_calls == 1
 
     def test_resolved_values_are_cached_on_the_release_dict(self):
         rel = _release()
