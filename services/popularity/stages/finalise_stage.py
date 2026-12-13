@@ -143,7 +143,7 @@ from services.popularity.popularity_math import (
     star_then_popularity_order_key,
 )
 from services.popularity.popularity_zscore import composite_listener_z
-from services.enrichment.genre_aggregation_service import playlist_pool_genres
+from services.enrichment.genre_aggregation_service import playlist_membership_genres
 from services.playlists.playlist_taxonomy import GENRE as GENRE_PLAYLIST_TYPE
 
 logger = structlog.get_logger(__name__)
@@ -5955,7 +5955,11 @@ def _resolve_playlist_genres(
     the honest reading of "the playlist must agree with what Navidrome shows",
     and it is what the eligibility rule has been asking for.
     """
-    final = playlist_pool_genres(row.get("genres"), limit=max_genres)
+    final = playlist_membership_genres(
+        row.get("genres"),
+        limit=max_genres,
+        include_ancestors=_parent_rollups_enabled(),
+    )
     if final:
         return final, True
     return [], False

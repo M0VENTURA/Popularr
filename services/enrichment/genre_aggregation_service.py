@@ -541,6 +541,79 @@ def playlist_pool_genres(
     return out
 
 
+#: Ancestry-aware membership may add parent genres on top of the direct pool.
+#: The direct pool keeps its own ceiling; this larger cap only bounds a stale
+#: row (the historical 40-66 genre blend) from claiming every playlist.
+MAX_MEMBERSHIP_GENRES = 16
+
+
+def playlist_membership_genres(
+    values: Any,
+    limit: int | None = None,
+    *,
+    scores: dict[str, Any] | None = None,
+    include_ancestors: bool = True,
+) -> list[str]:
+    """Playlist-membership genres: the direct pool PLUS its vocabulary ancestors.
+
+    ⭐ A TRACK WITH ``Symphonic Power Metal`` BELONGS IN THE POWER METAL AND
+    SYMPHONIC METAL PLAYLISTS. The playlist builder matched exact genre names, so
+    composing a child genre (Symphonic Power Metal, Death-Doom, Emo Pop,
+    Progressive Death Metal) moved tracks OUT of their parent playlists — the
+    reported Power Metal −20 / Death Metal −36 / Progressive Metal −29 churn.
+
+    The direct genres keep their own ``limit`` and ``MAX_POOL_GENRES`` clamp.
+    Ancestors are appended after them, nearest first, and never displace a
+    direct genre. **Roots (specificity 0) are excluded**: the existing
+    parent-rollup pass already builds Metal/Punk/Rock playlists, and adding them
+    here too pushed the same track twice. ``include_ancestors=False`` (the
+    parent-rollup switch is off) returns the leaf pool exactly.
+
+    The final ``genres`` value written to the track is unchanged; this is
+    membership only. Use ``playlist_pool_genres`` where the exact list is wanted
+    (reports, diagnostics).
+    """
+    direct = playlist_pool_genres(values, limit=limit, scores=scores)
+    if not direct or not include_ancestors:
+        return direct
+    try:
+        from services.enrichment.genre_vocabulary import get_vocabulary
+
+        vocab = get_vocabulary()
+    except Exception:
+        return direct
+
+    out = list(direct)
+    seen = {str(name).casefold() for name in out}
+    for name in list(direct):
+        try:
+            classification = vocab.classify(name)
+            genre_id = str(getattr(classification, "canonical", "") or "")
+            entry = vocab.genres.get(genre_id) if genre_id else None
+            if entry is None:
+                continue
+            ancestors = entry.ancestors(vocab.genres)
+        except Exception:
+            continue
+        for ancestor_id in ancestors:
+            ancestor = vocab.genres.get(ancestor_id)
+            display = str(getattr(ancestor, "display", "") or "").strip()
+            if not display or not is_playlist_pool_genre(display):
+                continue
+            # Roots are supplied by the parent-rollup pass; adding them here
+            # duplicates the same playlist entry.
+            if ancestor is None or int(getattr(ancestor, "specificity", 0) or 0) <= 0:
+                continue
+            key = display.casefold()
+            if key in seen:
+                continue
+            out.append(display)
+            seen.add(key)
+            if len(out) >= MAX_MEMBERSHIP_GENRES:
+                return out
+    return out[:MAX_MEMBERSHIP_GENRES]
+
+
 #: Pool-clamp warnings already logged this process. A single scan pools the same
 #: stale blend for every sibling track, so an un-deduplicated warning printed
 #: dozens of identical lines (reported as "every clamp warning appears twice" —

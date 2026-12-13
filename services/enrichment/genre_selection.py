@@ -3175,6 +3175,65 @@ def rescue_specific_evidence(
     )
 
 
+def prefer_direct_specifics(
+    selected: list[Candidate],
+    considered: list[Candidate],
+    *,
+    vocab: Vocabulary | None = None,
+    reasons: list[dict[str, Any]] | None = None,
+) -> list[Candidate]:
+    """Replace a SYNTHESIZED ancestor with a directly evidenced descendant.
+
+    ⭐ REPORTED: ``pop_rock`` (31 source votes) came out as bare ``rock`` (no
+    source named it); the same for ``electronic_rock``, ``celtic`` and
+    ``acoustic_rock``. A selected ancestor with NO direct contribution is a
+    family-root restoration, not evidence. If a directly evidenced specific
+    descendant exists in the considered set, the specific must win.
+
+    A NAMED parent is left alone: where the parent itself has source evidence,
+    "which is better supported" is a real question (the reported 7 remaining
+    losses). This guard is only about the 109 cases where the parent was never
+    named by anything.
+    """
+    if not selected or not considered:
+        return selected
+    vocab = vocab or get_vocabulary()
+    selected_ids = {c.genre_id for c in selected}
+    direct = [
+        c for c in considered
+        if c.specificity > 0
+        and c.contributions
+        and c.genre_id not in selected_ids
+    ]
+    if not direct:
+        return selected
+
+    out = list(selected)
+    for index, parent in enumerate(list(out)):
+        if parent.manual or parent.contributions:
+            continue
+        candidates = [
+            child for child in direct
+            if child.specificity > parent.specificity
+            and _is_ancestor(parent.genre_id, child.genre_id, vocab)
+        ]
+        if not candidates:
+            continue
+        best = max(
+            candidates,
+            key=lambda c: (float(c.score or 0.0), c.specificity, c.genre_id),
+        )
+        out[index] = best
+        selected_ids.discard(parent.genre_id)
+        selected_ids.add(best.genre_id)
+        direct.remove(best)
+        if reasons is not None:
+            reasons.append(
+                _removal(parent, "SYNTHETIC_ANCESTOR_REPLACED", best.genre_id)
+            )
+    return out
+
+
 def enforce_album_family_majority(
     selected: list[Candidate],
     considered: list[Candidate],
@@ -3231,7 +3290,17 @@ def enforce_album_family_majority(
         c for c in considered
         if _family(c) == majority and c.genre_id not in chosen
     ]
-    restore.sort(key=lambda c: (float(c.score or 0.0), c.confidence), reverse=True)
+    # ⭐ DIRECT EVIDENCE FIRST. A majority-family restoration must not hand the
+    # slot to a synthesized family root when a source-named specific of the same
+    # family is available (the 109 "pop_rock -> rock" cases).
+    restore.sort(
+        key=lambda c: (
+            bool(c.contributions),
+            float(c.score or 0.0),
+            c.confidence,
+        ),
+        reverse=True,
+    )
 
     out = list(selected)
     need = _others(_counts(out)) - _counts(out).get(majority, 0) + 1
@@ -3543,6 +3612,17 @@ def select_album_or_track_genres(
         album_family_majority=album_family_majority,
         reasons=removed,
         max_core=settings.final_core_genres,
+    )
+
+    # ⭐ A NAMED SPECIFIC MUST NOT LOSE TO AN UNNAMED FAMILY ROOT. The family
+    # majority can restore a synthesized root after the slots were decided; a
+    # directly evidenced descendant in ``considered`` takes that slot instead.
+    selected = prefer_direct_specifics(
+        selected, considered, vocab=vocab, reasons=removed
+    )
+    # Restoring the specific can leave its now-redundant ancestor selected too.
+    selected = remove_redundant_ancestors(
+        selected, vocab=vocab, settings=settings, reasons=removed
     )
 
     # Musical genres first, markers last — the contract the playlist builder

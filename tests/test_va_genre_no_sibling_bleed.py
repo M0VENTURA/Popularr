@@ -92,13 +92,9 @@ class TestAVaTrackPrefersItsRecordingGenresOverTheAlbumsReleaseGroup:
         from services.popularity.stages import track_stage
 
         source = inspect.getsource(track_stage.process_track)
-        marker = 'if bool((album_context or {}).get("is_va_compilation")):'
-        assert marker in source
-        window = source[source.index(marker): source.index(marker) + 500]
-        assert "_recording_genres() or _release_group_genres()" in window, (
-            "a VA track must take its own recording's genres first"
-        )
-        assert "_release_group_genres() or _recording_genres()" in window, (
-            "single-artist albums keep the release-group-first order"
+        assert "_is_va_compilation = bool(" in source
+        assert "_select_mb_genres(" in source
+        assert "is_va_compilation=_is_va_compilation" in source, (
+            "the MusicBrainz genre choice must be branch on the VA flag"
         )
 

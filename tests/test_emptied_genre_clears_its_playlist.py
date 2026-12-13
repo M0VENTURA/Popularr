@@ -102,17 +102,35 @@ def builder(monkeypatch):
 class TestAnEmptiedGenreClearsItsPlaylist:
     def test_a_genre_with_no_tracks_left_has_its_playlist_cleared(self, builder):
         """The reported bug: the genre moved away and the playlist kept the
-        tracks."""
-        calls = builder(only_genres={"Alternative Rock", "Alternative Metal"})
+        tracks.
+
+        ⭐ ``Ska`` has no tracks AND no descendants in the pool, so it is a
+        genuine empty genre. ``Alternative Rock`` is *not* empty any more: the
+        Post-Grunge track rolls into its parent playlist under the ancestry
+        membership (covered below).
+        """
+        calls = builder(
+            only_genres={"Ska", "Alternative Metal"},
+            existing=("Ska - Top Tracks", "Alternative Metal - Top Tracks"),
+        )
         by_name = {name: ids for name, ids, _create in calls}
 
-        assert "Alternative Rock - Top Tracks" in by_name, (
+        assert "Ska - Top Tracks" in by_name, (
             "the emptied genre's playlist was never visited, so it keeps the "
             f"tracks that no longer carry the genre: {sorted(by_name)}"
         )
-        assert by_name["Alternative Rock - Top Tracks"] == [], (
-            "Alternative Rock is gone from every track, so its playlist must be "
-            f"emptied, not left populated: {by_name['Alternative Rock - Top Tracks']}"
+        assert by_name["Ska - Top Tracks"] == [], (
+            "Ska is gone from every track, so its playlist must be emptied, "
+            f"not left populated: {by_name['Ska - Top Tracks']}"
+        )
+
+    def test_a_parent_playlist_keeps_a_child_genres_track(self, builder):
+        """Post-Grunge is a child of Alternative Rock; the parent keeps it."""
+        calls = builder(only_genres={"Alternative Rock"})
+        by_name = {name: ids for name, ids, _create in calls}
+        assert "t1" in by_name.get("Alternative Rock - Top Tracks", []), (
+            "the composed child was not rolled into its parent playlist: "
+            f"{by_name}"
         )
 
     def test_the_still_populated_genre_is_kept(self, builder):
@@ -127,7 +145,7 @@ class TestAnEmptiedGenreClearsItsPlaylist:
 
     def test_the_clear_never_creates_a_playlist(self, builder):
         """Only EMPTY one that already exists — never conjure it."""
-        calls = builder(only_genres={"Alternative Rock", "Alternative Metal"})
+        calls = builder(only_genres={"Ska", "Alternative Metal"})
         for name, ids, create_if_missing in calls:
             if ids == []:
                 assert create_if_missing is False, (
@@ -138,7 +156,7 @@ class TestAnEmptiedGenreClearsItsPlaylist:
     def test_a_genre_with_no_playlist_on_the_server_is_skipped(self, builder):
         """No playlist means nothing to clear — a sync call would be waste."""
         calls = builder(
-            only_genres={"Alternative Rock"},
+            only_genres={"Ska"},
             existing=(),  # server has neither playlist
         )
         assert calls == [], f"unexpected sync calls: {calls}"

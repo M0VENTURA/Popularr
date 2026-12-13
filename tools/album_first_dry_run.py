@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from services.enrichment import genre_audit  # noqa: E402
 from services.enrichment import genre_selection as gs  # noqa: E402
+from services.enrichment.genre_approval import classify_genre_change  # noqa: E402
 from services.enrichment.genre_vocabulary import get_vocabulary  # noqa: E402
 
 SOURCE_COLUMNS = {
@@ -296,6 +297,7 @@ def main(argv=None):
 
     # ---- per-track assignment -------------------------------------------
     cat = Counter()
+    approval_counts = Counter()
     retention = {t: Counter() for t in TARGETS}
     consistent = {"cur": [], "new": []}
     fam_albums = defaultdict(lambda: {"n": 0, "before": Counter(), "after": Counter(),
@@ -441,6 +443,19 @@ def main(argv=None):
                     fe["after"][nf] += 1
                     fe["album"], fe["artist"], fe["kind"] = rec["album"], rec["album_artist"], kind[key]
 
+                # ⭐ THE SAME APPROVAL GATE THE REAL APPLY USES. Without it the
+                # preview showed absurd proposals as ordinary changes: the
+                # multi-family A Killer's Confession/Adele blends are
+                # AUTO_REJECT, and a dominant family change is REVIEW_REQUIRED
+                # (hold it; do not write it automatically).
+                _before = "; ".join(
+                    sorted(vocab.genres[i].display for i in cur if i in vocab.genres)
+                )
+                _after = "; ".join(
+                    sorted(vocab.genres[i].display for i in new if i in vocab.genres)
+                )
+                approval_counts[classify_genre_change(_before, _after)["class"]] += 1
+
             named = canon_set([x for vals in rec["prov"].values() for x in vals])
             for t in TARGETS:
                 if t in named:
@@ -466,6 +481,11 @@ def main(argv=None):
     total = sum(cat.values())
     for k, v in cat.most_common():
         print(f"  {k:16s} {v:>7d}  ({v/total:.1%})")
+    if approval_counts:
+        print("\nAPPROVAL CLASSES (same gate as the apply)")
+        for cls, count in approval_counts.most_common():
+            print(f"  {cls:18s} {count:>7d}")
+        print("  review_required must be held; auto_reject is never written.")
     print("\nTOP 20 FAMILY-CHANGE ALBUMS (studio only)")
     for _k, fe in sorted(((k, f) for k, f in fam_albums.items() if f["kind"] == "studio"),
                          key=lambda kv: -kv[1]["n"])[:20]:
