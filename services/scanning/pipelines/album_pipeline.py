@@ -20,6 +20,10 @@ import structlog
 from db.repositories.scan_repository import lookup_artist_id, lookup_track_artist_count
 from helpers.logging_config import log_unified
 from services.scanning.navidrome_import import scan_artist_to_db
+from services.scanning.scan_state import (
+    get_scan_progress_path,
+    write_progress_with_current_artist,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -110,6 +114,51 @@ def run_album_pipeline(
         log_unified(f"⏭️ Album scan already running for: {album_display} — skipping duplicate trigger")
         return
 
+    # ⭐ PUBLISH A LIVE PROGRESS ROW FOR THE WHOLE ALBUM PIPELINE.
+    #
+    # Step 1/3 (the Navidrome import) can sit in the remote Navidrome scan wait
+    # for minutes, and it wrote nothing the dashboard reads. The ticker polls
+    # ``scan_states`` via /api/scan-progress, so it read "Idle — no scan
+    # running" while the album pipeline was visibly working in the Unified
+    # Scan log. Publish the shared ``popularity_scan`` row from the start (the
+    # popularity pass reuses it in step 2/3), and finish it in the finally so a
+    # deferred/aborted run can never leave a phantom "running" row.
+    _progress_file = get_scan_progress_path("popularity_scan")
+    _final_status = "stopped"
+    _final_message: str | None = None
+    _last_percent = 1
+
+    def _progress(
+        stage: str,
+        percent: int,
+        *,
+        running: bool = True,
+        status: str = "running",
+        message: str | None = None,
+    ) -> None:
+        nonlocal _last_percent
+        _last_percent = percent
+        extra = {
+            "status": status,
+            "mode": "album",
+            "current_stage": stage,
+            "current_album": album_name,
+            "current_item": album_display,
+            "percent_complete": percent,
+        }
+        if message:
+            extra["message"] = message
+        try:
+            write_progress_with_current_artist(
+                _progress_file,
+                "popularity_scan",
+                running,
+                current_artist=artist_name,
+                extra=extra,
+            )
+        except Exception as exc:
+            logger.debug("Album scan progress write failed", error=str(exc))
+
     # ⭐ ONE RESCAN PER ALBUM. Tag writes, rating pushes and playlist updates
     # during this album's pass mark a rescan as required; hold them all until
     # the album finishes, then send at most one. (An artist/full-library scan
@@ -124,6 +173,7 @@ def run_album_pipeline(
 
     try:
         log_unified(f"💿 Album scan pipeline started for: {album_display}")
+        _progress("Navidrome import", 1)
 
         artist_id = lookup_artist_id(artist_name)
 
@@ -163,18 +213,25 @@ def run_album_pipeline(
                 _import_result.get("deferred")
                 or _import_result.get("success") is False
             ):
+                _final_status = "deferred"
+                _final_message = (
+                    _import_result.get("reason") or "remote scan not verified"
+                )
                 log_unified(
                     f"⚠️ Album scan for '{album_display}' did not complete: "
-                    f"{_import_result.get('reason') or 'remote scan not verified'}"
+                    f"{_final_message}"
                 )
                 return
         else:
             track_count = lookup_track_artist_count(artist_name)
             if track_count == 0:
+                _final_status = "stopped"
+                _final_message = "No tracks found"
                 log_unified(f"❌ Scan aborted: no tracks found for '{album_display}'")
                 return
             log_unified(f"Navidrome import skipped for '{album_display}' because only local track rows were found")
 
+        _progress("Popularity", 35)
         from services.popularity.pipeline import run_popularity_scan as popularity_scan
 
         # Popularity scoring for THIS album only (album-filtered), so a
@@ -186,6 +243,7 @@ def run_album_pipeline(
         # metadata-only pre-pass here was pure duplicate work (double API
         # calls for art/bio/similar/last.fm per album).  Removed.
         log_unified(f"Step 2/3: Popularity scan for album '{album_display}'")
+        _progress("Popularity", 45)
         popularity_result = popularity_scan(
             verbose=True,
             force=force,
@@ -194,6 +252,8 @@ def run_album_pipeline(
             progress_file="popularity_scan",
             **(scan_options or {}),
         )
+
+        _progress("Finalise", 90)
 
         # ⭐ The album-filtered popularity pass ALWAYS runs this album (the skip
         # windows are bypassed for an explicit album filter), and its album
@@ -218,9 +278,12 @@ def run_album_pipeline(
                 f"'{album_display}' — no second detection"
             )
 
+        _final_status = "complete"
         log_unified(f"✅ Scan complete for album '{album_display}'")
 
     except Exception as exc:
+        _final_status = "error"
+        _final_message = str(exc)
         log_unified(f"❌ Album scan failed for {album_display}: {exc}")
         logger.exception(
             "Album pipeline failed",
@@ -229,6 +292,13 @@ def run_album_pipeline(
         )
         raise
     finally:
+        _progress(
+            "Complete" if _final_status == "complete" else "Stopped",
+            100 if _final_status == "complete" else _last_percent,
+            running=False,
+            status=_final_status,
+            message=_final_message,
+        )
         try:
             if _album_rescan_batch is not None:
                 _album_rescan_batch.__exit__(None, None, None)
