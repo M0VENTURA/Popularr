@@ -331,6 +331,24 @@ def _artist_identity_clause(param: str, like_param: str) -> str:
     )
 
 
+def _album_artist_identity_clause(param: str, like_param: str) -> str:
+    """SQL matching albums this artist OWNS, not albums it contributes to.
+
+    ``compute_artist_album_diff`` decides which local albums Navidrome no longer
+    has. Using the broad ``_artist_identity_clause`` there counted every
+    compilation that merely contains a track by the artist as one of the
+    artist's albums; the artist view does not list "Various Artists"
+    compilations, so they were reported removed and their tracks deleted.
+
+    Ownership is the album-artist key (the same
+    ``COALESCE(NULLIF(album_artist, ''), artist)`` used everywhere else). A
+    guest track on another artist's album, or on a VA compilation, is not
+    owned by the scanned artist and must never be pruned by its scan.
+    """
+    folded = _fold_sql("LOWER(COALESCE(NULLIF(album_artist, ''), artist))")
+    return f"({folded} = {param} OR {folded} LIKE {like_param})"
+
+
 #: Characters that separate names inside one artist credit.
 _CREDIT_SEPARATORS = "&;•·,/|+\n\t"
 
@@ -506,7 +524,7 @@ def compute_artist_album_diff(
                 text(f"""
                     SELECT album, COUNT(*) as track_count
                     FROM tracks
-                    WHERE {_artist_identity_clause(":artist", ":artist_like")}
+                    WHERE {_album_artist_identity_clause(":artist", ":artist_like")}
                       AND album IS NOT NULL AND TRIM(album) <> ''
                     GROUP BY album
                 """),

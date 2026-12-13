@@ -142,6 +142,38 @@ def test_artist_diff_reports_removed_albums():
     assert removed == {"Gone Album"}
 
 
+def test_a_compilation_contribution_is_not_a_removed_album():
+    """A guest track on a VA compilation is not one of the artist's albums.
+
+    Reported: an artist scan (Placebo) deleted its tracks from Hottest 100
+    compilations because the diff loaded them via the track artist credit and
+    the artist's Navidrome album list does not contain the VA release.
+    """
+    artist = "Compilation Contributor"
+    compilation = "Hottest 100 (1999)"
+    with db_session() as session:
+        session.execute(
+            text(
+                "INSERT INTO tracks (id, artist, album, album_artist) "
+                "VALUES (:id, :artist, :album, :album_artist)"
+            ),
+            [
+                {
+                    "id": "contrib-1",
+                    "artist": artist,
+                    "album": compilation,
+                    "album_artist": "Various Artists",
+                },
+            ],
+        )
+
+    skip, changed, removed = compute_artist_album_diff(artist, [])
+
+    assert skip is True
+    assert compilation not in removed
+    assert compilation not in changed
+
+
 # ---------------------------------------------------------------------------
 # scan_artist_to_db (diff mode) end-to-end removals
 # ---------------------------------------------------------------------------
