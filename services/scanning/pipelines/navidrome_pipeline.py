@@ -12,11 +12,16 @@ from __future__ import annotations
 import concurrent.futures
 import os
 import threading
+import time
 from datetime import datetime, timezone
 
-from db.engine import db_session
+from db.engine import (
+    DatabaseUnavailable,
+    db_session,
+    wait_for_db_available,
+)
 from sqlalchemy import text
-from typing import Any
+from typing import Any, Callable
 
 import structlog
 
@@ -49,6 +54,49 @@ logger = structlog.get_logger("popularr.navidrome_import")
 _PARALLEL_WORKERS = max(
     1, min(4, int(os.environ.get("POPULARLR_IMPORT_WORKERS", "2")))
 )
+
+
+def _import_artist_with_db_wait(
+    scan_fn: Callable[[], Any],
+    *,
+    artist_name: str,
+    progress_file: str | None,
+    stop_flag: list[bool] | None = None,
+    max_wait_seconds: float = 30 * 60,
+) -> Any:
+    """Run one artist's import, PAUSING while the database is unavailable.
+
+    ⭐ A DATABASE RESTART IS INFRASTRUCTURE, NOT THIS ARTIST'S FAILURE.
+
+    ``db.engine`` raises ``DatabaseUnavailable`` while PostgreSQL recovers. The
+    import used to record that as a failed artist, so the dashboard showed a red
+    "Failed" badge for a run that would succeed seconds later. Wait for the
+    breaker and retry the artist instead; only a stop request or the wait cap
+    aborts, and the caller then records a deferred/partial state — never a plain
+    failure.
+    """
+    started = time.monotonic()
+    while True:
+        try:
+            return scan_fn()
+        except DatabaseUnavailable as exc:
+            if (stop_flag and stop_flag[0]) or (
+                progress_file and is_stop_requested(progress_file)
+            ):
+                raise
+            if (time.monotonic() - started) >= max_wait_seconds:
+                raise
+            wait = max(
+                1.0,
+                min(float(getattr(exc, "retry_after", 0.0) or 0.0) or 5.0, 60.0),
+            )
+            log_unified(
+                f"[NAVIDROME_IMPORT] Database unavailable while importing "
+                f"'{artist_name}' — pausing {wait:.0f}s, then retrying"
+            )
+            # Returns when the breaker closes or the sleep elapses. A still-open
+            # breaker makes the retry raise again and the loop waits once more.
+            wait_for_db_available(timeout_seconds=wait, poll_seconds=1.0)
 
 
 def _epoch(value: Any) -> float | None:
@@ -336,7 +384,12 @@ def run_navidrome_import_scan(
     filter_missing = mode == "missing"
     workers = _PARALLEL_WORKERS if not force_rescan else 1  # serial for force scans
 
-    record_scan("navidrome", "started", message=f"Navidrome import (mode={mode})")
+    try:
+        record_scan("navidrome", "started", message=f"Navidrome import (mode={mode})")
+    except Exception as exc:
+        # The import itself waits for the database (artist-level pause); a
+        # history write must not abort it before it starts.
+        logger.warning("Could not record Navidrome import start", error=str(exc))
 
     try:
         # One authoritative import at a time. The progress file is the existing
@@ -370,7 +423,7 @@ def run_navidrome_import_scan(
                 log_unified("Navidrome Import - skipped (another import is already running)")
                 record_scan(
                     "navidrome",
-                    "failed",
+                    "skipped",
                     message="Navidrome import skipped: another import is already running",
                 )
                 return
@@ -607,6 +660,9 @@ def run_navidrome_import_scan(
         _stop_requested = [False]
         _cancelled = [False]
         _import_success = [True]
+        #: Set when an artist import hit ``DatabaseUnavailable`` beyond the wait
+        #: cap. The run is then DEFERRED/retryable, not a plain failure.
+        _db_deferred = [False]
         #: Read-only counters for the delta run. The delta source
         #: (``getIndexes(ifModifiedSince)``) returns the FULL artist index after
         #: any scan, so a run can "consider" the whole library; these counters
@@ -622,18 +678,35 @@ def run_navidrome_import_scan(
             if not artist_id:
                 return False
 
-            _artist_result = scan_artist_to_db(
-                artist_name,
-                artist_id,
-                verbose=False,
-                force=force_rescan,
-                filter_missing=filter_missing,
-                diff_mode=not force_rescan and not _metadata_dirty,
-                client=nav_client,
-                freshness_verified=True,
-                dedupe_albums=True,
-                scan_marker=_scan_marker,
-            )
+            try:
+                _artist_result = _import_artist_with_db_wait(
+                    lambda: scan_artist_to_db(
+                        artist_name,
+                        artist_id,
+                        verbose=False,
+                        force=force_rescan,
+                        filter_missing=filter_missing,
+                        diff_mode=not force_rescan and not _metadata_dirty,
+                        client=nav_client,
+                        freshness_verified=True,
+                        dedupe_albums=True,
+                        scan_marker=_scan_marker,
+                    ),
+                    artist_name=artist_name,
+                    progress_file=progress_file,
+                    stop_flag=_stop_requested,
+                )
+            except DatabaseUnavailable:
+                # The outage outlasted the pause cap. This is not the artist's
+                # failure: record the RUN as deferred so the dashboard does not
+                # show a red "Failed" for an infrastructure problem.
+                _db_deferred[0] = True
+                logger.warning(
+                    "Artist import deferred — database unavailable beyond the "
+                    "wait cap",
+                    artist=artist_name,
+                )
+                return False
             if isinstance(_artist_result, dict):
                 if _artist_result.get("success") is False:
                     _reason = _artist_result.get("reason")
@@ -738,7 +811,17 @@ def run_navidrome_import_scan(
                     _import_success[0] = False
                     _cancelled[0] = True
                     break
-                _process_one(artist_name, info)
+                try:
+                    _process_one(artist_name, info)
+                except Exception as exc:
+                    # ONE artist's genuine failure makes the run PARTIAL, not
+                    # FAILED: the other artists imported successfully.
+                    _import_success[0] = False
+                    logger.error(
+                        "Artist import failed",
+                        artist=artist_name,
+                        error=str(exc),
+                    )
 
         # Read-only delta summary. A large "considered" count is NOT the same as
         # a large amount of work: most albums are skipped unchanged once the
@@ -771,30 +854,44 @@ def run_navidrome_import_scan(
             logger.debug("Navidrome API summary failed", error=str(_stats_exc))
 
         if not _import_success[0]:
+            if _cancelled[0]:
+                _status, _job_status = "stopped", "CANCELLED"
+                _message = "Import cancelled by user"
+            elif _db_deferred[0]:
+                # Every unprocessed artist was blocked by the database, not by
+                # its own data. Retryable — do NOT paint the run red.
+                _status, _job_status = "deferred", "DEFERRED"
+                _message = (
+                    "Navidrome import paused — the database was unavailable; "
+                    "it will retry"
+                )
+            else:
+                _status, _job_status = "partial", "PARTIAL_FAILURE"
+                _message = "One or more artist imports failed"
             write_progress_with_current_artist(
                 progress_file,
                 "navidrome_scan",
                 False,
                 extra={
-                    "status": "cancelled" if _cancelled[0] else "partial",
-                    "job_status": "CANCELLED" if _cancelled[0] else "PARTIAL_FAILURE",
-                    "message": (
-                        "Import cancelled by user"
-                        if _cancelled[0]
-                        else "One or more artist imports failed"
-                    ),
+                    "status": _status,
+                    "job_status": _job_status,
+                    "message": _message,
                     "exit_code": 1,
                 },
             )
             log_unified(
-                "Navidrome Import - PARTIAL; checkpoint NOT advanced so the "
-                "next run retries the incomplete reconciliation"
+                f"Navidrome Import - {_status.upper()}; checkpoint NOT advanced "
+                "so the next run retries the incomplete reconciliation"
             )
-            record_scan(
-                "navidrome",
-                "failed",
-                message="Navidrome import partial — checkpoint not advanced",
-            )
+            try:
+                record_scan("navidrome", _status, message=_message)
+            except Exception as exc:
+                # Recording the outcome must not turn it into a failure.
+                logger.warning(
+                    "Could not record Navidrome import status",
+                    status=_status,
+                    error=str(exc),
+                )
             return
 
         clear_scan_checkpoint(checkpoint_file)
@@ -858,6 +955,34 @@ def run_navidrome_import_scan(
         log_unified("Navidrome Import - Complete")
         record_scan("navidrome", "completed", message="Navidrome import complete")
 
+    except DatabaseUnavailable as exc:
+        # INFRASTRUCTURE, not an import failure. Defer (retryable) so the
+        # dashboard says "Deferred" instead of a red "Failed".
+        logger.warning(
+            "Navidrome import deferred — database unavailable", error=str(exc)
+        )
+        write_progress_with_current_artist(
+            progress_file,
+            "navidrome_scan",
+            False,
+            extra={
+                "status": "deferred",
+                "job_status": "DEFERRED",
+                "message": f"Database unavailable: {exc}",
+                "exit_code": 1,
+            },
+        )
+        try:
+            record_scan(
+                "navidrome",
+                "deferred",
+                message=f"Navidrome import deferred — database unavailable: {exc}",
+            )
+        except Exception as record_exc:
+            logger.warning(
+                "Could not record deferred Navidrome import", error=str(record_exc)
+            )
+        return
     except Exception as exc:
         logger.exception("Navidrome import scan failed", error=str(exc))
         record_scan("navidrome", "failed", message=f"Navidrome import failed: {exc}")

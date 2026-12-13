@@ -112,6 +112,23 @@
       pill: 'status-pending',
       aliases: ['paused', 'stopped', 'held'],
     },
+    // ⭐ A retryable/partial outcome is NOT a failure. Before these states the
+    // Navidrome import recorded a database restart as `failed`, so the dashboard
+    // showed a red "Failed" for a run that would succeed on the next attempt.
+    partial: {
+      label: 'Partial',
+      icon: 'bi-exclamation-triangle',
+      bg: 'bg-warning text-dark',
+      pill: 'status-pending',
+      aliases: ['partial', 'partial_failure', 'partial_success'],
+    },
+    deferred: {
+      label: 'Deferred',
+      icon: 'bi-hourglass-split',
+      bg: 'bg-info text-dark',
+      pill: 'status-queued',
+      aliases: ['deferred', 'retrying', 'postponed'],
+    },
   };
 
   /** Raw alias -> canonical key. Built once. */

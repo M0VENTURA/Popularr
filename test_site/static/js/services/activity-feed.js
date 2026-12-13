@@ -126,6 +126,23 @@
   function groupRecentScans(scans) {
     const grouped = Object.create(null);
     const inProgress = [];
+    // Worst-status-wins, ranked. `partial`/`deferred` outrank `completed` but
+    // stay BELOW `failed`, so a retryable outcome is not painted red.
+    const STATUS_RANK = {
+      failed: 6,
+      partial: 5,
+      deferred: 4,
+      completed: 3,
+      started: 2,
+      stopped: 1,
+    };
+    const normaliseStatus = (status) => {
+      const value = String(status || '').toLowerCase();
+      if (value === 'error') return 'failed';
+      if (value === 'complete') return 'completed';
+      if (value === 'cancelled' || value === 'canceled') return 'stopped';
+      return value;
+    };
 
     (scans || []).forEach((scan) => {
       // Field-name tolerance: progress rows and scan_history rows disagree
@@ -144,12 +161,23 @@
         return;
       }
 
-      const key = `${scan.artist}|${scan.album}`;
+      // ⭐ SESSION ROWS ARE ONE PER RUN, NOT ONE PER ALBUM.
+      //
+      // A Navidrome import records `artist`/`album` empty, so EVERY run shared
+      // the same ""|"" key. Grouping them and taking the WORST status meant one
+      // old failed run (a DB restart) pinned a red "Failed" badge forever —
+      // while the timestamp came from the newest (successful) run, so it looked
+      // recent. Key each run by its row id so the latest run reports itself.
+      const isSessionRow = scan.artist === '_SCAN_SESSION_' || !scan.artist;
+      const key = isSessionRow
+        ? `__session__|${scan.id || ts || scan.scan_type || 'run'}`
+        : `${scan.artist}|${scan.album}`;
       if (!grouped[key]) {
         grouped[key] = {
           artist: scan.artist,
           album: scan.album,
           status: scan.status,
+          message: '',
           scan_types: [],
           latest_timestamp: ts,
           latest_timestamp_obj: parseScanTimestamp(ts),
@@ -157,17 +185,19 @@
       }
 
       const entry = grouped[key];
+      if (!entry.message && scan.message) {
+        entry.message = String(scan.message);
+      }
+
       // Worst-status-wins. See the docstring: a completed phase must not
       // overwrite a failed one.
-      if (scan.status === 'failed' || scan.status === 'error') {
-        entry.status = 'failed';
-      } else if (scan.status === 'completed' || scan.status === 'complete') {
-        if (entry.status !== 'failed') entry.status = 'completed';
-      } else if (scan.status === 'started' && !entry.status) {
-        entry.status = 'started';
-      } else if (scan.status === 'stopped'
-        && entry.status !== 'failed' && entry.status !== 'completed') {
-        entry.status = 'stopped';
+      const wanted = normaliseStatus(scan.status);
+      if (
+        STATUS_RANK[wanted]
+        && (!STATUS_RANK[normaliseStatus(entry.status)]
+          || STATUS_RANK[wanted] > STATUS_RANK[normaliseStatus(entry.status)])
+      ) {
+        entry.status = wanted;
       }
 
       entry.scan_types.push({ type: scan.scan_type, timestamp: ts });
@@ -213,6 +243,13 @@
       .join(', ');
 
     const isSession = entry.artist === '_SCAN_SESSION_' || !entry.artist;
+    // A session row (a Navidrome import) has no artist/album to click, so its
+    // MESSAGE is the only place the reason can surface. Without it the feed
+    // showed a bare "Failed" with no way to tell a real error from a retryable
+    // database/remote-scan deferral.
+    const sessionMessage = (isSession && entry.message)
+      ? `<div class="small text-muted text-truncate" title="${esc(entry.message)}">${esc(entry.message)}</div>`
+      : '';
     const artistUrl = `/artist/${global.encodePathSegment(entry.artist || '')}`;
     const albumUrl = (entry.album && entry.album !== '…')
       ? `/album/${global.encodePathSegment(entry.artist || '')}/${global.encodePathSegment(entry.album)}`
@@ -233,6 +270,7 @@
             <div class="text-truncate">${artistHtml}</div>
             ${albumHtml}
             <div class="small text-muted">${types}</div>
+            ${sessionMessage}
           </div>
           <div class="text-end flex-shrink-0">
             ${badge}

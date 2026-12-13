@@ -256,7 +256,8 @@ def record_scan(
 
     Args:
         scan_type: Type of scan (e.g. 'full', 'artist', 'popularity', 'navidrome').
-        status: 'started', 'completed', or 'failed'.
+        status: 'started', 'completed', 'failed', 'deferred', 'partial',
+            'stopped', or 'skipped'.
         message: Human-readable description or error message.
         artist: Optional artist name this scan was for.
         album: Optional album name this scan was for.
@@ -454,38 +455,62 @@ def fail_orphaned_started_scans(
     Only rows that are STILL ``started`` are touched, so this is idempotent and
     safe to call from every worker on boot. Called before any scan can start.
 
-    Returns the number of rows marked failed.
+    Returns the number of rows resolved.
     """
     try:
         with db_session() as session:
             rows = session.execute(
                 text(
-                    "SELECT id, started_at, message FROM scan_history "
-                    "WHERE status = 'started'"
+                    "SELECT id, started_at, message, scan_type, artist "
+                    "FROM scan_history WHERE status = 'started'"
                 )
             ).fetchall() or []
             if not rows:
                 return 0
             completed_at = datetime.utcnow()
             updated = 0
+            deferred = 0
+            failed = 0
             for row in rows:
-                scan_id, started_at, message = row[0], row[1], row[2]
+                scan_id, started_at, message, scan_type, artist = (
+                    row[0], row[1], row[2], row[3], row[4],
+                )
                 duration_seconds = None
                 if isinstance(started_at, datetime):
                     duration_seconds = max(
                         0.0, (completed_at - started_at).total_seconds()
                     )
                 base = str(message or "").strip()
-                suffix = f"{base} · {reason}" if base else reason
+                # ⭐ A NAVIDROME IMPORT IS A RETRYABLE SESSION, NOT A FAILED SCAN.
+                #
+                # It has no per-album skip gate to requeue: an interrupted run is
+                # picked up by the next import because the successful-import
+                # checkpoint never advanced. Recording it as `failed` painted the
+                # dashboard red after every process/DB restart, which is
+                # infrastructure, not a bad import.
+                _type = str(scan_type or "").strip().lower()
+                if _type in {"navidrome", "navidrome_scan"}:
+                    _status = "deferred"
+                    _row_reason = (
+                        "Navidrome import interrupted by a process/DB restart; "
+                        "it will retry"
+                    )
+                    deferred += 1
+                else:
+                    _status = "failed"
+                    _row_reason = reason
+                    failed += 1
+                row_message = f"{base} · {_row_reason}" if base else _row_reason
                 session.execute(
                     text(
-                        "UPDATE scan_history SET status = 'failed', message = :message, "
+                        "UPDATE scan_history SET status = :status, message = :message, "
                         "completed_at = :completed_at, duration_seconds = :duration "
                         "WHERE id = :id"
                     ),
                     {
                         "id": scan_id,
-                        "message": suffix,
+                        "status": _status,
+                        "message": row_message,
                         "completed_at": completed_at,
                         "duration": duration_seconds,
                     },
@@ -494,8 +519,10 @@ def fail_orphaned_started_scans(
             session.commit()
             if updated:
                 logger.warning(
-                    "Marked orphaned scan history rows FAILED after restart",
+                    "Resolved orphaned scan history rows after restart",
                     count=updated,
+                    failed=failed,
+                    deferred=deferred,
                     reason=reason,
                 )
             return updated

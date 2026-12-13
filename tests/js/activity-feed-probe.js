@@ -96,6 +96,22 @@ if (scenario === 'grouping') {
   out.entries = grouped.length;
   // The live scan is OLDER, so recency sorting alone would bury it.
   out.first_is_in_progress = grouped[0]._inProgress === true;
+} else if (scenario === 'sessions') {
+  // TWO Navidrome imports: the OLDER one failed, the newer one completed.
+  // They have empty artist/album, so they must NOT collapse into one entry —
+  // otherwise the old failure permanently outranks every later success.
+  const grouped = feed.groupRecentScans([
+    { id: 2, artist: null, album: null, scan_type: 'navidrome',
+      status: 'completed', message: 'Navidrome import complete',
+      started_at: '2026-10-16T12:00:00' },
+    { id: 1, artist: null, album: null, scan_type: 'navidrome',
+      status: 'failed', message: 'Navidrome import failed',
+      started_at: '2026-10-16T10:00:00' },
+  ]);
+  out.entries = grouped.length;
+  out.latest_status = grouped[0].status;
+  out.statuses = grouped.map(function (e) { return e.status; });
+  out.message = grouped[0].message;
 } else if (scenario === 'labels') {
   out.known = feed.scanDisplayName('full_scan');
   out.unknown = feed.scanDisplayName('some_future_scan');

@@ -23,14 +23,25 @@ def _clean_scan_history():
     yield
 
 
-def _insert_scan(status: str, message: str = "full scan") -> None:
+def _insert_scan(
+    status: str,
+    message: str = "full scan",
+    *,
+    scan_type: str = "all",
+    artist: str | None = "_SCAN_SESSION_",
+) -> None:
     with db_session() as session:
         session.execute(
             text(
                 "INSERT INTO scan_history (scan_type, artist, album, status, message, started_at)"
-                " VALUES ('all', '_SCAN_SESSION_', 'all', :status, :message, CURRENT_TIMESTAMP)"
+                " VALUES (:scan_type, :artist, 'all', :status, :message, CURRENT_TIMESTAMP)"
             ),
-            {"status": status, "message": message},
+            {
+                "scan_type": scan_type,
+                "artist": artist,
+                "status": status,
+                "message": message,
+            },
         )
         session.commit()
 
@@ -52,6 +63,25 @@ def test_started_rows_are_marked_failed_with_the_restart_reason():
     status, message, completed_at = _rows()[0]
     assert status == "failed"
     assert "process/DB restart" in message
+    assert completed_at is not None
+
+
+def test_an_orphaned_navidrome_import_is_deferred_not_failed():
+    """A restart interrupts the import; it is retryable, not a red failure."""
+    from services.scanning.scan_history_service import fail_orphaned_started_scans
+
+    _insert_scan(
+        "started",
+        "Navidrome import (mode=all)",
+        scan_type="navidrome",
+        artist=None,
+    )
+
+    assert fail_orphaned_started_scans() == 1
+
+    status, message, completed_at = _rows()[0]
+    assert status == "deferred"
+    assert "retry" in message.lower()
     assert completed_at is not None
 
 

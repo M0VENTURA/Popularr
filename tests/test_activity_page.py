@@ -339,6 +339,20 @@ class TestTheFeedModuleBehaves:
         assert data["first_is_in_progress"] is True
         assert data["entries"] == 2
 
+    def test_session_rows_do_not_collapse_across_runs(self):
+        """⚠️ THE "IT KEEPS SHOWING FAILED" DEFECT.
+
+        A Navidrome import records empty artist/album, so every run shared one
+        grouping key. Worst-status-wins then pinned an OLD failed run (a DB
+        restart) forever, while the timestamp came from the newest successful
+        run — so the badge read "Failed · 8m ago" after a clean import.
+        """
+        data = self._run("sessions")
+        assert "error" not in data, data.get("error")
+        assert data["entries"] == 2, "separate imports collapsed into one entry"
+        assert data["latest_status"] == "completed", data["statuses"]
+        assert data["message"] == "Navidrome import complete"
+
     def test_unknown_types_fall_back_to_the_raw_name(self):
         """Better a raw `scan_type` than a blank label."""
         data = self._run("labels")
