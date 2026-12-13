@@ -396,6 +396,57 @@ class TestVariousArtistsAbsoluteMode:
         assert result.preserved
         assert result.diagnostic == "NO_LB_DATA"
 
+    def test_missing_lb_with_stored_score_gets_a_star(self):
+        population = [
+            _row(f"p{i}", artist=f"Artist {i}", raw_score=10 * (i + 1))
+            for i in range(5)
+        ]
+        result = rate_library(
+            population + [self._va(listens=0, users=0, stars=0, raw_score=40)],
+            _cfg(),
+        )["va"]
+        assert not result.preserved
+        assert result.stars >= 2
+        assert any(token.startswith("VA_STORED_FALLBACK=") for token in result.tokens)
+
+    def test_missing_lb_with_lastfm_listeners_gets_a_star(self):
+        population = [
+            _row(f"p{i}", artist=f"Artist {i}", lastfm_listeners=1_000 * (i + 1))
+            for i in range(5)
+        ]
+        result = rate_library(
+            population
+            + [self._va(listens=0, users=0, stars=0, lastfm_listeners=3_000)],
+            _cfg(),
+        )["va"]
+        assert not result.preserved
+        assert result.stars >= 2
+        assert any(token.startswith("VA_STORED_FALLBACK=") for token in result.tokens)
+
+    def test_missing_lb_without_any_popularity_stays_preserved(self):
+        result = rate_library(
+            [self._va(listens=0, users=0, stars=0)],
+            _cfg(),
+        )["va"]
+        assert result.stars == 0
+        assert result.preserved
+        assert result.diagnostic == "NO_LB_DATA"
+
+    def test_missing_lb_keeps_an_existing_star_even_with_a_fallback_score(self):
+        result = rate_library(
+            [
+                _row("p1", artist="A", raw_score=10),
+                _row("p2", artist="B", raw_score=20),
+                _row("p3", artist="C", raw_score=30),
+                _row("p4", artist="D", raw_score=40),
+                _row("p5", artist="E", raw_score=50),
+                self._va(listens=0, users=0, stars=4, raw_score=30),
+            ],
+            _cfg(),
+        )["va"]
+        assert result.stars == 4
+        assert result.preserved
+
 
 class TestSingleArtistCompilation:
     def test_high_catalogue_hits_are_not_limited_to_studio_slots(self):

@@ -413,6 +413,31 @@ def va_base_star(absolute_popularity: float, cfg: dict[str, Any]) -> int:
     return 1
 
 
+def _stored_absolute_popularity(
+    row: Mapping[str, Any],
+    score_population: list[float],
+    listener_population: list[float],
+) -> float | None:
+    """Approximate the VA absolute score when ListenBrainz has no row.
+
+    A VA compilation track can carry Last.fm data while its LB row is missing
+    (LB throttled, recording MBID absent). Preserving it verbatim left the UI
+    with no star at all when the stored ``stars`` was 0. Rank the stored raw
+    blend — then raw Last.fm listeners — against the same library population
+    so the fallback still means "how popular is this against the catalogue".
+    """
+    minimum = 5
+    score = _as_float(_get(row, "raw_score"))
+    if score is None or score <= 0:
+        score = _as_float(_get(row, "final_score"))
+    if score is not None and score > 0 and len(score_population) >= minimum:
+        return percentile_rank(float(score), score_population) * 100.0
+    listeners = _as_int(_get(row, "lastfm_listeners"), 0)
+    if listeners > 0 and len(listener_population) >= minimum:
+        return percentile_rank(float(listeners), listener_population) * 100.0
+    return None
+
+
 def catalogue_artist(row: Mapping[str, Any], cfg: dict[str, Any]) -> str:
     """The artist whose catalogue ranks this row.
 
@@ -924,6 +949,21 @@ def rate_library(
         for row in prepared
         if row.get("_v2_age_signal") is not None
     )
+    # Stored-provider populations for the no-LB VA fallback. Raw score and
+    # Last.fm listeners are absolute popularity signals already in the library.
+    _fallback_scores: list[float] = []
+    _fallback_listeners: list[float] = []
+    for _row in prepared:
+        _score = _as_float(_get(_row, "raw_score"))
+        if _score is None or _score <= 0:
+            _score = _as_float(_get(_row, "final_score"))
+        if _score is not None and _score > 0:
+            _fallback_scores.append(float(_score))
+        _listeners = _as_int(_get(_row, "lastfm_listeners"), 0)
+        if _listeners > 0:
+            _fallback_listeners.append(float(_listeners))
+    _fallback_scores.sort()
+    _fallback_listeners.sort()
 
     # ── Artist percentiles ───────────────────────────────────────────────
     catalogue_pct: dict[str, float] = {}
@@ -1088,24 +1128,40 @@ def rate_library(
                 if canonical.get("single_confidence"):
                     row["single_confidence"] = canonical["single_confidence"]
 
+            fallback_absolute: float | None = None
             if signal is None:
-                result = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", None)
-                result.va_mode = True
-                results[rid] = result
-                continue
+                # A VA track with no LB row and no existing rating must still
+                # get a star. Use the stored provider popularity before giving
+                # up, otherwise the track shows no rating at all.
+                if _as_int(_get(row, "stars"), 0) <= 0:
+                    fallback_absolute = _stored_absolute_popularity(
+                        row, _fallback_scores, _fallback_listeners
+                    )
+                if fallback_absolute is None:
+                    result = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", None)
+                    result.va_mode = True
+                    results[rid] = result
+                    continue
 
-            age_signal = row.get("_v2_age_signal")
-            if age_signal is None:
-                age_signal = float(signal)
-            absolute = (
-                percentile_rank(float(age_signal), _va_population) * 100.0
-                if _va_population
-                else 0.0
-            )
+            if fallback_absolute is not None:
+                absolute = fallback_absolute
+            else:
+                age_signal = row.get("_v2_age_signal")
+                if age_signal is None:
+                    age_signal = float(signal)
+                absolute = (
+                    percentile_rank(float(age_signal), _va_population) * 100.0
+                    if _va_population
+                    else 0.0
+                )
             base = va_base_star(absolute, cfg)
             single = str(_get(row, "single_confidence") or "low").strip().casefold()
             stars = base
-            tokens = [f"VA_ABSOLUTE={absolute:.1f}"]
+            tokens = [
+                f"VA_STORED_FALLBACK={absolute:.1f}"
+                if fallback_absolute is not None
+                else f"VA_ABSOLUTE={absolute:.1f}"
+            ]
             if _is_strong_single(single):
                 # ⚠️ DATA SANITY GATE. A "high" single alone must not manufacture
                 # 5★ from an almost non-existent absolute score (reported: a 3.7
@@ -1129,7 +1185,7 @@ def rate_library(
                 track_id=rid,
                 stars=stars,
                 adjusted_score=absolute / 100.0,
-                lb_signal=float(signal),
+                lb_signal=float(signal) if signal is not None else None,
                 age_adjusted_signal=_as_float(row.get("_v2_age_signal")),
                 age_cohort_median=_as_float(row.get("_v2_cohort_median")),
                 age_cohort_label=str(row.get("_v2_cohort_label") or "") or None,
