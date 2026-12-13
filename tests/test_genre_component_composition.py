@@ -126,3 +126,74 @@ def test_selection_leaves_a_single_component_alone():
     genres = result["genres"]
     assert "Death Metal" in genres
     assert "Progressive Death Metal" not in genres
+
+
+def test_a_weak_component_still_composes_into_the_hybrid():
+    """The composed score is the WEAKEST parent's, so it used to lose the
+    relative floor to its own strong parent and fall back to the components.
+
+    Here Death Metal is corroborated at track/album level (strong) while
+    Progressive Metal comes only from artist-level tags (weak but corroborated
+    by two groups). Both survive the gates, so the hybrid must too — it is a
+    refinement of evidence the selection already accepted.
+    """
+    vocab = _vocab()
+
+    result = select_album_or_track_genres(
+        {
+            "musicbrainz@track": ["Death Metal"],
+            "discogs@album": ["Death Metal"],
+            "musicbrainz@artist": ["Progressive Metal"],
+            "listenbrainz@artist": ["Progressive Metal"],
+        },
+        vocab=vocab,
+    )
+
+    assert "Progressive Death Metal" in result["genres"], result["genres"]
+
+
+def test_a_composed_component_is_not_reported_as_a_loss():
+    """CONTROL for the audit: progressive_metal -> progressive_death_metal is a
+    refinement, not a specific genre outvoted by a broader parent."""
+    from services.enrichment.genre_audit import specific_loss_rows
+
+    vocab = _vocab()
+    rows = specific_loss_rows(
+        {"musicbrainz": ["Progressive Metal"]},
+        {"progressive_death_metal"},
+        vocab,
+    )
+
+    assert rows == []
+
+
+def test_a_parent_with_no_source_is_marked_not_named():
+    """The report must not say a synthesized parent 'outvoted' the child."""
+    from services.enrichment.genre_audit import specific_loss_rows
+
+    vocab = _vocab()
+    rows = specific_loss_rows(
+        {"musicbrainz": ["Pop Rock"]},
+        {"rock"},
+        vocab,
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["parent"] == "rock"
+    assert rows[0]["parent_named"] is False
+
+
+def test_a_named_parent_is_marked_named():
+    """CONTROL: when the parent WAS named, its votes are a real comparison."""
+    from services.enrichment.genre_audit import specific_loss_rows
+
+    vocab = _vocab()
+    rows = specific_loss_rows(
+        {"musicbrainz": ["Pop Rock", "Rock"], "discogs": ["Rock"]},
+        {"rock"},
+        vocab,
+    )
+
+    assert len(rows) == 1
+    assert rows[0]["parent_named"] is True
+    assert rows[0]["parent_source_count"] == 2

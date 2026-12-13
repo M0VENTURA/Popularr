@@ -62,6 +62,12 @@ from services.popularity.popularity_report_service import (
 logger = structlog.get_logger(__name__)
 album_bp = Blueprint('album_routes', __name__, url_prefix='/api/album')
 
+#: Hard deadline for the album-page MusicBrainz calls (search, compare,
+#: release-group browse, proposal). Kept BELOW the browser's 30s fetch timeout so
+#: the page receives a JSON explanation instead of a bare "Request timed out
+#: after 30s".
+_MB_LOOKUP_DEADLINE_SECONDS = 20.0
+
 
 def _pop_status(result: Any, default: int = 200) -> tuple[dict[str, Any], int]:
     """Normalize service result to (dict, status). Handles both tuple and dict returns."""
@@ -69,6 +75,41 @@ def _pop_status(result: Any, default: int = 200) -> tuple[dict[str, Any], int]:
         return result
     status = result.pop("status", default)
     return result, status
+
+
+def _musicbrainz_available() -> bool:
+    """False while the MusicBrainz circuit breaker is open.
+
+    A UI lookup started during an outage cannot succeed; failing fast turns a
+    generic 30s client timeout into an actionable message, and keeps the route
+    from occupying a worker thread for the whole breaker window. If the check
+    itself fails, assume available — this guard must never block a lookup.
+    """
+    try:
+        from services.enrichment.musicbrainz_service import get_shared_mb_client
+
+        return bool(get_shared_mb_client().is_available())
+    except Exception:
+        return True
+
+
+def _musicbrainz_unavailable(**extra: Any) -> tuple[Any, int]:
+    payload: dict[str, Any] = {
+        "success": False,
+        "error": "MusicBrainz is temporarily unavailable (overloaded). "
+                 "Please try again in a minute.",
+    }
+    payload.update(extra)
+    return jsonify(payload), 503
+
+
+def _musicbrainz_timeout(**extra: Any) -> tuple[Any, int]:
+    payload: dict[str, Any] = {
+        "success": False,
+        "error": "MusicBrainz took too long to respond. Please try again shortly.",
+    }
+    payload.update(extra)
+    return jsonify(payload), 504
 
 
 @album_bp.route("/<path:artist>/<path:album>/rename-files", methods=["POST"])
@@ -589,36 +630,19 @@ def api_album_duration_checks() -> Any:
     return jsonify(result), 200
 
 
-@album_bp.route("/musicbrainz", methods=["POST", "GET"])
-async def api_album_musicbrainz_lookup() -> Any:
-    """Lookup album on MusicBrainz.
+def _lookup_musicbrainz_album_payload(
+    artist: str, album: str, existing_mbid: str
+) -> tuple[dict[str, Any], int]:
+    """Blocking MusicBrainz album search + release-group resolution.
 
-    ⚠️ GET IS ACCEPTED, AND NOT AS A COURTESY.
-
-    The Corrections page's "Find MBID" button called this endpoint with
-    ``api.getJson('/api/album/musicbrainz?artist=…&album=…')`` while the route
-    was POST-only and read a JSON body. The request never reached this handler:
-    Quart answered ``405 Method Not Allowed`` with its own HTML error page, and
-    the page reported
-
-        "Server-side search failed: Server returned HTML instead of JSON
-         (HTTP 405). This usually means an auth/session redirect…"
-
-    which reads like an authentication problem and is not one. Query-string
-    parameters are accepted so the GET form works as well as the POST one;
-    the body is still preferred because that is what the album page sends.
+    Kept OUT of the async handler so it can run in a worker thread with a
+    deadline: a slow/503 provider used to block the event loop for the whole
+    request. The search falls back between several queries, so it can otherwise
+    take well past the browser's 30s fetch timeout.
     """
-    data = (await request.get_json(force=True, silent=True)) or {}
-    album = (data.get("album") or request.args.get("album") or "").strip()
-    artist = (data.get("artist") or request.args.get("artist") or "").strip()
-    existing_mbid = (
-        data.get("existing_mbid") or request.args.get("existing_mbid") or ""
-    ).strip()
-
-    if not album or not artist:
-        return jsonify({"error": "Missing album or artist"}), 400
-
-    result, status_code = _pop_status(lookup_musicbrainz_album(artist, album, existing_mbid))
+    result, status_code = _pop_status(
+        lookup_musicbrainz_album(artist, album, existing_mbid)
+    )
 
     # ⭐ RESOLVE EACH RELEASE-GROUP TO A CONCRETE RELEASE.
     #
@@ -656,6 +680,57 @@ async def api_album_musicbrainz_lookup() -> Any:
                 artist=artist, album=album, error=str(exc),
             )
 
+    return result, status_code
+
+
+@album_bp.route("/musicbrainz", methods=["POST", "GET"])
+async def api_album_musicbrainz_lookup() -> Any:
+    """Lookup album on MusicBrainz.
+
+    ⚠️ GET IS ACCEPTED, AND NOT AS A COURTESY.
+
+    The Corrections page's "Find MBID" button called this endpoint with
+    ``api.getJson('/api/album/musicbrainz?artist=…&album=…')`` while the route
+    was POST-only and read a JSON body. The request never reached this handler:
+    Quart answered ``405 Method Not Allowed`` with its own HTML error page, and
+    the page reported
+
+        "Server-side search failed: Server returned HTML instead of JSON
+         (HTTP 405). This usually means an auth/session redirect…"
+
+    which reads like an authentication problem and is not one. Query-string
+    parameters are accepted so the GET form works as well as the POST one;
+    the body is still preferred because that is what the album page sends.
+    """
+    data = (await request.get_json(force=True, silent=True)) or {}
+    album = (data.get("album") or request.args.get("album") or "").strip()
+    artist = (data.get("artist") or request.args.get("artist") or "").strip()
+    existing_mbid = (
+        data.get("existing_mbid") or request.args.get("existing_mbid") or ""
+    ).strip()
+
+    if not album or not artist:
+        return jsonify({"error": "Missing album or artist"}), 400
+
+    if not _musicbrainz_available():
+        return _musicbrainz_unavailable()
+
+    try:
+        result, status_code = await asyncio.wait_for(
+            asyncio.to_thread(
+                _lookup_musicbrainz_album_payload,
+                artist, album, existing_mbid,
+            ),
+            timeout=_MB_LOOKUP_DEADLINE_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "MusicBrainz album lookup timed out",
+            artist=artist, album=album,
+            timeout_s=_MB_LOOKUP_DEADLINE_SECONDS,
+        )
+        return _musicbrainz_timeout()
+
     return jsonify(result), status_code
 
 
@@ -667,7 +742,28 @@ async def api_release_group_releases() -> Any:
     if not rg_mbid:
         return jsonify({"error": "release_group_mbid is required"}), 400
         
-    result, status_code = _pop_status(get_release_group_releases(rg_mbid, include_track_counts=True))
+    if not _musicbrainz_available():
+        return _musicbrainz_unavailable()
+
+    try:
+        result, status_code = await asyncio.wait_for(
+            asyncio.to_thread(
+                lambda: _pop_status(
+                    get_release_group_releases(
+                        rg_mbid, include_track_counts=True
+                    )
+                )
+            ),
+            timeout=_MB_LOOKUP_DEADLINE_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "MusicBrainz release-group browse timed out",
+            release_group_mbid=rg_mbid,
+            timeout_s=_MB_LOOKUP_DEADLINE_SECONDS,
+        )
+        return _musicbrainz_timeout()
+
     return jsonify(result), status_code
 
 
@@ -682,7 +778,26 @@ async def api_album_musicbrainz_compare() -> Any:
     if not rg_mbid or not artist or not album:
         return jsonify({"error": "release_group_mbid, artist, and album are required"}), 400
         
-    result, status_code = _pop_status(compare_musicbrainz_release(artist, album, rg_mbid))
+    if not _musicbrainz_available():
+        return _musicbrainz_unavailable()
+
+    try:
+        result, status_code = await asyncio.wait_for(
+            asyncio.to_thread(
+                lambda: _pop_status(
+                    compare_musicbrainz_release(artist, album, rg_mbid)
+                )
+            ),
+            timeout=_MB_LOOKUP_DEADLINE_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "MusicBrainz release comparison timed out",
+            artist=artist, album=album, release_group_mbid=rg_mbid,
+            timeout_s=_MB_LOOKUP_DEADLINE_SECONDS,
+        )
+        return _musicbrainz_timeout()
+
     return jsonify(result), status_code
 
 
@@ -727,11 +842,39 @@ async def api_album_musicbrainz_propose() -> Any:
 
     from services.metadata.metadata_proposal_service import propose_album_metadata
 
+    # ⭐ FAIL FAST WHEN MUSICBRAINZ IS ALREADY DOWN.
+    #
+    # The page's browser aborts the fetch after 30s. Starting a proposal while
+    # the circuit breaker is open only turns a clear provider outage into a
+    # generic "Request timed out after 30s" with no server-side explanation.
+    if not _musicbrainz_available():
+        return _musicbrainz_unavailable(album_changes=[], track_changes=[])
+
+    # ⭐ OFF THE EVENT LOOP, WITH A DEADLINE.
+    #
+    # The proposal makes several globally rate-limited MusicBrainz calls. Run
+    # inline, a slow or 503-ing provider froze this hypercorn worker for the
+    # whole request — every other request in the worker stalled, and the page
+    # saw a bare "Request timed out after 30s" because the CLIENT gave up first.
+    # The deadline sits BELOW that 30s so the page gets an actionable message.
+    # The worker thread may finish later; that is harmless and keeps the release
+    # cache warm.
     try:
-        result = propose_album_metadata(
-            artist, album, release_mbid,
-            release_group_mbid=release_group_mbid,
+        result = await asyncio.wait_for(
+            asyncio.to_thread(
+                propose_album_metadata,
+                artist, album, release_mbid,
+                release_group_mbid=release_group_mbid,
+            ),
+            timeout=_MB_LOOKUP_DEADLINE_SECONDS,
         )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "Album metadata proposal timed out",
+            artist=artist, album=album, release_mbid=release_mbid,
+            timeout_s=_MB_LOOKUP_DEADLINE_SECONDS,
+        )
+        return _musicbrainz_timeout(album_changes=[], track_changes=[])
     except Exception as exc:
         logger.error(
             "Album metadata proposal failed",

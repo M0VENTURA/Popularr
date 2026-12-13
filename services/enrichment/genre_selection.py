@@ -111,6 +111,11 @@ class Candidate:
     #: Named by BOTH MusicBrainz and ListenBrainz at track level — the
     #: position-3 concession. See ``select_genres``.
     metabrainz_pair: bool = False
+    #: Derived from its declared parents by ``compose_component_genres``. Such a
+    #: candidate is a REFINEMENT of evidence the selection already accepted, not
+    #: a weak independent genre, so the confidence/relative floors must not drop
+    #: it back to its components — see ``select_genres``.
+    composed: bool = False
 
     @property
     def entity_count(self) -> int:
@@ -141,6 +146,7 @@ class Candidate:
             ),
             "rescue_route": getattr(self, "rescue_route", None),
             "rescued": self.rescued,
+            "composed": self.composed,
             "evidence": [
                 {
                     "provider": c.source,
@@ -1180,6 +1186,7 @@ def compose_component_genres(
                 entities=set().union(
                     *(parent.entities for parent in parent_candidates)
                 ),
+                composed=True,
             )
             candidates.append(candidate)
             current[entry.id] = candidate
@@ -2864,7 +2871,12 @@ def select_genres(
         if len(selected) >= settings.max_genres:
             break
 
-        if candidate.manual or candidate.rescued:
+        if candidate.manual or candidate.rescued or candidate.composed:
+            # A COMPOSED hybrid is derived from parents the selection already
+            # accepted, so it is not the weak independent genre the floors
+            # exist to reject. Scoring it as its weakest parent (by design)
+            # otherwise let a strong parent lead the list and knock the hybrid
+            # back off it — the fixtures' "progressive_death_metal MISS".
             selected.append(candidate)
             continue
 
@@ -3326,14 +3338,6 @@ def select_album_or_track_genres(
     # canonical clamp so compatible support can carry a specific child past the
     # cut; the child never boosts its parent.
     apply_parent_support(candidates, vocab=vocab, settings=settings)
-    # ⭐ COMPONENT COMPOSITION. A declared hybrid (Progressive Death Metal =
-    # Death Metal + Progressive Metal) is never named by a provider, so the
-    # specific-evidence rescue could not reach it. Synthesize it from the
-    # components the library DOES have, before the clamp so it competes on the
-    # same footing as direct evidence.
-    candidates = compose_component_genres(
-        candidates, vocab=vocab, settings=settings
-    )
     # ⭐ CLAMP AFTER CLASSIFICATION, RETAIN BY SCORE. A polluted pool (an
     # aggregated compilation blend, a chart list) is trimmed to the best-scoring
     # canonical genres NOW, so nothing below the cut can win a slot later.
@@ -3369,6 +3373,28 @@ def select_album_or_track_genres(
     pool_size = max(settings.selection_pool, settings.max_genres)
     pool = ranked[:pool_size]
     overflow = ranked[pool_size:]
+
+    # ⭐ COMPONENT COMPOSITION — AFTER CORROBORATION AND THE POOL SLICE.
+    #
+    # A declared hybrid (Progressive Death Metal = Death Metal + Progressive
+    # Metal) is never named by a provider, so no source can evidence it. It must
+    # be derived from its components — but only from components that SURVIVED the
+    # corroboration gate and made the pool. Running this earlier (before the
+    # gate) let an uncorroborated parent synthesize a child that looked
+    # corroborated, and the child then lost the relative floor to its own
+    # stronger parent, which is why the fixtures still composed to the
+    # components. Composing here means the parents are already the answer's
+    # reading; the hybrid refines it.
+    _composed_before = {c.genre_id for c in pool}
+    pool = compose_component_genres(pool, vocab=vocab, settings=settings)
+    _composed_new = [c for c in pool if c.genre_id not in _composed_before]
+    if _composed_new:
+        # Keep the provenance complete: ``considered`` was snapshotted before
+        # the gate, so the derived candidates must be appended to it.
+        _considered_ids = {c.genre_id for c in considered}
+        considered = list(considered) + [
+            c for c in _composed_new if c.genre_id not in _considered_ids
+        ]
 
     # ── 4. Collection policy ─────────────────────────────────────────────
     pool, policy_removed = apply_metal_over_rock_policy(

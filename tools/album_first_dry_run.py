@@ -311,6 +311,7 @@ def main(argv=None):
     specific_loss_child_src = defaultdict(Counter)   # pair -> source -> tracks
     specific_loss_parent_src = defaultdict(Counter)
     specific_loss_votes = Counter()                  # lower / equal / higher
+    specific_loss_parent_unnamed = Counter()         # parent synthesized, not named
     specific_loss_examples = defaultdict(list)
     root_pressure = defaultdict(Counter)             # source -> counters
     audit_rows: list[dict[str, str]] = []
@@ -326,7 +327,12 @@ def main(argv=None):
                 specific_loss_child_src[pair][source] += 1
             for source in audit_row["parent_sources"]:
                 specific_loss_parent_src[pair][source] += 1
-            if audit_row["lower_voted"]:
+            if not audit_row.get("parent_named", True):
+                # The parent was never named — it was synthesized (a family
+                # root, an album-majority restoration, a composed component).
+                # "The parent had more votes" is meaningless for it.
+                specific_loss_parent_unnamed["n"] += 1
+            elif audit_row["lower_voted"]:
                 specific_loss_votes["lower"] += 1
             elif audit_row["equal_voted"]:
                 specific_loss_votes["equal"] += 1
@@ -499,6 +505,12 @@ def main(argv=None):
             # swung elsewhere" — three very different fixes.
             if not studio:
                 print(f"      {'':18s} (no STUDIO album for this artist in the library)")
+            _entry = vocab.genres.get(expect)
+            if _entry is not None and len([p for p in (_entry.parents or ()) if p]) < 2:
+                print(
+                    f"      {'':18s} (single-parent target — composition needs two "
+                    "components; it must be named by a source)"
+                )
             for album_name, genres in studio[:3]:
                 shown = ", ".join(genres) if genres else "<none resolved>"
                 print(f"      {'':18s} {album_name[:34]:34s} -> {shown}")
@@ -509,15 +521,22 @@ def main(argv=None):
         print("  none")
     else:
         votes = specific_loss_votes
+        named_votes = sum(votes.values())
         print(
             f"  {total_loss:,} losses across {len(specific_loss):,} child/parent "
             "pairs (studio: album-pooled; others: per track)"
         )
-        print(
-            "  specific had FEWER naming sources than the parent: "
-            f"{votes['lower']:,} ({votes['lower'] / total_loss:.1%}) · "
-            f"equal: {votes['equal']:,} · more: {votes['higher']:,}"
-        )
+        if named_votes:
+            print(
+                "  specific had FEWER naming sources than a NAMED parent: "
+                f"{votes['lower']:,} ({votes['lower'] / named_votes:.1%}) · "
+                f"equal: {votes['equal']:,} · more: {votes['higher']:,}"
+            )
+        if specific_loss_parent_unnamed["n"]:
+            print(
+                "  parent not named by any source (root/fallback, not an "
+                f"outvoted child): {specific_loss_parent_unnamed['n']:,}"
+            )
         for (child, parent), count in specific_loss.most_common(15):
             child_src = ", ".join(
                 f"{source}:{n}"

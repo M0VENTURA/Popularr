@@ -464,6 +464,13 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         # reconciling its file tags against the DB — a later scan skips the
         # mutagen re-read when the DB row has not changed since.
         "file_tags_synced_at": "TIMESTAMP",
+        # Stamped whenever the scan resolved the album's MusicBrainz RELEASE and
+        # processed this track — whether or not the track mapped to a release
+        # track. is_album_incomplete uses it to require
+        # ``musicbrainz_releasetrackid``/``musicbrainz_artistid`` on a
+        # release-bound album (a release already holds them) without rerunning an
+        # album forever for extras no release track can map.
+        "release_identity_checked_at": "TIMESTAMP",
         # Two-phase star rating (2026-10-14). Per ALBUM (read as a group over
         # its tracks), not a per-track fact:
         #   * FALSE — the album's current ``stars`` were posted by the PER-ALBUM

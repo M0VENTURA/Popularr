@@ -17,6 +17,7 @@ import threading
 import time
 import re
 from collections import Counter
+from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -1531,6 +1532,15 @@ def _resolve_track_mb_metadata(
     edition_annotation: str | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {}
+    if options.get("album_release_resolved"):
+        # ⭐ DURABLE "CHECKED AGAINST THE ALBUM RELEASE" STAMP.
+        #
+        # Written even when this row did NOT map to a release track: an extra no
+        # release track can claim must not force the album through again on every
+        # scan. ``is_album_incomplete`` treats a fresh stamp as terminal for the
+        # release-track/artist-ID requirement, exactly like
+        # ``recording_mbid_checked_at`` does for a confirmed recording-search miss.
+        payload["release_identity_checked_at"] = datetime.now(timezone.utc)
     title = _as_str(track_title or "")
     artist = _as_str(track_artist or "")
 

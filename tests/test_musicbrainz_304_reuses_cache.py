@@ -242,6 +242,28 @@ def test_a_5xx_still_retries_and_opens_circuit(monkeypatch) -> None:
     assert mbhttp._CIRCUIT_OPEN_UNTIL > 0.0
 
 
+def test_a_500_also_opens_the_circuit(monkeypatch) -> None:
+    """A 500 is a server-side failure, not "no results".
+
+    Reported in the release modal: MusicBrainz returned 500s for a release and
+    release-group query, the client returned ``{}``, the breaker stayed CLOSED,
+    and the search quietly returned a smaller list — so a refresh produced a
+    different result set. A 500 must stop the asking just like a 503.
+    """
+    from api_clients import musicbrainz_http as mbhttp
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500)
+
+    client = _client(handler, monkeypatch)
+    mbhttp._CIRCUIT_OPEN_UNTIL = 0.0
+
+    result = client.get("release/abc", params={"fmt": "json"})
+
+    assert result == {}
+    assert mbhttp._CIRCUIT_OPEN_UNTIL > 0.0
+
+
 def test_404_is_still_a_debug_not_a_warning(monkeypatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, json={})

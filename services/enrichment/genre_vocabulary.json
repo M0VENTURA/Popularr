@@ -1160,6 +1160,7 @@
       ],
       "specificity": 3,
       "family": "metal",
+      "single_source_ok": true,
       "aliases": [
         "idol metal"
       ]
@@ -2380,6 +2381,7 @@
       "display": "Celtic",
       "parent": "folk",
       "specificity": 2,
+      "single_source_ok": true,
       "aliases": [
         "celtic music",
         "celtic folk",

@@ -469,7 +469,7 @@ class MusicBrainzHttpClient:
                 return payload if isinstance(payload, dict) else {}
                 
             except httpx.HTTPStatusError as exc:
-                if exc.response.status_code in (502, 503, 504):
+                if exc.response.status_code in (500, 502, 503, 504):
                     # ⚠️⚠️ DO NOT RETRY HERE — THE TRANSPORT ALREADY DID.
                     #
                     # ``timeout_safe_session`` retries once on a 5xx, so a 5xx

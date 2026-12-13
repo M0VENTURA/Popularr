@@ -9,7 +9,11 @@ from typing import Any
 from quart import Blueprint, jsonify, request
 from sqlalchemy import text
 
-from api_clients.musicbrainz_http import MusicBrainzHttpClient, MUSICBRAINZ_UUID_RE
+from api_clients.musicbrainz_http import (
+    MUSICBRAINZ_UUID_RE,
+    MusicBrainzHttpClient,
+    circuit_drop_count,
+)
 from db.engine import async_db_session, db_session
 from helpers.config_helpers import get_config
 from helpers.normalization_service import (
@@ -459,6 +463,24 @@ async def api_musicbrainz_search() -> Any:
     # tables — the album-page lookup and universal search request it.
     with_tracklists = bool(payload.get("with_tracklists", False))
 
+    # ⭐ AN OUTAGE MUST NOT LOOK LIKE "NO RESULTS".
+    #
+    # This endpoint merges a local cache with several MusicBrainz fallbacks
+    # (exact → looser → artist-only). A dropped request returns ``[]`` without
+    # raising, so an outage used to produce a DIFFERENT partial subset on every
+    # refresh — the reported "1 result, refresh, 2 results" in the release modal.
+    # Fail fast with one clear error instead.
+    try:
+        if not _get_mb_client().is_available():
+            return jsonify({
+                "success": False,
+                "error": "MusicBrainz is temporarily unavailable (overloaded). "
+                         "Please try again in a minute.",
+                "releases": [],
+            }), 503
+    except Exception:
+        pass
+
     def _esc(value: str) -> str:
         return value.replace('"', "")
 
@@ -667,6 +689,9 @@ async def api_musicbrainz_search() -> Any:
         client = _get_mb_client()
         releases: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
+        # Snapshot the breaker's drop counter so a request dropped MID-search is
+        # reported as an outage, not as a smaller result set.
+        _drops_before = circuit_drop_count()
 
         try:
             with db_session() as session:
@@ -904,6 +929,24 @@ async def api_musicbrainz_search() -> Any:
                 r["track_count"] = _counts.get(str(r.get("id") or ""))
         except Exception:
             pass
+
+        _client_available = True
+        try:
+            _client_available = bool(client.is_available())
+        except Exception:
+            # A test double / older client without the breaker probe: treat it
+            # as available and rely on the drop counter.
+            _client_available = True
+        if circuit_drop_count() > _drops_before or not _client_available:
+            # A request was dropped by the breaker during this search, so the
+            # list is incomplete. Returning it would be indistinguishable from a
+            # genuine small result set and would change on the next refresh.
+            return jsonify({
+                "success": False,
+                "error": "MusicBrainz is temporarily unavailable (overloaded). "
+                         "Please try again in a minute.",
+                "releases": [],
+            }), 503
 
         return jsonify({"success": True, "releases": releases})
     except Exception as exc:

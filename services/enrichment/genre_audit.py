@@ -89,6 +89,33 @@ def specific_loss_rows(
     for genre_id, sources in sources_by_id.items():
         if genre_id in core_ids:
             continue
+        # ⭐ A SELECTED DESCENDANT IS A REFINEMENT, NOT A LOSS.
+        #
+        # ``progressive_metal`` -> ``progressive_death_metal`` is the composer
+        # doing exactly what it should: the specific genre was not outvoted by a
+        # broader parent, it was combined with a sibling. Counting those made the
+        # report's largest numbers look like failures when they were successes.
+        _refined = False
+        for selected_id in core_ids:
+            _sel_entry = vocab.genres.get(selected_id)
+            if _sel_entry is None:
+                continue
+            try:
+                if ancestor_cache is not None:
+                    if selected_id not in ancestor_cache:
+                        ancestor_cache[selected_id] = set(
+                            _sel_entry.ancestors(vocab.genres)
+                        )
+                    _sel_ancestors = ancestor_cache[selected_id]
+                else:
+                    _sel_ancestors = set(_sel_entry.ancestors(vocab.genres))
+            except Exception:
+                continue
+            if genre_id in _sel_ancestors:
+                _refined = True
+                break
+        if _refined:
+            continue
         entry = vocab.genres.get(genre_id)
         if entry is None or int(entry.specificity) < min_specificity:
             continue
@@ -117,6 +144,11 @@ def specific_loss_rows(
                 "parent_sources": sorted(parent_sources),
                 "child_source_count": len(sources),
                 "parent_source_count": len(parent_sources),
+                #: False when the parent was never named by a source. It was
+                #: then synthesized (a family root or an album-majority
+                #: restoration), so "the parent had more votes" is meaningless
+                #: and the report must not count it as an outvoted child.
+                "parent_named": bool(parent_sources),
                 "lower_voted": len(sources) < len(parent_sources),
                 "equal_voted": len(sources) == len(parent_sources),
             }

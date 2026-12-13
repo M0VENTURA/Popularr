@@ -48,6 +48,14 @@ EXEMPT = [
     "celtic_metal",
     "melodic_metalcore",
     "viking_metal",
+    # ⭐ ADDED AFTER THE ALBUM-FIRST DRY RUN.
+    #
+    # Both are DIAGNOSES a provider can name directly, not umbrellas: a lone
+    # "Kawaii Metal" / "Celtic" tag is the genre itself. The dry run showed both
+    # dropped to a broader parent (Kawaii Metal -> Alternative Metal/Metalcore,
+    # Celtic -> Folk) even though the specific value was the better answer.
+    "kawaii_metal",
+    "celtic",
 ]
 
 #: Wikibase + AudioDB both say Alternative Rock, so the gate always keeps
@@ -96,10 +104,11 @@ class TestTheVocabulary:
             "here must have before/after numbers behind it"
         )
 
-    def test_every_exempt_genre_is_a_specificity_three_subgenre(self, vocab):
-        """A broad genre has no narrower parent to be corroborated through."""
+    def test_every_exempt_genre_is_a_specific_subgenre(self, vocab):
+        """A broad (specificity 0) genre has no narrower parent to be
+        corroborated through. ``celtic`` is specificity 2; the rest are 3."""
         for gid in EXEMPT:
-            assert vocab.genres[gid].specificity == 3, gid
+            assert vocab.genres[gid].specificity >= 2, gid
 
     def test_the_flag_survives_loading(self, vocab):
         """The loader rebuilds entries; a field dropped there would be inert."""
@@ -213,6 +222,50 @@ class TestTheFlagIsTheCause:
             "without the flag the gate must drop it, as it did before"
         )
         assert genre in gated(source_map), "with the flag it is kept"
+
+
+class TestTheAddedGenres:
+    """The two genres added after the album-first dry run."""
+
+    def test_celtic_is_kept_when_the_folk_parent_is_corroborated(self):
+        assert "celtic" in gated(
+            evidence(
+                {"musicbrainz@track": ["Celtic"]},
+                {"discogs@album": ["Folk"]},
+                BACKDROP,
+            )
+        )
+
+    def test_celtic_alone_is_still_gated(self):
+        assert "celtic" not in gated(
+            evidence({"musicbrainz@track": ["Celtic"]}, BACKDROP)
+        )
+
+    def test_kawaii_metal_is_kept_when_the_metal_family_is_corroborated(self):
+        assert "kawaii_metal" in gated(
+            evidence(
+                {"musicbrainz@track": ["Kawaii Metal"]},
+                {"discogs@album": ["Metal"]},
+                BACKDROP,
+            )
+        )
+
+    def test_kawaii_metal_alone_is_still_gated(self):
+        assert "kawaii_metal" not in gated(
+            evidence({"musicbrainz@track": ["Kawaii Metal"]}, BACKDROP)
+        )
+
+    def test_celtic_metal_composes_from_a_rescued_celtic(self):
+        result = gs.select_album_or_track_genres(
+            evidence(
+                {"musicbrainz@track": ["Folk Metal", "Celtic"]},
+                {"discogs@album": ["Folk Metal", "Folk"]},
+                BACKDROP,
+            ),
+            settings=settings(),
+            vocab=get_vocabulary(),
+        )
+        assert "Celtic Metal" in result["genres"], result["genres"]
 
 
 class TestTheWholePipelineStillWorks:

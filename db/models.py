@@ -127,6 +127,11 @@ class Track(Base):
     # file tags against the DB.
     recording_mbid_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
     file_tags_synced_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # When the scan last checked this row against its album's MusicBrainz
+    # RELEASE (mapped or not). A fresh stamp means a missing
+    # musicbrainz_releasetrackid is a genuine extra, not an unapplied update —
+    # see db/schema.py and is_album_incomplete.
+    release_identity_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
     # ── Local metadata authority / Navidrome reconciliation ───────────────
     # See db/schema.py. A local file-tag correction keeps these fields dirty
     # until a VERIFIED Navidrome import observes the corrected values.

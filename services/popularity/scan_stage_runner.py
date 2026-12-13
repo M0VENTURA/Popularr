@@ -11,7 +11,7 @@ import inspect
 import threading
 import concurrent.futures
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from typing import Any, Callable, TypeVar
 
@@ -137,6 +137,14 @@ _GENRE_SOURCE_FIELDS: tuple[str, ...] = (
     "navidrome_genres",
 )
 
+#: How long a "checked against the album release" stamp stays terminal.
+#:
+#: A release-bound album must be forced through ONCE to apply the release-track
+#: and artist IDs its release already carries. Re-checking forever would rerun
+#: every album whose folder holds extras no release track can map. The stamp
+#: ages out so a corrected release or a newly added edition is retried monthly.
+_RELEASE_IDENTITY_RETRY_DAYS = 30
+
 _EMPTY_GENRE_MARKERS: tuple[Any, ...] = (None, "", [], {}, "null", "none", "[]", "{}")
 
 
@@ -154,6 +162,41 @@ def _track_has_assessed_score(track: dict[str, Any]) -> bool:
     """
     value = track.get("final_score")
     return value is not None and str(value).strip() != ""
+
+
+def _release_identity_checked_recently(track: dict[str, Any]) -> bool:
+    """Was this row checked against its album's MusicBrainz release recently?
+
+    A fresh ``release_identity_checked_at`` means the scan fetched the release
+    and either wrote this track's release identity or could not map the row (an
+    extra). Re-running produces the same answer, so the completeness gate must
+    not force the album through for it.
+    """
+    raw = track.get("release_identity_checked_at")
+    if not raw:
+        return False
+    if isinstance(raw, datetime):
+        checked = raw
+    else:
+        try:
+            checked = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return False
+    if checked.tzinfo is None:
+        checked = checked.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - checked < timedelta(
+        seconds=_RELEASE_IDENTITY_RETRY_DAYS * 86400
+    )
+
+
+def _album_is_release_bound(tracks: list[dict[str, Any]]) -> bool:
+    """True when the album carries a MusicBrainz release or release-group id."""
+    for track in tracks or []:
+        if str(track.get("musicbrainz_album_mbid") or "").strip():
+            return True
+        if str(track.get("musicbrainz_releasegroupid") or "").strip():
+            return True
+    return False
 
 
 def _recording_mbid_checked_recently(track: dict[str, Any]) -> bool:
@@ -585,6 +628,8 @@ def is_album_incomplete(
     if not tracks:
         return True, "no tracks found"
 
+    _album_is_bound = _album_is_release_bound(tracks)
+
     # ⚠️ A stored 0.0 is a COMPLETED score, not a missing one. The scan writes
     # ``final_score`` even when the answer is genuinely zero (LF 0, LB 0 — the
     # "1996 #011 - Quad City Dj's" case in the reported log), and requiring
@@ -679,6 +724,31 @@ def is_album_incomplete(
                 pass
             else:
                 return True, f"track '{title}' missing recording MBID"
+
+        # ── Release-derived identity, only when the album is bound ──────────
+        #
+        # A MusicBrainz release already carries each track's release-track id
+        # and recording artist id, so an empty value on a RELEASE-BOUND album is
+        # an UNAPPLIED update — exactly what a non-forced scan skipped while a
+        # manual lookup filled it. The stamp guard keeps an extra that no release
+        # track can map from forcing the album through on every scan:
+        # ``release_identity_checked_at`` is written whenever the scan actually
+        # resolved the release, whether or not this row mapped.
+        #
+        # The ``in track`` guards make this inert when a caller's SELECT does not
+        # carry the columns (tests, older callers).
+        if (
+            _album_is_bound
+            and mbid
+            and "musicbrainz_releasetrackid" in track
+            and "musicbrainz_artistid" in track
+            and "release_identity_checked_at" in track
+            and not _release_identity_checked_recently(track)
+        ):
+            if not str(track.get("musicbrainz_releasetrackid") or "").strip():
+                return True, f"track '{title}' missing release-track MBID"
+            if not str(track.get("musicbrainz_artistid") or "").strip():
+                return True, f"track '{title}' missing artist MBID"
 
         # ── External identities, only when the row proves they're fillable ──
         #
@@ -3822,6 +3892,14 @@ def run_scan(
                 # track) for data the release lookup already returned.
                 options["album_recording_details"] = (
                     getattr(_album_snapshot, "recording_details", None) or {}
+                )
+                # True only when the snapshot actually FETCHED the release (not
+                # "stored" from the DB, not a failed fetch). track_stage uses it
+                # to stamp ``release_identity_checked_at``, so the completeness
+                # gate can require release-track/artist IDs without rerunning an
+                # album forever for extras no release track can map.
+                options["album_release_resolved"] = bool(
+                    getattr(_album_snapshot, "source", "") == "musicbrainz"
                 )
 
                 # -------------------------------------------------------------
