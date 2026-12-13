@@ -12,6 +12,12 @@ from typing import Any, Callable
 
 import structlog
 
+try:  # pragma: no cover - engine always exists in the app
+    from db.engine import DatabaseUnavailable as _DatabaseUnavailable
+except Exception:  # pragma: no cover - defensive for stripped test harnesses
+    class _DatabaseUnavailable(RuntimeError):  # type: ignore[no-redef]
+        pass
+
 from services.popularity import scan_cancellation as _scan_cancellation
 from services.popularity.progress_tracker import update
 from services.scanning.scan_state import (
@@ -406,6 +412,38 @@ def run_popularity_scan(
                 logger.debug("Failed to mark scan complete in DB state", error=str(e))
 
         return result
+    except _DatabaseUnavailable as exc:
+        # ⚠️ INFRASTRUCTURE, NOT A SCAN FAILURE. The targeted wrapper pauses and
+        # retries; this row must say "deferred" so the dashboard does not flash
+        # a red Failed badge for a PostgreSQL restart.
+        update(stage="deferred", message="Database unavailable — scan will retry")
+        log_unified(
+            f"[POPULARITY] Scan deferred — database unavailable; will retry ({exc})"
+        )
+        from services.popularity.progress_tracker import finish as _tracker_finish
+        _tracker_finish(success=False)
+        update(stage="deferred", message="Database unavailable — scan will retry")
+
+        if progress_file:
+            try:
+                write_progress_with_current_artist(
+                    progress_file,
+                    _scan_type_label,
+                    False,
+                    current_artist=artist_filter,
+                    extra={
+                        "status": "deferred",
+                        "mode": _scan_type_label,
+                        "message": "Database unavailable — scan will retry",
+                        "exit_code": 0,
+                    },
+                )
+            except Exception as e:
+                logger.debug(
+                    "Failed to mark scan deferred in DB state", error=str(e)
+                )
+
+        raise
     except Exception:
         update(stage="failed", message="Scan failed")
         log_unified("[POPULARITY] Scan failed")

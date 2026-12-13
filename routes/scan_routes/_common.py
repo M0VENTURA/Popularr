@@ -255,6 +255,32 @@ def guard_and_launch_popularity_scan(
                 # failure is diagnosable (mirrors the dashboard API worker).
                 import traceback
 
+                from db.engine import DatabaseUnavailable
+
+                if isinstance(exc, DatabaseUnavailable):
+                    # Infrastructure, not this scan: the artist wrapper already
+                    # retried until its cap. Record DEFERRED so the dashboard
+                    # does not flash a red Failed badge after a PG restart.
+                    log_unified(
+                        f"[POPULARITY] Targeted worker deferred: {exc} — "
+                        "it will retry on the next scan"
+                    )
+                    logger.warning(
+                        "[POPULARITY] Targeted worker deferred", error=str(exc)
+                    )
+                    try:
+                        from services.scanning.scan_history_service import record_scan
+                        record_scan(
+                            _scan_type,
+                            "deferred",
+                            message=f"targeted scan deferred: {exc}",
+                            artist=str(args[0] if args else kwargs.get("artist") or ""),
+                            album="",
+                        )
+                    except Exception:
+                        pass
+                    return
+
                 log_unified(f"[POPULARITY] Targeted worker failed: {exc}")
                 logger.error(
                     "[POPULARITY] Targeted worker failed",
