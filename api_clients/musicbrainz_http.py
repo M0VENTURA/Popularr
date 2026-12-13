@@ -20,7 +20,7 @@ from typing import Any
 import httpx
 import structlog
 
-from api_clients import session
+from api_clients import timeout_safe_session as _default_http_session
 from services.infrastructure.api_rate_limiter import get_rate_limiter
 
 logger = structlog.get_logger(__name__)
@@ -208,7 +208,15 @@ def _strict_throttle() -> None:
 
 class MusicBrainzHttpClient:
     def __init__(self, http_session: Any = None, enabled: bool = True):
-        self.session = http_session or session
+        # ⚠️ THE DEFAULT IS THE ONE-RETRY SESSION, NOT THE SHARED THREE-RETRY ONE.
+        #
+        # MusicBrainz is the only provider that answers an overload with 503,
+        # and the circuit breaker below is the correct response to that. Four
+        # transport attempts per logical call (the shared session) spent four
+        # request slots and up to four read timeouts re-learning the same
+        # "overloaded", which is exactly the 8-hour-scan symptom. One retry
+        # absorbs a single transient 5xx without multiplying an outage.
+        self.session = http_session or _default_http_session
         self.enabled = enabled
         self.base_url = "https://musicbrainz.org/ws/2/"
         self.headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
@@ -230,13 +238,13 @@ class MusicBrainzHttpClient:
     #:
     #: ⚠️⚠️ 30s WAS MORE THAN A WHOLE ALBUM'S BUDGET, AND THAT IS WHY SCANS STALLED.
     #:
-    #: ``api_clients.session`` is a ``create_retry_client(retries=3)``, so ONE
-    #: logical call is FOUR HTTP attempts. The old 30s per attempt therefore cost
-    #: up to 120s for a single call — and the per-album budget
+    #: ``api_clients.timeout_safe_session`` adds ONE transport retry, so one
+    #: logical call is at most TWO HTTP attempts. The old 30s per attempt
+    #: therefore cost up to 60s for a single call — and the per-album budget
     #: (``popularity.track_timeout_seconds``, default 30s) applied to the
     #: ``enrich_album`` phase is also 30s:
     #:
-    #:     MusicBrainz call, fully retried : 4 x 30s = 120s
+    #:     MusicBrainz call, fully retried : 2 x 30s = 60s
     #:     enrich_album budget            :        30s
     #:
     #: Measured in the reported log: every album consumed its whole budget inside
@@ -462,23 +470,20 @@ class MusicBrainzHttpClient:
                 
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code in (502, 503, 504):
-                    # ⚠️⚠️ DO NOT RETRY HERE — THE SHARED SESSION ALREADY DID.
+                    # ⚠️⚠️ DO NOT RETRY HERE — THE TRANSPORT ALREADY DID.
                     #
-                    # ``api_clients.session`` is built by ``create_retry_client``
-                    # with ``retries=3`` (four attempts) and 503 in its
-                    # ``status_forcelist``. A 503 reaching this handler therefore
-                    # means FOUR attempts have already failed. Looping here again
-                    # multiplied the cost by 3x (12 requests) and, worse, each of
-                    # those inner attempts can itself sit through a
-                    # ``read_timeout=30s`` — so ONE call could burn ~90s of an
-                    # album's 120s budget and still fail:
+                    # ``timeout_safe_session`` retries once on a 5xx, so a 5xx
+                    # reaching this handler means TWO attempts have failed.
+                    # Looping here again multiplied the cost and, worse, each
+                    # inner attempt can sit through a ``read_timeout=30s`` — so
+                    # ONE call could burn a whole album's budget and still fail:
                     #
                     #     [SCAN] section abandoned (timeout)
                     #         section='enrich_album' budget_seconds=120.0
                     #
                     # A 5xx from MusicBrainz means the server is overloaded. The
                     # answer is to STOP ASKING, which is what the circuit breaker
-                    # below does — not to ask three more times.
+                    # below does — not to ask again.
                     with _CIRCUIT_LOCK:
                         _CIRCUIT_OPEN_UNTIL = time.monotonic() + 60.0
                     logger.warning(
@@ -504,13 +509,12 @@ class MusicBrainzHttpClient:
                     )
                 return {}
             except Exception as exc:
-                # ⚠️ THE SHARED SESSION ALREADY RETRIED THIS.
+                # ⚠️ THE TRANSPORT ALREADY RETRIED THIS.
                 #
-                # ``api_clients.session`` is built by ``create_retry_client``
-                # with ``retries=3``, so a ``TransportError`` reaching here means
-                # FOUR attempts have already failed. Looping again multiplied
-                # that: during the reported resolver outage every track paid
-                # 3 outer x 4 inner = 12 DNS lookups, logged a dozen
+                # ``timeout_safe_session`` retries once, so a ``TransportError``
+                # reaching here means TWO attempts have already failed. Looping
+                # again multiplied that: during the reported resolver outage
+                # every track paid several DNS lookups, logged a stack of
                 # ``[HTTP-TRACE]`` lines, and burned the scan budget with no
                 # extra chance of success. Hand the failure to the caller /
                 # per-host cooldown instead of re-running the whole retry stack.

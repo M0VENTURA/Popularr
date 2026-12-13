@@ -1101,6 +1101,95 @@ def apply_parent_support(
             child.confidence = min(1.0, child.score / reference)
 
 
+def compose_component_genres(
+    candidates: list[Candidate],
+    *,
+    vocab: Vocabulary | None = None,
+    settings: SelectionSettings | None = None,
+    min_specificity: int = 3,
+    max_passes: int = 3,
+) -> list[Candidate]:
+    """Synthesize a genre from ALL of its parents when each parent is evidenced.
+
+    ⭐ THE COMPOSITION GAP. The dry run showed albums composed only of their
+    components: Progressive Metal + Death Metal instead of Progressive Death
+    Metal, Folk Metal + Celtic instead of Celtic Metal. Those children are never
+    named by any provider, so ``rescue_specific_evidence`` had no candidate to
+    prefer — it only rescues a genre that ALREADY has direct evidence.
+
+    The vocabulary declares the relationship (``parents: [death_metal,
+    progressive_metal]``), so this derives the child from evidence the library
+    actually has. Rules:
+
+    * only ``specificity >= min_specificity`` entries compose — the default of
+      3 keeps the conservative hybrids (Progressive Death Metal, Celtic Metal,
+      Deathcore…) and does not invent every spec-2 umbrella (Pop Rock) from a
+      rock + pop pair;
+    * EVERY parent must be a live candidate; a composition needs all its parts;
+    * the child's score is the WEAKEST parent's score — a chain is only as
+      strong as its weakest required link — and it inherits the parents'
+      sources/entities so the corroboration gate, family arbitration and
+      specific-evidence rescue can judge it normally;
+    * passes repeat (bounded) because a composed genre can itself be a parent.
+
+    Composed candidates carry no direct contributions, so they can never be
+    mistaken for a provider assertion.
+    """
+    settings = settings or _settings_from_config(None)
+    vocab = vocab or get_vocabulary()
+    if not candidates:
+        return candidates
+
+    reference = (
+        settings.source_weights.get("musicbrainz", 1.0)
+        * settings.entity_weights.get(ENTITY_TRACK, 1.0)
+    ) or 1.0
+    ordered = sorted(vocab.genres.values(), key=lambda entry: entry.specificity)
+
+    for _ in range(max(1, int(max_passes))):
+        current = {candidate.genre_id: candidate for candidate in candidates}
+        added = 0
+        for entry in ordered:
+            if entry.specificity < int(min_specificity):
+                continue
+            if entry.id in current:
+                continue
+            parents = [parent for parent in entry.parents if parent]
+            if len(parents) < 2:
+                continue
+            parent_candidates = [current.get(parent) for parent in parents]
+            if any(
+                parent is None or float(parent.score or 0.0) <= 0.0
+                for parent in parent_candidates
+            ):
+                continue
+            score = min(float(parent.score) for parent in parent_candidates)
+            if score <= 0:
+                continue
+            confidence = min(
+                float(parent.confidence or 0.0) for parent in parent_candidates
+            )
+            candidate = Candidate(
+                genre_id=entry.id,
+                display=entry.display,
+                family=entry.family or entry.family_of(vocab.genres),
+                specificity=entry.specificity,
+                score=score,
+                confidence=confidence or min(1.0, score / reference),
+                sources=set().union(*(parent.sources for parent in parent_candidates)),
+                entities=set().union(
+                    *(parent.entities for parent in parent_candidates)
+                ),
+            )
+            candidates.append(candidate)
+            current[entry.id] = candidate
+            added += 1
+        if not added:
+            break
+
+    return candidates
+
+
 # ---------------------------------------------------------------------------
 # Removal reasons
 # ---------------------------------------------------------------------------
@@ -3237,6 +3326,14 @@ def select_album_or_track_genres(
     # canonical clamp so compatible support can carry a specific child past the
     # cut; the child never boosts its parent.
     apply_parent_support(candidates, vocab=vocab, settings=settings)
+    # ⭐ COMPONENT COMPOSITION. A declared hybrid (Progressive Death Metal =
+    # Death Metal + Progressive Metal) is never named by a provider, so the
+    # specific-evidence rescue could not reach it. Synthesize it from the
+    # components the library DOES have, before the clamp so it competes on the
+    # same footing as direct evidence.
+    candidates = compose_component_genres(
+        candidates, vocab=vocab, settings=settings
+    )
     # ⭐ CLAMP AFTER CLASSIFICATION, RETAIN BY SCORE. A polluted pool (an
     # aggregated compilation blend, a chart list) is trimmed to the best-scoring
     # canonical genres NOW, so nothing below the cut can win a slot later.

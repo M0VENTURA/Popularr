@@ -50,7 +50,7 @@ import os
 import re
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator, TypeVar
@@ -2193,14 +2193,44 @@ def ensure_album_type(album_row: dict[str, Any], options: dict[str, Any] | None 
     if not artist or not album:
         return None
 
-    stored = {
+    stored_values = [
         str(track.get("musicbrainz_albumtype") or "").strip()
         for track in tracks
         if track.get("id")
-    }
-    stored.discard("")
-    if len(stored) == 1 and not options.get("force") and _stored_release_group_mbid(tracks):
-        return next(iter(stored))
+    ]
+    stored_values = [value for value in stored_values if value]
+    stored = set(stored_values)
+    stored_rg = _stored_release_group_mbid(tracks)
+    if stored and not options.get("force") and stored_rg:
+        if len(stored) == 1:
+            return next(iter(stored))
+        # ⭐ MIXED STORED TAGS ARE NOT A REASON TO RE-SEARCH A BOUND RELEASE.
+        #
+        # One stale or blank row used to put more than one value in ``stored``,
+        # which sent the album through the release-group search on EVERY scan —
+        # the exact call that dominates the reported ``release-group/`` 503s.
+        # The album already carries a release-group MBID, so the majority stored
+        # type is its answer; only a genuine tie re-resolves. Case-only
+        # differences count as one value, which also stops a needless search
+        # when the rows merely disagree on capitalisation.
+        counts = Counter(value.casefold() for value in stored_values)
+        best_key, best_count = counts.most_common(1)[0]
+        if best_count * 2 > len(stored_values):
+            consensus = next(
+                value for value in stored_values
+                if value.casefold() == best_key
+            )
+            local_track_count = len(
+                [t for t in tracks or [] if str(t.get("title") or "").strip()]
+            )
+            # Keep the "an 11-track album is not an EP" correction: a stored
+            # EP/Single on an album-sized release is the one case the merged
+            # checker deliberately re-resolves.
+            if not (
+                local_track_count > _ALBUM_SIZED_MIN_TRACKS
+                and normalize_primary_release_type(consensus) in {"ep", "single"}
+            ):
+                return consensus
 
     try:
         detected, _mb_type, release_group_mbid, _mb_type_raw = _resolve_album_type(

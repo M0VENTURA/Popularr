@@ -117,6 +117,10 @@ class AlbumReleaseSnapshot:
     by_position: dict[tuple[int, int], ReleaseTrackIdentity] = field(default_factory=dict)
     by_title: dict[str, list[ReleaseTrackIdentity]] = field(default_factory=dict)
     recordings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Raw recording objects from the release payload (relations, credits,
+    #: ISRCs, genres), keyed by recording MBID. Passed to the cover pass so its
+    #: recording-relations step does not re-fetch each track it already holds.
+    recording_details: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: False when the caller forbade a network fetch (popularity-only or an album
     #: whose identity is already complete). The tracklist pass must then use the
     #: stored identities rather than quietly fetching the release itself.
@@ -273,6 +277,14 @@ def _snapshot_from_release(
                 )
                 if metadata:
                     snapshot.recordings[identity.recording_mbid] = metadata
+            if identity.recording_mbid and recording:
+                # The release lookup already asked for recording-level
+                # relations, so this object is the same detail a per-recording
+                # ``get_recording`` would return for the cover pass's relation
+                # step — minus the ``releases`` include, which that step does
+                # not read from the seed. Store a copy: the snapshot must not
+                # alias the parsed release payload.
+                snapshot.recording_details[identity.recording_mbid] = dict(recording)
 
     return snapshot
 

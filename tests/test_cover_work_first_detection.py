@@ -362,7 +362,8 @@ class TestScanRunnerOverlaysTheResolvedWork:
 
         captured: dict = {}
 
-        def _fake_detect(album, artist, tracks, conn=None, force=False):
+        def _fake_detect(album, artist, tracks, conn=None, force=False,
+                         recording_details=None):
             captured["tracks"] = tracks
             return []
 
@@ -391,7 +392,8 @@ class TestScanRunnerOverlaysTheResolvedWork:
 
         captured: dict = {}
 
-        def _fake_detect(album, artist, tracks, conn=None, force=False):
+        def _fake_detect(album, artist, tracks, conn=None, force=False,
+                         recording_details=None):
             captured["tracks"] = tracks
             return []
 

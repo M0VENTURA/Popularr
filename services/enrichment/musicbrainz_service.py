@@ -31,6 +31,7 @@ except ImportError:
 
 from api_clients.musicbrainz_http import (
     MusicBrainzHttpClient,
+    circuit_drop_count,
     escape_lucene_special_chars as Escape_lucene_special_chars,
 )
 from helpers.normalization_service import (
@@ -147,6 +148,13 @@ _MB_BATCH_SIMILARITY_FLOOR = 0.6
 _MBID_CACHE_SIMILARITY_FLOOR = 0.6
 _MBID_CACHE_TTL_SECONDS = 30 * 24 * 3600
 _MBID_NEGATIVE_TTL_SECONDS = 7 * 24 * 3600
+#: Ranking has never needed more than the top ten candidates, and the search
+#: payload carries ``releases+release-groups`` for EVERY result — so the page
+#: size is the per-call server cost. The cache key still records the caller's
+#: requested ``limit`` (the historical default 15), so persisted positive and
+#: negative entries keep validating across a deploy instead of triggering a
+#: re-search of the whole library.
+_MBID_SEARCH_PAGE_LIMIT = 10
 _MBID_CACHE_MAX_SIZE = 5000
 _RELEASE_GROUP_MATCH_FLOOR = 0.6
 
@@ -1189,12 +1197,17 @@ class MusicBrainzService:
             f'recording:"{Escape_lucene_special_chars(query_title)}" '
             f'AND artist:"{Escape_lucene_special_chars(artist)}"'
         )
+        # Snapshot the breaker's drop counter so an EMPTY result caused by a
+        # provider outage cannot be mistaken for a confirmed miss below.
+        _drops_before = circuit_drop_count()
         try:
             recordings = _call_with_heartbeat(
                 "recording.search",
                 self.http.search_recordings,
                 query,
-                limit=limit,
+                # The ranking only inspects the top candidates, while the wire
+                # payload repeats releases+release-groups for every result.
+                limit=min(int(limit), _MBID_SEARCH_PAGE_LIMIT),
                 inc="releases+release-groups",
                 log_context=context,
             ) or []
@@ -1301,6 +1314,25 @@ class MusicBrainzService:
             if best_mbid and best_score >= _MBID_CACHE_SIMILARITY_FLOOR:
                 self._record_mbid(cache_key, best_mbid, round(best_score, 3))
             else:
+                # ⚠️ DID THE SEARCH ACTUALLY RUN? When the circuit breaker is
+                # open, ``search_recordings`` returns ``[]`` without ever
+                # reaching MusicBrainz. Recording that as a negative cache
+                # entry and calling ``on_miss`` makes the caller stamp a
+                # durable ``recording_mbid_checked_at`` miss, so the album is
+                # treated as complete (or, worse, is forced through the pipeline
+                # again) while the recording was never searched. The stamp is
+                # only honest when a request actually happened: compare the
+                # breaker's drop counter across the search.
+                _drops_after = circuit_drop_count()
+                if _drops_after > _drops_before:
+                    Logger.info(
+                        "MusicBrainz search dropped during a provider outage "
+                        "— not recording a miss",
+                        artist=artist,
+                        track=title,
+                        dropped=_drops_after - _drops_before,
+                    )
+                    return "", 0.0
                 self._record_mbid(cache_key, "", 0.0)
                 try:
                     if callable(on_miss):

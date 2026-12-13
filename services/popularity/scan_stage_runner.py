@@ -1578,6 +1578,7 @@ def _run_album_cover_detection(artist: str, album: str, tracks: list[dict[str, A
             tracks=tracks,
             conn=None,
             force=_force_covers,
+            recording_details=options.get("album_recording_details") or None,
         ) or []
         return {
             str(r.get("track_id"))
@@ -3814,6 +3815,14 @@ def run_scan(
                         error=str(_snapshot_exc),
                     )
                     _album_snapshot = None
+
+                # Hand the cover pass the per-recording details the album
+                # release already carried. Without this, its recording-relations
+                # step fetches every track's recording again (~1 request per
+                # track) for data the release lookup already returned.
+                options["album_recording_details"] = (
+                    getattr(_album_snapshot, "recording_details", None) or {}
+                )
 
                 # -------------------------------------------------------------
                 # Album-level ListenBrainz tracklist resolution (+ cache write).

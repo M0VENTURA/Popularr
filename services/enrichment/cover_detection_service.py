@@ -595,6 +595,7 @@ def detect_covers_for_album(
     tracks: list[dict[str, Any]],
     conn: Any = None,
     force: bool = False,
+    recording_details: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Detect covers for a single album context (called during popularity scan).
 
@@ -604,6 +605,9 @@ def detect_covers_for_album(
         tracks: List of track dicts with metadata fields.
         conn: Optional DB connection (used by the underlying detector).
         force: If True, re-check even already-confirmed covers.
+        recording_details: Recording objects the album release already carried,
+            keyed by MBID. Used to skip the per-track recording re-fetch in the
+            relations step.
 
     Returns the list of cover result dicts so the caller can integrate them
     into the track update payload.
@@ -612,6 +616,7 @@ def detect_covers_for_album(
         detector = CoverDetector(db_connection=conn)
         return detector.detect_covers_for_album(
             album=album, artist=artist, tracks=tracks, force=force,
+            recording_details=recording_details,
         )
     except Exception as exc:
         logger.warning(

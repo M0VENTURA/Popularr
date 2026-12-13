@@ -315,9 +315,73 @@ def main(argv=None):
     root_pressure = defaultdict(Counter)             # source -> counters
     audit_rows: list[dict[str, str]] = []
 
+    def record_audit(prov, core, example, scope):
+        """Accumulate one evidence set (album-pooled for studio, else track)."""
+        for audit_row in genre_audit.specific_loss_rows(
+            prov, core, vocab, ancestor_cache=ancestor_cache
+        ):
+            pair = (audit_row["child"], audit_row["parent"])
+            specific_loss[pair] += 1
+            for source in audit_row["child_sources"]:
+                specific_loss_child_src[pair][source] += 1
+            for source in audit_row["parent_sources"]:
+                specific_loss_parent_src[pair][source] += 1
+            if audit_row["lower_voted"]:
+                specific_loss_votes["lower"] += 1
+            elif audit_row["equal_voted"]:
+                specific_loss_votes["equal"] += 1
+            else:
+                specific_loss_votes["higher"] += 1
+            if len(specific_loss_examples[pair]) < 2:
+                specific_loss_examples[pair].append(
+                    {
+                        "artist": example.get("album_artist")
+                        or example.get("artist")
+                        or "",
+                        "album": example.get("album") or "",
+                        "title": example.get("title") or "",
+                        "child_sources": audit_row["child_sources"],
+                        "parent_sources": audit_row["parent_sources"],
+                        "scope": scope,
+                    }
+                )
+            if args.audit_csv:
+                audit_rows.append(
+                    {
+                        "scope": scope,
+                        "artist": example.get("album_artist")
+                        or example.get("artist")
+                        or "",
+                        "album": example.get("album") or "",
+                        "title": example.get("title") or "",
+                        "child": audit_row["child"],
+                        "parent": audit_row["parent"],
+                        "child_sources": ";".join(audit_row["child_sources"]),
+                        "parent_sources": ";".join(audit_row["parent_sources"]),
+                        "child_source_count": str(audit_row["child_source_count"]),
+                        "parent_source_count": str(audit_row["parent_source_count"]),
+                        "core": ";".join(sorted(core)),
+                    }
+                )
+        for root_row in genre_audit.root_pressure_rows(prov, core, vocab):
+            bucket = root_pressure[root_row["source"]]
+            bucket["roots"] += 1
+            if root_row["same_family_specific_selected"]:
+                bucket["redundant"] += 1
+            elif root_row["family_selected"]:
+                bucket["sole_representative"] += 1
+            else:
+                bucket["family_absent"] += 1
+
     for key, recs in albums.items():
+        # ⭐ STUDIO ALBUMS ARE AUDITED ON THE POOLED ALBUM EVIDENCE, once.
+        # The composed core is album-wide, so auditing each TRACK's own tags
+        # against it made a parent named on another track look source-less.
+        if album_core[key] is not None and album_pool.get(key):
+            record_audit(album_pool[key], album_core[key], recs[0], "album")
         assigned = []
         for rec in recs:
+            used_fallback = False
             if album_core[key] is not None:
                 core = set(album_core[key])
             else:
@@ -343,57 +407,14 @@ def main(argv=None):
             if not core and rec["cur"]:
                 core = set(rec["cur"])
                 needs_evidence += 1
+                used_fallback = True
 
-            # ── AUDIT: a specific genre was NAMED but a parent was selected ──
-            for audit_row in genre_audit.specific_loss_rows(
-                rec["prov"], core, vocab, ancestor_cache=ancestor_cache
-            ):
-                pair = (audit_row["child"], audit_row["parent"])
-                specific_loss[pair] += 1
-                for source in audit_row["child_sources"]:
-                    specific_loss_child_src[pair][source] += 1
-                for source in audit_row["parent_sources"]:
-                    specific_loss_parent_src[pair][source] += 1
-                if audit_row["lower_voted"]:
-                    specific_loss_votes["lower"] += 1
-                elif audit_row["equal_voted"]:
-                    specific_loss_votes["equal"] += 1
-                else:
-                    specific_loss_votes["higher"] += 1
-                if len(specific_loss_examples[pair]) < 2:
-                    specific_loss_examples[pair].append(
-                        {
-                            "artist": rec["album_artist"] or rec["artist"],
-                            "album": rec["album"],
-                            "title": rec["title"],
-                            "child_sources": audit_row["child_sources"],
-                            "parent_sources": audit_row["parent_sources"],
-                        }
-                    )
-                if args.audit_csv:
-                    audit_rows.append(
-                        {
-                            "artist": rec["album_artist"] or rec["artist"],
-                            "album": rec["album"],
-                            "title": rec["title"],
-                            "child": audit_row["child"],
-                            "parent": audit_row["parent"],
-                            "child_sources": ";".join(audit_row["child_sources"]),
-                            "parent_sources": ";".join(audit_row["parent_sources"]),
-                            "child_source_count": str(audit_row["child_source_count"]),
-                            "parent_source_count": str(audit_row["parent_source_count"]),
-                            "core": ";".join(sorted(core)),
-                        }
-                    )
-            for root_row in genre_audit.root_pressure_rows(rec["prov"], core, vocab):
-                bucket = root_pressure[root_row["source"]]
-                bucket["roots"] += 1
-                if root_row["same_family_specific_selected"]:
-                    bucket["redundant"] += 1
-                elif root_row["family_selected"]:
-                    bucket["sole_representative"] += 1
-                else:
-                    bucket["family_absent"] += 1
+            # ⭐ TRACK-SCOPED AUDIT ONLY WHEN THERE IS NO ALBUM CORE.
+            # A studio album was audited above on its pooled evidence; auditing
+            # the track again would double-count it and reintroduce the
+            # "parent named on another track looks source-less" artifact.
+            if album_core[key] is None and not used_fallback:
+                record_audit(rec["prov"], core, rec, "track")
 
             assigned.append(core)
             cur, new = rec["cur"], core
@@ -489,8 +510,8 @@ def main(argv=None):
     else:
         votes = specific_loss_votes
         print(
-            f"  {total_loss:,} track-genre losses across "
-            f"{len(specific_loss):,} child/parent pairs"
+            f"  {total_loss:,} losses across {len(specific_loss):,} child/parent "
+            "pairs (studio: album-pooled; others: per track)"
         )
         print(
             "  specific had FEWER naming sources than the parent: "
@@ -520,7 +541,7 @@ def main(argv=None):
                 f"{','.join(example['parent_sources'])}"
             )
 
-    print("\nSOURCE ROOT PRESSURE (specificity-0 values)")
+    print("\nSOURCE ROOT PRESSURE (specificity-0 values; studio album-pooled)")
     if not root_pressure:
         print("  none")
     else:

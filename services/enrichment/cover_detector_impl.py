@@ -704,23 +704,35 @@ class CoverDetector:
         if not query_titles:
             return []
 
+        # ⭐ ONE QUERY FOR EVERY TITLE VARIANT, NOT ONE PER VARIANT.
+        #
+        # ``_recording_query_titles`` returns the annotation-stripped title and
+        # the raw one. They used to be issued as separate searches (and each
+        # artist/no-artist mode repeated them), so one miss cost up to four
+        # rate-limited requests for the same song. Lucene ORs them in a single
+        # query; callers still filter the candidates by exact title, so the
+        # extra rows the union can introduce are discarded as before.
+        escaped_titles = [escape_lucene_special_chars(t) for t in query_titles]
+        title_clause = " OR ".join(f'recording:"{t}"' for t in escaped_titles)
+        if len(escaped_titles) > 1:
+            title_clause = f"({title_clause})"
+
         artist_text = str(artist or "").strip()
         for require_artist in ((True, False) if artist_text else (False,)):
-            for query_title in query_titles:
-                query = f'recording:"{escape_lucene_special_chars(query_title)}"'
-                if require_artist:
-                    query += (
-                        f' AND artist:"{escape_lucene_special_chars(artist_text)}"'
-                    )
-                try:
-                    results = self.mb.search_recordings(query, limit=limit) or []
-                except Exception as exc:
-                    logger.debug(
-                        "Recording search failed", title=query_title, error=str(exc)
-                    )
-                    continue
-                if results:
-                    return results
+            query = title_clause
+            if require_artist:
+                query += (
+                    f' AND artist:"{escape_lucene_special_chars(artist_text)}"'
+                )
+            try:
+                results = self.mb.search_recordings(query, limit=limit) or []
+            except Exception as exc:
+                logger.debug(
+                    "Recording search failed", title=query_titles[0], error=str(exc)
+                )
+                continue
+            if results:
+                return results
         return []
 
     def _get_recording(self, mbid: str, inc: str) -> dict[str, Any]:
@@ -1512,6 +1524,7 @@ class CoverDetector:
         artist: str,
         tracks: list[dict[str, Any]],
         force: bool = False,
+        recording_details: dict[str, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """Detect cover songs in an album.
 
@@ -1591,6 +1604,26 @@ class CoverDetector:
         tracks_by_id: dict[str, dict[str, Any]] = {
             str(t.get("id")): t for t in tracks if t.get("id")
         }
+
+        # ⭐ THE ALBUM RELEASE ALREADY HOLDS EACH TRACK'S RECORDING DETAIL.
+        #
+        # ``build_album_release_snapshot`` fetched the release with
+        # ``recording-level-rels``/``work-rels``/``artist-rels``, so the raw
+        # recording objects — the exact payload the relations step below would
+        # request one track at a time — are handed in here. Attach by the
+        # track's RESOLVED recording id so a row whose id the track stage
+        # corrected never receives another recording's relations.
+        if recording_details:
+            for track in tracks:
+                _rid = str(
+                    track.get("recording_mbid")
+                    or track.get("mbid")
+                    or track.get("musicbrainz_trackid")
+                    or ""
+                ).strip()
+                _detail = recording_details.get(_rid) if _rid else None
+                if isinstance(_detail, dict):
+                    track["_mb_recording_detail"] = _detail
 
         seen_track_ids: set[str] = set()
         cover_results: list[dict[str, Any]] = []
@@ -1736,8 +1769,6 @@ class CoverDetector:
                 f"[COVER_DETECT] All {len(tracks)} track(s) already settled for "
                 f"'{artist} - {album}' — nothing to check"
             )
-
-        track_writers = self._collect_track_writers(tracks, artist, seen_track_ids)
 
         def _record(result: dict[str, Any], track: dict[str, Any]) -> None:
             # A track is never a cover OF ITS OWN performer. On a Various
@@ -2045,6 +2076,7 @@ class CoverDetector:
                 performer=_performer,
                 release_mbid=str(track.get("musicbrainz_album_mbid") or "").strip(),
                 track_year=_extract_track_year(track),
+                seed_recording=track.get("_mb_recording_detail"),
             )
             if core:
                 logger.debug("Cover detected via recording relation", track=track.get("title"), mbid=mbid)
@@ -2060,6 +2092,16 @@ class CoverDetector:
         # Step 4: writer-based detection
         is_compilation = artist.lower() in _COMPILATION_ARTIST_NAMES
         writer_skip_all = False
+
+        # ⭐ COLLECT WRITERS ONLY FOR TRACKS THE EARLIER STEPS DID NOT SETTLE.
+        #
+        # This used to run BEFORE step 1, so every track paid writer resolution
+        # (a DB read, and for a row without a writer a recording search plus a
+        # ``get_recording`` fetch) even when the work-first step went on to
+        # settle the track without a writer ever being consulted. Building it
+        # here — after the work, ISRC and relation steps — skips that work for
+        # every track those steps answered.
+        track_writers = self._collect_track_writers(tracks, artist, seen_track_ids)
 
         if not is_compilation and track_writers:
             coverage = writer_coverage_for_artist(self.db_conn, artist)
@@ -2340,8 +2382,33 @@ class CoverDetector:
             force=force,
         )
 
-        log_scan_detail("[COVER_DETECT] persisting cover_last_checked timestamps…")
-        self._persist_checked(tracks, _fresh_skipped)
+        # ⚠️ DO NOT STAMP A PASS THAT NEVER REACHED THE PROVIDER.
+        #
+        # ``_persist_checked`` writes ``cover_last_checked`` for every assessed
+        # track, and a fresh stamp makes the next scan SKIP that track for the
+        # whole re-check window. When the circuit breaker drops MusicBrainz
+        # requests mid-pass, the lookups that would have produced a verdict
+        # never happened — stamping anyway means the "INCOMPLETE - re-run when
+        # it recovers" advice is false: the next pass skips exactly the tracks
+        # that were not checked. Compute the drop delta BEFORE persisting and
+        # leave the timestamps alone when the pass was partial.
+        _mb_dropped = 0
+        try:
+            from api_clients.musicbrainz_http import circuit_drop_count
+
+            _mb_dropped = max(0, circuit_drop_count() - _mb_drops_before)
+        except Exception:
+            pass
+
+        if _mb_dropped:
+            log_scan_detail(
+                "[COVER_DETECT] not stamping cover_last_checked for "
+                f"{len(tracks)} track(s): {_mb_dropped} MusicBrainz "
+                "request(s) dropped during a provider outage"
+            )
+        else:
+            log_scan_detail("[COVER_DETECT] persisting cover_last_checked timestamps…")
+            self._persist_checked(tracks, _fresh_skipped)
 
         _checked = len(_to_check)
         # ⭐ Report the covers the ALBUM HAS, not only the ones this pass wrote.
@@ -2358,13 +2425,6 @@ class CoverDetector:
         # Published for reporting callers: the returned list below carries only
         # the verdicts WRITTEN this pass, so a re-confirmed album would look
         # coverless to anyone counting it.
-        _mb_dropped = 0
-        try:
-            from api_clients.musicbrainz_http import circuit_drop_count
-
-            _mb_dropped = max(0, circuit_drop_count() - _mb_drops_before)
-        except Exception:
-            pass
         self.last_pass_counts = {
             "cover_total": _cover_total,
             "new_count": len(cover_results),
@@ -3532,6 +3592,7 @@ class CoverDetector:
         performer: str,
         release_mbid: str = "",
         track_year: int | None = None,
+        seed_recording: dict[str, Any] | None = None,
         _depth: int = 0,
     ) -> dict[str, Any] | None:
         """Cover verdict for one recording, from its MusicBrainz relations.
@@ -3544,9 +3605,24 @@ class CoverDetector:
         artist". Callers must resolve it through :func:`comparison_artist`.
         """
         try:
-            seed = self._get_recording(
-                recording_mbid, "work-rels+recording-rels+artist-credits+releases"
-            )
+            # ⭐ USE THE ALBUM RELEASE'S OWN RECORDING OBJECT WHEN IT HAS
+            # RELATIONS. It is the same detail this step would fetch, already
+            # returned by the release lookup. The id and the relations list are
+            # both checked: a seed for a different recording (an id the track
+            # stage corrected) or one that simply carries no relations must
+            # fall through to a real fetch, never answer "no cover" for free.
+            seed = None
+            if (
+                isinstance(seed_recording, dict)
+                and str(seed_recording.get("id") or "").strip() == recording_mbid
+                and seed_recording.get("relations")
+            ):
+                seed = _ngs_relations(seed_recording)
+            if not seed:
+                seed = self._get_recording(
+                    recording_mbid,
+                    "work-rels+recording-rels+artist-credits+releases",
+                )
             if not seed:
                 return None
 
