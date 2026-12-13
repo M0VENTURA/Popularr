@@ -269,6 +269,26 @@ def search_and_update_musicbrainz(
     if not album:
         return {"success": False, "error": "No album provided"}
 
+    # ⭐ THE SCAN WINS THE SHARED MUSICBRAINZ BUDGET. This is an AUTOMATIC match
+    # for a queue row; the row can wait. Starting a release-group search while
+    # a scan is running makes the scan's own calls queue behind it and is how
+    # background work contributed to the 503s / circuit-breaker opens.
+    try:
+        from services.scanning.scan_activity import scan_is_running
+
+        if scan_is_running():
+            logger.info(
+                "MusicBrainz queue match deferred while a scan is running",
+                queue_id=queue_id,
+            )
+            return {
+                "success": False,
+                "deferred": True,
+                "error": "A scan is running; MusicBrainz match deferred",
+            }
+    except Exception:
+        pass
+
     try:
         match_result = match_folder_group_with_musicbrainz(
             "", artist, album, allow_discogs_fallback=False,

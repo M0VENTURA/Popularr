@@ -3215,9 +3215,9 @@ def get_metadata_heal_config() -> dict[str, Any]:
     cfg = get_config()
     mh = cfg.get("downloads", {}).get("metadata_heal", {})
     try:
-        limit = int(mh.get("limit", 200) or 0)
+        limit = int(mh.get("limit", 50) or 0)
     except (TypeError, ValueError):
-        limit = 200
+        limit = 50
     return {
         "enabled": bool(mh.get("enabled", False)),
         "run_on_startup": bool(mh.get("run_on_startup", True)),

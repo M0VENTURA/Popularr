@@ -204,7 +204,7 @@ def test_config_defaults_are_inert() -> None:
     cfg = get_metadata_heal_config()
     assert cfg["enabled"] is False
     assert cfg["run_on_startup"] is True
-    assert cfg["limit"] == 200
+    assert cfg["limit"] == 50
 
 
 def test_config_reads_the_saved_block(monkeypatch) -> None:
@@ -223,7 +223,7 @@ def test_config_tolerates_a_junk_limit(monkeypatch) -> None:
         "helpers.config_helpers.get_config",
         lambda: {"downloads": {"metadata_heal": {"limit": "not-a-number"}}},
     )
-    assert get_metadata_heal_config()["limit"] == 200
+    assert get_metadata_heal_config()["limit"] == 50
 
 
 def test_config_clamps_a_negative_limit(monkeypatch) -> None:
@@ -234,7 +234,50 @@ def test_config_clamps_a_negative_limit(monkeypatch) -> None:
     assert get_metadata_heal_config()["limit"] == 0
 
 
-def test_sanitizer_keeps_metadata_heal_a_dict() -> None:
+def test_startup_heal_defers_while_a_scan_runs(monkeypatch) -> None:
+    """A running scan owns the shared MusicBrainz budget; the heal waits."""
+    from services.downloads import download_metadata_heal_service as heal_mod
+
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        heal_mod,
+        "heal_queue_metadata",
+        lambda **kwargs: calls.append(kwargs) or {"healed": 0},
+    )
+    monkeypatch.setattr(
+        "services.scanning.scan_activity.scan_is_running", lambda: True
+    )
+    monkeypatch.setattr(
+        "services.scanning.scan_activity.wait_for_scans_to_finish",
+        lambda **_kwargs: True,
+    )
+
+    summary = heal_mod.heal_queue_metadata_when_idle(limit=5)
+
+    assert summary == {"healed": 0}
+    assert calls and calls[0]["limit"] == 5
+
+
+def test_startup_heal_skips_when_the_scan_outlasts_the_wait(monkeypatch) -> None:
+    from services.downloads import download_metadata_heal_service as heal_mod
+
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        heal_mod,
+        "heal_queue_metadata",
+        lambda **kwargs: calls.append(kwargs) or {"healed": 0},
+    )
+    monkeypatch.setattr(
+        "services.scanning.scan_activity.scan_is_running", lambda: True
+    )
+    monkeypatch.setattr(
+        "services.scanning.scan_activity.wait_for_scans_to_finish",
+        lambda **_kwargs: False,
+    )
+
+    assert heal_mod.heal_queue_metadata_when_idle(limit=5) is None
+    assert calls == [], "the heal ran while a scan still held the budget"
+
     """Without the nested entry the Config page save coerces the block to ``{}``."""
     cleaned = _sanitize_config_sections(
         {"downloads": {"metadata_heal": {"enabled": True, "limit": 5}}}

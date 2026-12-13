@@ -640,6 +640,7 @@ def heal_queue_metadata(
     dry_run: bool = False,
     limit: int | None = None,
     queue_ids: list[int] | None = None,
+    yield_to_scans: bool = False,
 ) -> dict[str, Any]:
     """Align imported downloads with the release their queue row names.
 
@@ -648,11 +649,13 @@ def heal_queue_metadata(
         limit: cap the number of queue rows examined (the MusicBrainz fetch is
             rate-limited, so a full library heal should be paced).
         queue_ids: restrict to specific rows, for a targeted repair from the UI.
+        yield_to_scans: pause between releases when a scan starts. The
+            background/startup path sets this; a manual heal leaves it False.
 
     Returns a summary: ``examined``, ``releases``, ``drifted``, ``healed``,
     ``skipped``, ``tracks_updated``, ``files_written``, ``files_failed``,
-    ``dry_run``, and ``albums`` — one entry per corrected release naming the
-    fields it changed.
+    ``deferred``, ``dry_run``, and ``albums`` — one entry per corrected release
+    naming the fields it changed.
     """
     candidates = _candidate_rows(limit, queue_ids)
     summary: dict[str, Any] = {
@@ -665,6 +668,7 @@ def heal_queue_metadata(
         "tracks_updated": 0,
         "files_written": 0,
         "files_failed": 0,
+        "deferred": False,
         "albums": [],
     }
 
@@ -684,6 +688,28 @@ def heal_queue_metadata(
     folder_index: dict[str, list[dict[str, Any]]] | None = None
 
     for items in by_release.values():
+        # ⭐ YIELD TO A SCAN THAT STARTS MID-RUN. The startup gate sees a scan
+        # that is already running; this covers the reverse race (the heal began
+        # first, then the user started a scan). Each iteration is one
+        # MusicBrainz release fetch, so checking here bounds the overlap to a
+        # single lookup.
+        #
+        # Only the BACKGROUND path opts in (``yield_to_scans``): a manual heal
+        # from the Config page is an explicit user action and should run.
+        if yield_to_scans:
+            try:
+                from services.scanning.scan_activity import scan_is_running
+
+                if scan_is_running():
+                    logger.info(
+                        "[HEAL] Pausing metadata heal — a scan started and owns "
+                        "the MusicBrainz budget"
+                    )
+                    summary["deferred"] = True
+                    break
+            except Exception:
+                pass
+
         # ⚠️ ONLY the tracks these rows produced. Not every track that shares
         # the album name — see the module docstring for why that distinction
         # is the difference between repairing the library and corrupting it.
@@ -811,10 +837,54 @@ def heal_queue_metadata(
     return summary
 
 
+def heal_queue_metadata_when_idle(
+    *,
+    limit: int | None = None,
+    queue_ids: list[int] | None = None,
+    dry_run: bool = False,
+    timeout_seconds: float | None = 12 * 60 * 60,
+) -> dict[str, Any] | None:
+    """Run the heal only when no scan is using MusicBrainz.
+
+    ⭐ THE SCAN WINS THE SHARED BUDGET. The heal makes one MusicBrainz release
+    lookup per candidate, and the scan needs that same deployment-wide 1 req/s
+    slot. Running the startup heal concurrently with a scan starved the scan
+    and contributed to the 503s / circuit-breaker opens seen mid-scan.
+
+    The heal is idempotent, so waiting costs nothing. If the scan outlasts
+    ``timeout_seconds`` this pass is skipped (``None``) and the next worker
+    boot or manual heal picks it up.
+    """
+    try:
+        from services.scanning.scan_activity import (
+            scan_is_running,
+            wait_for_scans_to_finish,
+        )
+    except Exception:
+        scan_is_running = lambda **_kwargs: False  # type: ignore[assignment]
+        wait_for_scans_to_finish = lambda **_kwargs: True  # type: ignore[assignment]
+
+    if scan_is_running():
+        logger.info("[HEAL] Deferring metadata heal while a scan is running")
+        if not wait_for_scans_to_finish(timeout_seconds=timeout_seconds):
+            logger.warning(
+                "[HEAL] A scan is still running — skipping this metadata heal pass"
+            )
+            return None
+
+    return heal_queue_metadata(
+        dry_run=dry_run,
+        limit=limit,
+        queue_ids=queue_ids,
+        yield_to_scans=True,
+    )
+
+
 def heal_on_startup() -> dict[str, Any] | None:
     """Run the heal at queue-processor start when it is enabled in config.
 
-    Returns the summary, or None when the heal is disabled.
+    Returns the summary, or None when the heal is disabled or deferred while a
+    scan is running.
     """
     try:
         from helpers.config_helpers import get_metadata_heal_config
@@ -829,9 +899,13 @@ def heal_on_startup() -> dict[str, Any] | None:
 
     limit = cfg.get("limit") or None
     try:
-        summary = heal_queue_metadata(limit=limit if isinstance(limit, int) else None)
+        summary = heal_queue_metadata_when_idle(
+            limit=limit if isinstance(limit, int) else None
+        )
     except Exception as exc:
         logger.warning("[HEAL] Startup heal failed", error=str(exc))
+        return None
+    if summary is None:
         return None
 
     if summary.get("healed"):

@@ -271,18 +271,19 @@ def run(interval: int | None = None, batch_size: int | None = None) -> None:
             def _startup_heal() -> None:
                 try:
                     from services.downloads.download_metadata_heal_service import (
-                        heal_queue_metadata,
+                        heal_queue_metadata_when_idle,
                     )
 
-                    _heal_summary = heal_queue_metadata(
+                    _heal_summary = heal_queue_metadata_when_idle(
                         limit=_heal_cfg.get("limit") or None
                     )
-                    logger.info(
-                        "[HEAL] Startup metadata heal finished",
-                        examined=_heal_summary.get("examined"),
-                        healed=_heal_summary.get("healed"),
-                        tracks=_heal_summary.get("tracks_updated"),
-                    )
+                    if _heal_summary is not None:
+                        logger.info(
+                            "[HEAL] Startup metadata heal finished",
+                            examined=_heal_summary.get("examined"),
+                            healed=_heal_summary.get("healed"),
+                            tracks=_heal_summary.get("tracks_updated"),
+                        )
                 except Exception as exc:
                     logger.warning("[HEAL] Startup metadata heal failed", error=str(exc))
 

@@ -601,7 +601,7 @@
           {
             enabled: getChecked('downloads_heal_enabled'),
             run_on_startup: getChecked('downloads_heal_on_startup', true),
-            limit: parseInt(getValue('downloads_heal_limit', '200')) || 0
+            limit: parseInt(getValue('downloads_heal_limit', '50')) || 0
           }
         ),
         // Soulseek search quality: bitrate floor for the first pass + optional

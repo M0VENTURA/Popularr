@@ -2221,7 +2221,7 @@ _DOWNLOADS_SLICE_FIELDS: tuple[ConfigField, ...] = (
     ),
     ConfigField(
         key="metadata_heal.limit", id="downloads_heal_limit",
-        label="Queue Rows Per Run", kind="number", default=200,
+        label="Queue Rows Per Run", kind="number", default=50,
         min=0, step=50, group="metadata_heal", section="downloads",
         layout="row",
         help="Cap on entries examined per pass — each release needs a rate-limited "
