@@ -1158,6 +1158,8 @@ def compose_component_genres(
         for entry in ordered:
             if entry.specificity < int(min_specificity):
                 continue
+            if not entry.compose:
+                continue
             if entry.id in current:
                 continue
             parents = [parent for parent in entry.parents if parent]

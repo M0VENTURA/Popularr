@@ -80,8 +80,13 @@ def test_spec_two_umbrellas_are_not_invented_by_default():
     assert "pop_rock" not in {c.genre_id for c in candidates}
 
 
-def test_composition_chains_through_a_composed_parent():
-    """Punk + Folk can compose Folk Punk, which is itself a parent of Gypsy Punk."""
+def test_a_composed_genre_is_not_a_component_recipe_for_its_children():
+    """Punk + Folk composes Folk Punk, but must NOT then invent Gypsy Punk.
+
+    ``gypsy_punk`` lists ``punk`` and ``folk_punk`` as ancestry, not as
+    components. Chaining the composer turned every Folk Punk track (Against Me!,
+    etc.) into Gypsy Punk.
+    """
     vocab = _vocab()
     candidates = [
         _candidate(vocab, "punk", score=1.2),
@@ -92,7 +97,33 @@ def test_composition_chains_through_a_composed_parent():
 
     ids = {c.genre_id for c in candidates}
     assert "folk_punk" in ids
-    assert "gypsy_punk" in ids
+    assert "gypsy_punk" not in ids
+
+
+def test_hierarchy_parents_do_not_compose_phonk():
+    """Hip-Hop + Electronic are ancestry for Phonk, not its components."""
+    vocab = _vocab()
+    candidates = [
+        _candidate(vocab, "hip_hop", score=1.2),
+        _candidate(vocab, "electronic", score=1.2),
+    ]
+
+    compose_component_genres(candidates, vocab=vocab)
+
+    assert "phonk" not in {c.genre_id for c in candidates}
+
+
+def test_hierarchy_parents_do_not_compose_post_grunge():
+    """Grunge + Alternative Rock must not manufacture Post-Grunge."""
+    vocab = _vocab()
+    candidates = [
+        _candidate(vocab, "grunge", score=1.2),
+        _candidate(vocab, "alternative_rock", score=1.2),
+    ]
+
+    compose_component_genres(candidates, vocab=vocab)
+
+    assert "post_grunge" not in {c.genre_id for c in candidates}
 
 
 def test_selection_returns_progressive_death_metal_instead_of_the_components():

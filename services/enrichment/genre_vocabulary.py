@@ -229,6 +229,17 @@ class GenreEntry:
     #: Artist-only evidence never qualifies, at either level.
     single_source_ok: bool = False
 
+    #: Whether ``compose_component_genres`` may derive this genre from ALL of
+    #: its ``parents``.
+    #:
+    #: ⚠️ ``parents`` is the hierarchy/multi-inheritance graph, NOT a recipe.
+    #: ``Symphonic Power Metal`` really is Power Metal + Symphonic Metal, but
+    #: ``Gypsy Punk`` (parents: punk, folk punk) and ``Phonk`` (hip hop,
+    #: electronic) are distinct styles whose parents are ANCESTRY. Composing
+    #: those turned every Folk Punk track into Gypsy Punk and every
+    #: hip-hop/electronic track into Phonk.
+    compose: bool = True
+
     def ancestors(self, by_id: dict[str, "GenreEntry"]) -> list[str]:
         """Every ancestor id, nearest first. Breadth-first, cycle-safe, bounded."""
         chain: list[str] = []
@@ -1017,6 +1028,7 @@ def _build(
                 if r and str(r).strip()
             ),
             single_source_ok=bool(raw.get("single_source_ok", False)),
+            compose=bool(raw.get("compose", True)),
         )
 
     # A genre that declares no family INHERITS the nearest declared one from its
@@ -1037,6 +1049,7 @@ def _build(
             scope=entry.scope,
             redundant_with=entry.redundant_with,
             single_source_ok=entry.single_source_ok,
+            compose=entry.compose,
         )
         for gid, entry in genres.items()
     }

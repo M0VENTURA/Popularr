@@ -221,6 +221,7 @@
       ],
       "specificity": 3,
       "family": "rock",
+      "compose": false,
       "aliases": [
         "post grunge",
         "post-grunge alternative rock"
@@ -1431,7 +1432,8 @@
         "folk_punk"
       ],
       "specificity": 3,
-      "family": "punk"
+      "family": "punk",
+      "compose": false
     },
     {
       "id": "punk_blues",
@@ -2257,7 +2259,8 @@
         "electronic"
       ],
       "specificity": 3,
-      "family": "hip_hop"
+      "family": "hip_hop",
+      "compose": false
     },
     {
       "id": "folk",
