@@ -19,6 +19,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 
+@pytest.fixture(autouse=True)
+def _isolated_genre_cover_markers(monkeypatch, tmp_path):
+    """Keep each test's per-genre markers in a fresh temp directory."""
+    from services.playlists import genre_cover_service as svc
+
+    monkeypatch.setattr(
+        svc, "_cover_marker_dir", lambda: str(tmp_path / "genre_markers")
+    )
+
+
 def _patch_config(monkeypatch, *, cover=None, gemini=None):
     import helpers.config_helpers as ch
 
@@ -278,6 +288,19 @@ class TestTheCoverService:
         assert second["status"] == "skipped", (
             "a deterministic custom prompt must skip regeneration"
         )
+        assert len(client.uploaded) == 1
+
+    def test_marker_prevents_regeneration_after_the_shared_state_is_lost(self, monkeypatch):
+        """A lost JSON entry must not make Gemini pay for the same cover again."""
+        _patch_config(monkeypatch, cover={"prompt_template": "Static art for {genre}"})
+        svc, saved = self._wire(monkeypatch)
+        client = _FakeClient()
+
+        svc.generate_genre_cover("Folk Metal", "Folk Metal - Top Tracks", client)
+        saved.clear()  # simulate another worker overwriting the shared dict
+        second = svc.generate_genre_cover("Folk Metal", "Folk Metal - Top Tracks", client)
+
+        assert second["status"] == "skipped"
         assert len(client.uploaded) == 1
 
     def test_regenerate_writes_again(self, monkeypatch):
