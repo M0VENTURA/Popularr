@@ -448,6 +448,62 @@ class TestVariousArtistsAbsoluteMode:
         assert result.preserved
 
 
+class TestUnratedCoverageFallback:
+    def _sparse_cfg(self):
+        return _cfg(
+            coverage={
+                "artist_min": 0.70,
+                "album_min": 0.70,
+                "album_tracks_min": 3,
+                "minimum_catalogue_tracks": 8,
+                "preserve_existing_below_coverage": True,
+            }
+        )
+
+    def test_low_coverage_with_no_existing_star_gets_a_catalogue_fallback(self):
+        rows = [
+            _row("hit", artist="Artist", album="Sparse", listens=100_000, users=10_000, stars=0),
+            _row("silent1", artist="Artist", album="Sparse", listens=0, users=0, stars=0),
+            _row("silent2", artist="Artist", album="Sparse", listens=0, users=0, stars=0),
+        ]
+        result = rate_library(rows, self._sparse_cfg())["hit"]
+        assert result.stars >= 2
+        assert not result.preserved
+        assert "UNRATED_CATALOGUE_FALLBACK" in result.tokens
+
+    def test_a_short_album_is_rated_instead_of_preserved_blank(self):
+        rows = [
+            _row("single", artist="Solo", album="Single", listens=100_000, users=10_000, stars=0),
+        ]
+        result = rate_library(rows, self._sparse_cfg())["single"]
+        assert result.stars >= 2
+        assert not result.preserved
+
+    def test_low_coverage_keeps_an_existing_star(self):
+        rows = [
+            _row("hit", artist="Artist", album="Sparse", listens=100_000, users=10_000, stars=2),
+            _row("silent1", artist="Artist", album="Sparse", listens=0, users=0, stars=0),
+            _row("silent2", artist="Artist", album="Sparse", listens=0, users=0, stars=0),
+        ]
+        result = rate_library(rows, self._sparse_cfg())["hit"]
+        assert result.stars == 2
+        assert result.preserved
+
+    def test_no_lb_with_stored_score_gets_an_absolute_fallback(self):
+        rows = [
+            _row("hit", artist="Artist", album="Sparse", listens=0, users=0, stars=0, raw_score=90),
+            _row("p1", artist="P1", raw_score=10),
+            _row("p2", artist="P2", raw_score=20),
+            _row("p3", artist="P3", raw_score=30),
+            _row("p4", artist="P4", raw_score=40),
+            _row("p5", artist="P5", raw_score=50),
+        ]
+        result = rate_library(rows, self._sparse_cfg())["hit"]
+        assert result.stars >= 2
+        assert not result.preserved
+        assert "UNRATED_ABSOLUTE_FALLBACK" in result.tokens
+
+
 class TestSingleArtistCompilation:
     def test_high_catalogue_hits_are_not_limited_to_studio_slots(self):
         studio = [

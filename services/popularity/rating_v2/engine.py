@@ -731,6 +731,61 @@ def _preserved(row: Mapping[str, Any], reason: str, diagnostic: str, signal: flo
     )
 
 
+def _fill_unrated_preserved(
+    result: RatingV2Result,
+    row: Mapping[str, Any],
+    cfg: dict[str, Any],
+    absolute_population: list[float],
+    score_population: list[float],
+    listener_population: list[float],
+    catalogue_too_small: bool = False,
+) -> None:
+    """Give a preserved row with no rating a star from remaining evidence.
+
+    Coverage preservation is meant to keep an existing V1/manual value, not to
+    leave a never-rated track blank. A short single (``album_tracks_min``) or a
+    sparse album can fail coverage even when the track has its own LB signal.
+    Prefer the credited artist's catalogue percentile with a neutral album
+    term, then the absolute LB percentile, then stored provider popularity.
+    """
+    if result.stars > 0 or not result.preserved:
+        return
+    if result.diagnostic in ("USER_MANUAL_RATING", "LEGACY_OVERRIDE"):
+        return
+    cat = row.get("_v2_catalogue_pct")
+    if cat is not None:
+        adjusted = (
+            cfg["scoring"]["catalogue_weight"] * float(cat)
+            + cfg["scoring"]["album_weight"] * 0.5
+        )
+        stars = base_curve_star(adjusted, cfg)
+        if catalogue_too_small:
+            stars = min(stars, 4)
+        result.stars = stars
+        result.base_star = stars
+        result.adjusted_score = adjusted
+        result.tokens.append("UNRATED_CATALOGUE_FALLBACK")
+        result.preserved = False
+        return
+    absolute: float | None = None
+    if result.lb_signal is not None and absolute_population:
+        absolute = percentile_rank(
+            float(result.lb_signal), absolute_population
+        ) * 100.0
+    if absolute is None:
+        absolute = _stored_absolute_popularity(
+            row, score_population, listener_population
+        )
+    if absolute is not None:
+        stars = va_base_star(absolute, cfg)
+        result.stars = stars
+        result.base_star = stars
+        result.absolute_popularity = absolute
+        result.adjusted_score = absolute / 100.0
+        result.tokens.append("UNRATED_ABSOLUTE_FALLBACK")
+        result.preserved = False
+
+
 def _result_tokens(result: RatingV2Result) -> str:
     return " + ".join(dict.fromkeys(token for token in result.tokens if token))
 
@@ -1216,11 +1271,29 @@ def rate_library(
             if signal is None:
                 result = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", None)
                 result.single_artist_compilation = True
+                _fill_unrated_preserved(
+                    result,
+                    row,
+                    cfg,
+                    _va_population,
+                    _fallback_scores,
+                    _fallback_listeners,
+                    catalogue_too_small,
+                )
                 results[rid] = result
                 continue
             if cat is None or album is None:
                 result = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", float(signal))
                 result.single_artist_compilation = True
+                _fill_unrated_preserved(
+                    result,
+                    row,
+                    cfg,
+                    _va_population,
+                    _fallback_scores,
+                    _fallback_listeners,
+                    catalogue_too_small,
+                )
                 results[rid] = result
                 continue
 
@@ -1295,10 +1368,31 @@ def rate_library(
             diagnostic = "LB_VERSION_COLLISION" if row.get("_v2_collision") else "NO_LB_DATA"
             result = _preserved(row, diagnostic, diagnostic, None)
             result.coverage_ok = coverage_ok
+            _fill_unrated_preserved(
+                result,
+                row,
+                cfg,
+                _va_population,
+                _fallback_scores,
+                _fallback_listeners,
+                catalogue_too_small,
+            )
             results[rid] = result
             continue
         if not coverage_ok and coverage_cfg["preserve_existing_below_coverage"]:
-            results[rid] = _preserved(row, "LOW_LB_COVERAGE", "LOW_LB_COVERAGE", float(signal))
+            result = _preserved(
+                row, "LOW_LB_COVERAGE", "LOW_LB_COVERAGE", float(signal)
+            )
+            _fill_unrated_preserved(
+                result,
+                row,
+                cfg,
+                _va_population,
+                _fallback_scores,
+                _fallback_listeners,
+                catalogue_too_small,
+            )
+            results[rid] = result
             continue
         if _flag(row, "popularity_frozen") and _as_int(_get(row, "stars"), 0) > 0:
             # ⚠️ A FROZEN ROW IS NOT NECESSARILY A USER CHOICE. The flag is also
@@ -1329,8 +1423,18 @@ def rate_library(
         cat = row.get("_v2_catalogue_pct")
         album = row.get("_v2_album_pct")
         if cat is None or album is None:
-            results[rid] = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", float(signal))
-            results[rid].coverage_ok = coverage_ok
+            result = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", float(signal))
+            result.coverage_ok = coverage_ok
+            _fill_unrated_preserved(
+                result,
+                row,
+                cfg,
+                _va_population,
+                _fallback_scores,
+                _fallback_listeners,
+                catalogue_too_small,
+            )
+            results[rid] = result
             continue
         scoring = cfg["scoring"]
         adjusted = scoring["catalogue_weight"] * float(cat) + scoring["album_weight"] * float(album)
