@@ -2323,7 +2323,7 @@ def _persist_popularity_marking(rows: list[dict[str, Any]]) -> None:
 
 
 def _execute_track_jobs_safely(
-    track_jobs, max_workers, artist, album
+    track_jobs, max_workers, artist, album, on_activity=None
 ) -> list[dict[str, Any] | None]:
     """
     Executes track processing synchronously inside an isolated thread pool.
@@ -2357,8 +2357,30 @@ def _execute_track_jobs_safely(
         return {"ok": False, "abandoned": True, "reason": "artist scan cancelled"}
 
     def _run_single(job_tuple):
+        # ⭐ A REAL TRACK START IS PROGRESS. A 95-track album (or its MB-outage
+        # retry) can run for many minutes before the album result exists; the
+        # stall watchdog otherwise sees "no result" and cancels a working album
+        # at 30m while the ListenBrainz limiter is simply serialising the calls.
+        if on_activity is not None:
+            try:
+                on_activity()
+            except Exception:
+                pass
         _prepared, _tc, _opts, _frozen = job_tuple
         title = _prepared.get("title", "Unknown")
+        # ⭐ ATTRIBUTE MB BREAKER DROPS TO THIS TRACK. The global counter cannot
+        # tell which of the four concurrent tracks dropped a request; the
+        # per-thread counter can, so only those tracks need the retry.
+        try:
+            from api_clients.musicbrainz_http import (
+                reset_thread_circuit_drop_count,
+                thread_circuit_drop_count,
+            )
+
+            reset_thread_circuit_drop_count()
+            _track_drop_tracking = True
+        except Exception:
+            _track_drop_tracking = False
         try:
             res = process_track(
                 track=_prepared,
@@ -2375,10 +2397,16 @@ def _execute_track_jobs_safely(
                 discogs_cached_promos=_opts.get("discogs_cached_promos", set()),
                 prefetched_popularity=_opts.get("prefetched_popularity", {}),
             )
-            return res
         except Exception as exc:
             logger.error(f"[TRACK-WORKER] Error processing track '{title}': {exc}")
             return None
+        if (
+            _track_drop_tracking
+            and isinstance(res, dict)
+            and thread_circuit_drop_count() > 0
+        ):
+            res["_mb_outage_dropped"] = True
+        return res
 
     cancelled = False
     with concurrent.futures.ThreadPoolExecutor(
@@ -2410,6 +2438,63 @@ def _execute_track_jobs_safely(
         return {"ok": False, "abandoned": True, "reason": "artist scan cancelled"}
 
     return results
+
+
+def _dedupe_track_payloads(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One payload per track id, LAST write wins.
+
+    ⭐ THE MUSICBRAINZ-OUTAGE RETRY RE-RUNS THE TRACK PHASE. The first pass's
+    finished tracks are already in ``_deferred_persist``; re-running the phase
+    adds a second payload for the same ids. Draining both wrote every track
+    twice — the reported 54 results for a 27-track album. The second pass is
+    the authoritative one, so it replaces the first in place (the save order is
+    kept). Payloads without a usable id are passed through; bulk upsert needs
+    them to decide for itself.
+    """
+    deduped: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    passthrough: list[dict[str, Any]] = []
+    for payload in payloads or []:
+        if not isinstance(payload, dict):
+            continue
+        key = str(payload.get("id") or payload.get("track_id") or "").strip()
+        if not key:
+            passthrough.append(payload)
+            continue
+        if key not in deduped:
+            order.append(key)
+        deduped[key] = payload
+    return [deduped[key] for key in order] + passthrough
+
+
+def _merge_retry_track_results(
+    full_results: list[dict[str, Any] | None],
+    retry_results: list[dict[str, Any] | None] | dict[str, Any],
+    indices: list[int],
+) -> list[dict[str, Any] | None]:
+    """Replace only the retried tracks, matched by ``track_id``.
+
+    ``retry_results`` is aligned with the retry SUBSET, not the full job list, so
+    it cannot be assigned by position. A non-list (the phase was abandoned) leaves
+    the first pass untouched.
+    """
+    if not isinstance(full_results, list) or not isinstance(retry_results, list):
+        return full_results
+    by_id = {
+        str(result.get("track_id") or ""): result
+        for result in retry_results
+        if isinstance(result, dict) and str(result.get("track_id") or "")
+    }
+    for index in indices:
+        if not (0 <= index < len(full_results)):
+            continue
+        current = full_results[index]
+        if not isinstance(current, dict):
+            continue
+        replacement = by_id.get(str(current.get("track_id") or ""))
+        if replacement is not None:
+            full_results[index] = replacement
+    return full_results
 
 
 def run_scan(
@@ -4548,13 +4633,19 @@ def run_scan(
                     log_unified("Scan stopped while waiting for MusicBrainz")
                     break
 
-                def _run_track_phase():
+                def _run_track_phase(jobs=None):
+                    _jobs = jobs if jobs is not None else _track_jobs
                     return _bounded_album_phase(
                         _execute_track_jobs_safely,
-                        track_jobs=_track_jobs,
+                        track_jobs=_jobs,
                         max_workers=_scan_threads,
                         artist=artist,
                         album=album,
+                        on_activity=(
+                            _scan_heartbeat.touch
+                            if _scan_heartbeat is not None
+                            else None
+                        ),
                         section="album_track_phase",
                         log_context={"artist": artist, "album": album},
                         # SCALE the per-album budget by the track count. A large album
@@ -4566,28 +4657,44 @@ def run_scan(
                         # configured FLOOR, so this only ever gives slow albums room —
                         # the enrich/post-singles phases keep the base (they have their
                         # own per-artist prefetch budget).
-                        seconds=_scale_album_budget(_album_budget, len(_track_jobs)),
+                        seconds=_scale_album_budget(_album_budget, len(_jobs)),
                     )
 
-                from api_clients.musicbrainz_http import circuit_drop_count
-
-                _drops_before_track = circuit_drop_count()
                 _track_results_ordered = _run_track_phase()
-                # An outage that starts MID-phase drops some requests. Wait for
-                # recovery and re-run the phase ONCE, so the album is not left
-                # with holes that force a whole extra scan later.
-                if (
-                    circuit_drop_count() > _drops_before_track
-                    and not _track_phase_is_incomplete(_track_results_ordered)
+                # ⭐ RETRY ONLY THE TRACKS THAT DROPPED. Re-running a 95-track VA
+                # album after any drop doubled a nine-minute phase for a handful
+                # of affected tracks. The per-thread marker identifies exactly
+                # which ones; the others keep their first-pass results.
+                _dropped_indices = (
+                    [
+                        i
+                        for i, result in enumerate(_track_results_ordered)
+                        if isinstance(result, dict)
+                        and result.get("_mb_outage_dropped")
+                    ]
+                    if isinstance(_track_results_ordered, list)
+                    else []
+                )
+                if _dropped_indices and not _track_phase_is_incomplete(
+                    _track_results_ordered
                 ):
                     log_unified(
-                        "[SCAN] MusicBrainz dropped requests during the track "
-                        "phase — waiting and retrying this album once"
+                        "[SCAN] MusicBrainz dropped requests on "
+                        f"{len(_dropped_indices)} track(s) — waiting and "
+                        "retrying only those"
                     )
                     if _wait_for_musicbrainz(
                         artist=artist, album=album, should_stop=_should_stop_scan
                     ):
-                        _track_results_ordered = _run_track_phase()
+                        _retry_jobs = [
+                            _track_jobs[index] for index in _dropped_indices
+                        ]
+                        _retry_results = _run_track_phase(_retry_jobs)
+                        _track_results_ordered = _merge_retry_track_results(
+                            _track_results_ordered,
+                            _retry_results,
+                            _dropped_indices,
+                        )
 
                 # ⚠️ The track phase is where most of an album's wall-clock goes,
                 # so it MUST be bounded too — otherwise a hung album never reaches
@@ -4626,7 +4733,7 @@ def run_scan(
                     continue
 
                 try:
-                    _deferred_payloads = _deferred_persist.drain()
+                    _deferred_payloads = _dedupe_track_payloads(_deferred_persist.drain())
                     if _deferred_payloads:
                         if _scan_log:
                             _scan_log.log_event(
@@ -5501,7 +5608,7 @@ def run_scan(
                 # Flush anything already buffered so a mid-album crash doesn't
                 # discard completed track writes.
                 try:
-                    _deferred_payloads = _deferred_persist.drain()
+                    _deferred_payloads = _dedupe_track_payloads(_deferred_persist.drain())
                     if _deferred_payloads:
                         upsert_tracks_bulk(_deferred_payloads)
                 except Exception as exc:

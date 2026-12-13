@@ -69,11 +69,25 @@ _CIRCUIT_OPEN_UNTIL = 0.0
 #: gracefully (cover detection) read this before/after a pass so they can say
 #: "incomplete due to provider outage" instead of reporting a confident zero.
 _CIRCUIT_DROP_COUNT = 0
+#: Per-THREAD breaker drops. The track phase runs one track per worker thread;
+#: this attributes a drop to the track that was being processed instead of the
+#: process-wide count (which would mark every concurrent track).
+_THREAD_DROP_COUNT = threading.local()
 
 
 def circuit_drop_count() -> int:
     """Number of MusicBrainz requests dropped by the open circuit breaker."""
     return _CIRCUIT_DROP_COUNT
+
+
+def thread_circuit_drop_count() -> int:
+    """Breaker drops observed by the CURRENT thread since its last reset."""
+    return int(getattr(_THREAD_DROP_COUNT, "count", 0) or 0)
+
+
+def reset_thread_circuit_drop_count() -> None:
+    """Start a fresh per-thread drop count (one track's work)."""
+    _THREAD_DROP_COUNT.count = 0
 
 
 def circuit_remaining_seconds() -> float:
@@ -346,6 +360,9 @@ class MusicBrainzHttpClient:
             _breaker_open = time.monotonic() < _CIRCUIT_OPEN_UNTIL
             if _breaker_open:
                 _CIRCUIT_DROP_COUNT += 1
+                _THREAD_DROP_COUNT.count = (
+                    int(getattr(_THREAD_DROP_COUNT, "count", 0) or 0) + 1
+                )
         if _breaker_open:
             # A payload confirmed recently is still valid — serve it rather than
             # dropping a request whose answer we already hold. This keeps a
