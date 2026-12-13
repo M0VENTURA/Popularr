@@ -1189,11 +1189,13 @@ def sync_album_file_tags(
     # user had just merged. One album, one release id.
     if release_mbid:
         _strays: list[str] = []
+        _album_id_changed = False
         for _t in tracks:
             _row_id = str(
                 _t.get("musicbrainz_albumid") or _t.get("musicbrainz_album_mbid") or ""
             ).strip()
             if _row_id != release_mbid:
+                _album_id_changed = True
                 if _t.get("id") is not None and _row_id:
                     _strays.append(str(_t.get("id")))
                 _t["musicbrainz_albumid"] = release_mbid
@@ -1201,21 +1203,36 @@ def sync_album_file_tags(
 
         # Converge the rows as well. Leaving the database disagreeing with the
         # files it just rewrote is how the next pass re-introduces the split.
-        if _strays:
+        if _album_id_changed:
             try:
                 with db_session() as session:
+                    if _strays:
+                        session.execute(
+                            text(
+                                "UPDATE tracks SET musicbrainz_albumid = :mid, "
+                                "musicbrainz_album_mbid = :mid "
+                                "WHERE CAST(id AS TEXT) IN :ids"
+                            ).bindparams(bindparam("ids", expanding=True)),
+                            {"mid": release_mbid, "ids": sorted(_strays)},
+                        )
+                    # ⚠️ THE RELEASE ID IS ALBUM-WIDE, SO ITS CORRECTION MUST
+                    # RE-SYNC EVERY FILE. Rows whose id was already correct kept
+                    # their ``file_tags_synced_at`` stamp, so the per-file skip
+                    # below left those files without the id (the reported "DB
+                    # merged, Navidrome still split"). Clearing the stamp for the
+                    # whole album forces one consistent write across all files.
                     session.execute(
                         text(
-                            "UPDATE tracks SET musicbrainz_albumid = :mid, "
-                            "musicbrainz_album_mbid = :mid "
-                            "WHERE CAST(id AS TEXT) IN :ids"
-                        ).bindparams(bindparam("ids", expanding=True)),
-                        {"mid": release_mbid, "ids": sorted(_strays)},
+                            "UPDATE tracks SET file_tags_synced_at = NULL "
+                            "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) "
+                            "= LOWER(:artist) AND LOWER(album) = LOWER(:album)"
+                        ),
+                        {"artist": artist, "album": album},
                     )
                 logger.info(
                     "Converged a stray album release id",
                     artist=artist, album=album,
-                    album_mbid=release_mbid, rows=len(_strays),
+                    album_mbid=release_mbid, rows=max(1, len(_strays)),
                 )
             except Exception as exc:
                 logger.debug(
