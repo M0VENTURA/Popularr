@@ -209,6 +209,29 @@ def test_mp3_writer_frame_map_has_new_frames():
 # Stale MusicBrainz identifiers must be CORRECTED, not merely filled
 # ---------------------------------------------------------------------------
 
+class TestReleaseDateConsistency:
+    def test_the_album_edition_year_is_written_as_releasedate(self):
+        """Navidrome's fallback album key includes ``releasedate``.
+
+        Gerling had ``releasedate=1999`` while Blink-182 on the same album had
+        no release date, so Navidrome treated them as two releases even with
+        the same album artist/album and no MusicBrainz album id.
+        """
+        from services.metadata.album_tag_sync_service import _db_tag_candidates
+
+        out = _db_tag_candidates(
+            {
+                "title": "Song",
+                "artist": "Artist",
+                "album": "Album",
+                "album_artist": "Artist",
+            },
+            album_year="1999",
+            edition_year="1999",
+        )
+        assert out["releasedate"] == "1999"
+
+
 class TestBuildTagUpdatesWritesTheRecordingMbid:
     """The save path (``build_tag_updates``) is how "update metadata on save"
     reaches the file. ``recording_mbid`` is the canonical column, and it was

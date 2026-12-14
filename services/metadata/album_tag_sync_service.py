@@ -363,6 +363,11 @@ def _db_tag_candidates(
     # A full original DATE is kept verbatim when the track carries one; a bare
     # year is a valid Vorbis/ID3 original date and is what we fall back to.
     _put("originaldate", track.get("originaldate") or _original or album_year)
+    # ⚠️ NAVIDROME'S FALLBACK ALBUM KEY USES ``releasedate``. One file carrying
+    # 1999 while its siblings carry no release date splits the album even when
+    # album artist/title match (and when there is no MusicBrainz release id).
+    # Fill it consistently from the album-level edition year.
+    _put("releasedate", edition_year or _original or album_year)
 
     _put("track_number", track.get("track_number"))
     _put("disc_number", track.get("disc_number"))
