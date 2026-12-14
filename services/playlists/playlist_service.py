@@ -526,6 +526,46 @@ def _fetch_artist_image_bytes(artist_name: str) -> bytes | None:
     return _album_art_bytes_for_artist(artist_name)
 
 
+def _current_artist_image_url(artist_name: str) -> str:
+    """The artist image URL the /artist page would use, from the DB only.
+
+    Cheap enough to read before answering "cached": it makes the marker
+    invalid when the scan later supplies an image (or replaces a placeholder).
+    """
+    try:
+        from services.metadata.artist_metadata_service import get_artist_image
+
+        data, _code = get_artist_image(artist_name)
+        if isinstance(data, dict):
+            return str(data.get("image_url") or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _cover_entry_matches(
+    entry: dict,
+    playlist_id: str,
+    artist_key: str,
+    image_url: str,
+) -> bool:
+    """A marker is only a cache hit when it identifies the IMAGE too.
+
+    ⚠️ Legacy markers (and the shared JSON entries they came from) recorded only
+    playlist_id + artist. Those were written by the old Subsonic upload, which
+    answered ``status: ok`` while storing nothing — so trusting them left
+    playlists on Navidrome's blue default cover forever. No image identity means
+    no cache hit: re-upload once, then record the identity.
+    """
+    return bool(
+        entry
+        and image_url
+        and entry.get("playlist_id") == playlist_id
+        and entry.get("artist") == artist_key
+        and entry.get("image_url") == image_url
+    )
+
+
 def _essential_cover_state_path() -> str:
     from helpers.config_helpers import get_state_directory
 
@@ -582,13 +622,19 @@ def _load_cover_marker(state_key: str) -> dict:
         return {}
 
 
-def _save_cover_marker(state_key: str, playlist_id: str, artist_name: str) -> None:
+def _save_cover_marker(
+    state_key: str,
+    playlist_id: str,
+    artist_name: str,
+    image_url: str = "",
+) -> None:
     try:
         path = _cover_marker_path(state_key)
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         payload = {
             "playlist_id": str(playlist_id or "").strip(),
             "artist": str(artist_name or "").strip().casefold(),
+            "image_url": str(image_url or "").strip(),
         }
         tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -655,16 +701,13 @@ def attach_playlist_cover(
         state = _load_essential_cover_state()
         prev_entry = state.get(state_key) if isinstance(state.get(state_key), dict) else {}
         marker = _load_cover_marker(state_key)
-        if (
-            playlist_id
-            and prev_entry.get("playlist_id") == str(playlist_id)
-            and prev_entry.get("artist") == artist_key
+        current_image_url = _current_artist_image_url(artist_name)
+        if playlist_id and _cover_entry_matches(
+            prev_entry, str(playlist_id), artist_key, current_image_url
         ):
             return {"ok": True, "method": "navidrome_native", "reason": "cached"}
-        if (
-            playlist_id
-            and marker.get("playlist_id") == str(playlist_id)
-            and marker.get("artist") == artist_key
+        if playlist_id and _cover_entry_matches(
+            marker, str(playlist_id), artist_key, current_image_url
         ):
             return {"ok": True, "method": "navidrome_native", "reason": "cached"}
 
@@ -700,15 +743,15 @@ def attach_playlist_cover(
                     if not playlist or not playlist.get("id"):
                         continue
                     resolved_id = str(playlist["id"])
-                if (
-                    prev_entry.get("playlist_id") == resolved_id
-                    and prev_entry.get("artist") == artist_key
+                if _cover_entry_matches(
+                    prev_entry, resolved_id, artist_key, current_image_url
                 ):
-                    _save_cover_marker(state_key, resolved_id, artist_name)
+                    _save_cover_marker(
+                        state_key, resolved_id, artist_name, current_image_url
+                    )
                     return {"ok": True, "method": "navidrome_native", "reason": "cached"}
-                if (
-                    marker.get("playlist_id") == resolved_id
-                    and marker.get("artist") == artist_key
+                if _cover_entry_matches(
+                    marker, resolved_id, artist_key, current_image_url
                 ):
                     return {"ok": True, "method": "navidrome_native", "reason": "cached"}
                 ok, reason = client.upload_playlist_cover(resolved_id, image_bytes)
@@ -716,9 +759,12 @@ def attach_playlist_cover(
                     state[state_key] = {
                         "playlist_id": resolved_id,
                         "artist": artist_key,
+                        "image_url": current_image_url,
                     }
                     _save_essential_cover_state(state)
-                    _save_cover_marker(state_key, resolved_id, artist_name)
+                    _save_cover_marker(
+                        state_key, resolved_id, artist_name, current_image_url
+                    )
                     logger.info("[PLAYLISTS] Cover set for %s (%s)", playlist_name, artist_name)
                     return {"ok": True, "method": "navidrome_native", "reason": "ok"}
                 # Map the server's answer to something an operator can act on.

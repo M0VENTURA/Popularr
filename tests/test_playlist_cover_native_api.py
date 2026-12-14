@@ -261,6 +261,9 @@ class TestAttachPlaylistCover:
             lambda artist: fetched.append(artist) or b"artist-art",
         )
         monkeypatch.setattr(
+            svc, "_current_artist_image_url", lambda artist: "http://img/artist.jpg"
+        )
+        monkeypatch.setattr(
             "helpers.config_helpers.get_config",
             lambda: {
                 "navidrome": {
@@ -296,6 +299,91 @@ class TestAttachPlaylistCover:
         assert second["reason"] == "cached"
         assert uploaded == [("pl-1", b"artist-art")]
         assert fetched == ["Artist"], "a cached cover must not fetch the artist image again"
+
+    def test_a_legacy_marker_without_an_image_is_not_trusted(self, monkeypatch):
+        """Old success entries came from the Subsonic no-op upload."""
+        from services.playlists import playlist_service as svc
+
+        svc._save_cover_marker("artist - essential collection", "pl-1", "Artist")
+        monkeypatch.setattr(
+            svc, "_fetch_artist_image_bytes", lambda artist: b"artist-art"
+        )
+        monkeypatch.setattr(
+            svc, "_current_artist_image_url", lambda artist: "http://img/artist.jpg"
+        )
+        monkeypatch.setattr(
+            "helpers.config_helpers.get_config",
+            lambda: {
+                "navidrome": {
+                    "playlist_cover_art": True,
+                    "base_url": "http://nav",
+                    "user": "navuser",
+                    "pass": "navpass",
+                },
+            },
+        )
+
+        uploaded: list[tuple] = []
+
+        class _Client:
+            def __init__(self, *a, **k):
+                pass
+
+            def upload_playlist_cover(self, pid, data, *a, **k):
+                uploaded.append((pid, data))
+                return True, ""
+
+        monkeypatch.setattr("api_clients.navidrome.NavidromeClient", _Client)
+
+        result = svc.attach_playlist_cover(
+            "Artist - Essential Collection", "Artist", playlist_id="pl-1"
+        )
+
+        assert result["reason"] == "ok"
+        assert uploaded == [("pl-1", b"artist-art")]
+
+    def test_a_changed_artist_image_invalidates_the_marker(self, monkeypatch):
+        from services.playlists import playlist_service as svc
+
+        svc._save_cover_marker(
+            "artist - essential collection", "pl-1", "Artist", "http://img/old.jpg"
+        )
+        monkeypatch.setattr(
+            svc, "_fetch_artist_image_bytes", lambda artist: b"new-art"
+        )
+        monkeypatch.setattr(
+            svc, "_current_artist_image_url", lambda artist: "http://img/new.jpg"
+        )
+        monkeypatch.setattr(
+            "helpers.config_helpers.get_config",
+            lambda: {
+                "navidrome": {
+                    "playlist_cover_art": True,
+                    "base_url": "http://nav",
+                    "user": "navuser",
+                    "pass": "navpass",
+                },
+            },
+        )
+
+        uploaded: list[tuple] = []
+
+        class _Client:
+            def __init__(self, *a, **k):
+                pass
+
+            def upload_playlist_cover(self, pid, data, *a, **k):
+                uploaded.append((pid, data))
+                return True, ""
+
+        monkeypatch.setattr("api_clients.navidrome.NavidromeClient", _Client)
+
+        result = svc.attach_playlist_cover(
+            "Artist - Essential Collection", "Artist", playlist_id="pl-1"
+        )
+
+        assert result["reason"] == "ok"
+        assert uploaded == [("pl-1", b"new-art")]
 
     def test_a_rejected_upload_is_reported_with_its_reason(self, monkeypatch):
         from services.playlists import playlist_service as svc
