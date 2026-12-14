@@ -448,6 +448,54 @@ class TestVariousArtistsAbsoluteMode:
         assert result.preserved
 
 
+class TestShortTrackCap:
+    def _cap(self, monkeypatch):
+        monkeypatch.setattr(
+            "helpers.config_helpers.get_short_track_star_cap_config",
+            lambda: {
+                "enabled": True,
+                "max_duration_seconds": 70.0,
+                "max_stars": 2,
+            },
+        )
+
+    def test_a_short_five_star_track_is_clamped(self, monkeypatch):
+        self._cap(monkeypatch)
+        result = rate_library(
+            [_row("short", title="Skit", duration=50.0, stars=5)],
+            _cfg(),
+        )["short"]
+        assert result.stars == 2
+        assert "SHORT_TRACK_CAP" in result.tokens
+
+    def test_the_threshold_itself_is_not_clamped(self, monkeypatch):
+        self._cap(monkeypatch)
+        result = rate_library(
+            [_row("edge", title="Short Song", duration=70.0, stars=5)],
+            _cfg(),
+        )["edge"]
+        assert result.stars >= 3
+
+    def test_a_user_manual_rating_is_protected(self, monkeypatch):
+        self._cap(monkeypatch)
+        result = rate_library(
+            [
+                _row(
+                    "manual",
+                    title="Skit",
+                    duration=50.0,
+                    stars=5,
+                    popularity_frozen=True,
+                    rating_source="user",
+                )
+            ],
+            _cfg(),
+        )["manual"]
+        assert result.stars == 5
+        assert result.preserved
+        assert "USER_MANUAL_RATING" in result.tokens
+
+
 class TestUnratedCoverageFallback:
     def _sparse_cfg(self):
         return _cfg(

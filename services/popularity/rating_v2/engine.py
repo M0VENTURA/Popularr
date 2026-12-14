@@ -618,6 +618,46 @@ def base_curve_star(adjusted_score: float, cfg: dict[str, Any]) -> int:
     return 1
 
 
+def apply_short_track_cap(result: RatingV2Result, row: Mapping[str, Any]) -> bool:
+    """Hold very short tracks at the configured star ceiling.
+
+    V1 applied ``statistics.short_track_star_cap`` in finalise; V2 replaced the
+    V1 passes but never carried this rule, so 27–69 second interludes kept 4–5★
+    (521 rows in the 2026-12-14 report). The cap is a final safety clamp, not a
+    scoring input: an explicit user rating is still protected.
+    """
+    try:
+        from helpers.config_helpers import get_short_track_star_cap_config
+
+        cap = get_short_track_star_cap_config()
+    except Exception:
+        return False
+    if not cap.get("enabled"):
+        return False
+    max_duration = float(cap.get("max_duration_seconds") or 0)
+    max_stars = int(cap.get("max_stars") or 0)
+    if max_duration <= 0 or max_stars < 1 or max_stars >= 5:
+        return False
+    if result.stars <= max_stars:
+        return False
+    if result.diagnostic == "USER_MANUAL_RATING" or (
+        result.preserved and "USER_MANUAL_RATING" in result.tokens
+    ):
+        return False
+    if str(result.single_confidence or "").strip().casefold() == "user":
+        return False
+    duration = _as_float(_get(row, "duration"))
+    if duration is None or duration <= 0 or duration >= max_duration:
+        return False
+    result.stars = max_stars
+    result.demotion_reason = "SHORT_TRACK_CAP"
+    result.five_star_route = None
+    result.five_star_slot_rank = None
+    result.five_star_candidate = False
+    result.tokens.append("SHORT_TRACK_CAP")
+    return True
+
+
 def apply_deep_cut_two_star(
     result: RatingV2Result, cfg: Mapping[str, Any] | None
 ) -> bool:
@@ -2005,6 +2045,12 @@ def rate_library(
         result = results.get(track_id(row))
         if result is not None:
             apply_deep_cut_two_star(result, cfg)
+
+    # ── Short-track final clamp (config) ────────────────────────────────
+    for row in prepared:
+        result = results.get(track_id(row))
+        if result is not None:
+            apply_short_track_cap(result, row)
 
     # Re-attach migration provenance AFTER every rule. The 4★/cap phases REPLACE
     # ``tokens`` rather than appending, so a token added when the row was first
