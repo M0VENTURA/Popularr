@@ -150,7 +150,7 @@ class TestTheFiveHundredPathDoesNotRetryAgain:
         it was overloaded, and the answer to "overloaded" is to stop asking.
         """
         source = inspect.getsource(MusicBrainzHttpClient.get)
-        start = source.index("in (502, 503, 504)")
+        start = source.index("in (500, 502, 503, 504)")
         end = source.index("in (400, 404)")
         block = source[start:end]
 
@@ -164,9 +164,33 @@ class TestTheFiveHundredPathDoesNotRetryAgain:
         """CONTROL — this path was already fixed; it must stay fixed."""
         source = inspect.getsource(MusicBrainzHttpClient.get)
         start = source.index("isinstance(exc, httpx.TransportError)")
-        block = source[start: start + 400]
+        block = source[start:]
         assert "return {}" in block
         assert "continue" not in block.split("return {}")[0]
+
+    def test_a_timeout_opens_the_breaker(self, monkeypatch) -> None:
+        """A read timeout is an outage signal, not a cache miss.
+
+        Only 5xx used to open the breaker, so when MusicBrainz overload
+        manifested as read timeouts every subsequent Match release paid the
+        full retry window again.
+        """
+        import time
+
+        import httpx
+
+        import api_clients.musicbrainz_http as mbhttp
+
+        class _TimeoutSession:
+            def get(self, *_args, **_kwargs):
+                raise httpx.ReadTimeout("MusicBrainz read timed out")
+
+        monkeypatch.setattr(mbhttp, "_CIRCUIT_OPEN_UNTIL", 0.0)
+        monkeypatch.setattr(mbhttp, "_strict_throttle", lambda: None)
+
+        client = MusicBrainzHttpClient(http_session=_TimeoutSession())
+        assert client.get("release/abc", params={"fmt": "json"}) == {}
+        assert mbhttp._CIRCUIT_OPEN_UNTIL > time.monotonic()
 
 
 class TestTheBudgetStillProtects:

@@ -4443,6 +4443,14 @@ def compare_musicbrainz_release(
         "release_group_mbid": release_group_mbid,
     }
     try:
+        from api_clients.musicbrainz_http import circuit_remaining_seconds
+
+        if circuit_remaining_seconds() > 0:
+            return {
+                "success": False,
+                "error": "MusicBrainz is temporarily unavailable; try again shortly.",
+            }
+
         client = get_shared_mb_client()
         try:
             direct = _call_with_heartbeat(
@@ -4450,10 +4458,20 @@ def compare_musicbrainz_release(
                 client.get_release,
                 release_group_mbid,
                 inc="",
+                timeout=8.0,
                 log_context=context,
             )
         except Exception:
             direct = None
+
+        # The direct lookup is an existence check. If it ended in a timeout/5xx,
+        # the breaker is now open — do NOT cascade into best-release searching,
+        # which used to add another 30s+ before the route timed out.
+        if not (direct and direct.get("id")) and circuit_remaining_seconds() > 0:
+            return {
+                "success": False,
+                "error": "MusicBrainz timed out; try again shortly.",
+            }
 
         best_result: dict[str, Any] = {}
         if direct and direct.get("id"):
@@ -4465,6 +4483,11 @@ def compare_musicbrainz_release(
             )
             if not release_id:
                 release_id = resolve_release_id(release_group_mbid)
+            if not release_id and circuit_remaining_seconds() > 0:
+                return {
+                    "success": False,
+                    "error": "MusicBrainz timed out; try again shortly.",
+                }
 
         original_track_count = (best_result or {}).get("original_track_count")
 

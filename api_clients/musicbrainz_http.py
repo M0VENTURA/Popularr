@@ -551,6 +551,21 @@ class MusicBrainzHttpClient:
                         endpoint=endpoint,
                         error=str(exc),
                     )
+                    # ⚠️ OPEN THE BREAKER ON TIMEOUTS TOO. A MusicBrainz
+                    # overload often manifests as a read timeout rather than a
+                    # 5xx; only opening on 5xx meant every subsequent "Match
+                    # release" paid the full two-attempt timeout again.
+                    with _CIRCUIT_LOCK:
+                        _was_open = time.monotonic() < _CIRCUIT_OPEN_UNTIL
+                        _CIRCUIT_OPEN_UNTIL = max(
+                            _CIRCUIT_OPEN_UNTIL, time.monotonic() + 60.0
+                        )
+                    if not _was_open:
+                        logger.warning(
+                            "MusicBrainz timed out. Circuit breaker open for 60s.",
+                            endpoint=endpoint,
+                            error=str(exc),
+                        )
                     return {}
                 if attempt < max_retries - 1:
                     time.sleep(2 ** (attempt + 1))
