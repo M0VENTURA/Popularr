@@ -151,8 +151,15 @@ def _wait_for_db_recovery(timeout_seconds: float = 120.0) -> bool:
         return False
 
 
-def _canonical_cleanup_genres(value: Any) -> str:
-    """Canonicalise a legacy value: aliases, max 3 core, markers retained."""
+def normalize_genre_value(
+    value: Any, max_core: int = 3, max_markers: int | None = None
+) -> str:
+    """Canonicalise a stored genre value: aliases, max *max_core*, markers kept.
+
+    This is the same canonicalisation the no-evidence resync branch uses. It is
+    exported so a repair pass can clamp legacy rows without re-running provider
+    selection (the stored order is already the previous ranking).
+    """
     from services.enrichment.genre_aggregation_service import (
         clean_conflicting_genres,
         is_track_affiliation_tag,
@@ -160,16 +167,32 @@ def _canonical_cleanup_genres(value: Any) -> str:
         strip_track_affiliation_tags,
     )
 
+    limit = max(1, int(max_core or 3))
     parts = [
         part.strip()
         for part in re.split(r"[,;|/\\]+", str(value or ""))
         if part.strip()
     ]
     markers = [part for part in parts if is_track_affiliation_tag(part)]
+    if max_markers is not None:
+        markers = markers[: max(0, int(max_markers))]
     core = strip_track_affiliation_tags(parts)
     core = [normalize_genre(part) for part in core if normalize_genre(part)]
-    core = clean_conflicting_genres(core)[:3]
+    core = clean_conflicting_genres(core)[:limit]
     return "; ".join(core + markers)
+
+
+def _canonical_cleanup_genres(value: Any) -> str:
+    """Canonicalise a legacy value: aliases, max 3 core, markers capped."""
+    try:
+        from services.enrichment.genre_aggregation_service import (
+            _marker_append_limit,
+        )
+
+        marker_limit = _marker_append_limit()
+    except Exception:
+        marker_limit = 2
+    return normalize_genre_value(value, 3, marker_limit)
 
 
 def _persist_needs_evidence(ids: list[str]) -> None:
