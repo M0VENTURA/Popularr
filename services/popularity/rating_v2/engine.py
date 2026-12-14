@@ -1223,12 +1223,50 @@ def rate_library(
                 if canonical.get("single_confidence"):
                     row["single_confidence"] = canonical["single_confidence"]
 
+            single = str(_get(row, "single_confidence") or "low").strip().casefold()
             fallback_absolute: float | None = None
             if signal is None:
                 # A VA track with no LB row and no existing rating must still
-                # get a star. Use the stored provider popularity before giving
-                # up, otherwise the track shows no rating at all.
+                # get a star. A verified single is evidence in its own right:
+                # Praise You is a medium-confidence Discogs single with no LB,
+                # and preserving NO_LB_DATA left it at 0★ after a forced scan.
                 if _as_int(_get(row, "stars"), 0) <= 0:
+                    if single == "medium":
+                        result = RatingV2Result(
+                            track_id=rid,
+                            stars=int(va_cfg["singles"]["medium_stars"]),
+                            adjusted_score=None,
+                            lb_signal=None,
+                            single_confidence=single,
+                            coverage_ok=True,
+                            base_star=int(va_cfg["singles"]["medium_stars"]),
+                            catalogue_identity=primary_artist(row),
+                            catalogue_size=1,
+                            single_override=single,
+                            va_mode=True,
+                            tokens=["VA_MEDIUM_SINGLE"],
+                        )
+                        results[rid] = result
+                        continue
+                    if _is_strong_single(single):
+                        # No absolute score to sanity-check a 5★ promotion;
+                        # hold the unverified single at 4★.
+                        result = RatingV2Result(
+                            track_id=rid,
+                            stars=4,
+                            adjusted_score=None,
+                            lb_signal=None,
+                            single_confidence=single,
+                            coverage_ok=True,
+                            base_star=4,
+                            catalogue_identity=primary_artist(row),
+                            catalogue_size=1,
+                            single_override=single,
+                            va_mode=True,
+                            tokens=["HIGH_SINGLE_UNVERIFIED"],
+                        )
+                        results[rid] = result
+                        continue
                     fallback_absolute = _stored_absolute_popularity(
                         row, _fallback_scores, _fallback_listeners
                     )
@@ -1250,7 +1288,6 @@ def rate_library(
                     else 0.0
                 )
             base = va_base_star(absolute, cfg)
-            single = str(_get(row, "single_confidence") or "low").strip().casefold()
             stars = base
             tokens = [
                 f"VA_STORED_FALLBACK={absolute:.1f}"

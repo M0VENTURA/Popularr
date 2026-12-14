@@ -396,6 +396,38 @@ class TestVariousArtistsAbsoluteMode:
         assert result.preserved
         assert result.diagnostic == "NO_LB_DATA"
 
+    def test_a_medium_single_without_lb_still_gets_its_stars(self):
+        result = rate_library(
+            [
+                self._va(
+                    listens=0,
+                    users=0,
+                    stars=0,
+                    single_confidence="medium",
+                )
+            ],
+            _cfg(),
+        )["va"]
+        assert result.stars == 4
+        assert not result.preserved
+        assert "VA_MEDIUM_SINGLE" in result.tokens
+
+    def test_a_high_single_without_lb_is_held_at_four(self):
+        result = rate_library(
+            [
+                self._va(
+                    listens=0,
+                    users=0,
+                    stars=0,
+                    single_confidence="high",
+                )
+            ],
+            _cfg(),
+        )["va"]
+        assert result.stars == 4
+        assert not result.preserved
+        assert "HIGH_SINGLE_UNVERIFIED" in result.tokens
+
     def test_missing_lb_with_stored_score_gets_a_star(self):
         population = [
             _row(f"p{i}", artist=f"Artist {i}", raw_score=10 * (i + 1))

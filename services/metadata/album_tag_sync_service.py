@@ -1196,7 +1196,12 @@ def sync_album_file_tags(
             ).strip()
             if _row_id != release_mbid:
                 _album_id_changed = True
-                if _t.get("id") is not None and _row_id:
+                # ⚠️ INCLUDE BLANK ROWS. Only collecting rows that already held
+                # a different non-empty id left the blank rows unstamped in the
+                # DATABASE (they were changed only in memory). The next scan
+                # read them blank again and the one known release split from the
+                # rest of the compilation.
+                if _t.get("id") is not None:
                     _strays.append(str(_t.get("id")))
                 _t["musicbrainz_albumid"] = release_mbid
                 _t["musicbrainz_album_mbid"] = release_mbid
