@@ -245,7 +245,71 @@ def _write_album_track_file_tags(
     if not resolved:
         return False, resolved
     try:
-        file_tags = hooks.build_tag_updates(payload)
+        # ⚠️ ALBUM FIELDS ARE AUTHORITATIVE FOR EVERY FILE, not just the fields
+        # this form happened to change. The page's file job carries only the
+        # edited payload; a stale frame the user did not touch in THIS save
+        # (notably musicbrainz_albumid) survived and kept Navidrome splitting
+        # the album. Fill the album-level values from the row too, then the
+        # explicit clears below make the file match the DB exactly.
+        _album_level_fields = {
+            "album": track.get("album"),
+            "album_artist": track.get("album_artist"),
+            "albumartistsort": track.get("albumartistsort"),
+            "year": track.get("year"),
+            "originalyear": track.get("originalyear"),
+            "originaldate": track.get("originaldate"),
+            "release_year": track.get("release_year"),
+            "releasedate": (
+                track.get("releasedate")
+                or track.get("release_year")
+                or track.get("year")
+            ),
+            "release_title": track.get("release_title"),
+            "releasetype": track.get("releasetype"),
+            "releasestatus": track.get("releasestatus"),
+            "releasecountry": track.get("releasecountry"),
+            "recordlabel": track.get("recordlabel"),
+            "catalognumber": track.get("catalognumber"),
+            "barcode": track.get("barcode"),
+            "media": track.get("media"),
+            "asin": track.get("asin"),
+            "script": track.get("script"),
+            "language": track.get("language"),
+            "musicbrainz_albumid": (
+                track.get("musicbrainz_albumid")
+                or track.get("musicbrainz_album_mbid")
+            ),
+            "musicbrainz_releasegroupid": track.get("musicbrainz_releasegroupid"),
+            "musicbrainz_albumartistid": track.get("musicbrainz_albumartistid"),
+        }
+        _merged = {**{k: v for k, v in _album_level_fields.items() if v}, **payload}
+        file_tags = hooks.build_tag_updates(_merged)
+
+        _effective_album_id = str(
+            _merged.get("musicbrainz_albumid")
+            or _merged.get("musicbrainz_album_mbid")
+            or ""
+        ).strip()
+        _effective_group_id = str(
+            _merged.get("musicbrainz_releasegroupid") or ""
+        ).strip()
+        # A release-group id stored as the release id is malformed (the Vitro
+        # shape); never write it back as one.
+        if (
+            _effective_album_id
+            and _effective_group_id
+            and _effective_album_id.casefold() == _effective_group_id.casefold()
+        ):
+            _effective_album_id = ""
+        # The row is the authority: an empty DB album id means the file's old
+        # one must be DELETED, even when this save did not post that box.
+        if not _effective_album_id:
+            file_tags["musicbrainz_albumid"] = ""
+            file_tags["musicbrainz_album_mbid"] = ""
+        elif "musicbrainz_albumid" not in file_tags:
+            file_tags["musicbrainz_albumid"] = _effective_album_id
+        if not _effective_group_id:
+            file_tags["musicbrainz_releasegroupid"] = ""
         # Genres never leave this path for the FILES: a Lookup MBID review
         # stages per-track ``musicbrainz_genres`` into the same payload, and
         # writing them here made the LOOKUP the genre writer — genres may only

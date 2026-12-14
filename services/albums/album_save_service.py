@@ -247,6 +247,13 @@ class AlbumSaveService:
             if context.new_title and context.new_title != track.get("album"):
                 payload["album"] = context.new_title
 
+            # The Album Artist box is ALBUM-level. It used to write only
+            # ``artist`` (the track performer), so a changed album artist never
+            # reached the album_artist frame on the files.
+            if context.new_artist and context.new_artist != (
+                track.get("album_artist") or track.get("artist")
+            ):
+                payload["album_artist"] = context.new_artist
             if context.new_artist and context.new_artist != (
                 track.get("album_artist") or track.get("artist")
             ):

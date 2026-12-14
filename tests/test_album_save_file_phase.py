@@ -132,6 +132,81 @@ class TestInlineDiskBudget:
 # 2. The per-file writer (behaviour, through the injected primitives)
 # ---------------------------------------------------------------------------
 
+class TestAlbumFieldsReachEveryFile:
+    def test_a_blank_album_id_clears_the_stale_file_frame(self):
+        """The DB row is blank, but the file still had Hit Machine's id."""
+        from services.albums.album_save_file_phase import (
+            AlbumFilePhaseHooks,
+            write_album_track_file_tags,
+        )
+
+        written: list[dict] = []
+        hooks = AlbumFilePhaseHooks(
+            resolve_music_file_path=lambda p: "/music/x.mp3",
+            build_tag_updates=lambda payload: {
+                k: v for k, v in payload.items() if k != "id"
+            },
+            update_file_tags=lambda path, tags, **kw: (
+                written.append(dict(tags)) or True
+            ),
+        )
+
+        ok, _ = write_album_track_file_tags(
+            "t1",
+            {
+                "id": "t1",
+                "file_path": "x.mp3",
+                "album": "Hottest 100 (1999)",
+                "album_artist": "Various Artists",
+                "year": "1999",
+                "musicbrainz_albumid": "",
+                "musicbrainz_releasegroupid": "",
+            },
+            {"id": "t1"},
+            strip_disc_numbers=True,
+            hooks=hooks,
+        )
+
+        assert ok is True
+        assert written[0]["musicbrainz_albumid"] == ""
+        assert written[0]["album"] == "Hottest 100 (1999)"
+        assert written[0]["album_artist"] == "Various Artists"
+        assert written[0]["releasedate"] == "1999"
+
+    def test_an_unchanged_album_id_still_reaches_the_file(self):
+        from services.albums.album_save_file_phase import (
+            AlbumFilePhaseHooks,
+            write_album_track_file_tags,
+        )
+
+        written: list[dict] = []
+        hooks = AlbumFilePhaseHooks(
+            resolve_music_file_path=lambda p: "/music/x.mp3",
+            build_tag_updates=lambda payload: {
+                k: v for k, v in payload.items() if k != "id"
+            },
+            update_file_tags=lambda path, tags, **kw: (
+                written.append(dict(tags)) or True
+            ),
+        )
+
+        write_album_track_file_tags(
+            "t1",
+            {
+                "id": "t1",
+                "file_path": "x.mp3",
+                "album": "Album",
+                "album_artist": "Artist",
+                "musicbrainz_albumid": "release-1",
+            },
+            {"id": "t1"},
+            strip_disc_numbers=True,
+            hooks=hooks,
+        )
+
+        assert written[0]["musicbrainz_albumid"] == "release-1"
+
+
 class TestTheWriterStaysOnTheTaggingPolicy:
     def test_a_missing_file_path_is_not_written(self):
         recorder = _Recorder()
