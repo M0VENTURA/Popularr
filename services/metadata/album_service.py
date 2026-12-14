@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from typing import Any
 
 import structlog
@@ -98,6 +99,65 @@ def _sanitize_release_name(album_name: str) -> str:
 # =============================================================================
 # FILE OPERATIONS
 # =============================================================================
+
+def _is_lock_timeout(exc: BaseException) -> bool:
+    message = str(exc or "").casefold()
+    return any(
+        marker in message
+        for marker in (
+            "lock timeout",
+            "locknotavailable",
+            "canceling statement due to lock",
+            "deadlock detected",
+        )
+    )
+
+
+def _update_track_path_with_retry(
+    track_id: Any,
+    store_path: str,
+    *,
+    attempts: int = 5,
+    base_delay: float = 0.75,
+) -> int:
+    """Update a moved track's path, riding through row-lock contention.
+
+    ⚠️ A FILE HAS ALREADY MOVED AT THIS POINT. Failing to write its new
+    ``file_path`` leaves the DB pointing at a path that no longer exists and
+    makes Navidrome/Popularr see the track under the OLD folder. The rating V2
+    diagnostics batch can hold row locks while the album save's disk phase runs,
+    so a one-shot UPDATE timed out and every moved file stayed stale.
+
+    Retry only lock contention; a genuine SQL/validation error still raises.
+    """
+    last_error: BaseException | None = None
+    for attempt in range(max(1, int(attempts))):
+        try:
+            with db_session() as update_session:
+                result = update_session.execute(
+                    text(
+                        "UPDATE tracks SET file_path = :path "
+                        "WHERE CAST(id AS TEXT) = :id"
+                    ),
+                    {"path": store_path, "id": track_id},
+                )
+                return int(result.rowcount or 0)
+        except Exception as exc:
+            last_error = exc
+            if not _is_lock_timeout(exc) or attempt + 1 >= attempts:
+                raise
+            delay = base_delay * (2 ** attempt)
+            logger.debug(
+                "DB path update waiting for row lock",
+                track_id=track_id,
+                attempt=attempt + 1,
+                retry_in_s=delay,
+            )
+            time.sleep(delay)
+    if last_error is not None:
+        raise last_error
+    return 0
+
 
 def rename_album_files_service(
     artist: str,
@@ -316,14 +376,9 @@ def rename_album_files_service(
             else target_abs
         )
         try:
-            with db_session() as update_session:
-                result = update_session.execute(
-                    text(
-                        "UPDATE tracks SET file_path = :path WHERE CAST(id AS TEXT) = :id"
-                    ),
-                    {"path": store_path, "id": track_id},
-                )
-                updated_db_count += result.rowcount or 0
+            updated_db_count += _update_track_path_with_retry(
+                track_id, store_path
+            )
         except Exception as exc:
             _msg = f"{fmt_vars['title']}: database update failed ({exc})"
             errors.append(_msg)
