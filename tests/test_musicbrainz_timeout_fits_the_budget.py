@@ -186,10 +186,19 @@ class TestTheFiveHundredPathDoesNotRetryAgain:
                 raise httpx.ReadTimeout("MusicBrainz read timed out")
 
         monkeypatch.setattr(mbhttp, "_CIRCUIT_OPEN_UNTIL", 0.0)
+        monkeypatch.setattr(mbhttp, "_TRANSPORT_FAILURES", 0)
         monkeypatch.setattr(mbhttp, "_strict_throttle", lambda: None)
 
         client = MusicBrainzHttpClient(http_session=_TimeoutSession())
         assert client.get("release/abc", params={"fmt": "json"}) == {}
+        assert mbhttp._CIRCUIT_OPEN_UNTIL == 0.0, (
+            "one timeout must not open a global breaker"
+        )
+
+        client.get("release/abc", params={"fmt": "json"})
+        assert mbhttp._CIRCUIT_OPEN_UNTIL == 0.0
+
+        client.get("release/abc", params={"fmt": "json"})
         assert mbhttp._CIRCUIT_OPEN_UNTIL > time.monotonic()
 
 

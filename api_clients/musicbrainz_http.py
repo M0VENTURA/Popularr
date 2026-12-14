@@ -65,6 +65,10 @@ _LAST_MB_REQUEST_TIME = 0.0
 
 _CIRCUIT_LOCK = threading.Lock()
 _CIRCUIT_OPEN_UNTIL = 0.0
+#: One slow/heavy release fetch must not trip a global breaker. MusicBrainz
+#: overload usually shows up as repeated read timeouts; require that pattern.
+_TRANSPORT_FAILURE_THRESHOLD = 3
+_TRANSPORT_FAILURES = 0
 #: Requests dropped because the breaker was open. Callers that can degrade
 #: gracefully (cover detection) read this before/after a pass so they can say
 #: "incomplete due to provider outage" instead of reporting a confident zero.
@@ -88,6 +92,39 @@ def thread_circuit_drop_count() -> int:
 def reset_thread_circuit_drop_count() -> None:
     """Start a fresh per-thread drop count (one track's work)."""
     _THREAD_DROP_COUNT.count = 0
+
+
+def _reset_transport_failures() -> None:
+    """A reachable MusicBrainz breaks the consecutive-timeout run."""
+    global _TRANSPORT_FAILURES
+    with _CIRCUIT_LOCK:
+        _TRANSPORT_FAILURES = 0
+
+
+def _record_transport_failure(endpoint: str, exc: BaseException) -> bool:
+    """Count one transport failure; open the breaker only on a run of them.
+
+    Returns True when this failure opened the breaker. A lone read timeout on a
+    heavy release fetch is normal and must not block searches/matching for 60s.
+    """
+    global _TRANSPORT_FAILURES, _CIRCUIT_OPEN_UNTIL
+    with _CIRCUIT_LOCK:
+        _TRANSPORT_FAILURES += 1
+        count = _TRANSPORT_FAILURES
+        if count < max(1, int(_TRANSPORT_FAILURE_THRESHOLD)):
+            logger.debug(
+                "MusicBrainz transport failure; breaker not opened yet",
+                endpoint=endpoint,
+                consecutive=count,
+                threshold=_TRANSPORT_FAILURE_THRESHOLD,
+                error=str(exc),
+            )
+            return False
+        _TRANSPORT_FAILURES = 0
+        _CIRCUIT_OPEN_UNTIL = max(
+            _CIRCUIT_OPEN_UNTIL, time.monotonic() + 60.0
+        )
+        return True
 
 
 def circuit_remaining_seconds() -> float:
@@ -414,6 +451,7 @@ class MusicBrainzHttpClient:
                     "MusicBrainz served from cache without revalidating",
                     endpoint=endpoint,
                 )
+                _reset_transport_failures()
                 _fresh_payload = _cached_entry[1]
                 return _fresh_payload if isinstance(_fresh_payload, dict) else {}
 
@@ -458,6 +496,7 @@ class MusicBrainzHttpClient:
                         # 304 has just CONFIRMED the payload is still current, so
                         # the next lookup should be served straight from cache
                         # rather than paying another throttle slot to re-check.
+                        _reset_transport_failures()
                         if isinstance(_fresh_payload, dict):
                             _ETAG_CACHE.set(
                                 _etag_key,
@@ -471,6 +510,7 @@ class MusicBrainzHttpClient:
                     # A 304 with no cached body is unusable and cannot be
                     # recovered by retrying; return before raise_for_status()
                     # so the log stays honest (a 304 is not a failure).
+                    _reset_transport_failures()
                     logger.debug(
                         "MusicBrainz 304 with no cached body; treating as miss",
                         endpoint=endpoint,
@@ -487,6 +527,7 @@ class MusicBrainzHttpClient:
                         endpoint=endpoint,
                         resolved_path=str(response.url.path),
                     )
+                _reset_transport_failures()
                 payload = response.json()
                 _etag = str(response.headers.get("etag") or "").strip()
                 if _etag and isinstance(payload, dict):
@@ -511,6 +552,7 @@ class MusicBrainzHttpClient:
                     # A 5xx from MusicBrainz means the server is overloaded. The
                     # answer is to STOP ASKING, which is what the circuit breaker
                     # below does — not to ask again.
+                    _reset_transport_failures()
                     with _CIRCUIT_LOCK:
                         _CIRCUIT_OPEN_UNTIL = time.monotonic() + 60.0
                     logger.warning(
@@ -521,6 +563,7 @@ class MusicBrainzHttpClient:
                     return {}
                     
                 if exc.response.status_code in (400, 404):
+                    _reset_transport_failures()
                     logger.debug(
                         "MusicBrainz request not found (permanent)",
                         endpoint=endpoint,
@@ -551,19 +594,16 @@ class MusicBrainzHttpClient:
                         endpoint=endpoint,
                         error=str(exc),
                     )
-                    # ⚠️ OPEN THE BREAKER ON TIMEOUTS TOO. A MusicBrainz
-                    # overload often manifests as a read timeout rather than a
-                    # 5xx; only opening on 5xx meant every subsequent "Match
-                    # release" paid the full two-attempt timeout again.
-                    with _CIRCUIT_LOCK:
-                        _was_open = time.monotonic() < _CIRCUIT_OPEN_UNTIL
-                        _CIRCUIT_OPEN_UNTIL = max(
-                            _CIRCUIT_OPEN_UNTIL, time.monotonic() + 60.0
-                        )
-                    if not _was_open:
+                    # ⚠️ REPEATED TIMEOUTS, NOT ONE. A single heavy release
+                    # fetch timing out is normal; opening on it blocked every
+                    # search/match for 60s. A run of transport failures is the
+                    # overload signal.
+                    if _record_transport_failure(endpoint, exc):
                         logger.warning(
-                            "MusicBrainz timed out. Circuit breaker open for 60s.",
+                            "MusicBrainz timed out repeatedly. "
+                            "Circuit breaker open for 60s.",
                             endpoint=endpoint,
+                            threshold=_TRANSPORT_FAILURE_THRESHOLD,
                             error=str(exc),
                         )
                     return {}
