@@ -395,20 +395,21 @@ def _resync_tag_options() -> tuple[bool, bool]:
 def run_during_scans_enabled() -> bool:
     """Whether the genre resync may run while a scan is active.
 
-    Config: ``genres.resync.run_during_scans`` (default **false**).
+    Config: ``genres.resync.run_during_scans`` (default **true**).
 
-    A full genre pass rewrites thousands of files and shares the database with
-    the scan; running it beside a popularity/full scan was producing the
-    reported Navidrome scan storms, login timeouts and database locks. Set this
-    true only if the deployment has headroom for both.
+    The playlist sync must still happen while scans run. The resync therefore
+    runs by default, but while a scan is active it suppresses only its OWN
+    Navidrome rescan request: the running scan/import is already going to
+    request one, and a second is what produced the scan storm. Set this false
+    to defer the whole resync instead.
     """
     try:
         from helpers.config_helpers import get_config
 
         block = ((get_config() or {}).get("genres") or {}).get("resync") or {}
     except Exception:
-        return False
-    value = block.get("run_during_scans", False)
+        return True
+    value = block.get("run_during_scans", True)
     if isinstance(value, str):
         return value.strip().lower() in ("1", "true", "yes", "on")
     return bool(value)
@@ -934,6 +935,7 @@ def resync_genres(
     pushed: dict[str, Any] = {
         "files_written": 0, "files_failed": 0, "navidrome": None,
     }
+    _navidrome_sync_suppressed = False
     if not dry_run:
         # Chunked, and every chunk publishes progress: a single 70k-row UPDATE
         # (and the lock it holds) was the other long, silent stretch.
@@ -953,6 +955,22 @@ def resync_genres(
         # same reason: file #1 can take a while on a network mount.
         if on_progress is not None and write_file_tags:
             _report(total_rows, files_written=0, stage="files")
+        _navidrome_sync_suppressed = False
+        if sync_navidrome and not dry_run:
+            try:
+                from services.scanning.scan_activity import scan_is_running
+
+                if scan_is_running():
+                    # The running scan/import is already the rescan authority;
+                    # asking for a second one is what overloaded Navidrome.
+                    sync_navidrome = False
+                    _navidrome_sync_suppressed = True
+                    logger.info(
+                        "Genre resync: Navidrome rescan request suppressed — "
+                        "a scan is already running"
+                    )
+            except Exception:
+                pass
         pushed = _push_to_files(
             [r for r in changed_rows if r.get("applied", True)],
             write_file_tags=bool(write_file_tags),
@@ -1005,6 +1023,7 @@ def resync_genres(
         "files_written": int(pushed.get("files_written") or 0),
         "files_failed": int(pushed.get("files_failed") or 0),
         "navidrome_rescan": pushed.get("navidrome"),
+        "navidrome_scan_suppressed": _navidrome_sync_suppressed,
         "seconds": elapsed,
     }
 

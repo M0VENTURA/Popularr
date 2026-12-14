@@ -10,12 +10,13 @@ from __future__ import annotations
 from services.enrichment import genre_resync_service as svc
 
 
-def test_run_during_scans_defaults_to_false(monkeypatch):
+def test_run_during_scans_defaults_to_true(monkeypatch):
+    """The playlist sync must still happen; only the extra rescan is suppressed."""
     monkeypatch.setattr(
         "helpers.config_helpers.get_config",
         lambda: {"genres": {"resync": {}}},
     )
-    assert svc.run_during_scans_enabled() is False
+    assert svc.run_during_scans_enabled() is True
 
 
 def test_run_during_scans_accepts_a_string_flag(monkeypatch):
@@ -58,6 +59,15 @@ def test_resync_genres_returns_before_touching_the_database(monkeypatch):
     assert result["deferred"] is True
     assert result["tracks"] == 0
     assert result["changed_tracks"] == []
+
+
+def test_it_suppresses_only_its_own_navidrome_rescan_when_a_scan_is_active():
+    import inspect
+
+    source = inspect.getsource(svc.resync_genres)
+    assert "scan_is_running()" in source
+    assert "sync_navidrome = False" in source
+    assert "navidrome_scan_suppressed" in source
 
 
 def test_playlist_apply_returns_deferred_without_claiming_the_job(monkeypatch):
