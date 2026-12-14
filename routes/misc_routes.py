@@ -2964,6 +2964,11 @@ async def api_genre_playlist_resync_apply() -> Any:
             "ok": False,
             "error": "A genre/playlist resync is already running.",
         }), 409
+    from services.enrichment.genre_resync_service import scan_deferral_result
+
+    deferred = scan_deferral_result()
+    if deferred is not None:
+        return jsonify(deferred), 409
     readiness = playlist_apply_readiness()
     if not readiness.get("ready"):
         return jsonify({

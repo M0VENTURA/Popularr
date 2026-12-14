@@ -392,6 +392,57 @@ def _resync_tag_options() -> tuple[bool, bool]:
     return _flag("write_file_tags"), _flag("sync_navidrome")
 
 
+def run_during_scans_enabled() -> bool:
+    """Whether the genre resync may run while a scan is active.
+
+    Config: ``genres.resync.run_during_scans`` (default **false**).
+
+    A full genre pass rewrites thousands of files and shares the database with
+    the scan; running it beside a popularity/full scan was producing the
+    reported Navidrome scan storms, login timeouts and database locks. Set this
+    true only if the deployment has headroom for both.
+    """
+    try:
+        from helpers.config_helpers import get_config
+
+        block = ((get_config() or {}).get("genres") or {}).get("resync") or {}
+    except Exception:
+        return False
+    value = block.get("run_during_scans", False)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def scan_deferral_result() -> dict[str, Any] | None:
+    """A deferred result when a scan is active and the setting forbids overlap.
+
+    Returns ``None`` when the pass may run. The caller returns this dict
+    unchanged so the UI can say *why* nothing happened instead of reporting a
+    successful no-op.
+    """
+    if run_during_scans_enabled():
+        return None
+    try:
+        from services.scanning.scan_activity import active_scan_types
+
+        active = active_scan_types()
+    except Exception:
+        active = set()
+    if not active:
+        return None
+    return {
+        "ok": True,
+        "skipped": "scan_running",
+        "deferred": True,
+        "active_scans": sorted(active),
+        "message": (
+            "A scan is running; the genre/playlist resync was deferred. "
+            "Set genres.resync.run_during_scans=true to allow overlap."
+        ),
+    }
+
+
 def _hold_review_required() -> bool:
     """Whether ``review_required`` changes are held instead of applied.
 
@@ -573,6 +624,22 @@ def resync_genres(
     """
     started = time.monotonic()
     max_genres = _track_limit()
+
+    deferred = scan_deferral_result()
+    if deferred is not None:
+        return {
+            **deferred,
+            "dry_run": dry_run,
+            "tracks": 0,
+            "with_evidence": 0,
+            "changed": 0,
+            "changed_tracks": [],
+            "skipped_no_evidence": 0,
+            "files_written": 0,
+            "files_failed": 0,
+            "navidrome": None,
+            "seconds": round(time.monotonic() - started, 2),
+        }
 
     # ⭐⭐ READINESS CHECK BEFORE A LONG JOB.
     #

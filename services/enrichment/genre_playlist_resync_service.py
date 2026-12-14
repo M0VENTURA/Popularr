@@ -911,6 +911,25 @@ def apply_genre_playlist_resync(*, limit_tracks: int | None = None) -> dict[str,
     Genres, so rebuilding them before the new genres are written would sync the
     OLD membership back and the job would appear to do nothing.
     """
+    from services.enrichment.genre_resync_service import scan_deferral_result
+
+    deferred = scan_deferral_result()
+    if deferred is not None:
+        try:
+            from helpers.logging_config import log_unified
+
+            log_unified(f"[PLAYLISTS] {deferred.get('message')}")
+        except Exception:
+            pass
+        return {
+            **deferred,
+            "tracks": 0,
+            "changed": 0,
+            "changed_tracks": [],
+            "files_written": 0,
+            "files_failed": 0,
+        }
+
     if not _claim_apply():
         return {"ok": False, "error": "a resync is already running"}
 
@@ -992,6 +1011,17 @@ def apply_genre_playlist_resync(*, limit_tracks: int | None = None) -> dict[str,
                 )
 
         genre_result = _genre_changes(dry_run=False, on_progress=_genre_progress)
+        if genre_result.get("deferred"):
+            # A scan started after the top-level gate. Stop before rebuilding
+            # playlists from genres this pass did not write.
+            return {
+                **genre_result,
+                "tracks": 0,
+                "changed": 0,
+                "changed_tracks": [],
+                "files_written": 0,
+                "files_failed": 0,
+            }
         if not genre_result.get("ok", True):
             raise RuntimeError(genre_result.get("error") or "genre step failed")
         changed = int(genre_result.get("changed") or 0)
