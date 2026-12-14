@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import time
 from typing import Any, Callable
 
 import structlog
@@ -226,6 +227,58 @@ def _log_scan_config() -> None:
         logger.debug("Scan config dump skipped", error=str(exc))
 
 
+def _db_outage_max_wait_seconds() -> float:
+    try:
+        return float(os.environ.get("POPULARR_DB_OUTAGE_MAX_WAIT_SECONDS", "600") or 600)
+    except (TypeError, ValueError):
+        return 600.0
+
+
+def _pause_for_db_outage(where: str, started_at: float | None) -> float | None:
+    """Wait for the DB breaker, returning the outage start timestamp.
+
+    Returns ``None`` when the maximum wait elapsed (the caller must raise);
+    otherwise returns the timestamp of the first interruption.
+    """
+    from db.engine import is_db_outage_active, wait_for_db_available
+
+    now = time.monotonic()
+    if started_at is None:
+        started_at = now
+    max_wait = _db_outage_max_wait_seconds()
+    remaining = max_wait - (now - started_at)
+    if max_wait <= 0 or remaining <= 0:
+        return None
+    if is_db_outage_active():
+        from helpers.logging_config import log_unified
+
+        log_unified(
+            f"[POPULARITY] Database unavailable {where} — pausing "
+            f"{remaining:.0f}s max, then resuming from the checkpoint"
+        )
+        if not wait_for_db_available(timeout_seconds=remaining):
+            return None
+    else:
+        # The breaker has already closed but the scanner still raised
+        # DatabaseUnavailable (a transient session failure). Give the next
+        # attempt a moment instead of spinning on the same failure.
+        time.sleep(0.25)
+    return started_at
+
+
+def _resume_artist_from_checkpoint(progress_file: str | None) -> str | None:
+    if not progress_file:
+        return None
+    try:
+        from services.scanning.scan_state import load_scan_checkpoint
+
+        checkpoint = load_scan_checkpoint(progress_file) or {}
+        value = str(checkpoint.get("last_scanned_artist") or "").strip()
+        return value or None
+    except Exception:
+        return None
+
+
 def run_popularity_scan(
     *,
     verbose: bool = False,
@@ -317,8 +370,43 @@ def run_popularity_scan(
         # are the resource (DB pool + provider budget) the cap protects.
         from services.scanning.scan_concurrency import scan_slot
 
+        _db_outage_started: float | None = None
         with scan_slot(f"popularity:{artist_filter or 'ALL'}"):
-            result = scanner(**kwargs)
+            while True:
+                try:
+                    result = scanner(**kwargs)
+                    break
+                except _DatabaseUnavailable as _db_exc:
+                    # ⚠️ PAUSE AND RETRY — DO NOT DEFER IMMEDIATELY. The full
+                    # scan loop already did this, but the popularity/singles
+                    # modes fell straight through to "deferred" and nothing
+                    # ever resumed them after PostgreSQL came back.
+                    _db_outage_started = _pause_for_db_outage(
+                        f"during scanner ({artist_filter or 'ALL'})",
+                        _db_outage_started,
+                    )
+                    if _db_outage_started is None:
+                        raise
+                    if not any(
+                        (artist_filter, album_filter, artists, track_id_filter)
+                    ):
+                        _resume_artist = _resume_artist_from_checkpoint(
+                            progress_file
+                        )
+                        if _resume_artist and not kwargs.get("resume_from"):
+                            kwargs["resume_from"] = _resume_artist
+                            from helpers.logging_config import log_unified
+
+                            log_unified(
+                                f"[POPULARITY] Resuming from checkpoint artist "
+                                f"'{_resume_artist}'"
+                            )
+                    logger.warning(
+                        "Popularity scan interrupted by database outage; retrying",
+                        artist=artist_filter,
+                        error=str(_db_exc),
+                    )
+                    continue
 
         # A False return means the scan did not run to completion. There are
         # now TWO reasons for that, and they must not be conflated:

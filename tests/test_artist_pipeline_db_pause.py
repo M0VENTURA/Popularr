@@ -105,3 +105,41 @@ def test_popularity_pipeline_marks_progress_deferred_on_db_outage(monkeypatch):
         pp.run_popularity_scan(progress_file="popularity_scan")
 
     assert any(extra.get("status") == "deferred" for extra in writes), writes
+
+
+def test_a_popularity_scan_resumes_after_the_database_recovers(monkeypatch):
+    """The popularity/singles wrapper used to defer instead of resuming."""
+    from services.popularity import pipeline as pp
+
+    calls: list[dict] = []
+
+    def _scan(**kwargs):
+        calls.append(dict(kwargs))
+        if len(calls) == 1:
+            raise DatabaseUnavailable(1.0)
+        return {"tracks_processed": 1}
+
+    scanner = types.SimpleNamespace(__name__="fake_scanner", run_scan=_scan)
+    monkeypatch.setattr(pp, "_load_scanner_module", lambda: scanner)
+    monkeypatch.setattr(pp, "_reload_config_before_scan", lambda: None)
+    monkeypatch.setattr(pp, "_log_scan_config", lambda: None)
+    monkeypatch.setattr(pp, "clear_stop_request", lambda *a, **k: None)
+    monkeypatch.setattr(pp, "_resume_artist_from_checkpoint", lambda _p: "Artist B")
+    monkeypatch.setattr(
+        "db.engine.is_db_outage_active", lambda: True
+    )
+    monkeypatch.setattr(
+        "db.engine.wait_for_db_available", lambda **kwargs: True
+    )
+    monkeypatch.setattr(
+        "services.scanning.scan_concurrency.scan_slot",
+        lambda *a, **k: contextlib.nullcontext(),
+    )
+    monkeypatch.setattr(pp, "refresh_curated_playlists", lambda **k: None, raising=False)
+    monkeypatch.setattr(pp, "write_progress_with_current_artist", lambda *a, **k: None)
+
+    result = pp.run_popularity_scan(progress_file="popularity_scan")
+
+    assert result == {"tracks_processed": 1}
+    assert len(calls) == 2, calls
+    assert calls[1].get("resume_from") == "Artist B"

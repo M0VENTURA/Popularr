@@ -531,7 +531,16 @@ def run_full_library_scan(force: bool = False, restart: bool = False):
             # Brief inter-artist pacing guard to clear socket connection pools and avoid rate locks
             time.sleep(0.25)
 
-        clear_scan_checkpoint(checkpoint_path)
+        # ⚠️ ONLY a completed scan clears its checkpoint. A stop or a database
+        # outage used to fall through here and clear it too, so the next run
+        # started from the top and the interrupted scan could never resume.
+        if not _stopped:
+            clear_scan_checkpoint(checkpoint_path)
+        else:
+            log_unified(
+                "Full library scan stopped — keeping the artist checkpoint "
+                "for the next resume"
+            )
         write_progress_with_current_artist(progress, "library_scan", False)
         log_unified("Full library scan complete")
         _completed = not _stopped
