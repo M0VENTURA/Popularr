@@ -210,3 +210,24 @@ class TestOneReleaseForTheAlbum:
 
         assert out["release_id"] == CANADA
         assert _ids(db_session) == {CANADA}
+
+    def test_a_lookup_skipped_custom_album_is_never_reselected(
+        self, db_session, tag_writes, monkeypatch
+    ):
+        _seed(db_session, "t1", "")
+        _seed(db_session, "t2", "")
+
+        monkeypatch.setattr(
+            "services.metadata.album_lookup_skip_service.album_lookup_skip",
+            lambda artist, album: True,
+        )
+        monkeypatch.setattr(
+            svc, "_choose_by_track_count", lambda group, count: [CANADA],
+        )
+
+        out = svc.unify_album_release_identity(ARTIST, ALBUM)
+
+        assert out["skipped"] == "lookup_skipped"
+        assert out["rows_updated"] == 0
+        assert tag_writes == []
+        assert _ids(db_session) == {""}

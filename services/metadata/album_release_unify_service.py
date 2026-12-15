@@ -214,6 +214,21 @@ def unify_album_release_identity(
     if not _norm(artist) or not _norm(album):
         return {"rows_updated": 0, "files_updated": 0, "skipped": "missing_album"}
 
+    # A "Do not search album release" album is a custom collection. Re-picking a
+    # release from its (possibly stale) group is exactly what the flag forbids,
+    # and it is how a deleted release ID came back on refresh/import.
+    try:
+        from services.metadata.album_lookup_skip_service import album_lookup_skip
+
+        if album_lookup_skip(artist, album):
+            return {
+                "rows_updated": 0,
+                "files_updated": 0,
+                "skipped": "lookup_skipped",
+            }
+    except Exception:
+        pass
+
     rows = _load_rows(artist, album)
     if len(rows) < 2:
         return {"rows_updated": 0, "files_updated": 0, "skipped": "too_few_tracks"}

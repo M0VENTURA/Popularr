@@ -563,3 +563,31 @@ class TestTheAlbumWideFanOut:
         result = _apply(self._context_for_fan_out(), writers)
 
         assert result.updated_count == 1, "the page's own rows are already saved"
+
+    def test_an_explicit_release_id_clear_does_not_unify_it_back(
+        self, writers, monkeypatch
+    ):
+        unify_calls = []
+        monkeypatch.setattr(svc, "persist_album_track_payloads", _persist_passthrough)
+        monkeypatch.setattr(
+            "services.metadata.album_service.apply_album_wide_ids",
+            lambda **kw: {"rows_updated": 1, "files_updated": 0},
+        )
+        monkeypatch.setattr(
+            "services.metadata.album_lookup_skip_service.album_lookup_skip",
+            lambda artist, album: False,
+        )
+        monkeypatch.setattr(
+            "services.metadata.album_release_unify_service.unify_album_release_identity",
+            lambda *a, **k: unify_calls.append(k) or {},
+        )
+
+        ctx = _context(
+            album_mbid_field="album_mbid",
+            album_rg_field="album_release_group_mbid",
+            album_mbid="",
+            album_rg_mbid="group-1",
+        )
+        _apply(ctx, writers)
+
+        assert unify_calls == []

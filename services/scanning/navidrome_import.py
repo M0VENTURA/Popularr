@@ -1591,6 +1591,22 @@ def scan_artist_to_db(
             }
             _album_multi_disc = any(n >= 2 for n in _album_disc_numbers)
 
+            # A custom ("Do not search album release") compilation has no MB
+            # release. Navidrome may still expose a stale MusicBrainzId from an
+            # old file tag; copying it back here is how a deleted release ID
+            # reappeared after the next import/refresh.
+            _skip_album_release = False
+            try:
+                from services.metadata.album_lookup_skip_service import (
+                    album_lookup_skip,
+                )
+
+                _skip_album_release = album_lookup_skip(
+                    album_artist_value or artist_name, album_name
+                )
+            except Exception:
+                pass
+
             for track in tracks:
                 if not track.get("id"):
                     continue
@@ -1614,12 +1630,23 @@ def scan_artist_to_db(
                     # (`musicBrainzId` on AlbumID3 = mf.MbzAlbumID), not on
                     # the song children — without it every track payload
                     # carried "" and the upsert wiped the stored value.
-                    album_mbid=str(album.get("musicBrainzId") or "").strip(),
+                    album_mbid=(
+                        ""
+                        if _skip_album_release
+                        else str(album.get("musicBrainzId") or "").strip()
+                    ),
                     # Record labels / release type / original dates: the
                     # album object carries them, the song children never do.
                     album_tags=extract_album_metadata(album),
                     album_multi_disc=_album_multi_disc,
                 )
+                if _skip_album_release:
+                    for _id_field in (
+                        "musicbrainz_album_mbid",
+                        "musicbrainz_albumid",
+                        "musicbrainz_releasegroupid",
+                    ):
+                        payload[_id_field] = ""
 
                 album_mbid = str(payload.get("musicbrainz_album_mbid") or "").strip()
                 if album_mbid:

@@ -731,19 +731,45 @@ class AlbumSaveService:
                 # A malformed row (its release id was the GROUP id) or a
                 # folder assembled from mixed editions is repaired here,
                 # using the local tracklist to pick the edition.
+                #
+                # ⚠️ EXCEPT when the user explicitly CLEARED the release id or
+                # marked the album "Do not search album release". Unifying then
+                # re-selected a release from the group and put the deleted id
+                # straight back on the next refresh.
+                _explicit_clear = (
+                    context.album_mbid_field is not None
+                    and not context.album_mbid
+                )
+                _lookup_skipped = False
+                try:
+                    from services.metadata.album_lookup_skip_service import (
+                        album_lookup_skip,
+                    )
+
+                    _lookup_skipped = album_lookup_skip(
+                        context.new_artist or context.artist_name,
+                        context.new_title or context.album_name,
+                    )
+                except Exception:
+                    pass
+                if "album_lookup_skip" in form_fields:
+                    _lookup_skipped = str(
+                        context.lookup_skip_raw or ""
+                    ).strip().lower() in ("1", "true", "on", "yes")
                 try:
                     from services.metadata.album_release_unify_service import (
                         unify_album_release_identity,
                     )
 
-                    unify_album_release_identity(
-                        context.new_artist or context.artist_name,
-                        context.new_title or context.album_name,
-                        release_group_mbid=(
-                            context.album_rg_mbid or _prev_rg or None
-                        ),
-                        preferred_release_mbid=context.album_mbid or None,
-                    )
+                    if not _explicit_clear and not _lookup_skipped:
+                        unify_album_release_identity(
+                            context.new_artist or context.artist_name,
+                            context.new_title or context.album_name,
+                            release_group_mbid=(
+                                context.album_rg_mbid or _prev_rg or None
+                            ),
+                            preferred_release_mbid=context.album_mbid or None,
+                        )
                 except Exception as _unify_exc:
                     logger.debug(
                         "Album save: release identity unify failed",
