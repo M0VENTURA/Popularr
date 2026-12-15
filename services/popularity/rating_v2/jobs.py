@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+import os
 import threading
+import time
 from typing import Any
 
 import structlog
@@ -135,6 +137,55 @@ def get_rating_v2_status(preview: bool) -> dict[str, Any]:
     return {"ok": True, **state}
 
 
+def _db_outage_max_wait() -> float:
+    try:
+        return float(os.environ.get("POPULARR_DB_OUTAGE_MAX_WAIT_SECONDS", "600") or 600)
+    except (TypeError, ValueError):
+        return 600.0
+
+
+def _is_db_retryable(exc: BaseException) -> bool:
+    if type(exc).__name__ == "DatabaseUnavailable":
+        return True
+    try:
+        from services.popularity.rating_v2.service import _is_retryable_write_error
+
+        if _is_retryable_write_error(exc):
+            return True
+    except Exception:
+        pass
+    text = str(exc or "").lower()
+    return any(
+        marker in text
+        for marker in (
+            "database unavailable",
+            "recovery mode",
+            "recovering from a restart",
+            "server closed the connection",
+            "connection to server",
+            "connection refused",
+            "the database system is",
+        )
+    )
+
+
+def _wait_for_db_recovery(attempt: int, started_at: float) -> bool:
+    """Wait for the DB breaker/gap; False when the outage cap is reached."""
+    from db.engine import is_db_outage_active, wait_for_db_available
+
+    max_wait = _db_outage_max_wait()
+    elapsed = time.monotonic() - started_at
+    remaining = max_wait - elapsed
+    if max_wait <= 0 or remaining <= 0:
+        return False
+    if is_db_outage_active():
+        return bool(wait_for_db_available(timeout_seconds=remaining))
+    # The breaker has not opened but the operation still failed transiently:
+    # back off rather than spinning against the same recovering server.
+    time.sleep(min(30.0, 2.0 ** min(attempt, 4)))
+    return time.monotonic() - started_at < max_wait
+
+
 def start_rating_v2(
     *,
     preview: bool = True,
@@ -188,67 +239,101 @@ def start_rating_v2(
         pass
 
     def _run() -> None:
-        try:
+        def _execute_once() -> dict[str, Any]:
             if preview:
-                result = run_rating_v2(
+                return run_rating_v2(
                     artist=artist,
                     album=album,
                     apply=False,
                     config=cfg,
                     progress=_progress,
                 )
-            else:
-                from helpers.config_helpers import get_star_resync_config
 
-                sr = get_star_resync_config()
-                _apply_cfg = cfg.get("apply") or {}
-                from services.scanning.navidrome_rescan_service import defer_rescan
+            from helpers.config_helpers import get_star_resync_config
 
-                with defer_rescan("rating v2 apply"):
-                    result = run_rating_v2(
-                        artist=artist,
-                        album=album,
-                        apply=True,
-                        write_file_tags=bool(
-                            _apply_cfg.get("write_file_tags", sr.get("write_file_tags"))
-                        ),
-                        sync_navidrome=bool(
-                            _apply_cfg.get("sync_navidrome", sr.get("sync_navidrome"))
-                        ),
-                        config=cfg,
-                        progress=_progress,
-                        persist_diagnostics=bool(
-                            _apply_cfg.get("persist_diagnostics", True)
-                        ),
-                    )
-                # Ratings are committed by run_rating_v2. Rebuild the generated
-                # playlists from the new DB state before reporting complete:
-                # additive refreshes left tracks that had dropped below 4★ in
-                # Top Tracks / Essential Collections.
+            sr = get_star_resync_config()
+            _apply_cfg = cfg.get("apply") or {}
+            from services.scanning.navidrome_rescan_service import defer_rescan
+
+            with defer_rescan("rating v2 apply"):
+                result = run_rating_v2(
+                    artist=artist,
+                    album=album,
+                    apply=True,
+                    write_file_tags=bool(
+                        _apply_cfg.get("write_file_tags", sr.get("write_file_tags"))
+                    ),
+                    sync_navidrome=bool(
+                        _apply_cfg.get("sync_navidrome", sr.get("sync_navidrome"))
+                    ),
+                    config=cfg,
+                    progress=_progress,
+                    persist_diagnostics=bool(
+                        _apply_cfg.get("persist_diagnostics", True)
+                    ),
+                )
+            # Ratings are committed by run_rating_v2. Rebuild the generated
+            # playlists from the new DB state before reporting complete:
+            # additive refreshes left tracks that had dropped below 4★ in
+            # Top Tracks / Essential Collections.
+            try:
+                from helpers.logging_config import log_unified
+                from services.popularity.star_resync_service import (
+                    _refresh_generated_playlists,
+                )
+
+                log_unified("[RATING_V2] Rebuilding generated playlists from committed ratings…")
+                result["playlists"] = _refresh_generated_playlists(artist=artist)
+                log_unified(
+                    "[RATING_V2] Playlist rebuild complete "
+                    f"essential={result['playlists'].get('essential', 0)} "
+                    f"global={result['playlists'].get('global', False)}"
+                )
+            except Exception as _pl_exc:
+                logger.warning(
+                    "Rating V2 applied but playlist rebuild failed",
+                    error=str(_pl_exc),
+                )
                 try:
                     from helpers.logging_config import log_unified
-                    from services.popularity.star_resync_service import (
-                        _refresh_generated_playlists,
-                    )
 
-                    log_unified("[RATING_V2] Rebuilding generated playlists from committed ratings…")
-                    result["playlists"] = _refresh_generated_playlists(artist=artist)
-                    log_unified(
-                        "[RATING_V2] Playlist rebuild complete "
-                        f"essential={result['playlists'].get('essential', 0)} "
-                        f"global={result['playlists'].get('global', False)}"
+                    log_unified(f"[RATING_V2] Playlist rebuild failed: {_pl_exc}")
+                except Exception:
+                    pass
+            return result
+
+        try:
+            _outage_started: float | None = None
+            _retry_attempt = 0
+            while True:
+                try:
+                    result = _execute_once()
+                    break
+                except Exception as exc:
+                    if not _is_db_retryable(exc):
+                        raise
+                    if _outage_started is None:
+                        _outage_started = time.monotonic()
+                    _write_progress(
+                        scan_type,
+                        progress_file,
+                        running=True,
+                        percent=5.0,
+                        detail="Database unavailable — waiting to resume Rating V2…",
+                        status="running",
+                        alias_scan_type=alias_scan_type,
+                        alias_progress_file=alias_progress_file,
                     )
-                except Exception as _pl_exc:
+                    if not _wait_for_db_recovery(_retry_attempt, _outage_started):
+                        raise
+                    _retry_attempt += 1
                     logger.warning(
-                        "Rating V2 applied but playlist rebuild failed",
-                        error=str(_pl_exc),
+                        "Rating V2 interrupted by database outage; resuming",
+                        attempt=_retry_attempt,
+                        error=str(exc),
                     )
-                    try:
-                        from helpers.logging_config import log_unified
+                    continue
 
-                        log_unified(f"[RATING_V2] Playlist rebuild failed: {_pl_exc}")
-                    except Exception:
-                        pass
             try:
                 from helpers.logging_config import log_unified
 
