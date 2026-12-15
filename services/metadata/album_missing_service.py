@@ -1222,6 +1222,19 @@ def import_csv_tracklist(artist: str, album: str, csv_text: str) -> dict[str, An
 
     rows, errors = _parse_csv_tracklist(csv_text)
     _lap("parse")
+    _csv_total_rows = len(rows)
+    _csv_discs = {
+        _disc_of(row.get("disc_number")) for row in rows if row.get("disc_number")
+    }
+    _csv_disc_total = max(1, len(_csv_discs)) if _csv_discs else 1
+    _csv_release_mbid = next(
+        (
+            str(row.get("release_mbid") or "").strip()
+            for row in rows
+            if str(row.get("release_mbid") or "").strip()
+        ),
+        "",
+    )
 
     # Reserve the skip flag BEFORE the persist: even a 0-row CSV must stop the
     # scan's MB refresh from wiping the album's existing missing list.
@@ -1241,7 +1254,8 @@ def import_csv_tracklist(artist: str, album: str, csv_text: str) -> dict[str, An
         library_rows = session.execute(
             text(
                 "SELECT id, title, track_number, disc_number, mbid, album, duration, "
-                "artist, album_artist FROM tracks "
+                "artist, album_artist, musicbrainz_albumid, musicbrainz_album_mbid, "
+                "musicbrainz_releasegroupid, tracktotal, disctotal FROM tracks "
                 "WHERE LOWER(TRIM(COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)))) = LOWER(:artist)"
             ),
             {"artist": artist},
@@ -1249,6 +1263,34 @@ def import_csv_tracklist(artist: str, album: str, csv_text: str) -> dict[str, An
         library_rows = _rows_in_album(library_rows)
         library_count = len(library_rows)
     _lap("library")
+
+    # A release id already on the album is the authoritative identity; a CSV
+    # column naming one can fill it when the library has none. This is a DB
+    # fan-out, not a MusicBrainz lookup (the CSV marks the album custom/skip).
+    _existing_release_ids = [
+        str(r.get("musicbrainz_album_mbid") or r.get("musicbrainz_albumid") or "").strip()
+        for r in library_rows
+        if str(r.get("musicbrainz_album_mbid") or r.get("musicbrainz_albumid") or "").strip()
+    ]
+    _release_mbid = _csv_release_mbid or (
+        sorted(set(_existing_release_ids), key=lambda v: (-_existing_release_ids.count(v), v))[0]
+        if _existing_release_ids
+        else ""
+    )
+    _existing_groups = [
+        str(r.get("musicbrainz_releasegroupid") or "").strip()
+        for r in library_rows
+        if str(r.get("musicbrainz_releasegroupid") or "").strip()
+    ]
+    _release_group_mbid = (
+        sorted(set(_existing_groups), key=lambda v: (-_existing_groups.count(v), v))[0]
+        if _existing_groups
+        else ""
+    )
+    if _release_group_mbid and _release_mbid and (
+        _release_group_mbid.casefold() == _release_mbid.casefold()
+    ):
+        _release_group_mbid = ""
 
     (
         queued_titles,
@@ -1303,7 +1345,7 @@ def import_csv_tracklist(artist: str, album: str, csv_text: str) -> dict[str, An
             "track_artist": str(row.get("artist") or artist),
             "year": str(row.get("year") or "") or None,
             "duration": row.get("duration"),
-            "release_id": None,
+            "release_id": _release_mbid or None,
             "recording_mbid": None,
         })
     _lap("match")
@@ -1320,6 +1362,59 @@ def import_csv_tracklist(artist: str, album: str, csv_text: str) -> dict[str, An
 
     _persist_missing_tracks(artist, album, missing)
     _lap("persist")
+
+    # The CSV is the album's tracklist authority for totals and identity:
+    # tracktotal is the TOTAL ROW COUNT (100 for a 100-track CSV, not the 20
+    # imported from an old Hit Machine tag), and a known release MBID is
+    # written to every library row. A CSV-provided release_mbid wins; otherwise
+    # an id already stored on the album is kept.
+    _csv_album_updates: dict[str, Any] = {}
+    if _csv_total_rows > 0:
+        _csv_album_updates["tracktotal"] = str(_csv_total_rows)
+        _csv_album_updates["disctotal"] = str(_csv_disc_total)
+    if _release_mbid:
+        _csv_album_updates["musicbrainz_album_mbid"] = _release_mbid
+        _csv_album_updates["musicbrainz_albumid"] = _release_mbid
+    if _release_group_mbid:
+        _csv_album_updates["musicbrainz_releasegroupid"] = _release_group_mbid
+    if _csv_album_updates and library_rows:
+        _library_ids = [str(row.get("id")) for row in library_rows if row.get("id")]
+        if _library_ids:
+            _set_parts = ["file_tags_synced_at = NULL"]
+            _params: dict[str, Any] = {}
+            for _idx, (_field, _value) in enumerate(_csv_album_updates.items()):
+                _key = f"v{_idx}"
+                _set_parts.append(f"{_field} = :{_key}")
+                _params[_key] = _value
+            try:
+                with db_session() as session:
+                    session.execute(
+                        text(
+                            "UPDATE tracks SET " + ", ".join(_set_parts)
+                            + " WHERE CAST(id AS TEXT) IN :ids"
+                        ).bindparams(bindparam("ids", expanding=True)),
+                        {**_params, "ids": _library_ids},
+                    )
+                    session.commit()
+            except Exception as exc:
+                logger.warning(
+                    "CSV album totals/identity update failed",
+                    artist=artist, album=album, error=str(exc),
+                )
+    if _csv_album_updates and library_rows:
+        # Push the corrected totals/identity to the files too. The tag sync
+        # queues file writes in production; it is best-effort so a tag write
+        # problem cannot fail the CSV import itself.
+        try:
+            from services.metadata.album_tag_sync_service import sync_album_file_tags
+
+            sync_album_file_tags(artist, album)
+        except Exception as exc:
+            logger.debug(
+                "CSV album file-tag sync skipped",
+                artist=artist, album=album, error=str(exc),
+            )
+    _lap("album_fields")
     logger.info(
         "Persisted missing tracks from uploaded CSV",
         artist=artist, album=album, rows_read=len(rows), missing=len(missing),
@@ -1339,6 +1434,9 @@ def import_csv_tracklist(artist: str, album: str, csv_text: str) -> dict[str, An
         "mismatch_count": len(mismatches),
         "library_count": library_count,
         "rows_read": len(rows),
+        "tracktotal": str(_csv_total_rows) if _csv_total_rows else None,
+        "disctotal": str(_csv_disc_total) if _csv_total_rows else None,
+        "release_mbid": _release_mbid or None,
         "errors": errors,
     }
 
@@ -1648,6 +1746,8 @@ _CSV_HEADER_CELLS = {
     "track number", "track #", "#", "num", "number", "no",
     "artist", "track artist", "disc", "disc number", "disk",
     "duration", "length", "time", "year", "album", "album artist",
+    "release_mbid", "release mbid", "musicbrainz release id",
+    "musicbrainz_release_id", "release id",
 }
 
 
@@ -1701,6 +1801,11 @@ def _parse_csv_tracklist(csv_text: str) -> tuple[list[dict[str, Any]], list[str]
                 col_map[i] = "duration"
             elif name == "year":
                 col_map[i] = "year"
+            elif name in (
+                "release_mbid", "release mbid", "musicbrainz release id",
+                "musicbrainz_release_id", "release id",
+            ):
+                col_map[i] = "release_mbid"
             # "album"/"album artist" are accepted but deliberately unused: the
             # album identity is THIS page's artist+album, not a per-row value.
 

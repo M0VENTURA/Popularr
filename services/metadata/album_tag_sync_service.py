@@ -57,6 +57,67 @@ def _num(value: Any, default: int) -> int:
 #: confirmed by a rescan — the import preserves the DB correction and warns on
 #: every pass ("local correction preserved … mbid"). Fill-if-missing therefore
 #: cannot self-heal an identifier; a differing one is CORRECTED.
+#: Album-level fields that must be byte-identical on every file of the album.
+#: A disagreement here is what splits a VA release in Navidrome (albumartistid
+#: + album + albumversion + releasedate fallback, or a stale release id).
+_ALBUM_WIDE_FORCE_TAGS = frozenset({
+    "album",
+    "album_artist",
+    "albumartistsort",
+    "musicbrainz_albumid",
+    "musicbrainz_releasegroupid",
+    "musicbrainz_albumartistid",
+    "year",
+    "originalyear",
+    "originaldate",
+    "releasedate",
+    "release_year",
+    "tracktotal",
+    "disctotal",
+    "recordlabel",
+    "catalognumber",
+    "barcode",
+    "releasetype",
+    "releasestatus",
+    "releasecountry",
+    "media",
+    "script",
+    "language",
+    "asin",
+    "albumversion",
+})
+
+#: Album-level columns fanned out across every row before the file writes.
+_ALBUM_CANONICAL_COLUMNS = (
+    "album",
+    "album_artist",
+    "musicbrainz_albumid",
+    "musicbrainz_album_mbid",
+    "musicbrainz_releasegroupid",
+    "musicbrainz_albumartistid",
+    "year",
+    "originalyear",
+    "originaldate",
+    "releasedate",
+    "release_year",
+    "tracktotal",
+    "disctotal",
+    "recordlabel",
+    "catalognumber",
+    "barcode",
+    "releasetype",
+    "releasestatus",
+    "releasecountry",
+    "media",
+    "script",
+    "language",
+    "asin",
+    "release_title",
+)
+
+_VA_ARTIST_NAMES = frozenset({"various artists", "variousartist", "va", "v/a"})
+_VA_ARTIST_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
+
 _FILE_IDENTITY_TAGS = frozenset({
     "musicbrainz_trackid",
     "musicbrainz_albumid",
@@ -321,6 +382,177 @@ def _resolve_album_edition_year(tracks: list[dict[str, Any]]) -> str:
     return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[0][0]
 
 
+def _va_track_artist_id_contaminated(track: dict[str, Any]) -> bool:
+    """True when a VA track's artist id is actually the album artist's id."""
+    album_artist = str(track.get("album_artist") or "").strip().casefold()
+    album_artist_id = str(track.get("musicbrainz_albumartistid") or "").strip()
+    track_artist_id = str(track.get("musicbrainz_artistid") or "").strip()
+    if not track_artist_id:
+        return False
+    is_va = album_artist in _VA_ARTIST_NAMES or album_artist_id == _VA_ARTIST_MBID
+    if not is_va:
+        return False
+    return track_artist_id == _VA_ARTIST_MBID or (
+        bool(album_artist_id) and track_artist_id.casefold() == album_artist_id.casefold()
+    )
+
+
+def _majority_album_value(tracks: list[dict[str, Any]], field: str) -> str:
+    """Most common non-empty value of an album-level field."""
+    values = [str(t.get(field) or "").strip() for t in tracks]
+    nonempty = [v for v in values if v]
+    if not nonempty:
+        return ""
+    counts = Counter(nonempty)
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[0][0]
+
+
+def _album_disc_total(tracks: list[dict[str, Any]]) -> str:
+    discs: set[str] = set()
+    for t in tracks:
+        raw = str(t.get("disc_number") or "").split("/")[0].strip()
+        if raw and raw != "0":
+            discs.add(raw)
+    return str(max(1, len(discs)))
+
+
+def _total_at_least(
+    tracks: list[dict[str, Any]], field: str, structural: int
+) -> str:
+    """The album total: at least the structural count, never a stale smaller one.
+
+    A CSV tracklist can legitimately set a total larger than the number of
+    library rows (missing tracks are not rows yet), while old imports left a
+    smaller total (20 on a 100-row compilation). Take the maximum of the
+    structural count and every stored numeric total.
+    """
+    values = [str(t.get(field) or "").strip() for t in tracks]
+    numeric = [int(v) for v in values if v.isdigit()]
+    return str(max([max(1, int(structural)), *numeric]))
+
+
+def _canonical_album_fields(
+    tracks: list[dict[str, Any]],
+    *,
+    artist: str,
+    album: str,
+    album_year: str,
+    edition_year: str,
+    release_mbid: str,
+    clear_identity: bool = False,
+) -> dict[str, Any]:
+    """Canonical album-level values to fan out to every row and file."""
+    album_artist = _majority_album_value(tracks, "album_artist") or artist
+    album_name = _majority_album_value(tracks, "album") or album
+    group_id = _majority_album_value(tracks, "musicbrainz_releasegroupid")
+    release_id = "" if clear_identity else str(release_mbid or "").strip()
+    if clear_identity:
+        group_id = ""
+    if group_id and release_id and group_id.casefold() == release_id.casefold():
+        # A release id stored as the release group is malformed; never fan it
+        # out as the group.
+        group_id = ""
+    original_year = _majority_album_value(tracks, "originalyear") or album_year
+    edition = edition_year or _majority_album_value(tracks, "release_year") or album_year
+    original_date = _majority_album_value(tracks, "originaldate") or original_year
+    releasedate = (
+        _majority_album_value(tracks, "releasedate")
+        or edition
+        or original_year
+    )
+    return {
+        "album": album_name,
+        "album_artist": album_artist,
+        "musicbrainz_albumid": release_id,
+        "musicbrainz_album_mbid": release_id,
+        "musicbrainz_releasegroupid": group_id,
+        "musicbrainz_albumartistid": _majority_album_value(
+            tracks, "musicbrainz_albumartistid"
+        ),
+        "year": album_year or original_year,
+        "originalyear": original_year,
+        "originaldate": original_date,
+        "releasedate": releasedate,
+        "release_year": edition,
+        "tracktotal": _total_at_least(tracks, "tracktotal", len(tracks)),
+        "disctotal": _total_at_least(
+            tracks, "disctotal", int(_album_disc_total(tracks))
+        ),
+        "recordlabel": _majority_album_value(tracks, "recordlabel"),
+        "catalognumber": _majority_album_value(tracks, "catalognumber"),
+        "barcode": _majority_album_value(tracks, "barcode"),
+        "releasetype": _majority_album_value(tracks, "releasetype"),
+        "releasestatus": _majority_album_value(tracks, "releasestatus"),
+        "releasecountry": _majority_album_value(tracks, "releasecountry"),
+        "media": _majority_album_value(tracks, "media"),
+        "script": _majority_album_value(tracks, "script"),
+        "language": _majority_album_value(tracks, "language"),
+        "asin": _majority_album_value(tracks, "asin"),
+        "release_title": _majority_album_value(tracks, "release_title"),
+    }
+
+
+def _canonicalise_album_rows(
+    tracks: list[dict[str, Any]],
+    *,
+    artist: str,
+    album: str,
+    canonical: dict[str, Any],
+) -> list[str]:
+    """Write the canonical album fields to every DB row and in-memory track.
+
+    Returns the fields that disagreed (and therefore forced every file to be
+    rewritten, including tracks whose own metadata did not change).
+    """
+    changed: list[str] = []
+    for field in _ALBUM_CANONICAL_COLUMNS:
+        if field not in canonical:
+            continue
+        want = canonical.get(field)
+        if any(
+            _norm(str(t.get(field) or "")) != _norm(str(want or ""))
+            for t in tracks
+        ):
+            changed.append(field)
+    if changed:
+        # The album-level correction invalidates the per-track tag-sync stamp:
+        # every file must be re-read and re-written on the next pass.
+        set_parts = ["file_tags_synced_at = NULL"]
+        params: dict[str, Any] = {"artist": artist, "album": album}
+        for index, field in enumerate(changed):
+            key = f"v{index}"
+            set_parts.append(f"{field} = :{key}")
+            value = canonical.get(field)
+            if field == "release_year":
+                value = int(value) if str(value or "").strip().isdigit() else None
+            params[key] = value
+        try:
+            from sqlalchemy import text
+
+            from db.engine import db_session
+
+            with db_session() as session:
+                session.execute(
+                    text(
+                        "UPDATE tracks SET "
+                        + ", ".join(set_parts)
+                        + " WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) "
+                        "= LOWER(:artist) AND LOWER(album) = LOWER(:album)"
+                    ),
+                    params,
+                )
+                session.commit()
+        except Exception as exc:
+            logger.warning(
+                "Canonical album-field fan-out failed",
+                artist=artist, album=album, error=str(exc),
+            )
+    for t in tracks:
+        for field in changed:
+            t[field] = canonical.get(field)
+    return changed
+
+
 def _db_tag_candidates(
     track: dict[str, Any],
     album_year: str = "",
@@ -346,6 +578,25 @@ def _db_tag_candidates(
     _put("album", track.get("album"))
     album_artist = str(track.get("album_artist") or "").strip() or str(track.get("artist") or "").strip()
     _put("album_artist", album_artist)
+
+    # Album-level release fields: every file of the album must agree on these
+    # (Navidrome groups by them and a single disagreeing row splits the album).
+    for _album_key in (
+        "tracktotal",
+        "disctotal",
+        "recordlabel",
+        "catalognumber",
+        "barcode",
+        "releasetype",
+        "releasestatus",
+        "releasecountry",
+        "media",
+        "script",
+        "language",
+        "asin",
+    ):
+        _put(_album_key, track.get(_album_key))
+    _put("albumversion", track.get("release_title"))
 
     # ---- years ---------------------------------------------------------- 
     # DATE/YEAR = the EDITION's year (falling back to the original when no
@@ -439,24 +690,30 @@ def _db_tag_candidates(
     if include_lyrics:
         _put("lyrics", track.get("lyrics"))
 
+    # Album-level MusicBrainz identity is written whether or not the local
+    # tracklist is a "perfect" match: one album, one identity on every file.
+    # The release-group id is never written into the release frame (malformed
+    # "albumid = releasegroupid" input).
+    _release_id = str(
+        track.get("musicbrainz_albumid")
+        or track.get("musicbrainz_album_mbid")
+        or ""
+    ).strip()
+    _group_id = str(track.get("musicbrainz_releasegroupid") or "").strip()
+    if _release_id and not (
+        _group_id and _release_id.casefold() == _group_id.casefold()
+    ):
+        _put("musicbrainz_albumid", _release_id)
+    if _group_id and not (
+        _release_id and _release_id.casefold() == _group_id.casefold()
+    ):
+        _put("musicbrainz_releasegroupid", _group_id)
+    _put("musicbrainz_albumartistid", track.get("musicbrainz_albumartistid"))
+
     if perfect:
         _put("musicbrainz_trackid", track.get("recording_mbid") or track.get("mbid"))
-        # Never write the release-GROUP id into the release frame (malformed
-        # "albumid = releasegroupid" input). Leaving the file's existing frame
-        # untouched is better than re-writing an invalid identity; the album
-        # release unifier resolves the real release.
-        _release_id = str(
-            track.get("musicbrainz_albumid")
-            or track.get("musicbrainz_album_mbid")
-            or ""
-        ).strip()
-        _group_id = str(track.get("musicbrainz_releasegroupid") or "").strip()
-        if _release_id and not (
-            _group_id and _release_id.casefold() == _group_id.casefold()
-        ):
-            _put("musicbrainz_albumid", _release_id)
-        _put("musicbrainz_releasegroupid", track.get("musicbrainz_releasegroupid"))
-        _put("musicbrainz_artistid", track.get("musicbrainz_artistid"))
+        if not _va_track_artist_id_contaminated(track):
+            _put("musicbrainz_artistid", track.get("musicbrainz_artistid"))
         _put("musicbrainz_releasetrackid", track.get("musicbrainz_releasetrackid"))
         _put("musicbrainz_workid", track.get("musicbrainz_workid"))
 
@@ -1185,6 +1442,24 @@ def sync_album_file_tags(
     release_mbid, mb_index, mb_count = _resolve_mb_release(tracks)
     perfect = bool(release_mbid) and _is_perfect_match(tracks, mb_index, mb_count)
 
+    # ── ONE canonical set of album-level values for the whole album ───────
+    # Every file must agree on album/album_artist, release ids, release date,
+    # tracktotal/disctotal, label/catalog/barcode/releasetype, etc. A single
+    # disagreeing row (the old 20-track Hit Machine tags on a 100-track
+    # compilation) is enough for Navidrome to split the release.
+    _canonical_album = _canonical_album_fields(
+        tracks,
+        artist=artist,
+        album=album,
+        album_year=album_year,
+        edition_year=album_edition_year,
+        release_mbid=release_mbid,
+    )
+    _album_fields_changed = _canonicalise_album_rows(
+        tracks, artist=artist, album=album, canonical=_canonical_album
+    )
+    _force_all_files = bool(_album_fields_changed)
+
     # ⚠️ Stamp the ALBUM's id onto every row, not each row's own.
     #
     # ``_db_tag_candidates`` reads ``musicbrainz_albumid`` from the ROW, and that
@@ -1272,7 +1547,8 @@ def sync_album_file_tags(
             if _genres_moved and _tid not in _changed:
                 _genre_changed += 1
             if (
-                _tid in _changed
+                _force_all_files
+                or _tid in _changed
                 or not t.get("file_tags_synced_at")
                 or _genres_moved
                 # A dirty row is an UNCONFIRMED correction. Re-reading its
@@ -1597,6 +1873,12 @@ def _write_album_track_file_tags(
                 # replace it.
                 if _norm(file_val) != _norm(v):
                     fill[k] = v
+            elif k in _ALBUM_WIDE_FORCE_TAGS:
+                # Album-level fields are authoritative for every file: a stale
+                # tracktotal (20 vs 100), release date or label must be corrected,
+                # not merely filled when missing.
+                if _norm(file_val) != _norm(v):
+                    fill[k] = v
             elif k in _FILE_IDENTITY_TAGS:
                 # Verified IDs are corrected, never merely filled: a stale
                 # tag is what keeps the Navidrome import warning forever.
@@ -1613,6 +1895,49 @@ def _write_album_track_file_tags(
                 # Other metadata is strictly fill-if-missing
                 if not file_val:
                     fill[k] = v
+
+        # An album-level field that is empty in the DB must also be deleted from
+        # the file, not left stale from an earlier import (label/barcode/old
+        # release id/tracktotal mismatch).
+        for _album_key in _ALBUM_WIDE_FORCE_TAGS:
+            if _album_key not in db_candidates and str(
+                file_values.get(_album_key) or ""
+            ).strip():
+                fill[_album_key] = ""
+        # VA contamination: the album artist id must never be this track's
+        # artist id frame. Write the track's own performer id when known, else
+        # delete the stale VA frame.
+        _album_artist_name = str(track.get("album_artist") or "").strip().casefold()
+        _album_artist_id = str(
+            track.get("musicbrainz_albumartistid") or ""
+        ).strip()
+        _is_va_album = (
+            _album_artist_name in _VA_ARTIST_NAMES
+            or _album_artist_id.casefold() == _VA_ARTIST_MBID.casefold()
+        )
+        if _is_va_album:
+            _desired_artist_id = (
+                ""
+                if _va_track_artist_id_contaminated(track)
+                else str(track.get("musicbrainz_artistid") or "").strip()
+            )
+            _current_file_artist_id = str(
+                file_values.get("musicbrainz_artistid") or ""
+            ).strip()
+            _file_has_contamination = bool(
+                _current_file_artist_id
+                and (
+                    _current_file_artist_id.casefold()
+                    == _VA_ARTIST_MBID.casefold()
+                    or (
+                        _album_artist_id
+                        and _current_file_artist_id.casefold()
+                        == _album_artist_id.casefold()
+                    )
+                )
+            )
+            if _file_has_contamination or _current_file_artist_id != _desired_artist_id:
+                fill["musicbrainz_artistid"] = _desired_artist_id
 
         if fill:
             try:

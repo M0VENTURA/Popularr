@@ -53,19 +53,25 @@ def test_db_tag_candidates_perfect_includes_mbids(_tagging_on):
     assert "lyrics" not in cands
 
 
-def test_db_tag_candidates_imperfect_excludes_mbids(_tagging_on):
-    """Without a perfect tracklist match, MBIDs must never be candidates —
-    a bad MB match can't stamp wrong IDs into the files."""
+def test_db_tag_candidates_imperfect_excludes_track_mbids(_tagging_on):
+    """Track-level MBIDs stay perfect-match-only; album identity is album-wide.
+
+    Album-level release/group/album-artist ids are one identity for every file
+    of the album (Navidrome splits the album if one file differs), while the
+    track/recording/work ids still require the full tracklist to match.
+    """
     from services.metadata import album_tag_sync_service as svc
 
     cands = svc._db_tag_candidates(_track(), perfect=False, include_lyrics=False)
     assert cands["title"] == "Song One"
     assert cands["isrc"] == "US123"
     for key in (
-        "musicbrainz_trackid", "musicbrainz_albumid", "musicbrainz_releasegroupid",
-        "musicbrainz_artistid", "musicbrainz_releasetrackid", "musicbrainz_workid",
+        "musicbrainz_trackid", "musicbrainz_artistid",
+        "musicbrainz_releasetrackid", "musicbrainz_workid",
     ):
         assert key not in cands
+    assert cands["musicbrainz_albumid"] == "rel-1"
+    assert cands["musicbrainz_releasegroupid"] == "rg-1"
 
 
 def test_is_perfect_match():

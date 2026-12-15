@@ -890,12 +890,23 @@ def clean_conflicting_genres(genres: list[Any]) -> list[str]:
     The key is still used for COMPARISON (that is what makes ``Rock`` and
     ``rock`` the same genre); it is simply not used as the value any more.
     """
+    from services.enrichment.genre_normalization import (
+        is_noise_genre,
+        split_genre_values,
+    )
+
+    expanded: list[str] = []
+    for g in genres or []:
+        expanded.extend(split_genre_values(g))
+
     ordered_keys: list[str] = []
     display_for: dict[str, str] = {}
     seen: set[str] = set()
-    for g in genres or []:
+    for g in expanded:
+        if is_noise_genre(g):
+            continue
         norm = normalize_genre(g)
-        if not norm or norm in seen:
+        if not norm or norm in seen or is_noise_genre(norm):
             continue
         seen.add(norm)
         ordered_keys.append(norm)

@@ -269,6 +269,8 @@ NOISE_GENRE_KEYS: frozenset[str] = frozenset(
     normalize_token(v)
     for v in (
         "Offizielle Charts",
+        # A bare provider "Chart" tag is a chart/list marker, not a genre.
+        "Chart", "Charts",
         "1–4 Wochen", "1-4 wochen", "5+ Wochen", "Wochen",
         "Laut.De",
         "Ph_Temp_Checken",

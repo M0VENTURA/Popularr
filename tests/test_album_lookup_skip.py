@@ -260,6 +260,40 @@ class TestImportCsvTracklist:
             "wiping the album's existing missing list"
         )
 
+    def test_csv_sets_tracktotal_from_rows_and_writes_release_mbid(self, db_session):
+        _seed_track(db_session, "csv-total-1", title="Owned", album="CSV Album Totals")
+        db_session.execute(
+            text(
+                "UPDATE tracks SET tracktotal = '20', musicbrainz_albumid = '' "
+                "WHERE id = 'csv-total-1'"
+            )
+        )
+        db_session.commit()
+        release_id = "11111111-1111-4111-8111-111111111111"
+        csv_text = (
+            "Title,Release MBID\n"
+            f"Owned,{release_id}\n"
+            f"Missing One,{release_id}\n"
+            f"Missing Two,{release_id}\n"
+        )
+
+        result = ams.import_csv_tracklist(
+            "Test Artist", "CSV Album Totals", csv_text
+        )
+
+        assert result["rows_read"] == 3
+        assert result["tracktotal"] == "3"
+        assert result["release_mbid"] == release_id
+        stored = db_session.execute(
+            text(
+                "SELECT tracktotal, musicbrainz_albumid FROM tracks "
+                "WHERE id = 'csv-total-1'"
+            )
+        ).fetchone()
+        assert stored is not None
+        assert str(stored[0]) == "3", "tracktotal must be the CSV row count"
+        assert str(stored[1] or "").strip() == release_id
+
 
 # ---------------------------------------------------------------------------
 # 4. Scan gates — the album-release lookups are skipped when flagged

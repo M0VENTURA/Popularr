@@ -167,17 +167,23 @@ def normalize_genre_value(
         strip_track_affiliation_tags,
     )
 
+    from services.enrichment.genre_normalization import (
+        is_noise_genre,
+        split_genre_values,
+    )
+
     limit = max(1, int(max_core or 3))
-    parts = [
-        part.strip()
-        for part in re.split(r"[,;|/\\]+", str(value or ""))
-        if part.strip()
-    ]
+    # Split with the shared guard so slash-joined provider values
+    # ("Alternative Rock/Pop Rock/Disco") become separate genres before
+    # canonicalisation, while real slash genres (e.g. "death/doom") stay whole.
+    parts = [part.strip() for part in split_genre_values(value) if part.strip()]
+    parts = [part for part in parts if not is_noise_genre(part)]
     markers = [part for part in parts if is_track_affiliation_tag(part)]
     if max_markers is not None:
         markers = markers[: max(0, int(max_markers))]
     core = strip_track_affiliation_tags(parts)
     core = [normalize_genre(part) for part in core if normalize_genre(part)]
+    core = [part for part in core if part and not is_noise_genre(part)]
     core = clean_conflicting_genres(core)[:limit]
     return "; ".join(core + markers)
 
