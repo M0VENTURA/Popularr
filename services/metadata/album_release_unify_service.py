@@ -205,6 +205,7 @@ def unify_album_release_identity(
     *,
     release_group_mbid: str | None = None,
     preferred_release_mbid: str | None = None,
+    write_files: bool = True,
 ) -> dict[str, Any]:
     """Collapse mixed release ids in one artist+album onto ONE release.
 
@@ -296,7 +297,7 @@ def unify_album_release_identity(
     }
     for field, value in release_values.items():
         tags[field] = value
-    files_updated = _write_files(rows, tags)
+    files_updated = _write_files(rows, tags) if write_files else 0
 
     # This is a deliberate local correction: a stale import must not undo it.
     try:

@@ -717,6 +717,10 @@ class AlbumSaveService:
                         and not context.album_mbid
                     ),
                     previous_release_group_mbid=_prev_rg or None,
+                    # DB phase only. The bounded/background file phase writes
+                    # the files; doing 100 file writes here exceeded the save
+                    # budget and caused a second 100-file sync to be queued.
+                    write_files=False,
                 )
                 if _album_wide.get("rows_updated", 0) > result.updated_count:
                     # Rows outside this page's scope were corrected too; count
@@ -769,6 +773,7 @@ class AlbumSaveService:
                                 context.album_rg_mbid or _prev_rg or None
                             ),
                             preferred_release_mbid=context.album_mbid or None,
+                            write_files=False,
                         )
                 except Exception as _unify_exc:
                     logger.debug(

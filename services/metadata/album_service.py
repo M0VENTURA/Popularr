@@ -997,6 +997,7 @@ def apply_album_wide_ids(
     release_group_mbid: str | None = None,
     clear_album_mbid: bool = False,
     previous_release_group_mbid: str | None = None,
+    write_files: bool = True,
 ) -> dict[str, Any]:
     """Write the album's RELEASE identity to EVERY row of that album.
 
@@ -1094,14 +1095,16 @@ def apply_album_wide_ids(
                 artist=artist, album=album, error=str(exc),
             )
 
-        files_updated = _clear_album_id_file_tags(
-            artist, album,
-            scope_release_groups=(
-                [previous_release_group_mbid]
-                if previous_release_group_mbid
-                else None
-            ),
-        )
+        files_updated = 0
+        if write_files:
+            files_updated = _clear_album_id_file_tags(
+                artist, album,
+                scope_release_groups=(
+                    [previous_release_group_mbid]
+                    if previous_release_group_mbid
+                    else None
+                ),
+            )
         return {"rows_updated": rows_updated, "files_updated": files_updated}
 
     if album_mbid:
@@ -1116,7 +1119,9 @@ def apply_album_wide_ids(
         if str(group or "").strip()
     ]
     result, _status = update_album_ids(
-        payload, scope_release_groups=_scope_groups or None,
+        payload,
+        scope_release_groups=_scope_groups or None,
+        write_files=write_files,
     )
     return {
         "rows_updated": int(result.get("rows_updated") or 0),
@@ -1245,6 +1250,7 @@ def update_album_ids(
     payload: dict[str, Any],
     *,
     scope_release_groups: list[str] | None = None,
+    write_files: bool = True,
 ) -> tuple[dict[str, Any], int]:
     """Update release IDs for an album's tracks.
 
@@ -1327,6 +1333,12 @@ def update_album_ids(
         file_tag_updates["musicbrainz_albumid"] = musicbrainz_id
     if release_group_id:
         file_tag_updates["musicbrainz_releasegroupid"] = release_group_id
+    if not write_files:
+        # The album-save DB phase must not perform file I/O: it is bounded by
+        # the response budget, and writing 100 files inside it blew that budget
+        # and then queued a second 100-file sync in the background. The file
+        # phase (or the next scan's DB→file sync) owns the disk writes.
+        file_tag_updates = {}
 
     file_updated = 0
     stamped_ids: list[str] = []
