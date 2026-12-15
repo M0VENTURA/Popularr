@@ -221,19 +221,22 @@ def store_release_payload(release_id: str, payload: dict[str, Any]) -> bool:
         with db_session() as session:
             if not _cache_table_exists(session):
                 return False
-            # ⚠️ ``CAST(:payload AS JSONB)`` is PostgreSQL-only and raises a
-            # syntax error on the SQLite test engine — which DISPOSES the shared
-            # in-memory database, wiping ``tracks`` and breaking unrelated
-            # suites. ``CAST(... AS TEXT)`` lets the driver's own type coercion
-            # store the JSON in either dialect (PostgreSQL converts TEXT to
-            # JSONB on assignment to a JSONB column).
+            # JSONB requires an explicit JSONB cast on PostgreSQL; TEXT on
+            # SQLite. CAST(... AS TEXT) was rejected by PostgreSQL with
+            # "column payload is of type jsonb but expression is of type text",
+            # so every cache write failed.
+            try:
+                _dialect = str(session.get_bind().dialect.name or "").lower()
+            except Exception:
+                _dialect = ""
+            _cast = "JSONB" if _dialect == "postgresql" else "TEXT"
             session.execute(
                 text(
                     "INSERT INTO musicbrainz_release_payloads "
                     "  (release_id, payload, fetched_at) "
-                    "VALUES (:release_id, CAST(:payload AS TEXT), CURRENT_TIMESTAMP) "
+                    f"VALUES (:release_id, CAST(:payload AS {_cast}), CURRENT_TIMESTAMP) "
                     "ON CONFLICT (release_id) DO UPDATE SET "
-                    "  payload = CAST(:payload AS TEXT), "
+                    f"  payload = CAST(:payload AS {_cast}), "
                     "  fetched_at = CURRENT_TIMESTAMP"
                 ),
                 {"release_id": release_id, "payload": serialised},
