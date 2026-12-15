@@ -281,9 +281,36 @@ def _write_album_track_file_tags(
             ),
             "musicbrainz_releasegroupid": track.get("musicbrainz_releasegroupid"),
             "musicbrainz_albumartistid": track.get("musicbrainz_albumartistid"),
+            "musicbrainz_artistid": track.get("musicbrainz_artistid"),
         }
+        # On a Various Artists compilation the TRACK artist id is the performer.
+        # The album artist id (Various Artists, 89ad4ac3…) is NOT a valid track
+        # artist id; older saves stamped it onto every track, which left the one
+        # correctly-identified track looking like the outlier. Never write that
+        # contamination back: remove the frame so the performer id can be filled
+        # by the track/per-track metadata path.
+        _track_artist_id = str(
+            _album_level_fields.get("musicbrainz_artistid") or ""
+        ).strip()
+        _album_artist_id = str(
+            _album_level_fields.get("musicbrainz_albumartistid") or ""
+        ).strip()
+        _album_artist_label = str(track.get("album_artist") or "").strip().casefold()
+        _contaminated_artist_id = bool(
+            _track_artist_id
+            and _album_artist_id
+            and _track_artist_id.casefold() == _album_artist_id.casefold()
+            and _album_artist_label in {"various artists", "variousartist", "va"}
+        )
+        if _contaminated_artist_id:
+            _album_level_fields["musicbrainz_artistid"] = ""
         _merged = {**{k: v for k, v in _album_level_fields.items() if v}, **payload}
         file_tags = hooks.build_tag_updates(_merged)
+        if _contaminated_artist_id and not str(
+            payload.get("musicbrainz_artistid") or ""
+        ).strip():
+            # The build drops empty values; push the explicit delete through.
+            file_tags["musicbrainz_artistid"] = ""
 
         _effective_album_id = str(
             _merged.get("musicbrainz_albumid")

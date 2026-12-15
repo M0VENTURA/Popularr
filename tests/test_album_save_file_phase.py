@@ -173,6 +173,77 @@ class TestAlbumFieldsReachEveryFile:
         assert written[0]["album_artist"] == "Various Artists"
         assert written[0]["releasedate"] == "1999"
 
+    def test_va_album_artist_id_is_never_written_as_the_track_artist_id(self):
+        from services.albums.album_save_file_phase import (
+            AlbumFilePhaseHooks,
+            write_album_track_file_tags,
+        )
+
+        written: list[dict] = []
+        hooks = AlbumFilePhaseHooks(
+            resolve_music_file_path=lambda p: "/music/x.mp3",
+            build_tag_updates=lambda payload: {
+                k: v for k, v in payload.items() if k != "id"
+            },
+            update_file_tags=lambda path, tags, **kw: (
+                written.append(dict(tags)) or True
+            ),
+        )
+        va_id = "89ad4ac3-39f7-470e-963a-56509c546377"
+
+        write_album_track_file_tags(
+            "t1",
+            {
+                "id": "t1",
+                "file_path": "x.mp3",
+                "album_artist": "Various Artists",
+                "musicbrainz_albumartistid": va_id,
+                "musicbrainz_artistid": va_id,
+            },
+            {"id": "t1"},
+            strip_disc_numbers=True,
+            hooks=hooks,
+        )
+
+        assert written[0]["musicbrainz_artistid"] == ""
+        assert written[0]["musicbrainz_albumartistid"] == va_id
+
+    def test_a_performer_artist_id_is_kept(self):
+        from services.albums.album_save_file_phase import (
+            AlbumFilePhaseHooks,
+            write_album_track_file_tags,
+        )
+
+        written: list[dict] = []
+        hooks = AlbumFilePhaseHooks(
+            resolve_music_file_path=lambda p: "/music/x.mp3",
+            build_tag_updates=lambda payload: {
+                k: v for k, v in payload.items() if k != "id"
+            },
+            update_file_tags=lambda path, tags, **kw: (
+                written.append(dict(tags)) or True
+            ),
+        )
+
+        write_album_track_file_tags(
+            "t1",
+            {
+                "id": "t1",
+                "file_path": "x.mp3",
+                "album_artist": "Various Artists",
+                "musicbrainz_albumartistid": "89ad4ac3-39f7-470e-963a-56509c546377",
+                "musicbrainz_artistid": "e30e8520-72a0-4a60-bee3-515b2a0cfa30",
+            },
+            {"id": "t1"},
+            strip_disc_numbers=True,
+            hooks=hooks,
+        )
+
+        assert (
+            written[0]["musicbrainz_artistid"]
+            == "e30e8520-72a0-4a60-bee3-515b2a0cfa30"
+        )
+
     def test_an_unchanged_album_id_still_reaches_the_file(self):
         from services.albums.album_save_file_phase import (
             AlbumFilePhaseHooks,
