@@ -10918,7 +10918,20 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
             log_unified(
                 "[FINALISE_STAGE] Rating engine: V2 — V1 rating passes disabled"
             )
-        if _v2_active and not options.get("metadata_only"):
+        _va_names = {"various artists", "variousartist", "va"}
+        _va_scope = str(options.get("artist_filter") or "").strip().casefold() in _va_names
+        if not _va_scope and options.get("album_filter") and results:
+            _va_scope = all(
+                str(r.get("album_artist") or r.get("artist") or "").strip().casefold()
+                in _va_names
+                for r in results
+            )
+        if _v2_active and _va_scope and not options.get("metadata_only"):
+            log_unified(
+                "[FINALISE_STAGE] Rating V2: Various Artists compilations are "
+                "finalised per album — skipping the artist-boundary reconcile"
+            )
+        if _v2_active and not options.get("metadata_only") and not _va_scope:
             from services.popularity.rating_v2.service import run_rating_v2
 
             # Scope the WRITE half to what this scan processed, while

@@ -2782,7 +2782,7 @@ def run_scan(
             logger.debug("Artist DB listen fetch failed", artist=artist, error=str(exc))
             return []
 
-    def _post_album_stars(artist: str, album_results: list[dict[str, Any]], is_compilation: bool = False, is_va_compilation: bool = False, reconciled: bool = False, provisional: bool = False) -> dict[str, Any]:
+    def _post_album_stars(artist: str, album_results: list[dict[str, Any]], is_compilation: bool = False, is_va_compilation: bool = False, reconciled: bool = False, provisional: bool = False, album: str = "") -> dict[str, Any]:
         if not album_results or options.get("metadata_only"):
             return {}
         # Rating Engine V2 owns the final stars. Running V1's provisional and
@@ -2799,6 +2799,63 @@ def run_scan(
             # unreadable config must keep V1 OUT, not let it take over.
             _v2_enabled = True
         if _v2_enabled:
+            # ⚠️ PROVISIONAL V2, DON'T RETURN EMPTY. V2's final pass runs only
+            # at the artist boundary, so a full scan of "Various Artists" (~198
+            # albums) leaves completed albums with NO stars until the whole
+            # artist finishes. Rate this album now against the whole library.
+            #
+            # ⚠️ VA compilations are FINAL here: each compilation is its own
+            # complete set and has no artist-level catalogue context to
+            # reconcile. Only regular artists need the boundary reconcile.
+            if album and provisional and not reconciled:
+                _is_va_artist = str(artist or "").strip().casefold() in {
+                    "various artists", "variousartist", "va",
+                }
+                _is_va_final = bool(is_va_compilation or _is_va_artist)
+                try:
+                    from helpers.config_helpers import (
+                        get_rating_v2_config as _get_v2_cfg,
+                        get_star_resync_config as _get_sr_cfg,
+                    )
+                    from services.popularity.rating_v2.service import run_rating_v2
+
+                    _cfg_now = _get_v2_cfg() or {}
+                    _apply_cfg = _cfg_now.get("apply") or {}
+                    _sr_cfg = _get_sr_cfg() or {}
+                    _write_files = (
+                        bool(_apply_cfg.get("write_file_tags", _sr_cfg.get("write_file_tags")))
+                        if _is_va_final
+                        else False
+                    )
+                    _sync_nav = (
+                        bool(_apply_cfg.get("sync_navidrome", _sr_cfg.get("sync_navidrome")))
+                        if _is_va_final
+                        else False
+                    )
+                    run_rating_v2(
+                        artist=artist,
+                        album=album,
+                        apply=True,
+                        write_file_tags=_write_files,
+                        sync_navidrome=_sync_nav,
+                        persist_diagnostics=False,
+                        quiet=True,
+                        reconciled=_is_va_final,
+                    )
+                    log_scan_detail(
+                        f"[RATING_V2] Album ratings applied for "
+                        f"'{artist} — {album}'"
+                        + (
+                            " (compilation — final)"
+                            if _is_va_final
+                            else " (provisional — reconciled at the artist boundary)"
+                        )
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Album V2 rating failed",
+                        artist=artist, album=album, error=str(exc),
+                    )
             return {}
 
         try:
@@ -5593,6 +5650,7 @@ def run_scan(
                             is_va_compilation=bool(album_context.get("is_va_compilation")),
                             reconciled=False,
                             provisional=True,
+                            album=album,
                         )
                     except Exception as exc:
                         logger.debug("Per-album provisional star post failed", artist=artist, album=album, error=str(exc))

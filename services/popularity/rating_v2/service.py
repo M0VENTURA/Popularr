@@ -729,6 +729,7 @@ def apply_v2_stars(
     sync_navidrome: bool = False,
     migration_id: str | None = None,
     on_stars_progress: Callable[[int, int], None] | None = None,
+    reconciled: bool = True,
 ) -> dict[str, Any]:
     """Write V2 stars, then optionally file tags and Navidrome ratings."""
     changed_ids = [
@@ -751,6 +752,7 @@ def apply_v2_stars(
             "prev": _before_by_id.get(rid, 0),
             "now": _now,
             "mid": _migration_id,
+            "reconciled": bool(reconciled),
         }
         for rid in changed_ids
     ]
@@ -759,7 +761,7 @@ def apply_v2_stars(
         .where(Track.__table__.c.id == bindparam("b_id"))
         .values(
             stars=bindparam("stars"),
-            stars_reconciled=True,
+            stars_reconciled=bindparam("reconciled"),
             # Explicit provenance: an engine rating is never a user override.
             rating_source="popularr_v2",
             rating_engine_version=2,
@@ -864,6 +866,8 @@ def run_rating_v2(
     config: dict[str, Any] | None = None,
     progress: Callable[[float, str], None] | None = None,
     persist_diagnostics: bool | None = None,
+    quiet: bool = False,
+    reconciled: bool = True,
 ) -> dict[str, Any]:
     """Load, rate, persist diagnostics, and optionally apply stars.
 
@@ -889,12 +893,13 @@ def run_rating_v2(
     diagnostics_state_key = f"v2:diagnostics:{artist or '*'}:{album or '*'}"
 
     def _stage(percent: float, detail: str) -> None:
-        try:
-            from helpers.logging_config import log_unified
+        if not quiet:
+            try:
+                from helpers.logging_config import log_unified
 
-            log_unified(f"[RATING_V2] {detail}")
-        except Exception:
-            logger.info("Rating V2 progress", detail=detail)
+                log_unified(f"[RATING_V2] {detail}")
+            except Exception:
+                logger.info("Rating V2 progress", detail=detail)
         if progress is not None:
             try:
                 progress(percent, detail)
@@ -953,7 +958,7 @@ def run_rating_v2(
         )
         # One log line per 5,000 rows (plus the final one) — enough to see the
         # job moving in the log without 137 entries per run.
-        if _final or written == 0 or written // 5000 != _last_logged[0]:
+        if not quiet and (_final or written == 0 or written // 5000 != _last_logged[0]):
             _last_logged[0] = written // 5000
             try:
                 from helpers.logging_config import log_unified
@@ -981,7 +986,7 @@ def run_rating_v2(
             f"Writing {written:,} / {total_changed:,} star change(s)…",
             written,
         )
-        if _final or written // 5000 != _last_logged[0]:
+        if not quiet and (_final or written // 5000 != _last_logged[0]):
             _last_logged[0] = written // 5000
             try:
                 from helpers.logging_config import log_unified
@@ -1114,6 +1119,7 @@ def run_rating_v2(
                 sync_navidrome=sync_navidrome,
                 migration_id=_migration_id,
                 on_stars_progress=_stars_progress_cb,
+                reconciled=bool(reconciled),
             )
         _stage(
             95.0,
