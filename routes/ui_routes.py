@@ -3041,6 +3041,7 @@ async def track_detail(track_id: str) -> Any:
                         "musicbrainz_releasegroupid", "musicbrainz_albumartistid",
                     }
                     album_updates = {k: v for k, v in update_values.items() if k in album_scoped_fields}
+                    album_tracks_updated = 0
                     
                     if apply_to_album and album_updates and update_values.get("album"):
                         try:
