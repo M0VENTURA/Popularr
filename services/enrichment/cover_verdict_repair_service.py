@@ -103,3 +103,94 @@ def repair_shallowly_cleared_cover_verdicts() -> dict[str, Any]:
         logger.debug("No shallowly-cleared cover verdicts to repair")
 
     return {"repaired": repaired}
+
+
+_VA_ALBUM_ARTIST_NAMES = frozenset({
+    "various artists", "various artist", "various", "v/a", "va", "compilation",
+})
+_VA_ALBUM_ARTIST_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
+
+
+def reset_cover_check_stamps(
+    *,
+    artist: str | None = None,
+    album: str | None = None,
+    va_only: bool = False,
+    apply: bool = False,
+) -> dict[str, Any]:
+    """Clear false ``cover_last_checked`` stamps so the deep pass runs again.
+
+    The track-stage shallow detector used to stamp ``no_match`` as checked;
+    the deep detector then skipped those rows for the recheck window. This is
+    most visible on Various Artists compilations, which are cover-heavy.
+    Returns the affected rows (and resets them only with ``apply=True``).
+    """
+    from sqlalchemy import bindparam, text
+    from db.engine import db_session
+
+    params: dict[str, Any] = {}
+    where = [
+        "COALESCE(is_cover, 0) = 0",
+        "cover_last_checked IS NOT NULL",
+        "COALESCE(cover_manual_override, FALSE) = FALSE",
+    ]
+    if artist:
+        where.append(
+            "LOWER(TRIM(COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)))) "
+            "= LOWER(:artist)"
+        )
+        params["artist"] = artist.strip()
+    if album:
+        where.append("LOWER(TRIM(album)) = LOWER(:album)")
+        params["album"] = album.strip()
+    sql = (
+        "SELECT CAST(id AS TEXT) AS id, title, album, album_artist, artist, "
+        "musicbrainz_albumartistid FROM tracks WHERE " + " AND ".join(where)
+    )
+    try:
+        with db_session() as session:
+            rows = [
+                dict(r)
+                for r in session.execute(text(sql), params).mappings().all()
+            ]
+    except Exception as exc:
+        return {"error": str(exc), "affected": 0, "sample": [], "applied": 0}
+
+    selected: list[dict[str, Any]] = []
+    for row in rows:
+        if va_only:
+            album_artist = str(row.get("album_artist") or "").strip().casefold()
+            artist_id = str(row.get("musicbrainz_albumartistid") or "").strip().casefold()
+            if (
+                album_artist not in _VA_ALBUM_ARTIST_NAMES
+                and artist_id != _VA_ALBUM_ARTIST_MBID
+            ):
+                continue
+        selected.append(row)
+
+    applied = 0
+    if apply and selected:
+        ids = [str(row.get("id")) for row in selected if row.get("id")]
+        try:
+            with db_session() as session:
+                result = session.execute(
+                    text(
+                        "UPDATE tracks SET cover_last_checked = NULL "
+                        "WHERE CAST(id AS TEXT) IN :ids"
+                    ).bindparams(bindparam("ids", expanding=True)),
+                    {"ids": ids},
+                )
+                session.commit()
+                applied = int(result.rowcount or 0)
+        except Exception as exc:
+            return {
+                "error": str(exc),
+                "affected": len(selected),
+                "sample": selected[:25],
+                "applied": 0,
+            }
+    return {
+        "affected": len(selected),
+        "applied": applied,
+        "sample": selected[:25],
+    }

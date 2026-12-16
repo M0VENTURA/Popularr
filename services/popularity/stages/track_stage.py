@@ -3912,6 +3912,15 @@ def process_track(
                 # ``cover_verdict_is_fresh``).
                 if (
                     not is_cover
+                    # ⚠️ ONLY A CONCLUSIVE NEGATIVE IS CACHEABLE. The shallow
+                    # quick detector returns ``no_match`` for almost every
+                    # track (no work/ISRC evidence is loaded this early). Stamping
+                    # that as ``cover_last_checked`` made ``detect_covers_for_album``
+                    # skip the whole album as “settled-in-window” — especially
+                    # devastating on Various Artists compilations, which are full
+                    # of covers. The deep pass (work relations / ISRC / writer
+                    # evidence) owns negative stamps via ``_persist_checked``.
+                    and reason == "work_original"
                     and not _cover_wording_removed
                     and not _cover_manual_override
                     and not track.get("cover_last_checked")

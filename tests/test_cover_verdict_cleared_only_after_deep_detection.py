@@ -174,6 +174,55 @@ class TestTrackStageDoesNotClearTheVerdict:
         result = _run_track_stage(_genuine_cover(cover_manual_override=1))
         assert result["is_cover"] in (1, True)
 
+    def test_a_shallow_no_match_does_not_stamp_the_track_as_checked(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(
+            track_stage, "detect_cover_song", lambda *a, **k: (False, "no_match")
+        )
+        result = _run_track_stage({
+            "title": "Some Song",
+            "is_cover": 0,
+            "original_cover_artist": "",
+            "musicbrainz_genres": json.dumps(["Rock"]),
+            "genres": "Rock",
+        })
+        assert not result.get("cover_last_checked"), (
+            "a shallow no_match must not make the deep detector skip the track"
+        )
+
+    def test_a_va_track_shallow_no_match_is_not_stamped(self, monkeypatch):
+        monkeypatch.setattr(
+            track_stage, "detect_cover_song", lambda *a, **k: (False, "no_match")
+        )
+        result = _run_track_stage({
+            "title": "The Bad Touch",
+            "artist": "Bloodhound Gang",
+            "album_artist": "Various Artists",
+            "album": "Hottest 100 (1999)",
+            "is_cover": 0,
+            "original_cover_artist": "",
+            "musicbrainz_genres": json.dumps(["Rock"]),
+            "genres": "Rock",
+        })
+        assert not result.get("cover_last_checked")
+
+    def test_a_conclusive_work_original_negative_can_be_cached(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(
+            track_stage, "detect_cover_song",
+            lambda *a, **k: (False, "work_original"),
+        )
+        result = _run_track_stage({
+            "title": "Original Song",
+            "is_cover": 0,
+            "original_cover_artist": "",
+            "musicbrainz_genres": json.dumps(["Rock"]),
+            "genres": "Rock",
+        })
+        assert result.get("cover_last_checked")
+
 
 class TestTheStageNoLongerContainsTheDestructiveCode:
     """Source-level guards, so a later refactor cannot quietly reinstate it."""
