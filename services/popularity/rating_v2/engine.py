@@ -337,6 +337,32 @@ def live_base_title(title: str) -> str:
     return canonical_title(text)
 
 
+def _version_base_key(row: Mapping[str, Any]) -> tuple[str, str]:
+    """The key of the canonical (studio) recording underneath a version."""
+    artist = canonical_key(row)[0]
+    title = str(_get(row, "title") or "")
+    kind = version_kind(row)
+    if kind == "live":
+        base = live_base_title(title)
+    elif kind == "remix":
+        base = re.sub(
+            r"\s*[\(\[]\s*[^)\]]*\bremix(?:ed)?\b[^)\]]*[\)\]]",
+            "",
+            title,
+            flags=re.IGNORECASE,
+        )
+        base = re.sub(
+            r"\s*[-–—]\s*[^-–—]*\bremix(?:ed)?\b.*$",
+            "",
+            base,
+            flags=re.IGNORECASE,
+        )
+        base = canonical_title(base)
+    else:
+        base = canonical_title(title)
+    return artist, base
+
+
 def version_kind(row: Mapping[str, Any]) -> str | None:
     title = str(_get(row, "title") or "")
     album = str(_get(row, "album") or "")
@@ -792,6 +818,15 @@ def _fill_unrated_preserved(
         return
     if result.diagnostic in ("USER_MANUAL_RATING", "LEGACY_OVERRIDE"):
         return
+    # ⚠️ A FALLBACK IS NOT EVIDENCE. Missing ListenBrainz means the signal is
+    # UNKNOWN, not "popular"; a catalogue/stored-score fallback may only fill a
+    # missing star, never promote it to the top tiers. With no LB data it is
+    # capped at 3★; with LB evidence a fallback may reach 4★, but never 5★.
+    _no_lb_data = (
+        result.diagnostic == "NO_LB_DATA"
+        or result.lb_signal is None
+    )
+    _fallback_cap = 3 if _no_lb_data else 4
     cat = row.get("_v2_catalogue_pct")
     if cat is not None:
         adjusted = (
@@ -801,10 +836,13 @@ def _fill_unrated_preserved(
         stars = base_curve_star(adjusted, cfg)
         if catalogue_too_small:
             stars = min(stars, 4)
+        stars = min(stars, _fallback_cap)
         result.stars = stars
         result.base_star = stars
         result.adjusted_score = adjusted
         result.tokens.append("UNRATED_CATALOGUE_FALLBACK")
+        if _no_lb_data:
+            result.tokens.append("FALLBACK_NO_LB_CAP3")
         result.preserved = False
         return
     absolute: float | None = None
@@ -817,12 +855,14 @@ def _fill_unrated_preserved(
             row, score_population, listener_population
         )
     if absolute is not None:
-        stars = va_base_star(absolute, cfg)
+        stars = min(_fallback_cap, va_base_star(absolute, cfg))
         result.stars = stars
         result.base_star = stars
         result.absolute_popularity = absolute
         result.adjusted_score = absolute / 100.0
         result.tokens.append("UNRATED_ABSOLUTE_FALLBACK")
+        if _no_lb_data:
+            result.tokens.append("FALLBACK_NO_LB_CAP3")
         result.preserved = False
 
 
@@ -2076,6 +2116,40 @@ def rate_library(
             result.stars = 4
             result.tokens.append("HIGH_SINGLE_FLOOR")
         result.tokens.append("LIVE_CAP_FINAL")
+
+    # ── Versioned renditions never outrank their canonical version ──────
+    # A remix or a live recording may inherit evidence or fallback popularity,
+    # but it must not end above the studio/original version of the same song.
+    canonical_version_stars: dict[tuple[str, str], int] = {}
+    for row in prepared:
+        if version_kind(row) is not None:
+            continue
+        result = results.get(track_id(row))
+        if result is None:
+            continue
+        key = canonical_key(row)
+        if not key[1]:
+            continue
+        current = canonical_version_stars.get(key)
+        if current is None or result.stars > current:
+            canonical_version_stars[key] = int(result.stars or 0)
+
+    for row in prepared:
+        if version_kind(row) not in ("remix", "live"):
+            continue
+        result = results.get(track_id(row))
+        if result is None:
+            continue
+        canonical_stars = canonical_version_stars.get(_version_base_key(row))
+        if canonical_stars and result.stars > canonical_stars:
+            result.stars = canonical_stars
+            result.demotion_reason = (
+                result.demotion_reason or "VERSION_CANONICAL_CAP"
+            )
+            result.tokens.append("VERSION_CANONICAL_CAP")
+            result.five_star_candidate = False
+            result.five_star_route = None
+            result.five_star_slot_rank = None
 
     # ── Deep-cut 2★ (config) ────────────────────────────────────────────
     for row in prepared:

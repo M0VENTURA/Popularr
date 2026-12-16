@@ -580,8 +580,40 @@ class TestUnratedCoverageFallback:
         ]
         result = rate_library(rows, self._sparse_cfg())["hit"]
         assert result.stars >= 2
+        assert result.stars <= 3, "a no-LB fallback may never exceed 3★"
         assert not result.preserved
         assert "UNRATED_ABSOLUTE_FALLBACK" in result.tokens
+        assert "FALLBACK_NO_LB_CAP3" in result.tokens
+
+
+class TestVersionCanonicalCap:
+    def test_a_remix_never_outranks_its_canonical_version(self):
+        rows = [
+            _row("studio", title="Song", listens=10_000, users=1_000),
+            _row(
+                "remix", title="Song (Remix)", is_remix=1,
+                listens=1_000_000, users=100_000,
+            ),
+            _row("other1", title="Other One", listens=50_000, users=5_000),
+            _row("other2", title="Other Two", listens=5_000, users=500),
+        ]
+        results = rate_library(rows, _cfg())
+        assert results["remix"].stars <= results["studio"].stars, (
+            "a remix may never be rated above its studio canonical version"
+        )
+
+    def test_a_live_rendition_never_outranks_its_canonical_version(self):
+        rows = [
+            _row("studio", title="Song", listens=10_000, users=1_000),
+            _row(
+                "live", title="Song (Live)", is_live=1,
+                listens=1_000_000, users=100_000,
+            ),
+            _row("other1", title="Other One", listens=50_000, users=5_000),
+            _row("other2", title="Other Two", listens=5_000, users=500),
+        ]
+        results = rate_library(rows, _cfg())
+        assert results["live"].stars <= results["studio"].stars
 
 
 class TestSingleArtistCompilation:
