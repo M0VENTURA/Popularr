@@ -2542,6 +2542,11 @@ def normalize_core_filename(value: str) -> str:
         flags=re.IGNORECASE,
     )
     value = strip_brackets(value)
+    # ``normalize_string`` keeps ``_`` because ``\w`` includes it, which left
+    # scene filenames like ``16-Dropkick_Murphys-Skinhead_on_the_MBTA`` as one
+    # fused token ("dropkick_murphys", "skinhead_on_the_mbta") and rejected
+    # correctly named files. Underscores are filename separators, not letters.
+    value = value.replace("_", " ")
     return normalize_string(value)
 
 

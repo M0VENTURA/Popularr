@@ -256,6 +256,27 @@ class TestEditionDetectionIsUnchanged:
         ):
             assert filename_matches_queue_item(path, item), path
 
+    def test_underscore_scene_filenames_match(self):
+        """Dropkick Murphys — underscores are filename separators."""
+        from services.downloads.match_engine import filename_matches_queue_item
+
+        for title, path in (
+            (
+                "Skinhead on the MBTA",
+                "Dropkick_Murphys-Do_or_Die-CD-1998/16-Dropkick_Murphys-Skinhead_on_the_MBTA.mp3",
+            ),
+            (
+                "Barroom Hero",
+                "Dropkick_Murphys-Do_or_Die-CD-1998/10-Dropkick_Murphys-Barroom_Hero.mp3",
+            ),
+        ):
+            item = {
+                "artist": "Dropkick Murphys",
+                "album_artist": "Dropkick Murphys",
+                "title": title,
+            }
+            assert filename_matches_queue_item(path, item), (title, path)
+
 
 # ---------------------------------------------------------------------------
 # 5. A filename-confirmed file gets extra length headroom
@@ -324,3 +345,25 @@ class TestFilenameConfirmedLengthVariance:
         )
         assert verdict is False
         assert detail.get("reason") == "wrong_length"
+
+    def test_completion_precopy_check_uses_the_same_filename_headroom(
+        self, monkeypatch
+    ):
+        from services.downloads import download_completion_service as dcs
+
+        monkeypatch.setattr(dcs, "_length_tolerance_seconds", lambda: 5.0)
+        item = {
+            "artist": "Northlane",
+            "album_artist": "Northlane",
+            "title": "The Otherside",
+        }
+        confirmed = dcs._length_tolerance_for_file(
+            "/music/Northlane/Anemoia (2026)/08 - The Otherside.flac",
+            item,
+        )
+        unconfirmed = dcs._length_tolerance_for_file(
+            "/music/Northlane/Anemoia (2026)/08 - Not This Song.flac",
+            item,
+        )
+        assert confirmed == 15.0
+        assert unconfirmed == 5.0

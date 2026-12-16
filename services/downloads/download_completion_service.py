@@ -63,6 +63,31 @@ def _length_tolerance_seconds() -> float:
         return 5.0
 
 
+def _length_tolerance_for_file(
+    file_path: str, queue_item: dict[str, Any]
+) -> float:
+    """Tolerance for this file: base, plus headroom when filename confirms title.
+
+    The queue metadata matcher grants filename-confirmed files an extra band
+    (encoder length metadata routinely differs by 10s). The completion-time
+    pre-copy check must use the SAME band, or a file the matcher accepted is
+    deleted a moment later for the same 9-11s gap.
+    """
+    tolerance = _length_tolerance_seconds()
+    try:
+        from services.downloads.match_engine import filename_evidence
+        from services.queue.queue_metadata_matcher import (
+            _FILENAME_CONFIRMED_LENGTH_TOLERANCE_SECONDS,
+        )
+
+        _matches, title_confirmed = filename_evidence(file_path, queue_item)
+        if title_confirmed:
+            tolerance += float(_FILENAME_CONFIRMED_LENGTH_TOLERANCE_SECONDS)
+    except Exception:
+        pass
+    return tolerance
+
+
 def _log_queue_event(event_type: str, message: str, queue_id: int | None) -> None:
     try:
         from services.queue.queue_diagnostics_service import log_queue_event
@@ -3433,7 +3458,7 @@ def _process_single_downloading_item(
         expected_dur = queue_duration_seconds(expected_dur)
     if expected_dur:
         actual_dur = _extract_duration_seconds(abs_path)
-        if actual_dur and abs(expected_dur - actual_dur) > _length_tolerance_seconds():
+        if actual_dur and abs(expected_dur - actual_dur) > _length_tolerance_for_file(abs_path, item):
             _delete_mismatched_download(
                 abs_path, queue_id, f"duration mismatch: expected {expected_dur}s, got {actual_dur}s"
             )
