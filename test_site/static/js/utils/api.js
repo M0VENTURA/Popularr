@@ -39,8 +39,9 @@
 (function (global) {
   'use strict';
 
-  /** Default request timeout. Matches downloads.js's previous default. */
-  const DEFAULT_TIMEOUT_MS = 30000;
+  /** Default request timeout, generous enough for page work that waits behind an
+   * in-flight background MusicBrainz request before taking priority. */
+  const DEFAULT_TIMEOUT_MS = 65000;
 
   /**
    * Gateway/proxy statuses that mean "upstream took too long", not "the

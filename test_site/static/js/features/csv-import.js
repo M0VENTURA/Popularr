@@ -232,7 +232,7 @@
         import_type: 'song',
         // Carry the playlist target so the track is added to it once it imports
         // and Navidrome adopts its id (a sweep in queue maintenance does the add).
-        metadata: playlistIntent,
+        metadata: { ...(playlistIntent || {}), album_lookup_skip: true },
       })).filter((t) => t.title);
       if (!items.length) return;
       const data = await global.api.postJson('/api/queue/add-batch', {

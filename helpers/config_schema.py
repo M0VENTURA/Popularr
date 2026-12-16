@@ -2632,6 +2632,27 @@ _SCAN_BEHAVIOUR_FIELDS: tuple[ConfigField, ...] = (
              "are skipped. Default: <strong>7</strong>",
     ),
     _scan_feature(
+        "musicbrainz_genre_skip_days", "MusicBrainz Genre Window (days)", 30,
+        min=0, max=365,
+        help="Tracks whose <strong>MusicBrainz</strong> genre lookup ran within "
+             "this many days are skipped. Set to <strong>0 to always query</strong>. "
+             "Independent of the Metadata scan window. Default: <strong>30</strong>",
+    ),
+    _scan_feature(
+        "discogs_genre_skip_days", "Discogs Genre Window (days)", 30,
+        min=0, max=365,
+        help="Tracks whose <strong>Discogs</strong> genre lookup ran within this "
+             "many days are skipped. Set to <strong>0 to always query</strong>. "
+             "Independent of the Metadata scan window. Default: <strong>30</strong>",
+    ),
+    _scan_feature(
+        "cover_detection_recheck_days", "Cover Detection Window (days)", 90,
+        min=0, max=365,
+        help="Tracks checked for cover-status within this many days are skipped "
+             "by that provider pass. Set to <strong>0 to always check</strong>. "
+             "Independent of the Metadata scan window. Default: <strong>90</strong>",
+    ),
+    _scan_feature(
         "forced_finalise_skip_days", "Forced Finalise Minimum Interval (days)", 0,
         min=0, max=365,
         help="Even a <strong>forced</strong> finalise pass skips an album finalised "

@@ -730,13 +730,17 @@ def apply_v2_stars(
     migration_id: str | None = None,
     on_stars_progress: Callable[[int, int], None] | None = None,
     reconciled: bool = True,
+    force_existing: bool = False,
 ) -> dict[str, Any]:
     """Write V2 stars, then optionally file tags and Navidrome ratings."""
     changed_ids = [
         track_id(row)
         for row in rows
         if track_id(row) in results
-        and int(row.get("stars") or 0) != results[track_id(row)].stars
+        and (
+            force_existing
+            or int(row.get("stars") or 0) != results[track_id(row)].stars
+        )
     ]
     if not changed_ids:
         return {"stars": 0, "files": 0, "file_failures": 0, "navidrome": 0,
@@ -856,10 +860,37 @@ def apply_v2_stars(
     }
 
 
+def sync_v2_stars_to_files_and_navidrome(
+    *,
+    artist: str | None = None,
+    album: str | None = None,
+    write_file_tags: bool = False,
+    sync_navidrome: bool = False,
+) -> dict[str, Any]:
+    """Push already-committed V2 stars to files and Navidrome without re-rating."""
+    rows = load_rating_v2_rows(artist=artist, album=album)
+    rated = [row for row in rows if int(row.get("stars") or 0) > 0]
+    results = {
+        track_id(row): RatingV2Result(
+            track_id=track_id(row), stars=int(row.get("stars") or 0)
+        )
+        for row in rated
+    }
+    return apply_v2_stars(
+        rows,
+        results,
+        write_file_tags=write_file_tags,
+        sync_navidrome=sync_navidrome,
+        reconciled=True,
+        force_existing=True,
+    )
+
+
 def run_rating_v2(
     *,
     artist: str | None = None,
     album: str | None = None,
+    albums: Iterable[str] | None = None,
     apply: bool = False,
     write_file_tags: bool = False,
     sync_navidrome: bool = False,
@@ -882,15 +913,25 @@ def run_rating_v2(
         persist_diagnostics = bool(
             (cfg.get("apply") or {}).get("persist_diagnostics", True)
         )
+    target_albums = {str(a).strip() for a in (albums or ()) if str(a).strip()}
+    if album:
+        target_albums = {str(album).strip()}
     scope = "library"
-    if artist and album:
-        scope = f"{artist} — {album}"
+    if artist and len(target_albums) == 1:
+        scope = f"{artist} — {next(iter(target_albums))}"
+    elif artist and target_albums:
+        scope = f"{artist} — {len(target_albums)} album(s)"
     elif artist:
         scope = artist
     mode = "apply" if apply else "preview"
     # One checkpoint per write scope. A restarted job reuses the same
     # ``computed_at`` and skips diagnostics already committed in this run.
-    diagnostics_state_key = f"v2:diagnostics:{artist or '*'}:{album or '*'}"
+    state_scope = (
+        album
+        or ("batch:" + "|".join(sorted(target_albums)) if target_albums else "")
+        or "*"
+    )
+    diagnostics_state_key = f"v2:diagnostics:{artist or '*'}:{state_scope}"
 
     def _stage(percent: float, detail: str) -> None:
         if not quiet:
@@ -1016,7 +1057,7 @@ def run_rating_v2(
         row
         for row in all_rows
         if (not artist or str(row.get("album_artist") or row.get("artist") or "") == artist)
-        and (not album or str(row.get("album") or "") == album)
+        and (not target_albums or str(row.get("album") or "") in target_albums)
     ]
     target_ids = {track_id(row) for row in rows}
     computed_at = (

@@ -272,9 +272,65 @@ def singles_detection_is_fresh(track: dict[str, Any], *, now: datetime | None = 
 #:
 #: The deep album pass deliberately re-verifies a positive verdict (a stale
 #: "(X Cover)" attribution must be able to heal), so this gate must never
-#: suppress it. ``cover_detector_impl`` uses the same 90-day window for its own
-#: ``_checked_fresh``; sharing the number keeps the two from disagreeing.
+#: suppress it. ``cover_detector_impl`` uses the same configurable window for
+#: its own ``_checked_fresh``; sharing the getter keeps the two from disagreeing.
 COVER_RECHECK_DAYS = 90
+
+
+def _feature_days(key: str, default: int) -> int:
+    """Read a non-negative day-window feature; malformed config falls back."""
+    try:
+        from helpers.config_helpers import get_feature
+
+        raw = get_feature(key, default)
+        value = int(default if raw is None else raw)
+        return max(0, value)
+    except Exception:
+        return max(0, int(default))
+
+
+def cover_recheck_days() -> int:
+    """Configurable days a completed cover verdict is reused (0 = always check)."""
+    return _feature_days("cover_detection_recheck_days", COVER_RECHECK_DAYS)
+
+
+def musicbrainz_genre_window_days() -> int:
+    """Days before MusicBrainz genres are queried again (0 = always query)."""
+    return _feature_days("musicbrainz_genre_skip_days", 30)
+
+
+def discogs_genre_window_days() -> int:
+    """Days before Discogs genres are queried again (0 = always query)."""
+    return _feature_days("discogs_genre_skip_days", 30)
+
+
+def provider_lookup_is_fresh(
+    timestamp: Any,
+    days: int | None,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """True when a provider lookup timestamp is inside the configured window."""
+    try:
+        window_days = int(days if days is not None else 0)
+    except (TypeError, ValueError):
+        window_days = 0
+    if window_days <= 0 or not timestamp:
+        return False
+    ts = timestamp
+    if isinstance(ts, str):
+        try:
+            ts = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        except ValueError:
+            return False
+    if not isinstance(ts, datetime):
+        return False
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    ref = now if now is not None else datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    return (ref - ts).total_seconds() < window_days * 86400
 
 
 def cover_verdict_is_fresh(track: dict[str, Any], *, now: datetime | None = None) -> bool:
@@ -307,22 +363,6 @@ def cover_verdict_is_fresh(track: dict[str, Any], *, now: datetime | None = None
         # Positives are re-verified by the deep pass on purpose.
         return False
 
-    raw = track.get("cover_last_checked")
-    if not raw:
-        return False
-
-    ts = raw
-    if isinstance(ts, str):
-        try:
-            ts = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
-        except ValueError:
-            return False
-    if not isinstance(ts, datetime):
-        return False
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-
-    ref = now if now is not None else datetime.now(timezone.utc)
-    if ref.tzinfo is None:
-        ref = ref.replace(tzinfo=timezone.utc)
-    return (ref - ts).days < COVER_RECHECK_DAYS
+    return provider_lookup_is_fresh(
+        track.get("cover_last_checked"), cover_recheck_days(), now=now
+    )

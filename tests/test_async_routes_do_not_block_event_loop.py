@@ -115,7 +115,6 @@ _KNOWN_OFFENDERS = frozenset({
     "misc_routes.py::api_track_tags",
     "misc_routes.py::api_update_artist_country",
     "musicbrainz_routes.py::api_link_album_mbids",
-    "musicbrainz_routes.py::api_musicbrainz_search",
     "playlists.py::api_playlist_import_csv",
     "playlists.py::api_playlists_add_track",
     "queue/matching_routes.py::api_queue_apply_mbid_match",

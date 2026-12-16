@@ -190,6 +190,7 @@
         isrc: track.isrc || null,
         release_id: track.spotify_id || null,
         release_source: track.spotify_id ? 'spotify' : null,
+        metadata: { album_lookup_skip: true },
       }));
 
       // Step 2 — queue in batches, so the bar moves and the counts are real.

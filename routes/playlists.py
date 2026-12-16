@@ -409,6 +409,7 @@ async def api_playlist_import_csv():
                 "record_label": (row.get(label_col) or "").strip() if label_col else "",
                 "popularity": (row.get(popularity_col) or "").strip() if popularity_col else "",
                 "explicit": (row.get(explicit_col) or "").strip().upper() if explicit_col else "",
+                "album_lookup_skip": True,
             })
 
         if not tracks_from_csv:
@@ -507,6 +508,7 @@ async def api_playlist_import_csv():
                     "record_label": track.get("record_label"),
                     "popularity": track.get("popularity"),
                     "explicit": track.get("explicit"),
+                    "album_lookup_skip": True,
                 })
                 match_stats["unmatched"] += 1
 

@@ -19,6 +19,7 @@ from sqlalchemy import text
 import structlog
 
 from db.engine import db_session
+from services.foreground_priority import is_foreground
 
 from services.metadata.album_service import (
     rename_album_files_service,
@@ -63,10 +64,10 @@ logger = structlog.get_logger(__name__)
 album_bp = Blueprint('album_routes', __name__, url_prefix='/api/album')
 
 #: Hard deadline for the album-page MusicBrainz calls (search, compare,
-#: release-group browse, proposal). Kept BELOW the browser's 30s fetch timeout so
-#: the page receives a JSON explanation instead of a bare "Request timed out
-#: after 30s".
-_MB_LOOKUP_DEADLINE_SECONDS = 20.0
+#: release-group browse, proposal). Kept BELOW the browser's fetch timeout so
+#: the page receives a JSON explanation instead of a bare client timeout, while
+#: still allowing a page search to wait behind one in-flight background request.
+_MB_LOOKUP_DEADLINE_SECONDS = 60.0
 
 
 def _pop_status(result: Any, default: int = 200) -> tuple[dict[str, Any], int]:
@@ -86,6 +87,10 @@ def _musicbrainz_available() -> bool:
     itself fails, assume available — this guard must never block a lookup.
     """
     try:
+        if is_foreground():
+            # Page work gets a probe even when background scans have opened
+            # the breaker; a success closes it and a failure re-opens it.
+            return True
         from services.enrichment.musicbrainz_service import get_shared_mb_client
 
         return bool(get_shared_mb_client().is_available())
@@ -375,7 +380,7 @@ async def api_album_apply_genres() -> Any:
     if not artist or not album or not genres:
         return jsonify({"error": "Missing required fields"}), 400
         
-    result = apply_genres_to_album(artist, album, genres)
+    result = await asyncio.to_thread(apply_genres_to_album, artist, album, genres)
     status = 200 if result.get("success") else 500
     return jsonify(result), status
 
@@ -402,7 +407,8 @@ async def api_album_apply_mbid() -> Any:
         return jsonify({"error": "Missing artist or album"}), 400
 
     result, status = _pop_status(
-        apply_mbid_to_album(
+        await asyncio.to_thread(
+            apply_mbid_to_album,
             artist, album, mbid, rg_mbid, cover_url,
             allow_cross_folder=allow_cross_folder,
         ),
@@ -426,7 +432,11 @@ async def api_album_apply_discogs_id() -> Any:
     if not artist or not album or not discogs_id:
         return jsonify({"error": "Missing required fields"}), 400
         
-    result, status = _pop_status(apply_discogs_id_to_album(artist, album, discogs_id, is_single))
+    result, status = _pop_status(
+        await asyncio.to_thread(
+            apply_discogs_id_to_album, artist, album, discogs_id, is_single
+        )
+    )
     if status == 200 and result.get("success"):
         from helpers.logging_config import log_unified
         log_unified(f"[ALBUM] Applied Discogs ID to '{artist} - {album}' ({discogs_id})")

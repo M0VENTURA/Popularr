@@ -23,6 +23,7 @@ from werkzeug.exceptions import HTTPException
 
 # FIX: Moved to top level to avoid import overhead on every single HTTP request
 from helpers.config_helpers import needs_setup
+from services.foreground_priority import reset_foreground, set_foreground
 
 logger = structlog.get_logger(__name__)
 
@@ -105,6 +106,10 @@ def register_app_hooks(app: Any) -> None:
     async def before_request() -> Any:  # FIX: Made async
         # FIX: Use monotonic time for accurate duration tracking
         g.start_time = time.monotonic()
+        # Browser requests are foreground work. ContextVar values are copied
+        # into Quart's sync-view / to_thread executor, but NOT into the plain
+        # threading.Thread workers scans use, so background work stays False.
+        g.foreground_token = set_foreground(True)
 
         endpoint = request.endpoint or ""
 
@@ -127,6 +132,16 @@ def register_app_hooks(app: Any) -> None:
         if _is_api_request():
             return jsonify({"success": False, "error": "Authentication required"}), 401
         return redirect(url_for("ui.login"))
+
+    @app.teardown_request
+    async def teardown_request(_exc: Any) -> None:
+        token = getattr(g, "foreground_token", None)
+        if token is not None:
+            reset_foreground(token)
+            try:
+                del g.foreground_token
+            except Exception:
+                pass
 
     @app.after_request
     async def after_request(response: Response) -> Response:  # FIX: Made async

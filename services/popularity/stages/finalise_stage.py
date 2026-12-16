@@ -10927,9 +10927,81 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                 for r in results
             )
         if _v2_active and _va_scope and not options.get("metadata_only"):
+            from services.popularity.rating_v2.service import (
+                run_rating_v2,
+                sync_v2_stars_to_files_and_navidrome,
+            )
+
             log_unified(
                 "[FINALISE_STAGE] Rating V2: Various Artists compilations are "
                 "finalised per album — skipping the artist-boundary reconcile"
+            )
+            _sr_cfg = get_star_resync_config()
+            _apply_cfg = _v2_cfg.get("apply") or {}
+            _va_artist_scope = str(options.get("artist_filter") or "").strip() or None
+            _va_album_scope = str(options.get("album_filter") or "").strip() or None
+            if not _va_artist_scope and not _va_album_scope and results:
+                _va_artists = {
+                    str(r.get("album_artist") or r.get("artist") or "").strip()
+                    for r in results
+                    if str(r.get("album_artist") or r.get("artist") or "").strip()
+                }
+                _va_albums = {
+                    str(r.get("album") or "").strip()
+                    for r in results
+                    if str(r.get("album") or "").strip()
+                }
+                if len(_va_artists) == 1:
+                    _va_artist_scope = next(iter(_va_artists))
+                elif len(_va_albums) == 1:
+                    _va_album_scope = next(iter(_va_albums))
+            _pending_by_artist = options.get("_rating_v2_pending_albums") or {}
+            _flushed = 0
+            for _pending_artist, _pending_albums in list(_pending_by_artist.items()):
+                if _va_artist_scope and _pending_artist != _va_artist_scope:
+                    continue
+                _flush = [
+                    _album
+                    for _album in _pending_albums
+                    if not _va_album_scope or _album == _va_album_scope
+                ]
+                if not _flush:
+                    continue
+                run_rating_v2(
+                    artist=_pending_artist,
+                    albums=_flush,
+                    apply=True,
+                    write_file_tags=False,
+                    sync_navidrome=False,
+                    persist_diagnostics=False,
+                    quiet=True,
+                    reconciled=True,
+                )
+                _pending_by_artist[_pending_artist] = [
+                    _album for _album in _pending_albums if _album not in _flush
+                ]
+                _flushed += len(_flush)
+            if _flushed:
+                log_unified(
+                    f"[FINALISE_STAGE] Rating V2: finalised {_flushed} pending "
+                    "VA album(s) before file/Navidrome sync"
+                )
+            _va_result = sync_v2_stars_to_files_and_navidrome(
+                artist=_va_artist_scope,
+                album=_va_album_scope,
+                write_file_tags=bool(
+                    _apply_cfg.get("write_file_tags", _sr_cfg.get("write_file_tags"))
+                ),
+                sync_navidrome=bool(
+                    _apply_cfg.get("sync_navidrome", _sr_cfg.get("sync_navidrome"))
+                ),
+            )
+            log_unified(
+                "[FINALISE_STAGE] Rating V2: synced committed VA stars to files/Nav "
+                f"once — files={_va_result.get('files', 0)}, "
+                f"navidrome={_va_result.get('navidrome', 0)}, "
+                f"queued={_va_result.get('navidrome_queued', 0)}, "
+                f"backlog={_va_result.get('navidrome_backlog', 0)}"
             )
         if _v2_active and not options.get("metadata_only") and not _va_scope:
             from services.popularity.rating_v2.service import run_rating_v2

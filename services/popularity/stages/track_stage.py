@@ -27,6 +27,7 @@ import structlog
 from api_clients.lastfm import LastFmClient
 from api_clients.listenbrainz import ListenBrainzClient
 from api_clients.listenbrainz import get_recording_tags
+from api_clients.musicbrainz_http import circuit_drop_count as _mb_circuit_drops
 
 # Enrichment services
 from services.enrichment.musicbrainz_service import (
@@ -2225,7 +2226,8 @@ def process_track(
         deep_pop_agg = False
         deep_genre_search = False
 
-    metadata_only = bool(options.get("metadata_only"))
+    _provider_refresh_only = bool(options.get("provider_refresh_only"))
+    metadata_only = bool(options.get("metadata_only")) or _provider_refresh_only
     popularity_only = bool(options.get("popularity_only"))
     frozen_track = bool(options.get("frozen_track"))
     refresh_popularity = bool(options.get("refresh_popularity_if_due"))
@@ -2404,7 +2406,10 @@ def process_track(
     _mb_is_live = False
     _genre_lookup_artist = None
     _genre_lookup_title = None
-    if not popularity_only and not singles_detection_only:
+    if _provider_refresh_only:
+        _genre_lookup_artist = _as_str(track.get("artist"))
+        _genre_lookup_title = _as_str(track.get("title"))
+    if not popularity_only and not singles_detection_only and not _provider_refresh_only:
         try:
             _mb_meta = _resolve_track_mb_metadata(
                 track_id=track_id,
@@ -3512,6 +3517,26 @@ def process_track(
             _is_va_compilation = bool(
                 (album_context or {}).get("is_va_compilation")
             )
+            try:
+                from services.popularity.popularity_cache_policy import (
+                    musicbrainz_genre_window_days,
+                    discogs_genre_window_days,
+                    provider_lookup_is_fresh,
+                )
+
+                _genre_now = datetime.now(timezone.utc)
+                _mb_genre_fresh = provider_lookup_is_fresh(
+                    track.get("musicbrainz_last_updated"),
+                    musicbrainz_genre_window_days(),
+                )
+                _discogs_genre_fresh = provider_lookup_is_fresh(
+                    track.get("discogs_last_updated"),
+                    discogs_genre_window_days(),
+                )
+            except Exception:
+                _genre_now = datetime.now(timezone.utc)
+                _mb_genre_fresh = False
+                _discogs_genre_fresh = False
 
             def _has_source_genres(column: str) -> bool:
                 raw = _build_effective_track(track, update_payload).get(column)
@@ -3545,7 +3570,8 @@ def process_track(
                 return False
 
             # MusicBrainz Genres
-            if title and artist and (not _has_source_genres("musicbrainz_genres") or _force_genres):
+            if title and artist and (_force_genres or not _mb_genre_fresh):
+                _mb_drops_before = _mb_circuit_drops()
                 try:
                     mb_raw = get_shared_mb_client()
                     _rg_mbid = str(track.get("musicbrainz_releasegroupid") or "").strip()
@@ -3555,6 +3581,7 @@ def process_track(
                         or track.get("mbid")
                         or ""
                     ).strip()
+                    _mb_genre_asked = bool(_rg_mbid or _rec_mbid)
 
                     def _release_group_genres() -> list[Any]:
                         if not _rg_mbid:
@@ -3591,6 +3618,11 @@ def process_track(
                     if mb_genres:
                         _mb_names = _genre_entries_by_vote(mb_genres)
                         update_payload["musicbrainz_genres"] = json.dumps(_mb_names, ensure_ascii=False)
+                    if (
+                        _mb_genre_asked
+                        and _mb_circuit_drops() == _mb_drops_before
+                    ):
+                        update_payload["musicbrainz_last_updated"] = _genre_now
                 except Exception as e:
                     logger.debug("MusicBrainz genre fetch failed", track_id=track_id, error=str(e))
 
@@ -3603,7 +3635,7 @@ def process_track(
                 title
                 and artist
                 and _discogs_release_genres_allowed(album_context)
-                and (not _has_source_genres("discogs_genres") or _force_genres)
+                and (_force_genres or not _discogs_genre_fresh)
             ):
                 try:
                     from api_clients.discogs_http import DiscogsHttpClient
@@ -3640,6 +3672,7 @@ def process_track(
                             _bounded_cache_put(_DISCOGS_GENRE_CACHE, _disc_key, _disc_values)
                         if _disc_values:
                             update_payload["discogs_genres"] = json.dumps(_disc_values, ensure_ascii=False)
+                        update_payload["discogs_last_updated"] = _genre_now
                 except Exception as e:
                     logger.debug("Discogs genre fetch failed", track_id=track_id, error=str(e))
 

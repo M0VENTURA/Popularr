@@ -33,18 +33,25 @@ class _AvailableMB:
         return True
 
 
-async def test_proposal_fails_fast_when_the_breaker_is_open(client, monkeypatch):
+async def test_proposal_probes_a_background_opened_breaker(client, monkeypatch):
     monkeypatch.setattr(
         "services.enrichment.musicbrainz_service.get_shared_mb_client",
         lambda: _UnavailableMB(),
     )
+    monkeypatch.setattr(
+        "services.metadata.metadata_proposal_service.propose_album_metadata",
+        lambda *_a, **_k: {
+            "success": True,
+            "album_changes": [],
+            "track_changes": [],
+        },
+    )
 
     resp = await client.post("/api/album/musicbrainz/propose", json=BODY)
 
-    assert resp.status_code == 503
+    assert resp.status_code == 200
     data = await resp.get_json()
-    assert data["success"] is False
-    assert "unavailable" in data["error"].lower()
+    assert data["success"] is True
 
 
 async def test_proposal_returns_a_deadline_error_instead_of_hanging(client, monkeypatch):
@@ -80,43 +87,57 @@ async def test_proposal_returns_a_deadline_error_instead_of_hanging(client, monk
 # ---------------------------------------------------------------------------
 
 
-async def test_album_lookup_fails_fast_when_the_breaker_is_open(client, monkeypatch):
+async def test_album_lookup_probes_a_background_opened_breaker(client, monkeypatch):
     monkeypatch.setattr(
         "services.enrichment.musicbrainz_service.get_shared_mb_client",
         lambda: _UnavailableMB(),
+    )
+    monkeypatch.setattr(
+        ar,
+        "_lookup_musicbrainz_album_payload",
+        lambda *_a, **_k: ({"success": True, "releases": []}, 200),
     )
     resp = await client.post(
         "/api/album/musicbrainz", json={"artist": "Artist", "album": "Album"}
     )
-    assert resp.status_code == 503
+    assert resp.status_code == 200
     data = await resp.get_json()
-    assert data["success"] is False
-    assert "unavailable" in data["error"].lower()
+    assert data["success"] is True
 
 
-async def test_compare_fails_fast_when_the_breaker_is_open(client, monkeypatch):
+async def test_compare_probes_a_background_opened_breaker(client, monkeypatch):
     monkeypatch.setattr(
         "services.enrichment.musicbrainz_service.get_shared_mb_client",
         lambda: _UnavailableMB(),
+    )
+    monkeypatch.setattr(
+        ar,
+        "compare_musicbrainz_release",
+        lambda *_a, **_k: ({"success": True}, 200),
     )
     resp = await client.post(
         "/api/album/musicbrainz/compare",
         json={"release_group_mbid": "rg-1", "artist": "Artist", "album": "Album"},
     )
-    assert resp.status_code == 503
+    assert resp.status_code == 200
     data = await resp.get_json()
-    assert data["success"] is False
+    assert data["success"] is True
 
 
-async def test_release_group_browse_fails_fast_when_the_breaker_is_open(client, monkeypatch):
+async def test_release_group_browse_probes_a_background_opened_breaker(client, monkeypatch):
     monkeypatch.setattr(
         "services.enrichment.musicbrainz_service.get_shared_mb_client",
         lambda: _UnavailableMB(),
+    )
+    monkeypatch.setattr(
+        ar,
+        "get_release_group_releases",
+        lambda *_a, **_k: ({"success": True, "releases": []}, 200),
     )
     resp = await client.post(
         "/api/album/musicbrainz/release-group/releases",
         json={"release_group_mbid": "rg-1"},
     )
-    assert resp.status_code == 503
+    assert resp.status_code == 200
     data = await resp.get_json()
-    assert data["success"] is False
+    assert data["success"] is True

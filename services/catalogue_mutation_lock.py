@@ -20,9 +20,59 @@ from functools import wraps
 from typing import Any, Callable, Iterator
 
 from helpers.config_helpers import get_state_directory
+from services.foreground_priority import is_foreground
 
 _PROCESS_LOCK = threading.RLock()
 _STATE = threading.local()
+_PRIORITY_COND = threading.Condition()
+_FG_WAITERS = 0
+_FG_HOLDERS = 0
+
+
+@contextmanager
+def _priority_process_lock() -> Iterator[None]:
+    """Prefer page work over queued background mutations in this process."""
+    global _FG_WAITERS, _FG_HOLDERS
+    if int(getattr(_STATE, "depth", 0) or 0) > 0:
+        _PROCESS_LOCK.acquire()
+        try:
+            yield
+        finally:
+            _PROCESS_LOCK.release()
+        return
+
+    foreground = is_foreground()
+    if not foreground:
+        with _PRIORITY_COND:
+            while _FG_WAITERS > 0 or _FG_HOLDERS > 0:
+                _PRIORITY_COND.wait(0.05)
+        _PROCESS_LOCK.acquire()
+        try:
+            yield
+        finally:
+            _PROCESS_LOCK.release()
+        return
+
+    with _PRIORITY_COND:
+        _FG_WAITERS += 1
+    acquired = False
+    try:
+        _PROCESS_LOCK.acquire()
+        acquired = True
+    finally:
+        with _PRIORITY_COND:
+            _FG_WAITERS -= 1
+            if acquired:
+                _FG_HOLDERS += 1
+    try:
+        yield
+    finally:
+        with _PRIORITY_COND:
+            if acquired:
+                _FG_HOLDERS = max(0, _FG_HOLDERS - 1)
+            _PRIORITY_COND.notify_all()
+        if acquired:
+            _PROCESS_LOCK.release()
 
 
 def _lock_path() -> str:
@@ -124,7 +174,7 @@ def catalogue_mutation_lock(
     nonblocking: bool = False,
     timeout: float | None = 30.0,
 ) -> Iterator[bool]:
-    with _PROCESS_LOCK:
+    with _priority_process_lock():
         depth = int(getattr(_STATE, "depth", 0) or 0)
         if depth:
             _STATE.depth = depth + 1

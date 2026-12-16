@@ -740,6 +740,8 @@ def is_album_incomplete(
         sources_tried = has_any_source_genre or bool(
             track.get("lastfm_last_updated")
             or track.get("listenbrainz_last_updated")
+            or track.get("musicbrainz_last_updated")
+            or track.get("discogs_last_updated")
         )
         if not genres and not sources_tried:
             return True, f"track '{title}' is missing genres/tags"
@@ -754,11 +756,30 @@ def is_album_incomplete(
                 "listenbrainz_genres",
                 "lastfm_tags",
             )
+            try:
+                from services.popularity.popularity_cache_policy import (
+                    discogs_genre_window_days as _discogs_window_days,
+                    musicbrainz_genre_window_days as _mb_window_days,
+                    provider_lookup_is_fresh as _provider_fresh,
+                )
+            except Exception:
+                _discogs_window_days = lambda: 30
+                _mb_window_days = lambda: 30
+                _provider_fresh = lambda *_a, **_k: False
             for _source_field in _online_sources:
-                if track.get(_source_field) in _EMPTY_GENRE_MARKERS:
-                    return True, (
-                        f"track '{title}' is missing {_source_field}"
-                    )
+                if track.get(_source_field) not in _EMPTY_GENRE_MARKERS:
+                    continue
+                if _source_field == "musicbrainz_genres":
+                    if _provider_fresh(
+                        track.get("musicbrainz_last_updated"), _mb_window_days()
+                    ):
+                        continue
+                elif _source_field == "discogs_genres":
+                    if _provider_fresh(
+                        track.get("discogs_last_updated"), _discogs_window_days()
+                    ):
+                        continue
+                return True, f"track '{title}' is missing {_source_field}"
 
         for field in required_single_fields:
             val = track.get(field)
@@ -1446,6 +1467,87 @@ def _resolve_scan_type(options: dict[str, Any]) -> str:
     if options.get("popularity_only"):
         return "popularity"
     return "combined"
+
+
+def _provider_refresh_due(
+    tracks: list[dict[str, Any]], options: dict[str, Any] | None = None,
+) -> bool:
+    """True when a skipped metadata/genre album still has a provider check due.
+
+    The Metadata Scan Window skips an album's metadata work, but the MusicBrainz
+    genre, Discogs genre and cover windows are independent per-track clocks. If
+    any of those is due, the runner runs a provider-refresh-only pass instead of
+    skipping the album outright (and suppresses the normal metadata updates).
+    """
+    if not tracks:
+        return False
+    try:
+        from helpers.config_helpers import get_config, get_feature
+        from services.popularity.popularity_cache_policy import (
+            cover_verdict_is_fresh,
+            discogs_genre_window_days,
+            musicbrainz_genre_window_days,
+            provider_lookup_is_fresh,
+        )
+
+        mb_days = musicbrainz_genre_window_days()
+        disc_days = discogs_genre_window_days()
+        cover_enabled = bool(get_feature("cover_detection_enabled", True))
+        skip_covers = bool((options or {}).get("skip_cover_detection"))
+        disc_cfg_root = get_config() or {}
+        disc_cfg = (
+            (disc_cfg_root.get("api_integrations", {}) or {}).get("discogs", {}) or {}
+        )
+        disc_token = str(disc_cfg.get("token") or "").strip()
+        disc_valid = bool(
+            disc_token
+            and disc_token.lower() not in ("your_discogs_token", "placeholder")
+        )
+    except Exception:
+        return False
+
+    for track in tracks:
+        if not isinstance(track, dict):
+            continue
+        title = str(track.get("title") or "").strip()
+        artist = str(track.get("artist") or "").strip()
+        recording_mbid = str(
+            track.get("recording_mbid") or track.get("mbid") or ""
+        ).strip()
+        release_group_mbid = str(
+            track.get("musicbrainz_releasegroupid") or ""
+        ).strip()
+        if (
+            title
+            and artist
+            and (recording_mbid or release_group_mbid)
+            and not provider_lookup_is_fresh(
+                track.get("musicbrainz_last_updated"), mb_days
+            )
+        ):
+            return True
+
+        album_artist = str(track.get("album_artist") or artist).strip().casefold()
+        if (
+            disc_valid
+            and title
+            and artist
+            and album_artist not in {"various artists", "variousartist", "va"}
+            and not provider_lookup_is_fresh(
+                track.get("discogs_last_updated"), disc_days
+            )
+        ):
+            return True
+
+        if cover_enabled and not skip_covers:
+            if (
+                not track.get("cover_manual_override")
+                and not track.get("is_cover")
+                and not track.get("original_cover_artist")
+                and not cover_verdict_is_fresh(track)
+            ):
+                return True
+    return False
 
 
 def _singles_popularity_due(
@@ -2813,44 +2915,40 @@ def run_scan(
                 }
                 _is_va_final = bool(is_va_compilation or _is_va_artist)
                 try:
-                    from helpers.config_helpers import (
-                        get_rating_v2_config as _get_v2_cfg,
-                        get_star_resync_config as _get_sr_cfg,
-                    )
                     from services.popularity.rating_v2.service import run_rating_v2
 
-                    _cfg_now = _get_v2_cfg() or {}
-                    _apply_cfg = _cfg_now.get("apply") or {}
-                    _sr_cfg = _get_sr_cfg() or {}
-                    _write_files = (
-                        bool(_apply_cfg.get("write_file_tags", _sr_cfg.get("write_file_tags")))
-                        if _is_va_final
-                        else False
+                    # V2 rates the whole library for cohort/percentile context.
+                    # Calling it per album made a 197-album VA scan do 197
+                    # full-catalogue passes (~20s CPU + a full row load each).
+                    # Batch several albums per pass; finalise flushes the tail.
+                    _pending_by_artist = options.setdefault(
+                        "_rating_v2_pending_albums", {}
                     )
-                    _sync_nav = (
-                        bool(_apply_cfg.get("sync_navidrome", _sr_cfg.get("sync_navidrome")))
-                        if _is_va_final
-                        else False
-                    )
-                    run_rating_v2(
-                        artist=artist,
-                        album=album,
-                        apply=True,
-                        write_file_tags=_write_files,
-                        sync_navidrome=_sync_nav,
-                        persist_diagnostics=False,
-                        quiet=True,
-                        reconciled=_is_va_final,
-                    )
-                    log_scan_detail(
-                        f"[RATING_V2] Album ratings applied for "
-                        f"'{artist} — {album}'"
-                        + (
-                            " (compilation — final)"
-                            if _is_va_final
-                            else " (provisional — reconciled at the artist boundary)"
+                    _pending = _pending_by_artist.setdefault(artist, [])
+                    if album not in _pending:
+                        _pending.append(album)
+                    _v2_batch_size = 8
+                    if len(_pending) >= _v2_batch_size:
+                        _batch = list(_pending)
+                        run_rating_v2(
+                            artist=artist,
+                            albums=_batch,
+                            apply=True,
+                            write_file_tags=False,
+                            sync_navidrome=False,
+                            persist_diagnostics=False,
+                            quiet=True,
+                            reconciled=_is_va_final,
                         )
-                    )
+                        _pending_by_artist[artist] = []
+                        log_scan_detail(
+                            f"[RATING_V2] Rated {len(_batch)} album(s) for '{artist}'"
+                            + (
+                                " (compilation — final)"
+                                if _is_va_final
+                                else " (provisional — reconciled at the artist boundary)"
+                            )
+                        )
                 except Exception as exc:
                     logger.warning(
                         "Album V2 rating failed",
@@ -3497,6 +3595,7 @@ def run_scan(
             _runs_singles = _pass_runs_singles(options)
 
             skip_album = False
+            _provider_refresh_only = False
             force_metadata_for_this_album = False
 
             # FINALISE USED TO BYPASS THESE GATES ENTIRELY, on the reasoning that
@@ -3724,6 +3823,22 @@ def run_scan(
                         f"\"{str(album or '').strip()}\""
                     )
 
+            if (
+                skip_album
+                and options.get("metadata_only")
+                and not force
+                and not album_filter
+                and not options.get("finalise_only")
+                and not _track_scoped
+                and _provider_refresh_due(tracks, options)
+            ):
+                skip_album = False
+                _provider_refresh_only = True
+                log_unified(
+                    f"Popularity Scan - Album \"{str(album or '').strip()}\" metadata "
+                    "is inside its window; refreshing due provider genres/covers only"
+                )
+
             if skip_album:
                 skipped_albums += 1
                 continue
@@ -3781,7 +3896,7 @@ def run_scan(
             # Skipped for popularity-only and singles passes, which write no
             # metadata. Disable with features.repair_album_annotations.
             # -------------------------------------------------------------
-            if not _mode_pop and not _mode_singles and not _track_scoped:
+            if not _mode_pop and not _mode_singles and not _track_scoped and not _provider_refresh_only:
                 try:
                     _repair = repair_album_annotations(artist, album, tracks)
                     if _repair.get("album_repaired"):
@@ -3874,17 +3989,17 @@ def run_scan(
                 continue
 
             try:
-                record_scan(scan_type, "started", message=f"{scan_type} scan: {artist} - {album}", artist=artist, album=album)
+                if not _provider_refresh_only:
+                    record_scan(scan_type, "started", message=f"{scan_type} scan: {artist} - {album}", artist=artist, album=album)
 
                 _full_pass = not (_mode_meta or _mode_pop or _mode_singles or options.get("singles_detection_only"))
                 if _full_pass:
                     options["defer_full_enrichment"] = True
 
-                if _track_scoped:
-                    # ⭐ TRACK-SCOPED: use the album identity the library
-                    # already stores. Album enrichment resolves and re-persists
-                    # album-wide fields on EVERY sibling row, which is exactly
-                    # the work a one-track scan must not do.
+                if _track_scoped or _provider_refresh_only:
+                    # Stored album identity only: a track-scoped scan must not
+                    # re-persist sibling rows, and a provider-refresh-only pass
+                    # must skip metadata updates while still doing due genres/covers.
                     _stored_album_type = str(
                         album_row.get("musicbrainz_album_type")
                         or album_row.get("spotify_album_type")
@@ -3895,8 +4010,8 @@ def run_scan(
                         "album_context": {},
                     }
                     log_scan_detail(
-                        f"[POPULARITY] Track-scoped: using stored album identity "
-                        f"for '{artist} - {album}' (no album enrichment)"
+                        f"[POPULARITY] {'Track-scoped' if _track_scoped else 'Provider-refresh-only'}: "
+                        f"using stored album identity for '{artist} - {album}' (no album enrichment)"
                     )
                 else:
                     log_scan_detail(f"[POPULARITY] Enriching album: {artist} - {album}")
@@ -4510,7 +4625,7 @@ def run_scan(
                 # that writes metadata: the singles pass touches neither column,
                 # and popularity-only skips album identity entirely.
                 # -------------------------------------------------------------
-                if not _mode_pop and not _mode_singles:
+                if not _mode_pop and not _mode_singles and not _provider_refresh_only:
                     try:
                         _auth_original, _auth_edition = _resolve_album_authoritative_year(
                             track_dicts,
@@ -4632,6 +4747,8 @@ def run_scan(
                     _track_options = dict(options)
                     _track_options["_deferred_persist"] = _deferred_persist
                     _track_options["refresh_popularity_if_due"] = _pop_due
+                    if _provider_refresh_only:
+                        _track_options["provider_refresh_only"] = True
                     _track_options["album_context"] = album_context
                     _track_options["album_result"] = album_result
                     _track_options["album_lb_listens"] = album_lb_listens if album_lb_listens else None
@@ -4942,7 +5059,12 @@ def run_scan(
                 # Album-wide enrichment is skipped for a TRACK-scoped scan:
                 # similar artists / artist bio / album extras are not part of
                 # one track's score, and re-fetching them defeats the purpose.
-                if (_full_pass or _mode_meta) and not _track_scoped and not _skip_post_singles:
+                if (
+                    (_full_pass or _mode_meta)
+                    and not _track_scoped
+                    and not _provider_refresh_only
+                    and not _skip_post_singles
+                ):
                     def _post_singles_enrichment_work() -> None:
                         try:
                             _extra_ctx, _extra_similar, _extra_meta = enrich_album_extras(
@@ -5077,7 +5199,13 @@ def run_scan(
                 # persisted the release MBID and after the per-track jobs ran —
                 # and BEFORE the file-tag sync below, so it never re-writes what
                 # the scan already applied.
-                if not _track_scoped and not options.get("popularity_only") and not options.get("singles_detection_only") and not _mode_finalise:
+                if (
+                    not _track_scoped
+                    and not _provider_refresh_only
+                    and not options.get("popularity_only")
+                    and not options.get("singles_detection_only")
+                    and not _mode_finalise
+                ):
                     try:
                         _release_mbid = ""
                         for _ctx in track_contexts:
@@ -5497,7 +5625,13 @@ def run_scan(
                 # that cost per PAGE LOAD per owned album instead — and the release
                 # SEARCH it falls back to when an album has no stored MBID was paid
                 # one-per-album every time the artist page was opened.
-                if not _track_scoped and not options.get("popularity_only") and not options.get("singles_detection_only") and not _mode_finalise:
+                if (
+                    not _track_scoped
+                    and not _provider_refresh_only
+                    and not options.get("popularity_only")
+                    and not options.get("singles_detection_only")
+                    and not _mode_finalise
+                ):
                     # A "do not search album release" album is SKIPPED: its
                     # missing list comes from the user's CSV tracklist (or is
                     # simply absent), not from a MusicBrainz release — the MB
@@ -5527,7 +5661,7 @@ def run_scan(
                 # ------------------------------
 
                 # Deferred album rename detection.
-                if not _mode_singles and not _track_scoped:
+                if not _mode_singles and not _track_scoped and not _provider_refresh_only:
                     try:
                         _new_name, _reason = resolve_album_name(artist=artist, album=album)
                         if _reason and _new_name and _new_name != album:
@@ -5563,10 +5697,11 @@ def run_scan(
                     except Exception as exc:
                         logger.debug("[ALBUM_NAME] Cleaning skipped", artist=artist, album=album, error=str(exc))
 
-                try:
-                    record_scan(scan_type, "completed", message=f"{scan_type} scan: {artist} - {album}", artist=artist, album=album)
-                except Exception as exc:
-                    logger.debug("record_scan(completed) failed", artist=artist, album=album, error=str(exc))
+                if not _provider_refresh_only:
+                    try:
+                        record_scan(scan_type, "completed", message=f"{scan_type} scan: {artist} - {album}", artist=artist, album=album)
+                    except Exception as exc:
+                        logger.debug("record_scan(completed) failed", artist=artist, album=album, error=str(exc))
 
                 _album_results_this = results[_album_start:]
                 # Carry the RELEASE verdict with the rows. `_assign_stars`

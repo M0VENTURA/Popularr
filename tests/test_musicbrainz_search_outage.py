@@ -18,6 +18,9 @@ class _UnavailableMB:
     def is_available(self) -> bool:
         return False
 
+    def get(self, *_args, **_kwargs):
+        return {}
+
 
 async def test_the_release_modal_keeps_cached_results_and_reports_a_slow_search(
     client, monkeypatch

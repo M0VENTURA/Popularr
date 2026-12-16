@@ -220,6 +220,19 @@ def queue_add_batch(data: Dict[str, Any]) -> Dict[str, Any]:
     results: List[Dict[str, Any]] = []
 
     for item in items:
+        _import_type = str(
+            item.get("import_type") or data.get("import_type") or ""
+        ).strip().lower()
+        _raw_meta = item.get("metadata")
+        _meta = dict(_raw_meta) if isinstance(_raw_meta, dict) else (
+            {} if _raw_meta is None else _raw_meta
+        )
+        if isinstance(_meta, dict) and (
+            _import_type == "playlist" or bool(_meta.get("playlist_target"))
+        ):
+            # Exportify/playlist imports are custom collections: never run the
+            # album-release lookup once their downloaded tracks exist.
+            _meta.setdefault("album_lookup_skip", True)
         result = add_to_queue(
             artist=item.get("artist"),
             title=item.get("title"),
@@ -238,7 +251,7 @@ def queue_add_batch(data: Dict[str, Any]) -> Dict[str, Any]:
             duration=item.get("duration"),
             import_group=item.get("import_group") or data.get("import_group"),
             import_type=item.get("import_type") or data.get("import_type"),
-            metadata=item.get("metadata"),
+            metadata=_meta if _meta else None,
         )
         results.append(result)
         if result.get("already_queued"):

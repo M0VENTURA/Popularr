@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import threading
 from typing import Any
@@ -21,6 +22,7 @@ from helpers.normalization_service import (
     normalize_title_for_compare,
 )
 from services.downloads.download_pipeline_service import start_release_download
+from services.foreground_priority import is_foreground
 from services.downloads.download_processing_service import queue_add
 from services.downloads.download_matching_service import get_musicbrainz_release_tracks
 import structlog
@@ -441,6 +443,12 @@ def _dedupe_owned_releases(releases: list[dict[str, Any]]) -> list[dict[str, Any
 async def api_musicbrainz_search() -> Any:
     """Search MusicBrainz for releases + local cached missing releases."""
     payload = (await request.get_json(silent=True)) or {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return await asyncio.to_thread(_musicbrainz_search_worker, payload)
+
+
+def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
     artist = str(payload.get("artist", "")).strip()
     album = str(payload.get("album", "")).strip()
     track = str(payload.get("track", "")).strip()
@@ -474,7 +482,7 @@ async def api_musicbrainz_search() -> Any:
     # rather than returning a hard error or a smaller, confident-looking list.
     _degraded_reason = ""
     try:
-        if not _get_mb_client().is_available():
+        if not is_foreground() and not _get_mb_client().is_available():
             _degraded_reason = (
                 "Search is slowed because MusicBrainz is temporarily "
                 "unavailable (circuit breaker open). Showing cached results "

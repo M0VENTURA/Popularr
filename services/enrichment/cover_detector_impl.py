@@ -193,15 +193,14 @@ _WRITER_RELATION_TYPES = frozenset({"composer", "writer", "lyricist"})
 
 
 def _checked_fresh(checked_ts: Any) -> bool:
-    """True when the cover-verdict timestamp is within the recheck window."""
-    if not checked_ts:
-        return False
+    """True when the cover-verdict timestamp is within the configured window."""
     try:
-        if isinstance(checked_ts, str):
-            checked_ts = datetime.fromisoformat(str(checked_ts).replace("Z", "+00:00"))
-        if checked_ts.tzinfo is None:
-            checked_ts = checked_ts.replace(tzinfo=timezone.utc)
-        return (datetime.now(timezone.utc) - checked_ts).days < COVER_RECHECK_DAYS
+        from services.popularity.popularity_cache_policy import (
+            cover_recheck_days,
+            provider_lookup_is_fresh,
+        )
+
+        return provider_lookup_is_fresh(checked_ts, cover_recheck_days())
     except Exception:
         return False
 

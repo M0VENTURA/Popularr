@@ -19,6 +19,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, Any, TYPE_CHECKING, cast
 
+from services.foreground_priority import is_foreground
+
 # =============================================================================
 # TYPE LAYER (separate from runtime)
 # =============================================================================
@@ -179,6 +181,9 @@ _WRITE_LOCK_TIMEOUT_SECONDS = 120.0
 
 _PATH_LOCKS: dict[str, threading.Lock] = {}
 _PATH_LOCKS_GUARD = threading.Lock()
+_WRITE_PRIORITY_COND = threading.Condition()
+_FG_FILE_WAITERS = 0
+_FG_FILE_ACTIVE = 0
 
 
 def _path_lock(file_path: str) -> threading.Lock:
@@ -207,9 +212,28 @@ def _write_lock(file_path: str, timeout: float | None = None):
     ``timeout`` defaults to ``_WRITE_LOCK_TIMEOUT_SECONDS``; passing ``None``
     explicitly waits for ever, which only tests should do.
     """
+    global _FG_FILE_WAITERS, _FG_FILE_ACTIVE
     wait_for = _WRITE_LOCK_TIMEOUT_SECONDS if timeout is None else timeout
+    foreground = is_foreground()
+    if not foreground:
+        # Background tag queues yield to page-driven metadata writes.
+        with _WRITE_PRIORITY_COND:
+            while _FG_FILE_WAITERS > 0 or _FG_FILE_ACTIVE > 0:
+                _WRITE_PRIORITY_COND.wait(0.05)
     lock = _path_lock(file_path)
-    acquired = lock.acquire(timeout=wait_for)
+    if foreground:
+        with _WRITE_PRIORITY_COND:
+            _FG_FILE_WAITERS += 1
+        try:
+            acquired = lock.acquire(timeout=wait_for)
+        finally:
+            with _WRITE_PRIORITY_COND:
+                _FG_FILE_WAITERS -= 1
+                if acquired:
+                    _FG_FILE_ACTIVE += 1
+                _WRITE_PRIORITY_COND.notify_all()
+    else:
+        acquired = lock.acquire(timeout=wait_for)
     if not acquired:
         logger.warning(
             "[TAG] Timed out after %.0fs waiting for the write lock on %s — "
@@ -223,6 +247,10 @@ def _write_lock(file_path: str, timeout: float | None = None):
     finally:
         if acquired:
             lock.release()
+            if foreground:
+                with _WRITE_PRIORITY_COND:
+                    _FG_FILE_ACTIVE = max(0, _FG_FILE_ACTIVE - 1)
+                    _WRITE_PRIORITY_COND.notify_all()
 
 
 # =============================================================================
@@ -298,9 +326,9 @@ _MB_ID_CANONICAL = {name for name in (canonical_tag_name(f) for f in _MB_ID_FIEL
 # come from the canonical registry, so this list can no longer drift from what
 # the readers and the FLAC writer use.
 _EXTENDED_ALBUM_TAG_FIELDS = frozenset({
-    "releasetype", "releasestatus", "releasecountry",
+    "releasetype", "releasestatus", "releasecountry", "releasedate",
     "musicbrainz_albumtype", "musicbrainz_albumstatus", "musicbrainz_releasecountry",
-    "originalyear", "originaldate",
+    "albumversion", "originalyear", "originaldate",
     "tracktotal", "disctotal", "media", "label", "recordlabel",
     "catalognumber", "catalog", "barcode", "asin", "script", "discsubtitle",
     "copyright", "language", "explicitstatus",
@@ -2009,6 +2037,15 @@ _MP4_FREEFORM_ATOMS = {
     "musicbrainz_workid": "MusicBrainz Work Id",
     "originalyear": "Original Year",
     "originaldate": "Original Date",
+    "releasedate": "Release Date",
+    "albumversion": "Album Version",
+    "releasetype": "MusicBrainz Album Type",
+    "releasestatus": "MusicBrainz Album Status",
+    "releasecountry": "MusicBrainz Album Release Country",
+    "recordlabel": "Label",
+    "catalognumber": "Catalog Number",
+    "barcode": "Barcode",
+    "media": "Media",
     "original_title": "Original Title",
     "original_cover_artist": "Original Album Artist",
     "isrc": "ISRC",

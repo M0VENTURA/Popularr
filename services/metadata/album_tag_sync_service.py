@@ -182,6 +182,20 @@ def _read_file_values(file_path: str) -> dict[str, str]:
                 # rewrite them every scan) nor compare them against DATE.
                 "originalyear": "originalyear",
                 "originaldate": "originaldate",
+                "releasedate": "releasedate",
+                "albumversion": "albumversion",
+                "tracktotal": "tracktotal",
+                "disctotal": "disctotal",
+                "recordlabel": "recordlabel",
+                "catalognumber": "catalognumber",
+                "barcode": "barcode",
+                "releasetype": "releasetype",
+                "releasestatus": "releasestatus",
+                "releasecountry": "releasecountry",
+                "media": "media",
+                "script": "script",
+                "language": "language",
+                "asin": "asin",
             }
             for key, desc_norm in _TXXX_DESC.items():
                 for f in tag_obj.getall("TXXX"):
@@ -397,6 +411,28 @@ def _va_track_artist_id_contaminated(track: dict[str, Any]) -> bool:
     )
 
 
+_ALBUM_DATE_RE = re.compile(r"(?:19|20)\d{2}(?:-\d{2}(?:-\d{2})?)?")
+
+
+def _album_date_value(value: Any) -> str:
+    """One valid YYYY[-MM[-DD]] date from a possibly multi-valued tag."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    match = _ALBUM_DATE_RE.search(text)
+    return match.group(0) if match else ""
+
+
+def _majority_album_date(tracks: list[dict[str, Any]], field: str) -> str:
+    """Most common non-empty VALID date for an album-level field."""
+    values = [_album_date_value(t.get(field)) for t in tracks]
+    nonempty = [v for v in values if v]
+    if not nonempty:
+        return ""
+    counts = Counter(nonempty)
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[0][0]
+
+
 def _majority_album_value(tracks: list[dict[str, Any]], field: str) -> str:
     """Most common non-empty value of an album-level field."""
     values = [str(t.get(field) or "").strip() for t in tracks]
@@ -452,11 +488,15 @@ def _canonical_album_fields(
         # A release id stored as the release group is malformed; never fan it
         # out as the group.
         group_id = ""
-    original_year = _majority_album_value(tracks, "originalyear") or album_year
-    edition = edition_year or _majority_album_value(tracks, "release_year") or album_year
-    original_date = _majority_album_value(tracks, "originaldate") or original_year
+    original_year = _album_date_value(_majority_album_value(tracks, "originalyear")) or album_year
+    edition = (
+        _album_date_value(edition_year)
+        or _majority_album_date(tracks, "release_year")
+        or album_year
+    )
+    original_date = _majority_album_date(tracks, "originaldate") or original_year
     releasedate = (
-        _majority_album_value(tracks, "releasedate")
+        _majority_album_date(tracks, "releasedate")
         or edition
         or original_year
     )
@@ -611,14 +651,23 @@ def _db_tag_candidates(
 
     _put("year", _edition or _original or album_year)
     _put("originalyear", _original or album_year)
-    # A full original DATE is kept verbatim when the track carries one; a bare
-    # year is a valid Vorbis/ID3 original date and is what we fall back to.
-    _put("originaldate", track.get("originaldate") or _original or album_year)
+    # A full original DATE is kept verbatim when valid; multi-valued debris such
+    # as "0001 • 1999" is reduced to the real year so every file agrees.
+    _put(
+        "originaldate",
+        _album_date_value(track.get("originaldate")) or _original or album_year,
+    )
     # ⚠️ NAVIDROME'S FALLBACK ALBUM KEY USES ``releasedate``. One file carrying
     # 1999 while its siblings carry no release date splits the album even when
     # album artist/title match (and when there is no MusicBrainz release id).
     # Fill it consistently from the album-level edition year.
-    _put("releasedate", edition_year or _original or album_year)
+    _put(
+        "releasedate",
+        _album_date_value(track.get("releasedate"))
+        or _album_date_value(edition_year)
+        or _original
+        or album_year,
+    )
 
     _put("track_number", track.get("track_number"))
     _put("disc_number", track.get("disc_number"))

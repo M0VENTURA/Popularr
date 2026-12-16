@@ -15,12 +15,14 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 import httpx
 import structlog
 
 from api_clients import timeout_safe_session as _default_http_session
+from services.foreground_priority import is_foreground
 from services.infrastructure.api_rate_limiter import get_rate_limiter
 
 logger = structlog.get_logger(__name__)
@@ -77,6 +79,72 @@ _CIRCUIT_DROP_COUNT = 0
 #: this attributes a drop to the track that was being processed instead of the
 #: process-wide count (which would mark every concurrent track).
 _THREAD_DROP_COUNT = threading.local()
+
+#: Foreground (page/search/apply) work takes precedence over background scans.
+#: A foreground call lets an already-in-flight background HTTP attempt finish
+#: (it cannot be interrupted safely), then runs before any queued background
+#: request. Background callers block at this gate while foreground work is
+#: waiting or active, so they do not consume throttle slots or open the breaker.
+_PRIORITY_COND = threading.Condition()
+_FG_WAITING = 0
+_FG_ACTIVE = 0
+_BG_INFLIGHT = 0
+
+
+@contextmanager
+def _priority_turn(foreground: bool) -> Iterator[None]:
+    global _FG_WAITING, _FG_ACTIVE, _BG_INFLIGHT
+    if foreground:
+        with _PRIORITY_COND:
+            _FG_WAITING += 1
+            entered = False
+            try:
+                while _BG_INFLIGHT > 0:
+                    _PRIORITY_COND.wait(0.05)
+                _FG_WAITING -= 1
+                _FG_ACTIVE += 1
+                entered = True
+            except Exception:
+                if not entered:
+                    _FG_WAITING -= 1
+                    _PRIORITY_COND.notify_all()
+                raise
+        try:
+            yield
+        finally:
+            with _PRIORITY_COND:
+                _FG_ACTIVE = max(0, _FG_ACTIVE - 1)
+                _PRIORITY_COND.notify_all()
+        return
+
+    with _PRIORITY_COND:
+        while _FG_WAITING > 0 or _FG_ACTIVE > 0:
+            _PRIORITY_COND.wait(0.1)
+        _BG_INFLIGHT += 1
+    try:
+        yield
+    finally:
+        with _PRIORITY_COND:
+            _BG_INFLIGHT = max(0, _BG_INFLIGHT - 1)
+            _PRIORITY_COND.notify_all()
+
+
+def _breaker_open() -> bool:
+    with _CIRCUIT_LOCK:
+        return time.monotonic() < _CIRCUIT_OPEN_UNTIL
+
+
+def _record_circuit_drop() -> None:
+    global _CIRCUIT_DROP_COUNT
+    with _CIRCUIT_LOCK:
+        _CIRCUIT_DROP_COUNT += 1
+    _THREAD_DROP_COUNT.count = int(getattr(_THREAD_DROP_COUNT, "count", 0) or 0) + 1
+
+
+def _close_breaker() -> None:
+    global _CIRCUIT_OPEN_UNTIL
+    with _CIRCUIT_LOCK:
+        _CIRCUIT_OPEN_UNTIL = 0.0
 
 
 def circuit_drop_count() -> int:
@@ -392,15 +460,8 @@ class MusicBrainzHttpClient:
         if timeout is None:
             timeout = self._timeout_for_params(params)
 
-        global _CIRCUIT_DROP_COUNT
-        with _CIRCUIT_LOCK:
-            _breaker_open = time.monotonic() < _CIRCUIT_OPEN_UNTIL
-            if _breaker_open:
-                _CIRCUIT_DROP_COUNT += 1
-                _THREAD_DROP_COUNT.count = (
-                    int(getattr(_THREAD_DROP_COUNT, "count", 0) or 0) + 1
-                )
-        if _breaker_open:
+        foreground = is_foreground()
+        if _breaker_open():
             # A payload confirmed recently is still valid — serve it rather than
             # dropping a request whose answer we already hold. This keeps a
             # cover/scan pass going through cached data during an outage.
@@ -414,14 +475,22 @@ class MusicBrainzHttpClient:
                     )
                     _cached_payload = _cache_entry[1]
                     return _cached_payload if isinstance(_cached_payload, dict) else {}
-            # One line per request at DEBUG: the WARNING when the breaker OPENED
-            # already tells the operator what is happening; hundreds of identical
-            # warnings buried the rest of the log.
+            if not foreground:
+                _record_circuit_drop()
+                # One line per request at DEBUG: the WARNING when the breaker OPENED
+                # already tells the operator what is happening; hundreds of identical
+                # warnings buried the rest of the log.
+                logger.debug(
+                    "Circuit breaker open: dropping request to MusicBrainz",
+                    endpoint=endpoint,
+                )
+                return {}
+            # Foreground page work takes precedence: probe through the breaker;
+            # a success closes it and a failure re-opens it as usual.
             logger.debug(
-                "Circuit breaker open: dropping request to MusicBrainz",
+                "Foreground MusicBrainz request probing through open breaker",
                 endpoint=endpoint,
             )
-            return {}
 
         url = f"{self.base_url}{endpoint.lstrip('/')}"
         query_params = params or {}
@@ -470,13 +539,21 @@ class MusicBrainzHttpClient:
         max_retries = 3
         for attempt in range(max_retries):
             try:
-                _strict_throttle()
-                response = self.session.get(
-                    url,
-                    params=query_params,
-                    headers=_req_headers,
-                    timeout=timeout,
-                )
+                with _priority_turn(foreground):
+                    if not foreground and _breaker_open():
+                        _record_circuit_drop()
+                        logger.debug(
+                            "Circuit breaker open: dropping request to MusicBrainz",
+                            endpoint=endpoint,
+                        )
+                        return {}
+                    _strict_throttle()
+                    response = self.session.get(
+                        url,
+                        params=query_params,
+                        headers=_req_headers,
+                        timeout=timeout,
+                    )
 
                 # 304 MUST be handled BEFORE raise_for_status(): httpx (0.28+)
                 # raises HTTPStatusError for a 3xx "Redirect response '304
@@ -497,6 +574,7 @@ class MusicBrainzHttpClient:
                         # the next lookup should be served straight from cache
                         # rather than paying another throttle slot to re-check.
                         _reset_transport_failures()
+                        _close_breaker()
                         if isinstance(_fresh_payload, dict):
                             _ETAG_CACHE.set(
                                 _etag_key,
@@ -511,6 +589,7 @@ class MusicBrainzHttpClient:
                     # recovered by retrying; return before raise_for_status()
                     # so the log stays honest (a 304 is not a failure).
                     _reset_transport_failures()
+                    _close_breaker()
                     logger.debug(
                         "MusicBrainz 304 with no cached body; treating as miss",
                         endpoint=endpoint,
@@ -528,6 +607,7 @@ class MusicBrainzHttpClient:
                         resolved_path=str(response.url.path),
                     )
                 _reset_transport_failures()
+                _close_breaker()
                 payload = response.json()
                 _etag = str(response.headers.get("etag") or "").strip()
                 if _etag and isinstance(payload, dict):

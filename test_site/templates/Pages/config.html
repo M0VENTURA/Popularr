@@ -322,7 +322,7 @@
       <div id="featuresWeightsForm">
         <div class="row g-3">
           {# Keys that moved to dedicated cards (Scan Behaviour / Single Detection) — never shown here #}
-          {% set moved_feature_keys = ['album_skip_days', 'popularity_skip_days', 'singles_skip_days', 'genre_skip_days', 'metadata_skip_days', 'album_skip_min_tracks', 'skip_unchanged_albums', 'run_singles_on_skipped_albums', 'cover_detection_enabled', 'mature_track_min_age_years',
+          {% set moved_feature_keys = ['album_skip_days', 'popularity_skip_days', 'singles_skip_days', 'genre_skip_days', 'musicbrainz_genre_skip_days', 'discogs_genre_skip_days', 'cover_detection_recheck_days', 'metadata_skip_days', 'album_skip_min_tracks', 'skip_unchanged_albums', 'run_singles_on_skipped_albums', 'cover_detection_enabled', 'mature_track_min_age_years',
             'old_album_age_months', 'album_old_album_skip_days', 'popularity_old_album_skip_days', 'singles_old_album_skip_days', 'metadata_old_album_skip_days', 'missing_release_tracklist_limit', 'prefetch_cache_days',
             'forced_finalise_skip_days', 'forced_singles_skip_days',
             'deep_genre_search',
@@ -960,6 +960,13 @@
     <div class="card-body">
       <div class="row g-3">
         {% for field in schema_features.scan_behaviour %}{{ render_config_field(field) }}{% endfor %}
+      </div>
+      <div class="alert alert-secondary py-2 px-3 mt-3 mb-0 small">
+        <strong>Provider lookup windows:</strong> the MusicBrainz Genre, Discogs Genre
+        and Cover Detection windows are tracked per track from each provider's own
+        last-search timestamp. They are independent of the Metadata Scan Window, so
+        genres and covers only query again after their own interval — even when
+        metadata itself runs more or less often.
       </div>
       {% set rw = config.get('features', {}) %}
       <div class="border rounded p-3 mt-3" id="rescan-windows-summary">
