@@ -3525,16 +3525,20 @@ def process_track(
                 )
 
                 _genre_now = datetime.now(timezone.utc)
+                _mb_genre_days = musicbrainz_genre_window_days()
+                _discogs_genre_days = discogs_genre_window_days()
                 _mb_genre_fresh = provider_lookup_is_fresh(
                     track.get("musicbrainz_last_updated"),
-                    musicbrainz_genre_window_days(),
+                    _mb_genre_days,
                 )
                 _discogs_genre_fresh = provider_lookup_is_fresh(
                     track.get("discogs_last_updated"),
-                    discogs_genre_window_days(),
+                    _discogs_genre_days,
                 )
             except Exception:
                 _genre_now = datetime.now(timezone.utc)
+                _mb_genre_days = 0
+                _discogs_genre_days = 0
                 _mb_genre_fresh = False
                 _discogs_genre_fresh = False
 
@@ -3568,6 +3572,26 @@ def process_track(
                 elif isinstance(raw, dict):
                     return bool(raw)
                 return False
+
+            # Rows from before the provider timestamp columns already hold
+            # genres. With a positive provider window treat those as fresh and
+            # stamp them now instead of forcing a boot-time tracks rewrite or a
+            # full provider sweep. A window of 0 keeps its explicit "always
+            # query" meaning.
+            if (
+                _mb_genre_days > 0
+                and not track.get("musicbrainz_last_updated")
+                and _has_source_genres("musicbrainz_genres")
+            ):
+                _mb_genre_fresh = True
+                update_payload["musicbrainz_last_updated"] = _genre_now
+            if (
+                _discogs_genre_days > 0
+                and not track.get("discogs_last_updated")
+                and _has_source_genres("discogs_genres")
+            ):
+                _discogs_genre_fresh = True
+                update_payload["discogs_last_updated"] = _genre_now
 
             # MusicBrainz Genres
             if title and artist and (_force_genres or not _mb_genre_fresh):

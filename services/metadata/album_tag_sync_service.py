@@ -1286,6 +1286,93 @@ def _select_track_own_genres(
 from services.catalogue_mutation_lock import locked
 
 
+#: Bump when the file-writer rules change in a way that existing files must be
+#: re-read once. Stored per album in ``album_scan_state`` rather than clearing
+#: ``file_tags_synced_at`` for every track in a startup migration (a mass
+#: UPDATE over tracks rewrites the table and every index while the app boots).
+_ALBUM_TAG_SYNC_REVISION = "album_tag_sync_v2"
+
+
+def _album_scan_keys(artist: str, album: str) -> tuple[str, str]:
+    return (
+        str(artist or "").strip().casefold(),
+        str(album or "").strip().casefold(),
+    )
+
+
+def _album_tag_revision_current(artist: str, album: str) -> bool:
+    artist_key, album_key = _album_scan_keys(artist, album)
+    if not artist_key or not album_key:
+        return False
+    try:
+        from sqlalchemy import text
+
+        from db.engine import db_session
+
+        with db_session() as session:
+            row = session.execute(
+                text(
+                    "SELECT 1 FROM album_scan_state "
+                    "WHERE scan_type = :st AND artist_key = :ak "
+                    "AND album_key = :bk LIMIT 1"
+                ),
+                {
+                    "st": _ALBUM_TAG_SYNC_REVISION,
+                    "ak": artist_key,
+                    "bk": album_key,
+                },
+            ).fetchone()
+            return bool(row)
+    except Exception:
+        return False
+
+
+def _mark_album_tag_revision_current(artist: str, album: str) -> None:
+    artist_key, album_key = _album_scan_keys(artist, album)
+    if not artist_key or not album_key:
+        return
+    try:
+        from sqlalchemy import text
+
+        from db.engine import db_session
+
+        params = {
+            "st": _ALBUM_TAG_SYNC_REVISION,
+            "ak": artist_key,
+            "bk": album_key,
+            "artist": str(artist or "").strip(),
+            "album": str(album or "").strip(),
+        }
+        with db_session() as session:
+            result = session.execute(
+                text(
+                    "UPDATE album_scan_state SET last_status = 'completed', "
+                    "last_scanned_at = CURRENT_TIMESTAMP, "
+                    "updated_at = CURRENT_TIMESTAMP "
+                    "WHERE scan_type = :st AND artist_key = :ak "
+                    "AND album_key = :bk"
+                ),
+                params,
+            )
+            if not getattr(result, "rowcount", 0):
+                session.execute(
+                    text(
+                        "INSERT INTO album_scan_state "
+                        "(scan_type, artist_key, album_key, artist, album, "
+                        "last_status, last_scanned_at, updated_at) "
+                        "VALUES (:st, :ak, :bk, :artist, :album, 'completed', "
+                        "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                    ),
+                    params,
+                )
+            session.commit()
+    except Exception as exc:
+        logger.debug(
+            "Album tag sync revision marker failed",
+            artist=artist, album=album, error=str(exc),
+        )
+
+
 @locked("file_tag_write")
 def sync_album_file_tags(
     artist: str,
@@ -1508,6 +1595,8 @@ def sync_album_file_tags(
         tracks, artist=artist, album=album, canonical=_canonical_album
     )
     _force_all_files = bool(_album_fields_changed)
+    if not _album_tag_revision_current(artist, album):
+        _force_all_files = True
 
     # ⚠️ Stamp the ALBUM's id onto every row, not each row's own.
     #
@@ -2046,6 +2135,9 @@ def _write_album_track_file_tags(
             confirm_local_writes(_confirmed)
         except Exception as exc:
             logger.debug("Tag-sync pending clear failed", error=str(exc))
+
+    if _synced_ids and not _failed_ids:
+        _mark_album_tag_revision_current(artist, album)
 
     return files_updated, corrections_recorded, ""
 
