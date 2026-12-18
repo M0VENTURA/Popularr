@@ -333,8 +333,11 @@ def filename_matches_queue_item(
     ]
 
     title_in_path = (
-        title_norm in path_norm
-        or (bool(title_norm_col) and title_norm_col in path_norm_col)
+        _title_token_confirmed(title_norm, path_norm)
+        or (
+            bool(title_norm_col)
+            and _title_token_confirmed(title_norm_col, path_norm_col)
+        )
     )
 
     title_score = max(
@@ -379,7 +382,10 @@ def _best_title_similarity(folder_title: str, release_title: str) -> float:
     if folder_norm == release_norm:
         return 1.0
 
-    if folder_norm in release_norm or release_norm in folder_norm:
+    if (
+        f" {folder_norm} " in f" {release_norm} "
+        or f" {release_norm} " in f" {folder_norm} "
+    ):
         return 0.9
 
     return max(

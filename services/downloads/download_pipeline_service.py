@@ -1319,10 +1319,19 @@ def _score_result(
         _exp_core = _nct_title(expected_title or "")
         if _cand_core and _exp_core:
             _title_core_score = _similarity(_cand_core, _exp_core)
-            _title_core_match = (
-                _title_core_score >= 0.6
-                or _exp_core in _cand_core
-                or _cand_core in _exp_core
+            _cand_core_tokens = set(re.findall(r"\w+", _cand_core))
+            _exp_core_tokens = set(re.findall(r"\w+", _exp_core))
+            # ⚠️ A SUBSTRING IS NOT THE SAME SONG. The old rule accepted
+            # "Dance" as "Dance Macabre" (candidate core inside expected core)
+            # and "Would I Lie to You?" vs "I Could Give You" on a 0.65 ratio,
+            # bypassing the meaningful-word and album-mismatch guards. Require
+            # high similarity or the exact same core tokens.
+            _title_core_match = bool(
+                _title_core_score >= 0.75
+                or (
+                    _cand_core_tokens
+                    and _cand_core_tokens == _exp_core_tokens
+                )
             )
     except Exception:
         pass
@@ -1518,10 +1527,22 @@ def _score_result(
 
     title_ok = title_score >= 0.35
 
+    # A real core-title match (edition/feat/remaster annotations stripped) is
+    # strong evidence even when the full strings differ in length. Apply it
+    # regardless of the loose 0.35 gate so a legitimate title such as
+    # "Name The Liar (feat. In Extremo)" earns its title points.
+    if _title_core_match:
+        title_score = max(
+            title_score,
+            _title_core_score if _title_core_score >= 0.75 else 0.7,
+        )
+        title_ok = True
+
     # Guard against low-similarity SequenceMatcher false positives (e.g.
-    # "i could give you (a mirror)" vs "would i lie to you" scoring 0.49 with
-    # only stop-words in common). When similarity is below 0.72 and core titles
-    # do not match, require at least one shared meaningful word.
+    # "i could give you (a mirror)" vs "would i lie to you" or a one-word
+    # candidate "Dance" vs "Dance Macabre"). When similarity is below 0.72 and
+    # core titles do not match, require the EXACT same meaningful words: every
+    # requested meaningful word present and no extra meaningful word added.
     if title_ok and title_score < 0.72 and not _title_core_match:
         _TITLE_STOP_WORDS = {
             "the", "and", "for", "with", "you", "your", "from", "that", "this",
@@ -1531,26 +1552,16 @@ def _score_result(
         _exp_meaningful = {w for w in exp_title_words if len(w) >= 3 and w not in _TITLE_STOP_WORDS}
         _cand_meaningful = {w for w in cand_title_words if len(w) >= 3 and w not in _TITLE_STOP_WORDS}
         if _exp_meaningful:
-            # Require at least HALF of the requested meaningful words, not
-            # merely one. "I Could Give You (A Mirror)" shares no meaningful
-            # word with "Would I Lie to You?"; a partial overlap is still a
-            # different song, not a loose title match.
-            _shared_meaningful = _exp_meaningful & _cand_meaningful
-            _required = max(1, (len(_exp_meaningful) + 1) // 2)
-            if len(_shared_meaningful) < _required:
+            if _exp_meaningful != _cand_meaningful:
                 title_ok = False
         elif exp_title_words:
             if not (set(exp_title_words) & set(cand_title_words)):
                 title_ok = False
 
-    if not title_ok:
-        if _title_core_match:
-            title_score = max(title_score, _title_core_score if _title_core_score >= 0.6 else 0.7)
+    if not title_ok and re.search(r"[\uAC00-\uD7AF\u4E00-\u9FFF]", expected_title or ""):
+        if _normalise(expected_title) in _normalise(filename):
             title_ok = True
-        if not title_ok and re.search(r"[\uAC00-\uD7AF\u4E00-\u9FFF]", expected_title or ""):
-            if _normalise(expected_title) in _normalise(filename):
-                title_ok = True
-                title_score = max(title_score, 0.7)
+            title_score = max(title_score, 0.7)
 
     if not title_ok:
         logger.debug(

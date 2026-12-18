@@ -593,6 +593,7 @@ def _matching_file_exists_unconfirmed(
     downloads_dir: str,
 ) -> Optional[str]:
     try:
+        from helpers.normalization_service import normalize_core_filename
         from services.queue.queue_scoring import (
             _tokenize_meaningful,
             normalize_core_title,
@@ -610,9 +611,9 @@ def _matching_file_exists_unconfirmed(
 
     for f in (fs_files or []):
         rel = str(f.get("rel_path") or "").replace("\\", "/")
-        base = os.path.basename(rel).lower()
-        hit = sum(1 for tok in title_tokens if tok in base)
-        if title_tokens and hit >= max(1, (len(title_tokens) + 1) // 2):
+        base = normalize_core_filename(os.path.basename(rel))
+        base_tokens = set(_tokenize_meaningful(base))
+        if title_tokens.issubset(base_tokens):
             return rel
     return None
 

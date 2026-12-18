@@ -110,6 +110,21 @@ def _collapse_for_compare(text: str) -> str:
     return re.sub(r"\s+", " ", collapsed).strip()
 
 
+_TITLE_STOP_WORDS = frozenset({
+    "the", "and", "for", "with", "you", "your", "from", "that", "this",
+    "are", "was", "not", "but", "out", "all", "can", "who", "how",
+    "why", "what", "when", "where", "into", "over", "of", "to", "in", "on",
+    "a", "an",
+})
+
+
+def _meaningful_tokens(value: str) -> set[str]:
+    return {
+        tok for tok in re.findall(r"[^\W_]+", _collapse_for_compare(value).casefold())
+        if len(tok) >= 3 and tok not in _TITLE_STOP_WORDS
+    }
+
+
 def _simple_similarity(a: str, b: str) -> float:
     if not a or not b:
         return 0.0
@@ -132,6 +147,35 @@ def _simple_similarity(a: str, b: str) -> float:
     if ratio >= 0.85:
         return round(ratio, 3)
 
+    return 0.0
+
+
+def _title_similarity(a: str, b: str) -> float:
+    """Title-specific similarity: a strict subset is NOT a partial match.
+
+    "Dance" is a substring of "Dance Macabre" and "The Fall" is a substring of
+    "The Fall of Troy", but neither names the same song. Partial credit is
+    only given when the meaningful words agree; otherwise the strings must be
+    genuinely close (>= 0.85).
+    """
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    a_col = _collapse_for_compare(a)
+    b_col = _collapse_for_compare(b)
+    if a_col and b_col and a_col == b_col:
+        return 1.0
+    a_tokens = _meaningful_tokens(a_col or a)
+    b_tokens = _meaningful_tokens(b_col or b)
+    if (a in b or b in a) or (
+        a_col and b_col and (a_col in b_col or b_col in a_col)
+    ):
+        if not a_tokens or not b_tokens or a_tokens == b_tokens:
+            return PARTIAL_MATCH
+    ratio = SequenceMatcher(None, a_col or a, b_col or b).ratio()
+    if ratio >= 0.85:
+        return round(ratio, 3)
     return 0.0
 
 
@@ -240,7 +284,7 @@ def _metadata_matches_queue_item(
     _artist_tag_is_title = bool(_artist_norm_for_tag) and (
         (
             bool(_queue_title_norm_for_tag)
-            and _simple_similarity(_artist_norm_for_tag, _queue_title_norm_for_tag) >= 0.85
+            and _title_similarity(_artist_norm_for_tag, _queue_title_norm_for_tag) >= 0.85
         )
     )
 
@@ -425,7 +469,7 @@ def _metadata_matches_queue_item(
     # Title match
     # ------------------------------------------------------------------
 
-    title_score = _simple_similarity(file_title_norm, queue_title_norm)
+    title_score = _title_similarity(file_title_norm, queue_title_norm)
 
     # ------------------------------------------------------------------
     # Compilation tolerance

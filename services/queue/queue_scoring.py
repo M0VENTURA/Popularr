@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import logging
+import re
 
 from helpers.normalization_service import (
     normalize_string,
@@ -134,17 +135,22 @@ def _score_soulseek_candidate(filename, queue_item, candidate_duration=None):
     core_basename_norm = normalize_core_filename(raw_basename)
     core_title_norm = normalize_core_title(queue_item.get("title"))
 
-    title_tokens = _tokenize_meaningful(core_title_norm)
-    basename_tokens = set(_tokenize_meaningful(core_basename_norm))
+    _contraction_re = re.compile(r"\b([a-z]+)\s+(s|t|m|re|ve|ll|d)\b")
+
+    def _collapsed(value: str) -> str:
+        return _contraction_re.sub(r"\1\2", value or "")
+
+    title_tokens = set(_tokenize_meaningful(_collapsed(core_title_norm)))
+    basename_tokens = set(_tokenize_meaningful(_collapsed(core_basename_norm)))
 
     if not title_tokens:
         return 0.0
 
-    shared = sum(1 for t in title_tokens if t in basename_tokens)
-    token_ratio = shared / len(title_tokens)
-
-    if token_ratio < 0.5:
+    # ⚠️ ALL MEANINGFUL TITLE WORDS MUST BE PRESENT. Half-overlap accepted
+    # "Manntra - 04 - Dance" for "Dance Macabre" (1 of 2 words matched).
+    if not title_tokens.issubset(basename_tokens):
         return 0.0
+    token_ratio = 1.0
 
     # ------------------------------------------------------------------
     # Similarity scoring
@@ -155,7 +161,12 @@ def _score_soulseek_candidate(filename, queue_item, candidate_duration=None):
         or (album_artist_norm and album_artist_norm in basename_norm)
     )
 
-    title_match = title_norm in basename_norm
+    title_norm_col = _collapsed(title_norm)
+    basename_norm_col = _collapsed(basename_norm)
+    title_match = bool(
+        title_norm_col
+        and f" {title_norm_col} " in f" {basename_norm_col} "
+    )
 
     artist_sim = 1.0 if artist_match else 0.0
     title_sim = 1.0 if title_match else token_ratio
