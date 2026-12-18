@@ -278,6 +278,78 @@ class TestGenreCoversBuilder:
         assert len(calls) == 1
 
 
+class TestGenreCoversRankingWiring:
+    """The per-genre playlists use the same reach ranking as Great Covers."""
+
+    def test_each_genre_gets_its_highest_reach_covers_in_order(self, monkeypatch):
+        captured: dict[str, list[str]] = {}
+
+        def _sync(name, song_ids, rows=None, **kwargs):
+            captured[name] = list(song_ids)
+            return {"updated": 1, "created": 0, "unchanged": 0, "failed": 0}
+
+        monkeypatch.setattr(fs, "_sync_playlist_to_navidrome", _sync)
+        monkeypatch.setattr(fs, "_navidrome_clients", lambda: [])
+        monkeypatch.setattr(
+            fs, "_sweep_orphaned_covers_genre_playlists", lambda *a, **k: 0
+        )
+        monkeypatch.setattr(
+            fs, "_delete_playlist_from_navidrome", lambda *a, **k: True
+        )
+        monkeypatch.setattr(fs, "_weekly_shuffle", lambda rows, **kw: rows)
+
+        def cover(tid, title, artist, genres, *, stars=5, lastfm=1000,
+                  is_cover=1, is_compilation=0):
+            return {
+                "id": tid,
+                "title": title,
+                "artist": artist,
+                "album_artist": artist,
+                "album": f"{title} Album",
+                "file_path": f"/music/{artist}/{title}.mp3",
+                "duration": 200,
+                "stars": stars,
+                "final_score": 90.0,
+                "popularity_score": 90.0,
+                "is_live": 0,
+                "is_compilation": is_compilation,
+                "is_cover": is_cover,
+                "lastfm_listeners": lastfm,
+                "listenbrainz_listens": 0,
+                "genres": genres,
+                "original_cover_artist": "Original Artist",
+            }
+
+        rows = [
+            cover("m_big", "Metal Big", "A", "Nu Metal", stars=4, lastfm=489_095),
+            cover("m_small", "Metal Small", "B", "Nu Metal", stars=5, lastfm=119),
+            cover(
+                "m_comp", "Metal Comp", "C", "Heavy Metal",
+                stars=5, lastfm=900_000, is_compilation=1,
+            ),
+            cover("r_big", "Rock Big", "D", "Grunge", stars=5, lastfm=800_000),
+            cover("r_small", "Rock Small", "E", "Alternative Rock", lastfm=500),
+            cover("p_only", "Punk Only", "F", "Pop Punk", lastfm=700_000),
+            cover(
+                "not_cover", "Not Cover", "G", "Nu Metal",
+                lastfm=9_999_999, is_cover=0,
+            ),
+            cover(
+                "too_low", "Low Star", "H", "Nu Metal",
+                stars=3, lastfm=9_999_999,
+            ),
+        ]
+
+        fs._create_covers_playlist(
+            _cfg(covers_genre_playlists_min_tracks=2), rows=rows,
+        )
+
+        assert captured["Metal - Great Covers"] == ["m_comp", "m_big", "m_small"]
+        assert captured["Rock - Great Covers"] == ["r_big", "r_small"]
+        # Punk has one eligible cover, below the 2-track floor.
+        assert "Punk - Great Covers" not in captured
+
+
 class TestConfigSurface:
     async def test_the_page_renders_the_main_genre_checkboxes(self, client):
         resp = await client.get("/config")

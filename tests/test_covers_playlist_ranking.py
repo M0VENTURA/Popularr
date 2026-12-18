@@ -160,6 +160,16 @@ class TestVersionPreference:
         ])
         assert ids == ["album"], ids
 
+    def test_a_compilation_only_cover_is_still_ranked_by_reach(self, build):
+        """A distinct cover that only exists on a compilation album must be
+        ranked by its listeners, not banished below every album-only cover."""
+        ids = build([
+            _row("huge_comp", "Huge Compilation Cover", "A",
+                 lastfm=900_000, is_compilation=1),
+            _row("tiny_album", "Tiny Album Cover", "B", lastfm=100),
+        ])
+        assert ids == ["huge_comp", "tiny_album"], ids
+
     def test_a_scanned_row_beats_an_unscanned_duplicate(self, build):
         """A duplicate row that was never scanned reports 0 listeners."""
         ids = build([

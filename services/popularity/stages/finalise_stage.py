@@ -9176,15 +9176,18 @@ def _sync_single_curated_playlist(
         # nothing about whether a cover is famous. Reach (Last.fm listeners,
         # falling back to ListenBrainz) is the only cross-artist number available.
         #
-        # ⚠️ COMPILATION COPIES SORT LAST, NOT FIRST. A greatest-hits duplicate is
-        # the same recording; preferring the album version keeps the entry that
-        # someone actually looking for the cover would expect.
+        # ⚠️ REACH FIRST — including for compilation-only covers. Dedupe already
+        # picked the album copy over its greatest-hits duplicate
+        # (``prefer_canonical`` in ``_dedupe_curated_pool``); putting
+        # ``is_compilation`` ahead of reach here pushed every distinct cover that
+        # only exists on a compilation album below a far less popular album-only
+        # one. It is now only a tie-breaker after reach and stars.
         ranked = sorted(
             winners,
             key=lambda r: (
-                0 if int(r.get("is_compilation") or 0) == 0 else 1,
                 -_essential_reach(r),
                 -int(r.get("stars") or 0),
+                0 if int(r.get("is_compilation") or 0) == 0 else 1,
                 str(r.get("title") or "").casefold(),
                 str(r.get("id") or ""),
             ),
