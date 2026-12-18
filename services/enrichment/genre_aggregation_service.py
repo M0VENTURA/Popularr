@@ -592,6 +592,7 @@ def playlist_membership_genres(
             entry = vocab.genres.get(genre_id) if genre_id else None
             if entry is None:
                 continue
+            child_family = entry.family_of(vocab.genres)
             ancestors = entry.ancestors(vocab.genres)
         except Exception:
             continue
@@ -603,6 +604,16 @@ def playlist_membership_genres(
             # Roots are supplied by the parent-rollup pass; adding them here
             # duplicates the same playlist entry.
             if ancestor is None or int(getattr(ancestor, "specificity", 0) or 0) <= 0:
+                continue
+            # ⭐ SAME-FAMILY ANCESTORS ONLY. A parent edge can also express a
+            # cross-family relationship (Alternative Metal descends from Metal
+            # AND Alternative Rock; Folk Metal from Metal AND Folk). Rolling a
+            # Nu Metal / Alternative Metal track into the Alternative Rock
+            # playlist because of that second parent put every Slipknot song
+            # there. The rollup exists for a genre's own family branches
+            # (Symphonic Power Metal -> Power Metal / Symphonic Metal).
+            ancestor_family = ancestor.family_of(vocab.genres)
+            if child_family and ancestor_family and ancestor_family != child_family:
                 continue
             key = display.casefold()
             if key in seen:
