@@ -7,6 +7,7 @@ fetching for WebUI display, and graceful stop/cancel state tracking.
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from datetime import datetime
@@ -332,6 +333,99 @@ def save_artist_scan_checkpoint(
             
         session.commit()
 
+def _album_checkpoint_artist_key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").strip().lower())
+
+
+def save_album_scan_checkpoint(
+    artist_name: str,
+    album_name: str,
+    checkpoint_path: str | None = None,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    """Record the last FULLY scanned album for an artist (album-level resume).
+
+    Stored in ``extra_data`` beside the artist checkpoint rather than in
+    ``last_scanned_artist``: the column is the scan's artist resume point, and a
+    targeted artist scan must not move it. ``extra_data`` is merged, so progress
+    writes and artist-checkpoint writes keep these keys until the artist
+    completes or the checkpoint is cleared.
+    """
+    artist = str(artist_name or "").strip()
+    album = str(album_name or "").strip()
+    if not artist or not album:
+        return
+    db_scan_type = _extract_scan_type(checkpoint_path, "library")
+    with db_session() as session:
+        state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
+        if not state:
+            state = ScanState(scan_type=db_scan_type)
+            session.add(state)
+        current_extra = dict(state.extra_data or {})
+        current_extra.update({
+            "last_scanned_album": album,
+            "last_scanned_album_artist": artist,
+            "last_scanned_album_at": _now(),
+        })
+        if extra:
+            current_extra.update(extra)
+        state.extra_data = current_extra
+        session.commit()
+
+
+def get_album_scan_checkpoint(checkpoint_path: str | None = None) -> dict[str, str]:
+    """The saved ``{artist, album}`` album-resume point, or ``{}``."""
+    db_scan_type = _extract_scan_type(checkpoint_path, "library")
+    with db_session() as session:
+        state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
+        extra = dict(state.extra_data or {}) if state else {}
+    album = str(extra.get("last_scanned_album") or "").strip()
+    artist = str(extra.get("last_scanned_album_artist") or "").strip()
+    if not album or not artist:
+        return {}
+    return {"artist": artist, "album": album}
+
+
+def clear_album_scan_checkpoint(
+    checkpoint_path: str | None = None,
+    *,
+    keep_artist: str | None = None,
+) -> None:
+    """Clear the album-resume point.
+
+    ``keep_artist`` preserves the point when it belongs to that same artist —
+    used when a scan (re-)enters the resumed artist, so its saved album is not
+    wiped before the next album completes. When the point belongs to a
+    different artist it is cleared: that artist has already finished.
+    """
+    db_scan_type = _extract_scan_type(checkpoint_path, "library")
+    with db_session() as session:
+        state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
+        if not state or not isinstance(state.extra_data, dict):
+            return
+        extra = dict(state.extra_data)
+        stored_artist = str(extra.get("last_scanned_album_artist") or "").strip()
+        if (
+            keep_artist
+            and stored_artist
+            and _album_checkpoint_artist_key(stored_artist)
+            == _album_checkpoint_artist_key(keep_artist)
+        ):
+            return
+        changed = False
+        for key in (
+            "last_scanned_album",
+            "last_scanned_album_artist",
+            "last_scanned_album_at",
+        ):
+            if key in extra:
+                extra.pop(key, None)
+                changed = True
+        if changed:
+            state.extra_data = extra
+            session.commit()
+
+
 def get_last_scanned_artist(path: str | None = None) -> str | None:
     checkpoint = load_scan_checkpoint(path)
     value = checkpoint.get("last_scanned_artist")
@@ -343,6 +437,14 @@ def clear_scan_checkpoint(checkpoint_path: str | None = None) -> None:
         state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
         if state:
             state.last_scanned_artist = None
+            extra = dict(state.extra_data or {})
+            for key in (
+                "last_scanned_album",
+                "last_scanned_album_artist",
+                "last_scanned_album_at",
+            ):
+                extra.pop(key, None)
+            state.extra_data = extra or None
             session.commit()
 
 # -------------------------------------------------------------------------

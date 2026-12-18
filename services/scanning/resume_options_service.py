@@ -7,12 +7,14 @@ Why this exists
 ---------------
 A resumed scan already knows its resume point: ``resume_from`` names the artist
 the last interrupted run stopped at, and the full-scan loop skips every artist
-BEFORE it while still processing the named artist itself. That is exactly right
-for an artist that was **interrupted half way** — it is re-scanned from the top.
+BEFORE it while still processing the named artist itself. For an artist that was
+**interrupted half way**, the album-level checkpoint resumes from the last fully
+scanned album (see ``scan_state.save_album_scan_checkpoint``); an artist that
+never completed an album starts from the top.
 
-It is wrong for an artist that **finished** before the scan stopped: re-scanning
-it does the work twice, and the run should instead continue from the NEXT
-artist. Distinguishing the two is this module's job.
+An artist that **finished** before the scan stopped should not be re-scanned at
+all: the run should instead continue from the NEXT artist. Distinguishing the
+two is this module's job.
 
 It also surfaces the artists the user has recently touched — manually scanned,
 or with albums scanned — so a resume can jump to any of them rather than only
@@ -216,7 +218,10 @@ def resolve_resume_target(artist: str) -> dict[str, Any]:
             "artist": chosen,
             "resume_from": chosen,
             "mode": "restart",
-            "reason": f"'{chosen}' was interrupted part way — restarting that artist.",
+            "reason": (
+                f"'{chosen}' was interrupted part way — resuming from its "
+                "last fully scanned album."
+            ),
         }
 
     return {

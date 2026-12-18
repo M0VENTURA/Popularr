@@ -110,8 +110,11 @@ from services.popularity.stages.load_stage import load_candidates
 from services.popularity.stages.track_stage import _stage_is_forced, process_track
 from services.scanning.scan_history_service import record_scan, was_album_scanned
 from services.scanning.scan_state import (
+    clear_album_scan_checkpoint,
+    get_album_scan_checkpoint,
     get_scan_progress_path,
     is_stop_requested,
+    save_album_scan_checkpoint,
     save_artist_scan_checkpoint,
     write_progress_with_current_artist,
 )
@@ -2599,6 +2602,85 @@ def _merge_retry_track_results(
     return full_results
 
 
+def _artist_resume_key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").strip().lower())
+
+
+def _album_resume_key(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip().casefold())
+
+
+def _album_checkpoint_path(options: dict[str, Any]) -> str | None:
+    raw = options.get("stop_progress_file") or options.get("progress_file")
+    path = str(raw or "").strip()
+    return path or None
+
+
+def _album_resume_target(
+    options: dict[str, Any], checkpoint_path: str | None
+) -> tuple[str, str]:
+    """The saved (artist, album) this scan should resume after, or ("", "").
+
+    Applies only when the scan is indeed resuming that artist: either the
+    explicit ``resume_from`` points at the saved artist (dashboard resume /
+    popularity-mode resume) or a targeted artist scan names it. A fresh scan
+    from the top or a scan for a different artist ignores the saved point.
+    """
+    if not checkpoint_path:
+        return "", ""
+    resume_from = str(options.get("resume_from") or "").strip()
+    artist_filter = str(options.get("artist_filter") or "").strip()
+    if not resume_from and not artist_filter:
+        return "", ""
+    point = get_album_scan_checkpoint(checkpoint_path) or {}
+    stored_artist = str(point.get("artist") or "").strip()
+    stored_album = str(point.get("album") or "").strip()
+    if not stored_artist or not stored_album:
+        return "", ""
+    target_artist = artist_filter or resume_from
+    if _artist_resume_key(target_artist) != _artist_resume_key(stored_artist):
+        return "", ""
+    return stored_artist, stored_album
+
+
+def _apply_album_resume_point(
+    albums: list[dict[str, Any]], artist: str, album: str
+) -> list[dict[str, Any]]:
+    """Drop the resumed artist's albums up to and including ``album``.
+
+    Albums from other artists are kept. If the saved album cannot be found
+    (renamed or removed), nothing is skipped so the artist starts from the top.
+    """
+    if not artist or not album or not albums:
+        return albums
+    target_artist = _artist_resume_key(artist)
+    target_album = _album_resume_key(album)
+    match_index: int | None = None
+    for index, row in enumerate(albums):
+        row_artist = str(row.get("artist") or row.get("album_artist") or "")
+        if _artist_resume_key(row_artist) != target_artist:
+            continue
+        if _album_resume_key(row.get("album")) == target_album:
+            match_index = index
+            break
+    if match_index is None:
+        return albums
+    kept: list[dict[str, Any]] = []
+    skipped = 0
+    for index, row in enumerate(albums):
+        row_artist = str(row.get("artist") or row.get("album_artist") or "")
+        if index <= match_index and _artist_resume_key(row_artist) == target_artist:
+            skipped += 1
+            continue
+        kept.append(row)
+    if skipped:
+        log_unified(
+            f"Resuming artist '{artist}' after album '{album}' — "
+            f"skipping {skipped} already-scanned album(s)"
+        )
+    return kept
+
+
 def run_scan(
     *,
     verbose: bool = False,
@@ -2666,10 +2748,24 @@ def run_scan(
 
     update(stage="loading", progress=3, message="Loading scan candidates...")
     albums = load_candidates(options)
+    _album_cp_path = _album_checkpoint_path(options)
+    _resumed_album_skip_applied = False
+    if _album_cp_path:
+        _resume_artist, _resume_album = _album_resume_target(options, _album_cp_path)
+        if _resume_album:
+            _albums_before_resume = len(albums)
+            albums = _apply_album_resume_point(albums, _resume_artist, _resume_album)
+            _resumed_album_skip_applied = len(albums) != _albums_before_resume
     total_albums = len(albums)
     start(total_items=total_albums)
 
     if not albums:
+        if _resumed_album_skip_applied and _album_cp_path:
+            # The saved album was the artist's last one — the artist is done.
+            try:
+                clear_album_scan_checkpoint(_album_cp_path)
+            except Exception as exc:
+                logger.debug("Album checkpoint clear failed", error=str(exc))
         if force:
             log_unified("Popularity Scan - No candidate tracks/albums were loaded from the library — check the library has been imported.")
         else:
@@ -3382,6 +3478,7 @@ def run_scan(
         logger.debug("Scan heartbeat start failed", error=str(_heartbeat_exc))
         _scan_heartbeat = None
 
+    _album_loop_exhausted = False
     try:
         for album_index, album_row in enumerate(albums, start=1):
             # A DB outage is INFRASTRUCTURE, not this album's failure. Abort at
@@ -3956,6 +4053,20 @@ def run_scan(
                     )
                     if not artist_filter and not album_filter:
                         save_artist_scan_checkpoint(artist, effective_stop_file)
+                    # A NEW artist being entered means the previous artist
+                    # finished all of its albums, so drop its album point. The
+                    # resumed artist keeps its saved point (keep_artist) so an
+                    # interruption before the next album completes still
+                    # resumes from the same place.
+                    try:
+                        clear_album_scan_checkpoint(
+                            effective_stop_file, keep_artist=artist
+                        )
+                    except Exception as _cp_exc:
+                        logger.debug(
+                            "Album checkpoint artist rollover failed",
+                            error=str(_cp_exc),
+                        )
                     last_checkpoint_artist = artist
                 except Exception as exc:
                     logger.debug("Progress checkpoint write failed", error=str(exc))
@@ -3988,6 +4099,7 @@ def run_scan(
                 albums_processed += 1
                 continue
 
+            _album_fully_scanned = False
             try:
                 if not _provider_refresh_only:
                     record_scan(scan_type, "started", message=f"{scan_type} scan: {artist} - {album}", artist=artist, album=album)
@@ -5790,6 +5902,8 @@ def run_scan(
                     except Exception as exc:
                         logger.debug("Per-album provisional star post failed", artist=artist, album=album, error=str(exc))
 
+                _album_fully_scanned = True
+
             except _DatabaseUnavailable:
                 # ⚠️ INFRASTRUCTURE, NOT THIS ALBUM. The per-album island below
                 # logs and continues, which is right for a bad track or a
@@ -5814,12 +5928,32 @@ def run_scan(
                 except Exception as exc:
                     logger.debug("Album failure reporting failed", artist=artist, album=album, error=str(exc))
 
+            if (
+                _album_fully_scanned
+                and effective_stop_file
+                and not album_filter
+                and not _track_scoped
+                and not _provider_refresh_only
+                and artist
+                and album
+            ):
+                try:
+                    save_album_scan_checkpoint(artist, album, effective_stop_file)
+                except Exception as exc:
+                    logger.debug(
+                        "Album scan checkpoint failed",
+                        artist=artist, album=album, error=str(exc),
+                    )
+
             albums_processed += 1
 
             _quarter = (albums_processed * 4) // total_albums
             if _quarter > _last_quarter:
                 _last_quarter = _quarter
                 log_unified(f"[POPULARITY] {_quarter * 25}% complete ({albums_processed}/{total_albums} albums processed)")
+
+        else:
+            _album_loop_exhausted = True
 
         if tracks_processed == 0:
             log_unified(_zero_track_summary(abandoned_albums, skipped_albums))
@@ -5876,6 +6010,12 @@ def run_scan(
                 _scan_heartbeat.stop()
         except Exception as exc:
             logger.debug("Scan heartbeat stop failed", error=str(exc))
+
+    if _album_loop_exhausted and _album_cp_path:
+        try:
+            clear_album_scan_checkpoint(_album_cp_path)
+        except Exception as exc:
+            logger.debug("Album checkpoint clear failed", error=str(exc))
 
     update(stage="finalising", progress=98, message="Finalising popularity scan...", processed=total_albums, total_items=total_albums)
 
