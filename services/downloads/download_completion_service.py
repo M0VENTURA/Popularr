@@ -2125,12 +2125,20 @@ def _apply_stored_metadata(
         if _db_payload.get("recording_mbid") and not _db_payload.get("mbid"):
             _db_payload["mbid"] = _db_payload["recording_mbid"]
 
-        if _album_genre_fill and not _db_payload.get("genres"):
-            _db_payload["genres"] = _album_genre_fill
-        if not _db_payload.get("genres") and meta.get("musicbrainz_genres"):
-            # Track-level fallback when the release-level genre fetch did not
-            # run (the album fields were already inherited from siblings).
-            _db_payload["genres"] = str(meta["musicbrainz_genres"])
+        # ⭐ A TRACK'S OWN GENRE EVIDENCE MUST NOT BE OVERWRITTEN BY THE ALBUM
+        # LIST. Only a track with no MusicBrainz genres of its own may take the
+        # album fill (or the track-level fallback when the album fetch skipped).
+        _own_mb_genres = (
+            str((_stored.get("musicbrainz_genres") if isinstance(_stored, dict) else "") or "")
+            .strip()
+        )
+        if not _own_mb_genres:
+            if _album_genre_fill and not _db_payload.get("genres"):
+                _db_payload["genres"] = _album_genre_fill
+            if not _db_payload.get("genres") and meta.get("musicbrainz_genres"):
+                # Track-level fallback when the release-level genre fetch did not
+                # run (the album fields were already inherited from siblings).
+                _db_payload["genres"] = str(meta["musicbrainz_genres"])
 
         if release_mbid and not _db_payload.get("musicbrainz_album_mbid"):
             _db_payload["musicbrainz_album_mbid"] = release_mbid

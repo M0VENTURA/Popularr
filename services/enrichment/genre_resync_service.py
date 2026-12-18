@@ -802,6 +802,23 @@ def resync_genres(
                 # population the report asks about.
                 unchanged_reasons["no_evidence"] += 1
                 existing_value = str(row.get("genres") or "").strip()
+                if purge_unsupported and existing_value:
+                    # Explicit purge request: a row with no provider evidence
+                    # has no supported genre answer, so clear it and let it be
+                    # re-evaluated when evidence arrives.
+                    changes.append((track_id, ""))
+                    changed_rows.append({
+                        "track_id": track_id,
+                        "title": str(row.get("title") or ""),
+                        "artist": str(row.get("artist") or ""),
+                        "album": str(row.get("album") or ""),
+                        "file_path": str(row.get("file_path") or ""),
+                        "before": existing_value,
+                        "after": "",
+                        "removed": ["NO_ALLOWED_EVIDENCE"],
+                    })
+                    needs_evidence.append(track_id)
+                    continue
                 if existing_value:
                     cleaned = _canonical_cleanup_genres(existing_value)
                     if cleaned and not _same_genre_value(existing_value, cleaned):

@@ -10,10 +10,9 @@ Rules implemented (per the approved review)
      keep them and mark NEEDS_EVIDENCE. Applies to studio and VA.
   2. METAL/ROCK ARBITRATION AT ALBUM LEVEL — the album only swings to a family
      when a MAJORITY of its tracks individually favour that family.
-  3. PUNK — `punk_rock` is read from the vocabulary; Discogs "Hardcore" on a
-     release whose Discogs genre is Rock maps to `hardcore_punk` (see
-     `_discogs_hardcore_is_punk`). Both are inert until the vocabulary change
-     lands, so the run is safe either way.
+  3. PUNK — Discogs "Hardcore" on a release whose Discogs genre list also names
+     Rock/Punk (and no metal-family value) maps to `hardcore_punk` via
+     `services.enrichment.genre_selection._discogs_hardcore_is_punk`.
 
 ⚠️ NOT APPLIED, NOT WRITTEN. ``session.rollback()`` and no UPDATE is emitted.
 """
@@ -136,16 +135,18 @@ def resolve(source_map, album_title="", family_majority=None):
 
 
 def track_family(rec):
-    """The family a TRACK's own evidence favours (rule 2's unit of account)."""
-    counts = Counter()
-    for vals in rec["prov"].values():
-        for v in vals:
-            cid = canon(v)
-            if cid and not is_marker(cid):
-                fam = family_of(cid)
-                if fam:
-                    counts[fam] += 1
-    return counts.most_common(1)[0][0] if counts else ""
+    """The family a TRACK's own evidence favours (rule 2's unit of account).
+
+    Uses the selector's own weighted candidates (and prefers a specific genre
+    over a bare family root) instead of counting raw provider tokens equally —
+    that raw count made a rock-heavy tag list outvote a Heavy Metal album.
+    """
+    return gs.dominant_evidence_family(
+        rec["prov"],
+        settings=SETTINGS,
+        vocab=vocab,
+        album_title=rec["album"],
+    )
 
 
 def album_majority(recs):
@@ -188,6 +189,10 @@ def build_record(r):
         if vals:
             prov[src] = vals
             groups[src] = grp
+    # Resolve Discogs' ambiguous "Hardcore" style against the release's own
+    # genre list BEFORE pool() strips the specificity-0 Rock/Punk context.
+    if "discogs" in prov:
+        prov["discogs"] = gs._remap_discogs_hardcore(prov["discogs"], vocab)
     live = str(r.get("is_live") or "0").lower() in ("1", "true", "yes", "t")
     return {
         "artist": (r.get("artist") or "").strip(),

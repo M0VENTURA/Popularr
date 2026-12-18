@@ -829,6 +829,58 @@ def _settings_from_config(settings: SelectionSettings | None) -> SelectionSettin
 # Candidate collection
 # ---------------------------------------------------------------------------
 
+def _discogs_hardcore_is_punk(raw_values: Iterable[Any], vocab: Vocabulary) -> bool:
+    """Discogs "Hardcore" on a Rock/Punk release means HARDCORE PUNK.
+
+    Discogs files the style "Hardcore" under its Rock genre, but the bare
+    vocabulary token ``Hardcore`` is the metallic-hardcore genre in the METAL
+    family. Taken literally, one Discogs "Hardcore" style pushed Bad Religion,
+    Misfits, AFI and Bratakus into the metal family (and left the punk-specific
+    ``hardcore_punk`` unnamed). The provider's own genre list carries the
+    context: a rock/punk catalogue value with no competing metal-family value
+    means the punk sense. A release that also names a metal genre (Metalcore,
+    Heavy Metal, Death Metal…) keeps the metallic reading.
+    """
+    tokens = [
+        str(value or "").strip()
+        for value in raw_values
+        if str(value or "").strip()
+    ]
+    if not any(token.casefold() == "hardcore" for token in tokens):
+        return False
+
+    has_rock_or_punk = False
+    has_other_metal = False
+    for token in tokens:
+        try:
+            classification = vocab.classify(token)
+        except Exception:
+            continue
+        canonical = str(classification.canonical or "").casefold()
+        family = str(classification.family or "").casefold()
+        if canonical and canonical != "hardcore" and family == "metal":
+            has_other_metal = True
+        if family in {"rock", "punk"} or canonical in {
+            "rock",
+            "punk",
+            "rock_and_roll",
+            "hardcore_punk",
+        }:
+            has_rock_or_punk = True
+    return has_rock_or_punk and not has_other_metal
+
+
+def _remap_discogs_hardcore(values: list[str], vocab: Vocabulary) -> list[str]:
+    """Replace Discogs' ambiguous "Hardcore" token with "Hardcore Punk" when the
+    release context says punk (see :func:`_discogs_hardcore_is_punk`)."""
+    if not _discogs_hardcore_is_punk(values, vocab):
+        return values
+    return [
+        "Hardcore Punk" if str(value or "").strip().casefold() == "hardcore" else value
+        for value in values
+    ]
+
+
 def collect_candidates(
     source_map: dict[str, Any],
     *,
@@ -902,6 +954,8 @@ def collect_candidates(
                 kept_raw.append(raw_item)
 
         parsed = tokenize_values(kept_raw, vocab)
+        if source == "discogs":
+            parsed = _remap_discogs_hardcore(parsed, vocab)
         alphabetically_sorted = values_are_alphabetical(parsed)
         entity_weight = settings.entity_weights.get(entity, DEFAULT_ENTITY_WEIGHTS[ENTITY_TRACK])
         source_weight = settings.source_weights.get(source, 0.10)
@@ -1105,6 +1159,62 @@ def apply_parent_support(
                 added = True
         if added:
             child.confidence = min(1.0, child.score / reference)
+
+
+def dominant_evidence_family(
+    source_map: dict[str, Any],
+    *,
+    vocab: Vocabulary | None = None,
+    settings: SelectionSettings | None = None,
+    album_title: str = "",
+    track_title: str = "",
+    release_types: Iterable[str] = (),
+) -> str:
+    """The family a track's own evidence favours, scored like the selector.
+
+    ⭐ THE ALBUM-MAJORITY UNIT OF ACCOUNT. The album-first safeguard asks which
+    family a MAJORITY OF TRACKS favours, but the first implementation counted
+    raw provider tokens equally: an album whose generic tags said "Rock" more
+    often than "Heavy Metal" read as a ROCK album (Black Label Society → Heavy
+    Metal/Southern Metal dropped), and Folk Punk was dropped from an album whose
+    tracks all had "Rock" in long tag lists. This computes the same weighted
+    candidates the selector sees, prefers a directly evidenced SPECIFIC genre
+    over a bare family root, and returns that candidate's family.
+    """
+    settings = settings or _settings_from_config(None)
+    vocab = vocab or get_vocabulary()
+    candidates, _moved = collect_candidates(
+        source_map,
+        vocab=vocab,
+        settings=settings,
+        album_title=album_title,
+        track_title=track_title,
+        release_types=release_types,
+    )
+    if not candidates:
+        return ""
+    score_candidates(candidates, settings=settings)
+    apply_parent_support(candidates, vocab=vocab, settings=settings)
+
+    marker_ids = _marker_genre_ids(vocab)
+    usable = [
+        candidate
+        for candidate in candidates
+        if candidate.genre_id not in marker_ids and float(candidate.score or 0.0) > 0.0
+    ]
+    specific = [candidate for candidate in usable if candidate.specificity > 0 or candidate.manual]
+    pool = specific or usable
+    if not pool:
+        return ""
+    best = max(
+        pool,
+        key=lambda candidate: (
+            float(candidate.score or 0.0),
+            int(candidate.specificity),
+            candidate.genre_id,
+        ),
+    )
+    return best.family or best.genre_id
 
 
 def compose_component_genres(
@@ -3626,6 +3736,19 @@ def select_album_or_track_genres(
     selected = remove_redundant_ancestors(
         selected, vocab=vocab, settings=settings, reasons=removed
     )
+    # ⭐ Removing that ancestor can drop the majority family back into a tie
+    # (a punk-majority album left with Hardcore Punk + Heavy Metal: the guard
+    # held 2-1 only because the redundant Punk root was still counted). Re-assert
+    # the lead, but DO NOT re-add a candidate redundancy just dropped — pass no
+    # restore pool so the guard only sheds minority-family slots.
+    if album_family_majority:
+        selected = enforce_album_family_majority(
+            selected,
+            [],
+            album_family_majority=album_family_majority,
+            reasons=removed,
+            max_core=settings.final_core_genres,
+        )
 
     # Musical genres first, markers last — the contract the playlist builder
     # reads. ``_pool_markers`` was split out before the trim.
