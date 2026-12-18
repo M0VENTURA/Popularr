@@ -7,6 +7,31 @@ from __future__ import annotations
 # =============================================================================
 
 TABLES_TO_ENSURE: dict[str, str] = {
+    # Durable queue for cover lookups that hit a MusicBrainz outage (503 /
+    # open circuit breaker). The cover pass records confirmed hits inline,
+    # marks the pass incomplete, and never clears verdicts or writes tags while
+    # rows are pending. A low-concurrency worker retries with progressive
+    # backoff once the breaker is closed.
+    "cover_retry_queue": """
+        CREATE TABLE IF NOT EXISTS cover_retry_queue (
+            retry_key TEXT PRIMARY KEY,
+            track_id TEXT,
+            scope_type TEXT NOT NULL DEFAULT 'track',
+            scope_key TEXT,
+            artist TEXT,
+            album TEXT,
+            work_mbid TEXT,
+            recording_mbid TEXT,
+            title TEXT,
+            lookup_metadata TEXT,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            next_retry_at TIMESTAMP,
+            last_error TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
     # Resume state for a long Rating V2 write. A DB restart mid-run no longer
     # forces the diagnostics to be rewritten from the first batch; the cursor is
     # the last track id committed and `computed_at` is the run's own timestamp.

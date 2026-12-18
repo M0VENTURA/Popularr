@@ -1832,12 +1832,25 @@ def _run_album_cover_detection(artist: str, album: str, tracks: list[dict[str, A
             force=_force_covers,
             recording_details=options.get("album_recording_details") or None,
         ) or []
+        _pass_counts = dict(getattr(_results, "pass_counts", None) or {})
+        try:
+            from services.enrichment.cover_retry_queue import has_pending_for_album
+
+            if has_pending_for_album(artist, album):
+                _pass_counts["retry_pending"] = True
+        except Exception:
+            pass
+        options["_last_cover_pass_state"] = _pass_counts
         return {
             str(r.get("track_id"))
             for r in _results
             if isinstance(r, dict) and r.get("track_id") and r.get("is_cover")
         }
     except Exception as exc:
+        options["_last_cover_pass_state"] = {
+            "incomplete": True,
+            "incomplete_reason": str(exc),
+        }
         logger.debug("Cover detection failed", artist=artist, album=album, error=str(exc))
         # ⚠️ Also surfaced on the scan log: the failure used to reach only
         # ``debug.log``, so a pass that silently did nothing looked exactly like
@@ -5650,7 +5663,25 @@ def run_scan(
                         )
 
                 # --- FILE TAG SYNC ---
-                if not options.get("popularity_only") and not options.get("singles_detection_only"):
+                _cover_pass_state = options.get("_last_cover_pass_state") or {}
+                _cover_retry_block = bool(
+                    _cover_pass_state.get("incomplete")
+                    or int(_cover_pass_state.get("dropped_requests") or 0) > 0
+                    or _cover_pass_state.get("retry_pending")
+                )
+                if not _cover_retry_block:
+                    try:
+                        from services.enrichment.cover_retry_queue import has_pending_for_album
+
+                        _cover_retry_block = bool(has_pending_for_album(artist, album))
+                    except Exception:
+                        _cover_retry_block = False
+                if _cover_retry_block:
+                    log_unified(
+                        f"[TAG_SYNC] Deferring file tag writes for '{album}': "
+                        "cover lookups incomplete or queued for retry"
+                    )
+                if not options.get("popularity_only") and not options.get("singles_detection_only") and not _cover_retry_block:
                     try:
                         log_unified(f"[TAG_SYNC] Syncing cleaned metadata to audio files for '{album}'...")
                         # Scope the file pass to the tracks whose file-relevant

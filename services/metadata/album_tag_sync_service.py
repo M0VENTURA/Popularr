@@ -1283,7 +1283,6 @@ def _select_track_own_genres(
     return out
 
 
-from services.catalogue_mutation_lock import locked
 
 
 #: Bump when the file-writer rules change in a way that existing files must be
@@ -1373,7 +1372,6 @@ def _mark_album_tag_revision_current(artist: str, album: str) -> None:
         )
 
 
-@locked("file_tag_write")
 def sync_album_file_tags(
     artist: str,
     album: str,
@@ -1382,6 +1380,50 @@ def sync_album_file_tags(
     previous_genres: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Fill missing file tags + record corrections for one album's tracks.
+
+    Network I/O (the MusicBrainz release lookup used for the perfect-match
+    check) runs BEFORE the catalogue mutation lock is acquired; the locked
+    implementation only does DB/file writes. A lock timeout fails fast instead
+    of retrying inline.
+    """
+    from services.catalogue_mutation_lock import catalogue_mutation_lock
+
+    release_prefetch: tuple[str, dict[tuple[int, int], dict[str, Any]], int] = ("", {}, 0)
+    try:
+        _pre_tracks = _load_fresh_tracks(artist, album)
+        if _pre_tracks:
+            release_prefetch = _resolve_mb_release(_pre_tracks)
+    except Exception:
+        release_prefetch = ("", {}, 0)
+
+    with catalogue_mutation_lock("file_tag_write", timeout=30.0) as _acquired:
+        if not _acquired:
+            return {
+                "artist": artist,
+                "album": album,
+                "skipped": "catalogue_lock_timeout",
+                "files_updated": 0,
+                "corrections_recorded": 0,
+            }
+        return _sync_album_file_tags_locked(
+            artist,
+            album,
+            corrected_title_ids=corrected_title_ids,
+            changed_track_ids=changed_track_ids,
+            previous_genres=previous_genres,
+            _prefetched_release=release_prefetch,
+        )
+
+
+def _sync_album_file_tags_locked(
+    artist: str,
+    album: str,
+    corrected_title_ids: set[str] | None = None,
+    changed_track_ids: set[str] | None = None,
+    previous_genres: dict[str, Any] | None = None,
+    _prefetched_release: tuple[str, dict[tuple[int, int], dict[str, Any]], int] | None = None,
+) -> dict[str, Any]:
+    """Locked body of :func:`sync_album_file_tags`.
 
     ``corrected_title_ids`` — the set of track ids whose ``title`` the scan
     JUST corrected (a MusicBrainz release-tracklist title promoted to the DB
@@ -1417,6 +1459,19 @@ def sync_album_file_tags(
     ``_is_perfect_match`` (which requires ``len(tracks) == mb_count``) always
     failed and the year majority vote ran on a partial album.
     """
+    try:
+        from services.enrichment.cover_retry_queue import has_pending_for_album
+
+        if has_pending_for_album(artist, album):
+            return {
+                "artist": artist,
+                "album": album,
+                "skipped": "cover_retry_pending",
+                "files_updated": 0,
+                "corrections_recorded": 0,
+            }
+    except Exception:
+        pass
     try:
         from helpers.config_helpers import get_tagging_config
         tagging = get_tagging_config()
@@ -1575,7 +1630,12 @@ def sync_album_file_tags(
     album_year = _resolve_album_year(tracks)
     album_edition_year = _resolve_album_edition_year(tracks)
     
-    release_mbid, mb_index, mb_count = _resolve_mb_release(tracks)
+    if _prefetched_release is not None:
+        release_mbid, mb_index, mb_count = _prefetched_release
+    else:
+        # Direct/internal call: never perform the network lookup while the
+        # catalogue lock is held.
+        release_mbid, mb_index, mb_count = ("", {}, 0)
     perfect = bool(release_mbid) and _is_perfect_match(tracks, mb_index, mb_count)
 
     # ── ONE canonical set of album-level values for the whole album ───────
@@ -1830,6 +1890,18 @@ def run_deferred_tag_write(payload: dict[str, Any]) -> dict[str, Any]:
     tracks = [t for t in (payload.get("tracks") or []) if isinstance(t, dict)]
     if not tracks:
         return {"files_updated": 0, "corrections_recorded": 0, "tracks": 0}
+    try:
+        from services.enrichment.cover_retry_queue import has_pending_for_album
+
+        if has_pending_for_album(artist, album):
+            return {
+                "files_updated": 0,
+                "corrections_recorded": 0,
+                "tracks": len(tracks),
+                "skipped": "cover_retry_pending",
+            }
+    except Exception:
+        pass
 
     context = {
         "album_year": str(payload.get("album_year") or ""),
@@ -1852,7 +1924,8 @@ def run_deferred_tag_write(payload: dict[str, Any]) -> dict[str, Any]:
             flush_rescan_if_required,
         )
 
-        flush_rescan_if_required("background file tag write")
+        if files_updated or corrections_recorded:
+            flush_rescan_if_required("background file tag write")
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("Background tag write: rescan request failed", error=str(exc))
 

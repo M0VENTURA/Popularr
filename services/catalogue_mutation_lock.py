@@ -30,49 +30,74 @@ _FG_HOLDERS = 0
 
 
 @contextmanager
-def _priority_process_lock() -> Iterator[None]:
-    """Prefer page work over queued background mutations in this process."""
+def _priority_process_lock(timeout: float | None = None) -> Iterator[bool]:
+    """Prefer page work over queued background mutations in this process.
+
+    ``timeout`` bounds the wait so a caller can fail fast instead of parking
+    forever behind a stuck holder. Yields whether the lock was acquired.
+    """
     global _FG_WAITERS, _FG_HOLDERS
+    deadline = time.monotonic() + timeout if timeout is not None else None
+
+    def _acquire_remaining() -> bool:
+        if deadline is None:
+            _PROCESS_LOCK.acquire()
+            return True
+        return bool(_PROCESS_LOCK.acquire(timeout=max(0.0, deadline - time.monotonic())))
+
     if int(getattr(_STATE, "depth", 0) or 0) > 0:
-        _PROCESS_LOCK.acquire()
+        acquired = _acquire_remaining()
         try:
-            yield
+            yield acquired
         finally:
-            _PROCESS_LOCK.release()
+            if acquired:
+                _PROCESS_LOCK.release()
         return
 
     foreground = is_foreground()
     if not foreground:
         with _PRIORITY_COND:
             while _FG_WAITERS > 0 or _FG_HOLDERS > 0:
-                _PRIORITY_COND.wait(0.05)
-        _PROCESS_LOCK.acquire()
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    _PRIORITY_COND.wait(min(0.05, remaining))
+                else:
+                    _PRIORITY_COND.wait(0.05)
+            blocked_by_fg = bool(_FG_WAITERS > 0 or _FG_HOLDERS > 0)
+        if blocked_by_fg and deadline is not None and time.monotonic() >= deadline:
+            yield False
+            return
+        acquired = _acquire_remaining()
         try:
-            yield
+            yield acquired
         finally:
-            _PROCESS_LOCK.release()
+            if acquired:
+                _PROCESS_LOCK.release()
         return
 
     with _PRIORITY_COND:
         _FG_WAITERS += 1
     acquired = False
     try:
-        _PROCESS_LOCK.acquire()
-        acquired = True
+        acquired = _acquire_remaining()
     finally:
         with _PRIORITY_COND:
-            _FG_WAITERS -= 1
+            _FG_WAITERS = max(0, _FG_WAITERS - 1)
             if acquired:
                 _FG_HOLDERS += 1
+            _PRIORITY_COND.notify_all()
+    if not acquired:
+        yield False
+        return
     try:
-        yield
+        yield True
     finally:
         with _PRIORITY_COND:
-            if acquired:
-                _FG_HOLDERS = max(0, _FG_HOLDERS - 1)
+            _FG_HOLDERS = max(0, _FG_HOLDERS - 1)
             _PRIORITY_COND.notify_all()
-        if acquired:
-            _PROCESS_LOCK.release()
+        _PROCESS_LOCK.release()
 
 
 def _lock_path() -> str:
@@ -167,6 +192,42 @@ def force_release_stale_lock(*, force: bool = False) -> dict[str, Any]:
     return {"released": True, "forced": bool(force)}
 
 
+def _try_exclusive_file_lock(handle: Any) -> bool:
+    try:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except ImportError:
+        import msvcrt
+
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    except OSError:
+        return False
+
+
+def _unlock_file(handle: Any) -> None:
+    try:
+        try:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except ImportError:
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    except Exception:
+        pass
+    try:
+        handle.close()
+    except Exception:
+        pass
+
+
 @contextmanager
 def catalogue_mutation_lock(
     reason: str,
@@ -174,78 +235,104 @@ def catalogue_mutation_lock(
     nonblocking: bool = False,
     timeout: float | None = 30.0,
 ) -> Iterator[bool]:
-    with _priority_process_lock():
-        depth = int(getattr(_STATE, "depth", 0) or 0)
-        if depth:
+    """Acquire the cross-process catalogue lock with bounded waiting.
+
+    Lock-acquisition polling sleeps happen OUTSIDE ``_priority_process_lock`` so
+    a blocked background mutation never starves page/foreground work. Once the
+    lock cannot be acquired within the finite timeout the caller gets ``False``
+    immediately (fail fast) and must release/skip rather than retrying inline.
+    """
+    depth = int(getattr(_STATE, "depth", 0) or 0)
+    if depth:
+        with _priority_process_lock(timeout=0.0 if nonblocking else None) as got_proc:
+            if not got_proc:
+                yield False
+                return
             _STATE.depth = depth + 1
             try:
                 yield True
             finally:
                 _STATE.depth = depth
-            return
+        return
+
+    deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
+    handle = None
+    acquired = False
+    try:
+        path = _lock_path()
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        handle = open(path, "a+")
+    except Exception:
         handle = None
-        acquired = False
-        try:
-            path = _lock_path()
-            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-            handle = open(path, "a+")
-            deadline = time.monotonic() + float(timeout) if timeout is not None else None
-            while True:
+
+    while True:
+        remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+        if nonblocking:
+            proc_timeout = 0.0
+        elif remaining is None:
+            proc_timeout = None
+        else:
+            if remaining <= 0:
+                break
+            proc_timeout = remaining
+        with _priority_process_lock(timeout=proc_timeout) as got_proc:
+            if not got_proc:
+                break
+            if handle is None:
+                # Filesystem unavailable: keep the in-process guard semantics.
+                acquired = True
+            else:
+                acquired = _try_exclusive_file_lock(handle)
+            if acquired:
+                _write_meta(reason)
+                _STATE.depth = 1
                 try:
-                    import fcntl
-
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    acquired = True
-                except ImportError:
-                    import msvcrt
-
+                    yield True
+                finally:
+                    _STATE.depth = 0
                     try:
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                        acquired = True
+                        os.unlink(_meta_path())
                     except OSError:
-                        acquired = False
-                except OSError:
-                    acquired = False
-                if acquired or nonblocking or deadline is None or time.monotonic() >= deadline:
-                    break
-                time.sleep(0.2)
-        except Exception:
-            acquired = True
-        if not acquired:
-            if handle:
-                handle.close()
-            yield False
-            return
-        _write_meta(reason)
-        _STATE.depth = 1
+                        pass
+                    if handle is not None:
+                        _unlock_file(handle)
+                return
+        # File lock is held by another process. Sleep OUTSIDE the process lock
+        # so foreground page work can proceed while we wait.
+        if nonblocking:
+            break
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(0.2, max(0.01, left)))
+        else:
+            time.sleep(0.2)
+
+    if handle is not None:
         try:
-            yield True
-        finally:
-            _STATE.depth = 0
-            try:
-                os.unlink(_meta_path())
-            except OSError:
-                pass
-            try:
-                if handle is not None:
-                    try:
-                        import fcntl
-
-                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-                    except ImportError:
-                        import msvcrt
-
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                    handle.close()
-            except Exception:
-                pass
+            handle.close()
+        except Exception:
+            pass
+    yield False
 
 
 def locked(reason: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            with catalogue_mutation_lock(reason):
+            with catalogue_mutation_lock(reason) as acquired:
+                if not acquired:
+                    try:
+                        import structlog
+
+                        structlog.get_logger(__name__).warning(
+                            "Catalogue mutation lock timed out — skipping mutation",
+                            reason=reason,
+                        )
+                    except Exception:
+                        pass
+                    return None
                 return fn(*args, **kwargs)
 
         return wrapper

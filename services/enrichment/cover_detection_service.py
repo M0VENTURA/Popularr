@@ -119,6 +119,38 @@ def _load_tracks(where_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]
     return [_track_from_row(row) for row in rows]
 
 
+def load_tracks_for_album(artist: str, album: str) -> list[dict[str, Any]]:
+    """Public album loader used by the durable cover-retry worker."""
+    try:
+        return _load_tracks(
+            "LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
+            "AND LOWER(COALESCE(album, '')) = LOWER(:album)",
+            {"artist": artist, "album": album},
+        )
+    except Exception as exc:
+        logger.debug(
+            "Cover retry track load failed",
+            artist=artist, album=album, error=str(exc),
+        )
+        return []
+
+
+class CoverPassResults(list):
+    """List of cover results carrying the detector's pass summary counts."""
+
+    def __init__(self, results: list[dict[str, Any]], pass_counts: dict[str, Any] | None = None):
+        super().__init__(results or [])
+        self.pass_counts = dict(pass_counts or {})
+
+    @property
+    def incomplete(self) -> bool:
+        return bool(self.pass_counts.get("incomplete"))
+
+    @property
+    def dropped_requests(self) -> int:
+        return int(self.pass_counts.get("dropped_requests") or 0)
+
+
 def _detect_for_tracks(
     tracks: list[dict[str, Any]],
     artist_name: str,
@@ -173,11 +205,14 @@ def _detect_for_tracks(
             if summary:
                 published = True
                 for key in (
-                    "cover_total", "new_count", "repaired_count", "dropped_requests"
+                    "cover_total", "new_count", "repaired_count", "dropped_requests",
+                    "retry_queued",
                 ):
                     counts[key] = counts.get(key, 0) + int(summary.get(key) or 0)
                 if summary.get("incomplete"):
                     counts["incomplete"] = True
+                if str(summary.get("incomplete_reason") or ""):
+                    counts["incomplete_reason"] = summary.get("incomplete_reason")
         except Exception as exc:
             logger.warning(
                 "Cover detection failed for album",
@@ -614,9 +649,13 @@ def detect_covers_for_album(
     """
     try:
         detector = CoverDetector(db_connection=conn)
-        return detector.detect_covers_for_album(
+        results = detector.detect_covers_for_album(
             album=album, artist=artist, tracks=tracks, force=force,
             recording_details=recording_details,
+        )
+        return CoverPassResults(
+            list(results or []),
+            getattr(detector, "last_pass_counts", None) or {},
         )
     except Exception as exc:
         logger.warning(
@@ -625,7 +664,7 @@ def detect_covers_for_album(
             artist=artist,
             error=str(exc),
         )
-        return []
+        return CoverPassResults([], {"incomplete": True, "incomplete_reason": str(exc)})
 
 
 #: ⭐ ONE QUICK-CHECK DETECTOR PER WORKER THREAD.

@@ -364,6 +364,7 @@ _JOB_LOCK_KEY_MAP = {
     "download_queue_processor": "popularr_scheduler_download_queue",
     "queue_processor_watchdog": "popularr_scheduler_queue_watchdog",
     "rating_push_drain": "popularr_scheduler_rating_push",
+    "cover_retry_drain": "popularr_scheduler_cover_retry",
     "missing_releases_scan": "popularr_scheduler_missing_releases",
     "upcoming_wikipedia_scrape": "popularr_scheduler_upcoming_wikipedia",
     "upcoming_musicbrainz_scan": "popularr_scheduler_upcoming_musicbrainz",
@@ -968,6 +969,27 @@ def _register_default_jobs(
         except Exception as exc:
             logger.warning("APScheduler failed to register rating_push_drain", error=str(exc))
 
+    # ── Cover lookup retry drain ──
+    #
+    # MusicBrainz 503s leave failed cover lookups in ``cover_retry_queue``.
+    # The scan itself never clears verdicts/writes tags while incomplete; this
+    # low-concurrency job drains the queue once the breaker closes, respecting
+    # progressive backoff and the breaker reset time.
+    cover_retry_interval = _interval("cover_retry_drain", "interval_minutes", 1)
+    if cover_retry_interval <= 0 or not _enabled("cover_retry_drain", None, True):
+        _remove_job("cover_retry_drain")
+    else:
+        try:
+            _put(
+                "cover_retry_drain", "Drain queued cover-detection MusicBrainz retries",
+                IntervalTrigger(minutes=cover_retry_interval),
+                func=_run_cover_retry_drain_job,
+                max_instances=1,
+                coalesce=True,
+            )
+        except Exception as exc:
+            logger.warning("APScheduler failed to register cover_retry_drain", error=str(exc))
+
     # ── Missing releases scan ──
     try:
         from helpers.config_helpers import get_config as _get_config
@@ -1183,6 +1205,33 @@ def _run_rating_push_drain_job() -> None:
             )
         except Exception as exc:
             logger.warning("rating_push_drain tick failed", error=str(exc))
+
+
+def _run_cover_retry_drain_job() -> None:
+    """Drain failed cover lookups once MusicBrainz is healthy again."""
+    with _job_tick_lock("cover_retry_drain") as _acquired:
+        if not _acquired:
+            logger.debug("Skipping cover_retry_drain tick — another worker holds the lock")
+            return
+        try:
+            from services.enrichment.cover_retry_queue import (
+                backlog_count,
+                drain_cover_retry_queue,
+            )
+
+            if backlog_count() <= 0:
+                return
+            stats = drain_cover_retry_queue(limit=50, workers=1)
+            logger.info(
+                "Drained the cover retry queue",
+                processed=stats.get("processed", 0),
+                completed=stats.get("completed", 0),
+                retry=stats.get("retry", 0),
+                backlog=stats.get("backlog", 0),
+                deferred=stats.get("deferred", False),
+            )
+        except Exception as exc:
+            logger.warning("cover_retry_drain tick failed", error=str(exc))
 
 
 def _run_missing_releases_job() -> None:

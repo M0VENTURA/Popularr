@@ -153,7 +153,9 @@ def _recreate_test_schema():
         """,
     }
     with engine.begin() as conn:
-        for _name in ("album_art", "missing_releases", "artist_aliases",
+        for _name in (
+                      "cover_retry_queue",
+                      "album_art", "missing_releases", "artist_aliases",
                       # The playlist index (migration 025). In this list rather
                       # than the ORM because the tables are declared in
                       # TABLES_TO_ENSURE only. Their absence is SILENT: the
@@ -176,7 +178,26 @@ def _recreate_test_schema():
             _ddl = _sqlite_ddl_overrides.get(_name) or TABLES_TO_ENSURE.get(_name)
             if _ddl:
                 conn.execute(_text(_ddl))
+    # Durable cover-retry rows + the in-process rescan hold must not leak
+    # between tests (an outage test intentionally leaves pending rows behind).
+    try:
+        from services.enrichment.cover_retry_queue import release_rescan_hold
+
+        release_rescan_hold()
+    except Exception:
+        pass
+    try:
+        with engine.begin() as conn:
+            conn.execute(_text("DELETE FROM cover_retry_queue"))
+    except Exception:
+        pass
     yield
+    try:
+        from services.enrichment.cover_retry_queue import release_rescan_hold
+
+        release_rescan_hold()
+    except Exception:
+        pass
 
 
 @pytest.fixture(autouse=True)

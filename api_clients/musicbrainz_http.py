@@ -204,6 +204,19 @@ def circuit_remaining_seconds() -> float:
     with _CIRCUIT_LOCK:
         return max(0.0, _CIRCUIT_OPEN_UNTIL - time.monotonic())
 
+
+def circuit_reset_at() -> float:
+    """Unix epoch timestamp when the breaker closes (0.0 when already closed)."""
+    remaining = circuit_remaining_seconds()
+    if remaining <= 0:
+        return 0.0
+    return time.time() + remaining
+
+
+def breaker_reset_at() -> float:
+    """Alias used by retry workers deciding when MusicBrainz is safe again."""
+    return circuit_reset_at()
+
 #: ONE include set for every recording lookup. ``get_recording`` fetches this
 #: superset for any request it covers and caches it under the MBID alone, so
 #: the metadata scan, the album batch and the cover pass share ONE request per

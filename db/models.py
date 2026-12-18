@@ -824,3 +824,34 @@ class PlaylistSongRejection(Base):
     last_seen: Mapped[datetime | None] = mapped_column(
         DateTime, server_default=text("CURRENT_TIMESTAMP")
     )
+
+
+# =============================================================================
+# cover_retry_queue
+# =============================================================================
+
+class CoverRetryQueue(Base):
+    """Durable retry queue for cover lookups hit by a MusicBrainz outage."""
+
+    __tablename__ = "cover_retry_queue"
+
+    retry_key: Mapped[str] = mapped_column(String, primary_key=True)
+    track_id: Mapped[str | None] = mapped_column(String)
+    scope_type: Mapped[str] = mapped_column(String, nullable=False, default="track")
+    scope_key: Mapped[str | None] = mapped_column(String)
+    artist: Mapped[str | None] = mapped_column(String)
+    album: Mapped[str | None] = mapped_column(String)
+    work_mbid: Mapped[str | None] = mapped_column(String)
+    recording_mbid: Mapped[str | None] = mapped_column(String)
+    title: Mapped[str | None] = mapped_column(String)
+    lookup_metadata: Mapped[str | None] = mapped_column(Text)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="pending")
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP")
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP")
+    )

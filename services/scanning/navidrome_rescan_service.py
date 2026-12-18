@@ -216,6 +216,16 @@ def flush_rescan_if_required(reason: str | None = None) -> bool:
     if _defer_depth() > 0:
         # A batch is in progress: keep the requirement for its final flush.
         return True
+    try:
+        from services.enrichment.cover_retry_queue import rescan_blocked
+
+        if rescan_blocked():
+            logger.debug(
+                "Navidrome rescan deferred — cover lookups incomplete/retry pending"
+            )
+            return False
+    except Exception:
+        pass
     with _required_lock:
         if not _required:
             return True
@@ -281,6 +291,22 @@ def request_rescan(reason: str = "metadata save") -> bool:
         # Deferred, not dropped: the batch's final flush sends this one scan.
         mark_rescan_required(reason)
         return True
+
+    try:
+        from services.enrichment.cover_retry_queue import rescan_blocked
+
+        if rescan_blocked():
+            # Do not start a Navidrome scan while cover lookups are incomplete
+            # or queued for retry: the files may still change once the lookups
+            # resolve. Keep the requirement for the clean retry worker.
+            mark_rescan_required(reason)
+            logger.debug(
+                "Navidrome rescan deferred — cover lookups incomplete/retry pending",
+                reason=reason,
+            )
+            return True
+    except Exception:
+        pass
 
     from services.scanning.navidrome_scan_service import get_navidrome_config
 
