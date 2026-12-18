@@ -122,17 +122,18 @@ class TestTheWriterFallbackNamesTheBandNotTheWriter:
         }
         assert result["artist"] != "Animal"
 
-    def test_the_writers_name_is_used_when_no_performing_identity_is_linked(
-        self,
-    ) -> None:
+    def test_a_bare_writer_name_is_never_used_as_the_artist(self) -> None:
+        """A composer/lyricist is not a performing identity.
+
+        Reported regression: Various Artists covers showed the writer as the
+        cover artist ("Torn (Scott Cutler Cover)" for Neck Deep instead of
+        Ednaswap). When no band/alias is linked, the correct answer is
+        inconclusive (``None``) — not the writer's personal name.
+        """
         mb = _StubMB([CLIVE])
         result = _detector(mb)._writer_from_cover_work({WORK_ID}, performer=PERFORMER)
 
-        assert result == {
-            "artist": "Clive Blake",
-            "year": None,
-            "confidence": "medium",
-        }
+        assert result is None
 
 
 class TestAGuestCreditIsNeverTheOriginalArtist:

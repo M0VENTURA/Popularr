@@ -192,6 +192,16 @@ _MISS = object()
 _WRITER_RELATION_TYPES = frozenset({"composer", "writer", "lyricist"})
 
 
+def _mb_circuit_drops() -> int:
+    """The MusicBrainz circuit breaker's running drop counter."""
+    try:
+        from api_clients.musicbrainz_http import circuit_drop_count
+
+        return int(circuit_drop_count() or 0)
+    except Exception:
+        return 0
+
+
 def _checked_fresh(checked_ts: Any) -> bool:
     """True when the cover-verdict timestamp is within the configured window."""
     try:
@@ -1071,20 +1081,40 @@ class CoverDetector:
         if not work_mbid or not performer or is_track_artist_placeholder(performer):
             return None
 
+        drops_before = _mb_circuit_drops()
+
         work_title, writers = self._work_writers(work_mbid)
 
         # If the performer wrote the work they are the originator, not a cover.
         if allow_writer_check and self._performer_wrote_work(work_mbid, performer):
             return {}
 
+        writer_ids = {
+            str(w.get("id") or "").strip()
+            for w in writers
+            if str(w.get("id") or "").strip()
+        }
+        ranked_writer_candidates = self._ranked_writer_candidates(writers)
         writer_candidate_names = [
             str(name or "").strip()
-            for _aid, name in self._ranked_writer_candidates(writers)
+            for _aid, name in ranked_writer_candidates
             if str(name or "").strip()
+        ]
+        # Performing identities (bands/aliases) linked to a writer. A personal
+        # writer credit is NOT the original performer when their band recorded
+        # the song (Torn: Scott Cutler/Anne Preven → Ednaswap).
+        writer_performer_names = [
+            str(name or "").strip()
+            for aid, name in ranked_writer_candidates
+            if str(aid or "").strip() not in writer_ids and str(name or "").strip()
         ]
 
         recordings = self._collect_work_recordings(work_mbid)
         if not recordings:
+            return None
+        if _mb_circuit_drops() != drops_before:
+            # MusicBrainz dropped requests during the lookup: this is an
+            # incomplete candidate set, not a verdict.
             return None
 
         performer_key = (
@@ -1138,10 +1168,16 @@ class CoverDetector:
                         _same_artist(rec_artist, name)
                         for name in writer_candidate_names
                     ),
+                    "is_writer_performer": any(
+                        _same_artist(rec_artist, name)
+                        for name in writer_performer_names
+                    ),
                 }
             )
 
         if not candidates:
+            if _mb_circuit_drops() != drops_before:
+                return None
             # Only the performer's own recordings (or nothing usable) are on
             # the work: a conclusive negative if the performer is present.
             return {} if performer_on_work else None
@@ -1193,8 +1229,15 @@ class CoverDetector:
                         _same_artist(artist, name)
                         for name in writer_candidate_names
                     ),
+                    "is_writer_performer": any(
+                        _same_artist(artist, name)
+                        for name in writer_performer_names
+                    ),
                 }
             )
+
+        if _mb_circuit_drops() != drops_before:
+            return None
 
         # Is the performer's own recording able to prove they came first?
         # ``performer_is_cover_act`` matters: when the performer's own recording
@@ -1253,6 +1296,9 @@ class CoverDetector:
         best_artist = str(best.get("artist") or "").strip()
         if not best_artist or _same_artist(best_artist, performer):
             return {}
+
+        if _mb_circuit_drops() != drops_before:
+            return None
 
         return {
             "artist": best_artist,
@@ -1355,17 +1401,25 @@ class CoverDetector:
     ) -> dict[str, Any] | None:
         """Rank recordings MusicBrainz does NOT flag as covers.
 
-        Order: a writer performing their own song on an artist-owned release or
-        single (Lennon's "Imagine"), then the song's own single, then the
-        most-listened performer (huge works only — dates are unreliable there),
-        then an artist-owned release, then the canonical release count, then the
-        earliest date.
+        Order: a performer linked to the work's writers (their band/alias)
+        performing it, then a writer performing their own song on an
+        artist-owned release or single (Lennon's "Imagine"), then the song's own
+        single, then the most-listened performer (huge works only — dates are
+        unreliable there), then an artist-owned release, then the canonical
+        release count, then the earliest date.
 
-        ⚠️ THE BARE WRITER CASE. Reported: on Various Artists compilations a
-        track was attributed to a LATER artist, because the true original's
-        recording carried no release data at all and was therefore not ranked as
-        a writer-original. A writer-performer whose recording has NO release
-        information (``release_count == 0``) is now still eligible.
+        ⚠️ A WRITER IS NOT THE PERFORMING ARTIST. A work's composer/lyricist
+        often has a bootleg or demo recording under their own name (Torn:
+        "Anne Preven & Scott Cutler" on a Howard Stern bootleg) while the
+        original is the writer's BAND (Ednaswap). Rank the writer-linked
+        PERFORMER (band/alias) first, and never let a personal writer credit
+        outrank an earlier artist-owned/single recording by someone else.
+
+        ⚠️ THE BARE WRITER CASE. On Various Artists compilations a track was
+        attributed to a LATER artist, because the true original's recording
+        carried no release data at all. A writer-performer whose recording has
+        NO release information (``release_count == 0``) is still eligible when
+        no earlier commercial original exists.
 
         It is deliberately NOT "every writer wins". A COMPOSER's own score
         recording is also 'a writer performing the work', but it is not the
@@ -1385,6 +1439,12 @@ class CoverDetector:
                 c.get("key") or "9999-99-99",
             )
 
+        writer_performers = [
+            c for c in unflagged if c.get("is_writer_performer")
+        ]
+        if writer_performers:
+            return min(writer_performers, key=_writer_rank)
+
         writer_originals = [
             c
             for c in unflagged
@@ -1399,7 +1459,16 @@ class CoverDetector:
             )
         ]
         if writer_originals:
-            return min(writer_originals, key=_writer_rank)
+            best_writer = min(writer_originals, key=_writer_rank)
+            writer_key = str(best_writer.get("key") or "9999-99-99")
+            earlier_commercial = any(
+                not c.get("is_writer")
+                and (c.get("own_release") or c.get("single_release"))
+                and str(c.get("key") or "9999-99-99") <= writer_key
+                for c in unflagged
+            )
+            if not earlier_commercial:
+                return best_writer
 
         singles = [c for c in unflagged if c.get("single_release")]
         if singles:
@@ -3113,6 +3182,7 @@ class CoverDetector:
         writer-linked candidate and no other writer-linked candidate recorded
         it earlier.
         """
+        drops_before = _mb_circuit_drops()
         for work_id in sorted(work_ids or ()):
             work_title, writers = self._work_writers(work_id)
             if not writers:
@@ -3233,6 +3303,9 @@ class CoverDetector:
                             )
                             if best is not None:
                                 break
+
+            if _mb_circuit_drops() != drops_before:
+                return None
 
             if performer_is_writer_candidate:
                 if best is None:
@@ -3536,12 +3609,20 @@ class CoverDetector:
     ) -> dict[str, Any] | None:
         """Last resort for a STATED cover whose original recording is unknown.
 
-        ⚠️ A WORK's writer is not necessarily its PERFORMER. "So What?" credits
+        ⚠️ A WORK's writer is NOT its PERFORMING ARTIST. "So What?" credits
         Nick Culmer, whose performing alias is "Animal" — reporting the writer
         produced a "(Animal Cover)" verdict instead of the band that released
-        it. So the writer's BAND is preferred; the writer's own name is used
-        only when no performing identity is linked at all.
+        it. Commercial covers on Various Artists compilations showed the same
+        regression: "Torn (Scott Cutler Cover)" instead of Ednaswap because
+        Scott Cutler is a writer, not the original performer.
+
+        Only a performing identity linked to a writer (their band, then an
+        alias) is ever returned. A bare composer/lyricist name is never
+        attributed as the original artist — if no performing identity is known
+        (or the MusicBrainz lookups were dropped mid-request) the verdict is
+        inconclusive (``None``) so a later pass can resolve it.
         """
+        drops_before = _mb_circuit_drops()
         for work_id in sorted(work_ids or ()):
             try:
                 work = _ngs_relations(self.mb.get_work(work_id, inc="artist-rels") or {})
@@ -3562,26 +3643,43 @@ class CoverDetector:
             written = [w["name"] for w in writers if w.get("name")]
             # ⭐ The work's own PERFORMANCES before its writers. A composer is
             # not an artist: "My Heart Will Go On" is written by James Horner
-            # (and Will Jennings), but the original ARTIST is Céline Dion. The
-            # writer fallback below is only for a work with no usable recording.
+            # (and Will Jennings), but the original ARTIST is Céline Dion.
             performed = self._earliest_performed_recording(
                 work_id, performer, written,
             )
             if performed:
+                if _mb_circuit_drops() != drops_before:
+                    return None
                 return {**performed, "confidence": "medium"}
 
+            aliases: list[str] = []
             for writer in writers:
                 for linked in self._artist_bands(writer["id"]):
-                    if linked.get("kind") != "band":
+                    kind = linked.get("kind")
+                    if kind not in {"band", "alias"}:
                         continue
-                    band = str(linked.get("name") or "").strip()
-                    if band and not (performer and _same_artist(band, performer)):
-                        return {"artist": band, "year": None, "confidence": "medium"}
-
-            for writer in writers:
-                name = writer["name"]
-                if name and not (performer and _same_artist(name, performer)):
-                    return {"artist": name, "year": None, "confidence": "medium"}
+                    linked_name = str(linked.get("name") or "").strip()
+                    if not linked_name or (
+                        performer and _same_artist(linked_name, performer)
+                    ):
+                        continue
+                    if kind == "band":
+                        if _mb_circuit_drops() != drops_before:
+                            return None
+                        return {
+                            "artist": linked_name,
+                            "year": None,
+                            "confidence": "medium",
+                        }
+                    aliases.append(linked_name)
+            if aliases:
+                if _mb_circuit_drops() != drops_before:
+                    return None
+                return {
+                    "artist": aliases[0],
+                    "year": None,
+                    "confidence": "medium",
+                }
         return None
 
     def _detect_via_recording_relation(
