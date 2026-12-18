@@ -10,9 +10,10 @@ Rules implemented (per the approved review)
      keep them and mark NEEDS_EVIDENCE. Applies to studio and VA.
   2. METAL/ROCK ARBITRATION AT ALBUM LEVEL — the album only swings to a family
      when a MAJORITY of its tracks individually favour that family.
-  3. PUNK — Discogs "Hardcore" on a release whose Discogs genre list also names
-     Rock/Punk (and no metal-family value) maps to `hardcore_punk` via
-     `services.enrichment.genre_selection._discogs_hardcore_is_punk`.
+  3. PUNK — a bare "Hardcore" value from Discogs/MusicBrainz/ListenBrainz on a
+     list that also names Rock/Punk (and no metal-family value) maps to
+     `hardcore_punk` via
+     `services.enrichment.genre_selection._hardcore_is_punk_in_context`.
 
 ⚠️ NOT APPLIED, NOT WRITTEN. ``session.rollback()`` and no UPDATE is emitted.
 """
@@ -189,10 +190,11 @@ def build_record(r):
         if vals:
             prov[src] = vals
             groups[src] = grp
-    # Resolve Discogs' ambiguous "Hardcore" style against the release's own
+    # Resolve the ambiguous bare "Hardcore" value against each provider's own
     # genre list BEFORE pool() strips the specificity-0 Rock/Punk context.
-    if "discogs" in prov:
-        prov["discogs"] = gs._remap_discogs_hardcore(prov["discogs"], vocab)
+    for _src in ("discogs", "musicbrainz", "listenbrainz"):
+        if _src in prov:
+            prov[_src] = gs._remap_hardcore_in_context(prov[_src], vocab)
     live = str(r.get("is_live") or "0").lower() in ("1", "true", "yes", "t")
     return {
         "artist": (r.get("artist") or "").strip(),

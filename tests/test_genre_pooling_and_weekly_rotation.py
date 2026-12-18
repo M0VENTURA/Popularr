@@ -328,9 +328,14 @@ class TestSeveralGenresAreWritten:
         generic parent that the selector legitimately condenses away — leaving two
         genres. ``Reggae`` replaces it; it is still unrelated to punk, so the
         fixture tests what it claims to.
+
+        ⚠️ THE THIRD GENRE IS ``Electronic``, NOT ``Hardcore``. A bare
+        "Hardcore" beside "Punk Rock" from the same provider is now resolved as
+        Hardcore Punk (punk context), so it is no longer an unrelated genre and
+        the selector correctly condenses the punk pair.
         """
         result = gas().aggregate_genres(
-            {"musicbrainz@track": ["Punk Rock", "Reggae", "Hardcore"]},
+            {"musicbrainz@track": ["Punk Rock", "Reggae", "Electronic"]},
             max_genres=3,
             context_title="Song",
         )

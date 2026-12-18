@@ -48,6 +48,27 @@ def test_discogs_hardcore_without_rock_or_punk_context_stays_hardcore():
     assert "hardcore_punk" not in ids
 
 
+def test_listenbrainz_hardcore_in_punk_context_is_hardcore_punk():
+    ids = _ids({"listenbrainz@track": ["punk", "rock", "hardcore"]})
+
+    assert "hardcore_punk" in ids
+    assert "hardcore" not in ids
+
+
+def test_listenbrainz_hardcore_beside_a_metal_genre_stays_hardcore():
+    ids = _ids({"listenbrainz@track": ["metalcore", "hardcore"]})
+
+    assert "hardcore" in ids
+    assert "hardcore_punk" not in ids
+
+
+def test_musicbrainz_hardcore_in_punk_context_is_hardcore_punk():
+    ids = _ids({"musicbrainz@track": ["punk", "hardcore"]})
+
+    assert "hardcore_punk" in ids
+    assert "hardcore" not in ids
+
+
 def test_punk_album_with_discogs_hardcore_selects_hardcore_punk_not_hardcore():
     vocab = get_vocabulary()
 

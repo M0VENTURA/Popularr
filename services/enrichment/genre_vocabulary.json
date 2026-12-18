@@ -544,9 +544,15 @@
       "id": "horror_rock",
       "display": "Horror Rock",
       "parent": "rock",
+      "specificity": 3
+    },
+    {
+      "id": "horror_punk",
+      "display": "Horror Punk",
+      "parent": "punk",
       "specificity": 3,
       "aliases": [
-        "horror punk"
+        "horror-punk"
       ]
     },
     {
@@ -1562,6 +1568,7 @@
       ],
       "specificity": 3,
       "family": "punk",
+      "compose": false,
       "aliases": [
         "garage rock revival"
       ]
@@ -1631,7 +1638,8 @@
         "darkwave"
       ],
       "specificity": 3,
-      "family": "punk"
+      "family": "punk",
+      "compose": false
     },
     {
       "id": "no_wave",
@@ -3070,7 +3078,7 @@
         "pop"
       ],
       "specificity": 2,
-      "family": "latin"
+      "family": "world"
     },
     {
       "id": "salsa",

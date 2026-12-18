@@ -829,17 +829,18 @@ def _settings_from_config(settings: SelectionSettings | None) -> SelectionSettin
 # Candidate collection
 # ---------------------------------------------------------------------------
 
-def _discogs_hardcore_is_punk(raw_values: Iterable[Any], vocab: Vocabulary) -> bool:
-    """Discogs "Hardcore" on a Rock/Punk release means HARDCORE PUNK.
+def _hardcore_is_punk_in_context(raw_values: Iterable[Any], vocab: Vocabulary) -> bool:
+    """A bare "Hardcore" value on a Rock/Punk list means HARDCORE PUNK.
 
-    Discogs files the style "Hardcore" under its Rock genre, but the bare
+    Discogs files the style "Hardcore" under its Rock genre, and ListenBrainz's
+    MusicBrainz-derived tags use the same bare token for punk bands. The bare
     vocabulary token ``Hardcore`` is the metallic-hardcore genre in the METAL
-    family. Taken literally, one Discogs "Hardcore" style pushed Bad Religion,
-    Misfits, AFI and Bratakus into the metal family (and left the punk-specific
-    ``hardcore_punk`` unnamed). The provider's own genre list carries the
-    context: a rock/punk catalogue value with no competing metal-family value
-    means the punk sense. A release that also names a metal genre (Metalcore,
-    Heavy Metal, Death Metal…) keeps the metallic reading.
+    family. Taken literally, one such value pushed Bad Religion, Misfits, AFI
+    and Bratakus into the metal family (and left the punk-specific
+    ``hardcore_punk`` unnamed). The provider's own value list carries the
+    context: a rock/punk value with no competing metal-family value means the
+    punk sense. A list that also names a metal genre (Metalcore, Heavy Metal,
+    Death Metal…) keeps the metallic reading.
     """
     tokens = [
         str(value or "").strip()
@@ -870,10 +871,10 @@ def _discogs_hardcore_is_punk(raw_values: Iterable[Any], vocab: Vocabulary) -> b
     return has_rock_or_punk and not has_other_metal
 
 
-def _remap_discogs_hardcore(values: list[str], vocab: Vocabulary) -> list[str]:
-    """Replace Discogs' ambiguous "Hardcore" token with "Hardcore Punk" when the
-    release context says punk (see :func:`_discogs_hardcore_is_punk`)."""
-    if not _discogs_hardcore_is_punk(values, vocab):
+def _remap_hardcore_in_context(values: list[str], vocab: Vocabulary) -> list[str]:
+    """Replace an ambiguous bare "Hardcore" token with "Hardcore Punk" when the
+    provider's own list says punk (see :func:`_hardcore_is_punk_in_context`)."""
+    if not _hardcore_is_punk_in_context(values, vocab):
         return values
     return [
         "Hardcore Punk" if str(value or "").strip().casefold() == "hardcore" else value
@@ -954,8 +955,8 @@ def collect_candidates(
                 kept_raw.append(raw_item)
 
         parsed = tokenize_values(kept_raw, vocab)
-        if source == "discogs":
-            parsed = _remap_discogs_hardcore(parsed, vocab)
+        if source in {"discogs", "musicbrainz", "musicbrainz_tags", "listenbrainz"}:
+            parsed = _remap_hardcore_in_context(parsed, vocab)
         alphabetically_sorted = values_are_alphabetical(parsed)
         entity_weight = settings.entity_weights.get(entity, DEFAULT_ENTITY_WEIGHTS[ENTITY_TRACK])
         source_weight = settings.source_weights.get(source, 0.10)
