@@ -65,6 +65,55 @@ async def api_recheck_pending() -> Any:
     return jsonify(result)
 
 
+def _cover_retry_summary(limit: int = 50) -> dict[str, Any]:
+    try:
+        from services.enrichment import cover_retry_queue as crq
+    except Exception:
+        return {
+            "retry_backlog": 0,
+            "cover_incomplete": False,
+            "rescan_held": False,
+            "items": [],
+        }
+    try:
+        backlog = int(crq.backlog_count() or 0)
+    except Exception:
+        backlog = 0
+    try:
+        held = bool(crq.is_rescan_held())
+    except Exception:
+        held = False
+    try:
+        items = crq.list_pending_retries(limit=limit)
+    except Exception:
+        items = []
+    return {
+        "retry_backlog": backlog,
+        "cover_incomplete": bool(held or backlog > 0),
+        "rescan_held": held,
+        "items": items,
+    }
+
+
+@metadata_bp.route("/api/cover-retry-queue", methods=["GET"])
+async def api_cover_retry_queue() -> Any:
+    """Triage view of cover lookups waiting on MusicBrainz retries."""
+    import asyncio
+
+    try:
+        limit = min(max(request.args.get("limit", 50, type=int), 1), 200)
+    except (TypeError, ValueError):
+        limit = 50
+    summary = await asyncio.to_thread(_cover_retry_summary, limit)
+    return jsonify({
+        "success": True,
+        "backlog": summary["retry_backlog"],
+        "incomplete": summary["cover_incomplete"],
+        "rescan_held": summary["rescan_held"],
+        "items": summary["items"],
+    })
+
+
 @metadata_bp.route("/api/metadata/pending-recommendations", methods=["GET"])
 async def api_pending_recommendations() -> Any:
     """Albums whose stashed MusicBrainz recommendations await a decision.
@@ -101,7 +150,16 @@ async def api_pending_recommendations() -> Any:
         logger.error("Failed to read pending recommendations", error=str(exc))
         return jsonify({"success": False, "error": str(exc), "albums": []}), 500
 
-    return jsonify({"success": True, "albums": albums, "count": len(albums)})
+    retry_summary = await asyncio.to_thread(_cover_retry_summary, 25)
+    return jsonify({
+        "success": True,
+        "albums": albums,
+        "count": len(albums),
+        "retry_backlog": retry_summary["retry_backlog"],
+        "cover_incomplete": retry_summary["cover_incomplete"],
+        "rescan_held": retry_summary["rescan_held"],
+        "cover_retry_items": retry_summary["items"],
+    })
 
 
 # ---------------------------------------------------------------------------

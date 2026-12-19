@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Cover Retries · Popularr{% endblock %}
+{% block content %}
+<div class="container-fluid mt-4">
+  <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+    <div>
+      <h4 class="mb-1"><i class="bi bi-arrow-repeat me-1"></i> Cover Detection Retries</h4>
+      <p class="text-muted small mb-0">Tracks whose cover lookup was deferred because MusicBrainz was unavailable or the circuit breaker was open.</p>
+    </div>
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="coverRetryRefreshBtn">
+      <i class="bi bi-arrow-clockwise me-1"></i> Refresh
+    </button>
+  </div>
+
+  <div id="coverRetrySummary" class="alert alert-secondary small">Loading…</div>
+
+  <div class="card shadow-sm">
+    <div class="card-body p-0">
+      <div class="table-responsive">
+        <table class="table table-sm table-borderless align-middle mb-0">
+          <thead>
+            <tr class="text-muted small text-uppercase">
+              <th>Track</th>
+              <th>Artist / Album</th>
+              <th>Attempts</th>
+              <th>Next Retry</th>
+              <th>Last Error</th>
+            </tr>
+          </thead>
+          <tbody id="coverRetryRows">
+            <tr><td colspan="5" class="text-center text-muted py-4">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ versioned_static('js/pages/cover-retries.js') }}"></script>
+{% endblock %}

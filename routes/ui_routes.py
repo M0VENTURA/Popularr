@@ -700,6 +700,17 @@ async def dashboard() -> Any:
             nav_users = [cfg["navidrome"]]
             
         features = cfg.get("features", {})
+        cover_retry_backlog = 0
+        cover_incomplete = False
+        try:
+            from services.enrichment import cover_retry_queue as _cover_retry_queue
+
+            cover_retry_backlog = int(_cover_retry_queue.backlog_count() or 0)
+            cover_incomplete = bool(
+                _cover_retry_queue.is_rescan_held() or cover_retry_backlog > 0
+            )
+        except Exception:
+            pass
 
         try:
             with db_session() as session:
@@ -719,10 +730,21 @@ async def dashboard() -> Any:
             scan_running=False,
             perpetual=bool(features.get("perpetual", False)),
             forced=bool(features.get("force", False)),
+            cover_retry_backlog=cover_retry_backlog,
+            cover_incomplete=cover_incomplete,
         )
     except Exception as exc:
         logger.error("Dashboard error", error=str(exc), exc_info=True)
-        return await render_template("pages/dashboard.html", recent_scans=[], recent_albums=[], nav_users=[], stats={}, error=str(exc))
+        return await render_template(
+            "pages/dashboard.html",
+            recent_scans=[],
+            recent_albums=[],
+            nav_users=[],
+            stats={},
+            error=str(exc),
+            cover_retry_backlog=0,
+            cover_incomplete=False,
+        )
 
 
 @ui_bp.route("/artists")
@@ -863,6 +885,39 @@ async def artists() -> Any:
         else:
             artist_groups[-1]["artists"].append(artist)
 
+    requested_tab = (
+        request.args.get("tab")
+        or request.args.get("filter")
+        or request.args.get("view")
+        or ""
+    ).strip().lower()
+    active_tab = "favourites" if requested_tab in (
+        "favourites", "favorites", "favorite", "artist", "artists"
+    ) else "all"
+    favourite_artists: list[dict[str, Any]] = []
+    if active_tab == "favourites":
+        favourite_rows, _fav_error = await asyncio.to_thread(
+            _load_bookmarks_for_page, "artist"
+        )
+        by_name = {
+            str(a.get("display_name") or "").strip().lower(): a
+            for a in artists_data
+        }
+        for row in favourite_rows:
+            name = str(row.get("artist") or row.get("name") or "").strip()
+            if not name:
+                continue
+            match = by_name.get(name.lower(), {})
+            favourite_artists.append({
+                "id": row.get("id"),
+                "name": name,
+                "display_name": match.get("display_name") or name,
+                "link_artist": match.get("link_artist") or name,
+                "album_count": match.get("album_count", 0),
+                "track_count": match.get("track_count", 0),
+                "image_url": match.get("image_url", ""),
+            })
+
     return await render_template(
         "pages/artist_list.html",
         artists=artists_data,
@@ -870,6 +925,8 @@ async def artists() -> Any:
         existing_group_letters={g["letter"] for g in artist_groups},
         total_artists=len(artists_data),
         total_stats=total_stats,
+        active_tab=active_tab,
+        favourite_artists=favourite_artists,
     )
 
 
@@ -4050,12 +4107,41 @@ async def correcting() -> Any:
 @ui_bp.route("/missing")
 async def missing_page() -> Any:
     cfg = get_config()
-    return await render_template("pages/missing_releases.html", slskd_config=cfg.get("slskd", {}))
+    return await render_template(
+        "pages/missing_releases.html",
+        slskd_config=cfg.get("slskd", {}),
+        active_discover_tab="missing",
+    )
+
+
+@ui_bp.route("/cover-retries")
+async def cover_retries_page() -> Any:
+    return await render_template("pages/cover_retries.html")
 
 
 @ui_bp.route("/discover")
 async def discover() -> Any:
-    return await render_template("pages/discover.html")
+    tab = (
+        request.args.get("tab")
+        or request.args.get("view")
+        or ""
+    ).strip().lower()
+    if tab == "upcoming":
+        return await render_template(
+            "pages/downloads/upcoming.html",
+            active_discover_tab="upcoming",
+        )
+    if tab == "missing":
+        cfg = get_config()
+        return await render_template(
+            "pages/missing_releases.html",
+            slskd_config=cfg.get("slskd", {}),
+            active_discover_tab="missing",
+        )
+    return await render_template(
+        "pages/discover.html",
+        active_discover_tab="recommendations",
+    )
 
 
 @ui_bp.route("/downloads/monitor")
@@ -4163,7 +4249,10 @@ async def downloads_discover_similar_artists() -> Any:
 
 @ui_bp.route("/downloads/discover/upcoming")
 async def downloads_discover_upcoming() -> Any:
-    return await render_template("pages/downloads/upcoming.html")
+    return await render_template(
+        "pages/downloads/upcoming.html",
+        active_discover_tab="upcoming",
+    )
 
 
 @ui_bp.route("/artist/<path:name>/corrections")

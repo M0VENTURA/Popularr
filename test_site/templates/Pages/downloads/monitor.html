@@ -25,10 +25,10 @@
         the duplicate section was removed: one place to look, one source of
         truth, and this page is shorter.
       #}
-      <a href="/downloads/discover/upcoming" class="btn btn-sm btn-outline-success flex-shrink-0" title="View upcoming releases">
+      <a href="/discover?tab=upcoming" class="btn btn-sm btn-outline-success flex-shrink-0" title="View upcoming releases">
         <i class="bi bi-calendar-event"></i> <span class="d-none d-sm-inline">Upcoming Releases</span>
       </a>
-      <a href="/downloads/banned-words" class="btn btn-sm btn-outline-danger flex-shrink-0" title="Manage banned words">
+      <a href="/downloads/monitor#banned-words" class="btn btn-sm btn-outline-secondary flex-shrink-0" title="Manage banned words">
         <i class="bi bi-slash-circle"></i> <span class="d-none d-sm-inline">Banned Words</span>
       </a>
     </div>
@@ -64,7 +64,7 @@
   <ul class="nav nav-pills nav-segmented nav-fill mb-4 shadow-sm" id="searchTabs" role="tablist">
     <li class="nav-item" role="presentation">
       <button class="nav-link active py-2" id="folders-tab" data-bs-toggle="tab" data-bs-target="#folders" type="button" role="tab" aria-selected="true">
-        <i class="bi bi-folder-exclamation me-1"></i> Folders &amp; Queue
+        <i class="bi bi-folder-exclamation me-1"></i> Unmatched Folders
       </button>
     </li>
     <li class="nav-item" role="presentation">
@@ -75,6 +75,11 @@
     <li class="nav-item" role="presentation">
       <button class="nav-link py-2" id="playlists-tab" data-bs-toggle="tab" data-bs-target="#playlists" type="button" role="tab" aria-selected="false">
         <i class="bi bi-collection-play me-1"></i> Playlist Downloads
+      </button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button class="nav-link py-2" id="banned-words-tab" data-bs-toggle="tab" data-bs-target="#banned-words" type="button" role="tab" aria-selected="false">
+        <i class="bi bi-slash-circle me-1"></i> Banned Search Words
       </button>
     </li>
   </ul>
@@ -141,6 +146,11 @@
     {# Tab 3: Playlist Batch Downloads #}
     <div class="tab-pane fade" id="playlists" role="tabpanel" aria-labelledby="playlists-tab">
       {% include 'components/search/_playlists.html' %}
+    </div>
+
+    {# Tab 4: Banned Search Words — moved here from its standalone menu entry #}
+    <div class="tab-pane fade" id="banned-words" role="tabpanel" aria-labelledby="banned-words-tab">
+      {% include 'components/_banned_words_panel.html' %}
     </div>
   </div>
 </div>
@@ -231,5 +241,6 @@
   after pages/soulseek-search.js (which publishes `global.downloadsPage`).
 #}
 <script src="{{ versioned_static('js/pages/search.js') }}"></script>
+<script src="{{ versioned_static('js/pages/banned-words.js') }}"></script>
 <script src="{{ versioned_static('js/pages/monitor.js') }}"></script>
 {% endblock %}

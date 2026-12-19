@@ -728,20 +728,51 @@
    * scan wrote (`tracks.pending_mb_updates`) — so there is nothing to re-scan
    * and no "approved" bookkeeping to keep in sync here.
    */
-  function renderPendingApproval(albums) {
+  function renderCoverRetryTriage(triage) {
+    const backlog = Number(triage && triage.retry_backlog) || 0;
+    const incomplete = !!(triage && triage.cover_incomplete);
+    if (!backlog && !incomplete) return '';
+    const detail = backlog
+      ? `${backlog} cover lookup${backlog === 1 ? '' : 's'} awaiting retry`
+      : 'Last cover pass was incomplete';
+    return `
+      <a href="/cover-retries"
+         class="list-group-item list-group-item-action bg-transparent border-secondary d-flex justify-content-between align-items-center gap-2 p-2">
+        <div class="min-w-0">
+          <div class="fw-bold text-truncate text-light" style="font-size: 0.9rem;">
+            <i class="bi bi-arrow-repeat me-1 text-warning" aria-hidden="true"></i>Cover detection retries
+          </div>
+          <div class="text-muted text-truncate" style="font-size: 0.8rem;">${esc(detail)}</div>
+        </div>
+        <div class="flex-shrink-0 text-end">
+          <span class="badge bg-warning text-dark">${esc(String(backlog || '!'))}</span>
+          <div class="text-muted extra-small mt-1">Review</div>
+        </div>
+      </a>`;
+  }
+
+  function renderPendingApproval(albums, triage) {
     const tabItem = document.getElementById('pendingApprovalTabItem');
     const tabBtn = document.getElementById('pendingApprovalTab');
     const body = document.getElementById('pending-approval-body');
     const countEl = document.getElementById('pending-approval-count');
     if (!body) return;
 
-    const n = (albums || []).length;
-    if (countEl) countEl.textContent = String(n);
+    const list = albums || [];
+    const n = list.length;
+    const triageHtml = (typeof renderCoverRetryTriage === 'function')
+      ? renderCoverRetryTriage(triage)
+      : '';
+    const total = n + (triageHtml ? 1 : 0);
+    if (tabItem) {
+      if (total) tabItem.classList.remove('d-none');
+      else tabItem.classList.add('d-none');
+    }
+    if (countEl) countEl.textContent = String(total);
 
-    if (!n) {
+    if (!total) {
       // Hide the TAB, not a card: an always-visible "Needs Review 0" is a
       // permanent nag on a library that has nothing to review.
-      if (tabItem) tabItem.classList.add('d-none');
       body.innerHTML = '';
       // If the user was sitting on this tab when the last item was cleared
       // (saving an album does exactly that), leaving them on a now-hidden pane
@@ -754,25 +785,33 @@
       return;
     }
 
-    if (tabItem) tabItem.classList.remove('d-none');
-
     // ⭐ The ROW markup comes from the shared module so the Activity page renders
     // an identical row. What stays here is the tab logic above — hiding and
     // revealing "Needs Review" is a property of this card's tab strip, not of
     // the feed. (An earlier inline copy of this markup lived here; see
     // services/activity-feed.js for why two copies is the thing to avoid.)
-    renderPendingApprovalInto(body, albums);
+    if (n) {
+      renderPendingApprovalInto(body, list);
+      if (triageHtml) body.insertAdjacentHTML('beforeend', triageHtml);
+    } else {
+      body.innerHTML = triageHtml;
+    }
   }
 
   async function updatePendingApproval() {
     try {
       const data = await global.api.getJson('/api/metadata/pending-recommendations?limit=50');
-      const payload = JSON.stringify(data.albums || []);
+      const triage = {
+        retry_backlog: Number(data.retry_backlog) || 0,
+        cover_incomplete: !!data.cover_incomplete,
+        rescan_held: !!data.rescan_held,
+      };
+      const payload = JSON.stringify({ albums: data.albums || [], triage });
       // Skip the re-render when nothing changed — this runs on the same 5s
       // poll as the rest of the dashboard and the list is usually static.
       if (payload === lastPendingApprovalPayload) return;
       lastPendingApprovalPayload = payload;
-      renderPendingApproval(data.albums || []);
+      renderPendingApproval(data.albums || [], triage);
     } catch (_error) {
       /* transient: leave the last good list in place */
     }

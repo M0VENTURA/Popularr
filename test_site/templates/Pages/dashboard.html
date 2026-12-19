@@ -99,15 +99,15 @@
             #}
             <div class="library-bento">
                 <div class="library-bento-item">
-                    <span class="library-bento-value">{{ st.get('artists_c', 0) }}</span>
+                    <span class="library-bento-value">{{ "{:,}".format((st.get('artists_c', 0) or 0)|int) }}</span>
                     <span class="library-bento-label">Artists</span>
                 </div>
                 <div class="library-bento-item">
-                    <span class="library-bento-value">{{ st.get('ac', 0) }}</span>
+                    <span class="library-bento-value">{{ "{:,}".format((st.get('ac', 0) or 0)|int) }}</span>
                     <span class="library-bento-label">Albums</span>
                 </div>
                 <div class="library-bento-item">
-                    <span class="library-bento-value">{{ st.get('tc', 0) }}</span>
+                    <span class="library-bento-value">{{ "{:,}".format((st.get('tc', 0) or 0)|int) }}</span>
                     <span class="library-bento-label">Tracks</span>
                 </div>
                 <div class="library-bento-item">
@@ -223,9 +223,9 @@
                                 onclick="document.getElementById('scannerControlsCard').scrollIntoView({ block: 'nearest', behavior: 'smooth' })">
                             <i class="bi bi-list-ul me-1" aria-hidden="true"></i> View details
                         </button>
-                        <button type="button" class="btn btn-sm btn-outline-danger flex-fill"
+                        <button type="button" class="btn btn-sm btn-outline-secondary flex-fill"
                                 onclick="stopAllScans()" aria-label="Stop all scans">
-                            <i class="bi bi-stop-fill me-1" aria-hidden="true"></i> Stop
+                            <i class="bi bi-stop-fill me-1" aria-hidden="true"></i> Stop All
                         </button>
                     </div>
                 </div>
@@ -365,10 +365,11 @@
                                 <i class="bi bi-clock-history text-warning me-1"></i> Recent Scans
                             </button>
                         </li>
-                        <li class="nav-item d-none" role="presentation" id="pendingApprovalTabItem">
+                        {% set _cover_triage = (cover_retry_backlog|default(0) or 0) > 0 or (cover_incomplete|default(false)) %}
+                        <li class="nav-item{% if not _cover_triage %} d-none{% endif %}" role="presentation" id="pendingApprovalTabItem">
                             <button type="button" class="nav-link py-0 px-2" id="pendingApprovalTab" data-bs-toggle="pill" data-bs-target="#pendingApprovalPane" role="tab" aria-controls="pendingApprovalPane" aria-selected="false">
                                 <i class="bi bi-clipboard-check text-info me-1"></i> Needs Review
-                                <span class="badge bg-info text-dark ms-1" id="pending-approval-count" role="status" aria-live="polite">0</span>
+                                <span class="badge bg-info text-dark ms-1" id="pending-approval-count" role="status" aria-live="polite">{{ 1 if _cover_triage else 0 }}</span>
                             </button>
                         </li>
                     </ul>
@@ -424,7 +425,23 @@
                 <div class="tab-pane fade" id="pendingApprovalPane" role="tabpanel" aria-labelledby="pendingApprovalTab">
                     <div class="card-body p-0 overflow-y-auto" style="max-height: 420px; scrollbar-width: thin;">
                         <div class="list-group list-group-flush" id="pending-approval-body">
-                            <!-- Populated via javascript -->
+                            {% if _cover_triage %}
+                            <a href="/cover-retries"
+                               class="list-group-item list-group-item-action bg-transparent border-secondary d-flex justify-content-between align-items-center gap-2 p-2">
+                                <div class="min-w-0">
+                                    <div class="fw-bold text-truncate text-light" style="font-size: 0.9rem;">
+                                        <i class="bi bi-arrow-repeat me-1 text-warning" aria-hidden="true"></i>Cover detection retries
+                                    </div>
+                                    <div class="text-muted text-truncate" style="font-size: 0.8rem;">
+                                        {{ cover_retry_backlog|default(0) }} cover lookup{{ '' if (cover_retry_backlog|default(0)) == 1 else 's' }} awaiting retry
+                                    </div>
+                                </div>
+                                <div class="flex-shrink-0 text-end">
+                                    <span class="badge bg-warning text-dark">{{ cover_retry_backlog|default(0) }}</span>
+                                    <div class="text-muted extra-small mt-1">Review</div>
+                                </div>
+                            </a>
+                            {% endif %}
                         </div>
                     </div>
                     <div class="card-footer py-2 text-muted extra-small border-secondary">

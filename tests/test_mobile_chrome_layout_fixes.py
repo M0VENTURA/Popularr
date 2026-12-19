@@ -487,22 +487,18 @@ class TestTheMenuDeduplication:
         assert "url_for('ui.artists')" in bar, "nothing links All Artists on a phone"
 
     def test_no_other_destination_was_lost(self) -> None:
-        """CONTROL: the edit removed exactly two links, not a group."""
+        """CONTROL: the compact sheet keeps the four global destinations."""
         sheet = _read(TS / "templates" / "components" / "_system_sheet.html")
-        for endpoint in ("ui.bookmarks", "ui.logs", "ui.correcting",
-                         "ui.help_page", "ui.config_editor", "ui.logout"):
+        for endpoint in ("ui.correcting", "ui.help_page", "ui.config_editor",
+                         "ui.logout"):
             assert f"url_for('{endpoint}')" in sheet, f"{endpoint} was lost too"
-        # `Playlists` and `Monitor` are no longer listed in the sheet: both are
-        # bottom-bar tabs that sit under it, so repeating them made the user
-        # choose between two names for one place (the same duplication already
-        # dropped for Dashboard/Artists). They stay REACHABLE via the bar, which
-        # `TestTheSystemSheet::test_every_displaced_destination_is_reachable`
-        # proves; here we only assert the sheet keeps the destinations that have
-        # no tab of their own.
-        for literal in ("/discover", "/downloads/discover/upcoming", "/missing",
+        assert 'href="/discover"' in sheet, "/discover was lost too"
+        # Moved destinations must not remain duplicated in the sheet.
+        for removed in ("ui.bookmarks", "ui.logs",
+                        "/downloads/discover/upcoming", "/missing",
                         "/downloads/monitor#unmatchedFoldersSection",
                         "/downloads/banned-words"):
-            assert f'href="{literal}"' in sheet, f"{literal} was lost too"
+            assert removed not in sheet, f"{removed} is still duplicated in the sheet"
         assert 'href="/banned-words"' not in sheet, (
             "the 404 /banned-words link is back"
         )

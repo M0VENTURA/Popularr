@@ -558,14 +558,21 @@ class TestTheSystemSheet:
         reachable = sheet + bottom_bar
 
         for endpoint in (
-            "ui.dashboard", "ui.artists", "ui.bookmarks", "ui.logs",
-            "ui.correcting", "ui.help_page", "ui.config_editor", "ui.logout",
+            "ui.dashboard", "ui.artists", "ui.correcting",
+            "ui.help_page", "ui.config_editor", "ui.logout",
         ):
             assert f"url_for('{endpoint}')" in reachable, (
                 f"{endpoint} is now unreachable from a phone"
             )
-        for literal in ("/discover", "/downloads/discover/upcoming", "/missing"):
-            assert f'href="{literal}"' in sheet, f"{literal} lost with the hamburger"
+        assert 'href="/discover"' in sheet, "/discover lost with the hamburger"
+
+        # The removed sheet entries live inside their primary pages now.
+        artist_list = (TS / "templates" / "Pages" / "artist_list.html").read_text(encoding="utf-8")
+        monitor = (TS / "templates" / "Pages" / "downloads" / "monitor.html").read_text(encoding="utf-8")
+        discover = (TS / "templates" / "Pages" / "discover.html").read_text(encoding="utf-8")
+        assert "tab='favourites'" in artist_list
+        assert 'id="banned-words"' in monitor and 'id="unmatchedFoldersSection"' in monitor
+        assert "_discover_tabs.html" in discover
 
     def test_the_duplicates_the_brief_names_are_gone(self, sheet: str, base: str) -> None:
         """⭐ `Dashboard` / `All Artists` must NOT be in the sheet, and MUST be
@@ -614,10 +621,15 @@ class TestTheSystemSheet:
         bottom_bar = base[bar_start : base.index("</nav>", bar_start)]
         reachable = bottom_bar + sheet
 
-        missing = sorted(e for e in desktop if f"url_for('{e}')" not in reachable)
+        missing = sorted(
+            e for e in desktop
+            if f"url_for('{e}')" not in reachable
+            # Logs moved to the always-visible console icon, not the sheet.
+            and not (e == "ui.logs" and "openUnifiedLogModal()" in base)
+        )
         assert not missing, (
             f"{missing} are in the desktop navbar but unreachable on a phone "
-            "(neither the bottom bar nor the system sheet leads there)"
+            "(neither the bottom bar/nor the system sheet leads there)"
         )
 
 

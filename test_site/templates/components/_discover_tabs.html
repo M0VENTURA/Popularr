@@ -1,0 +1,24 @@
+{% set _discover_tab = active_discover_tab|default('recommendations') %}
+<ul class="nav nav-pills nav-segmented nav-fill mb-3" id="discoverViewTabs" role="tablist">
+  <li class="nav-item" role="presentation">
+    <a class="nav-link py-2 {% if _discover_tab == 'recommendations' %}active{% endif %}"
+       href="/discover" role="tab"
+       aria-selected="{{ 'true' if _discover_tab == 'recommendations' else 'false' }}">
+      <i class="bi bi-compass me-1"></i> Discover
+    </a>
+  </li>
+  <li class="nav-item" role="presentation">
+    <a class="nav-link py-2 {% if _discover_tab == 'upcoming' %}active{% endif %}"
+       href="/discover?tab=upcoming" role="tab"
+       aria-selected="{{ 'true' if _discover_tab == 'upcoming' else 'false' }}">
+      <i class="bi bi-calendar-event me-1"></i> Upcoming Releases
+    </a>
+  </li>
+  <li class="nav-item" role="presentation">
+    <a class="nav-link py-2 {% if _discover_tab == 'missing' %}active{% endif %}"
+       href="/discover?tab=missing" role="tab"
+       aria-selected="{{ 'true' if _discover_tab == 'missing' else 'false' }}">
+      <i class="bi bi-exclamation-circle me-1"></i> Missing Releases
+    </a>
+  </li>
+</ul>

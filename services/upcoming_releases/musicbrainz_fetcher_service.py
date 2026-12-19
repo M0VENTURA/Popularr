@@ -993,6 +993,21 @@ _FIND_EXISTING_RELEASE_SQL = text(
     """
 )
 
+_FIND_RELEASE_BY_MBID_SQL = text(
+    """
+    SELECT id
+    FROM upcoming_releases
+    WHERE release_group_mbid IS NOT NULL
+      AND TRIM(release_group_mbid) != ''
+      AND LOWER(TRIM(release_group_mbid)) = LOWER(:mbid)
+    ORDER BY
+        CASE WHEN COALESCE(TRIM(artist_name), '') != '' THEN 0 ELSE 1 END,
+        CASE WHEN COALESCE(TRIM(album_name), '') != '' THEN 0 ELSE 1 END,
+        id ASC
+    LIMIT 1
+    """
+)
+
 _FIND_LEGACY_RELEASE_SQL = text(
     """
     SELECT id
@@ -1068,6 +1083,18 @@ _UPDATE_TYPED_RELEASE_SQL = text(
             )
             OR :artist_in_collection
         ),
+
+        artist_name = CASE
+            WHEN COALESCE(TRIM(upcoming_releases.artist_name), '') = ''
+                THEN :artist
+            ELSE upcoming_releases.artist_name
+        END,
+
+        album_name = CASE
+            WHEN COALESCE(TRIM(upcoming_releases.album_name), '') = ''
+                THEN :album
+            ELSE upcoming_releases.album_name
+        END,
 
         release_group_mbid = COALESCE(
             :release_group_mbid,
@@ -1152,6 +1179,18 @@ _UPDATE_RELEASE_SQL = text(
             )
             OR :artist_in_collection
         ),
+
+        artist_name = CASE
+            WHEN COALESCE(TRIM(upcoming_releases.artist_name), '') = ''
+                THEN :artist
+            ELSE upcoming_releases.artist_name
+        END,
+
+        album_name = CASE
+            WHEN COALESCE(TRIM(upcoming_releases.album_name), '') = ''
+                THEN :album
+            ELSE upcoming_releases.album_name
+        END,
 
         release_group_mbid = COALESCE(
             :release_group_mbid,
@@ -1490,6 +1529,23 @@ def _persist_releases(
                     "album": values["album"],
                     "ptype": ptype,
                 }
+
+                mbid = str(values.get("release_group_mbid") or "").strip()
+                if mbid:
+                    existing = session.execute(
+                        _FIND_RELEASE_BY_MBID_SQL,
+                        {"mbid": mbid},
+                    ).fetchone()
+                    if existing:
+                        session.execute(
+                            _UPDATE_TYPED_RELEASE_SQL,
+                            {
+                                **values,
+                                "id": existing[0],
+                            },
+                        )
+                        updated += 1
+                        continue
 
                 existing = session.execute(
                     _FIND_EXISTING_RELEASE_SQL,

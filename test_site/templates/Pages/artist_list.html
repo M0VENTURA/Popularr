@@ -45,6 +45,62 @@
   `artist` blueprint, NOT `ui`, and it is easy to "correct" by mistake.
 #}
 <div class="container-fluid mt-4">
+    <ul class="nav nav-pills nav-segmented nav-fill mb-3" id="artistViewTabs" role="tablist">
+        <li class="nav-item" role="presentation">
+            <a class="nav-link py-2 {% if active_tab != 'favourites' %}active{% endif %}"
+               href="{{ url_for('ui.artists') }}" role="tab"
+               aria-selected="{{ 'true' if active_tab != 'favourites' else 'false' }}">
+                <i class="bi bi-people me-1"></i> All Artists
+            </a>
+        </li>
+        <li class="nav-item" role="presentation">
+            <a class="nav-link py-2 {% if active_tab == 'favourites' %}active{% endif %}"
+               href="{{ url_for('ui.artists', tab='favourites') }}" role="tab"
+               aria-selected="{{ 'true' if active_tab == 'favourites' else 'false' }}">
+                <i class="bi bi-star-fill me-1"></i> Favourite Artists
+            </a>
+        </li>
+    </ul>
+
+    {% if active_tab == 'favourites' %}
+    <div class="card shadow-sm" id="artistFavouritesCard">
+        <div class="card-header bg-transparent py-2 border-secondary">
+            <h6 class="mb-0 fw-bold"><i class="bi bi-star-fill text-warning me-1"></i> Favourite Artists</h6>
+        </div>
+        {% if favourite_artists %}
+        <div class="list-group list-group-flush">
+            {% for artist in favourite_artists %}
+            <div class="list-group-item bg-transparent border-secondary p-3 d-flex align-items-center justify-content-between gap-3">
+                <div class="d-flex align-items-center gap-3 min-w-0">
+                    <div class="artist-row-avatar rounded-circle border border-secondary overflow-hidden d-flex align-items-center justify-content-center flex-shrink-0" style="width: 48px; height: 48px;">
+                        {% if artist.image_url %}
+                        <img src="{{ artist.image_url }}" alt="{{ artist.display_name }}" loading="lazy" decoding="async" style="width: 100%; height: 100%; object-fit: cover;">
+                        {% else %}
+                        <i class="bi bi-person-fill fs-4 text-muted"></i>
+                        {% endif %}
+                    </div>
+                    <div class="overflow-hidden min-w-0">
+                        <a href="{{ url_for('ui.artist_detail', name=artist.link_artist) }}" class="fw-bold text-light text-decoration-none fs-6 d-block text-truncate mb-1">{{ artist.display_name }}</a>
+                        <div class="extra-small text-muted d-flex align-items-center gap-2 flex-wrap">
+                            <span class="badge bg-dark border border-secondary fw-normal">{{ artist.album_count or 0 }} album{{ 's' if artist.album_count != 1 else '' }}</span>
+                            <span class="badge bg-dark border border-secondary fw-normal">{{ artist.track_count or 0 }} track{{ 's' if artist.track_count != 1 else '' }}</span>
+                        </div>
+                    </div>
+                </div>
+                <a href="{{ url_for('ui.artist_detail', name=artist.link_artist) }}" class="btn btn-sm btn-outline-success py-1 px-2 fw-bold flex-shrink-0">
+                    View <i class="bi bi-arrow-right ms-1"></i>
+                </a>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="card-body text-center text-muted py-4 small">
+            <i class="bi bi-star fs-3 d-block mb-2"></i>
+            No favourite artists yet. Star an artist from its page to see it here.
+        </div>
+        {% endif %}
+    </div>
+    {% else %}
     {% if total_stats %}
         <!-- Unified Library Overview Stats Grid -->
         <div class="card mb-4 shadow-sm" id="libraryStatsCard">
@@ -55,19 +111,19 @@
                 <div class="row g-2 text-center rounded py-2 border border-secondary" style="background: var(--tertiary-bg, #282828);">
                     <div class="col-6 col-md-3 border-md-end border-secondary pb-2 pb-md-0 mb-2 mb-md-0">
                         <div class="extra-small text-muted text-uppercase fw-semibold mb-1">Artists</div>
-                        <div class="h4 fw-bold mb-0 text-success">{{ total_artists or artists|length }}</div>
+                        <div class="h4 fw-bold mb-0 text-success">{{ "{:,}".format((total_artists or artists|length)|int) }}</div>
                     </div>
                     <div class="col-6 col-md-3 border-md-end border-secondary pb-2 pb-md-0 mb-2 mb-md-0">
                         <div class="extra-small text-muted text-uppercase fw-semibold mb-1">Albums</div>
-                        <div class="h4 fw-bold mb-0 text-info">{{ total_stats.album_count or 0 }}</div>
+                        <div class="h4 fw-bold mb-0 text-info">{{ "{:,}".format((total_stats.album_count or 0)|int) }}</div>
                     </div>
                     <div class="col-6 col-md-3 border-md-end border-secondary">
                         <div class="extra-small text-muted text-uppercase fw-semibold mb-1">Tracks</div>
-                        <div class="h4 fw-bold mb-0 text-light">{{ total_stats.track_count or 0 }}</div>
+                        <div class="h4 fw-bold mb-0 text-light">{{ "{:,}".format((total_stats.track_count or 0)|int) }}</div>
                     </div>
                     <div class="col-6 col-md-3">
                         <div class="extra-small text-muted text-uppercase fw-semibold mb-1">5★ Songs</div>
-                        <div class="h4 fw-bold mb-0 text-warning">{{ total_stats.five_star_count or 0 }}</div>
+                        <div class="h4 fw-bold mb-0 text-warning">{{ "{:,}".format((total_stats.five_star_count or 0)|int) }}</div>
                     </div>
                 </div>
             </div>
@@ -239,6 +295,7 @@
                 </div>
             </div>
         </div>
+    {% endif %}
     {% endif %}
 </div>
 {% endblock %}

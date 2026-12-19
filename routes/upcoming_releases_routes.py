@@ -419,6 +419,12 @@ def api_upcoming_releases() -> Any:
         has_more = len(rows) > limit
         rows = rows[:limit]
         releases = [dict(r._mapping) for r in rows]
+        releases, _deduped_count = _dedupe_upcoming_releases(releases)
+        if _deduped_count:
+            try:
+                total = max(0, int(total or 0) - _deduped_count)
+            except (TypeError, ValueError):
+                pass
 
         if release_filter == "discovered":
             # ⚠️ THIS WAS INVERTED. It EXCLUDED "MusicBrainz Daily Collection"
@@ -553,6 +559,66 @@ def api_upcoming_releases() -> Any:
     except Exception as exc:
         logger.error("Failed to fetch upcoming releases", error=str(exc), exc_info=True)
         return jsonify({"error": str(exc)}), 500
+
+
+def _dedupe_upcoming_releases(releases: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """Collapse duplicate upcoming rows by MusicBrainz release-group id.
+
+    A legacy/global write could leave two rows for the same release group: one
+    blank-artist row and one with the resolved artist.  The unique key is
+    (artist, album, primary_type), so the blank artist made both rows legal.
+    Group by the release-group MBID first (falling back to the normalised
+    artist/album/type tuple), prefer the row with the resolved artist, and fill
+    any missing fields from the duplicate.
+    """
+    grouped: dict[tuple[str, ...], dict[str, Any]] = {}
+    order: list[tuple[str, ...]] = []
+
+    def _norm(value: Any) -> str:
+        return re.sub(r"[^a-zA-Z0-9]", "", str(value or "").lower())
+
+    def _key(row: dict[str, Any]) -> tuple[str, ...]:
+        mbid = str(row.get("release_group_mbid") or "").strip().lower()
+        if mbid:
+            return ("mbid", mbid)
+        return (
+            "pair",
+            _norm(row.get("artist_name")),
+            _norm(row.get("album_name")),
+            str(row.get("primary_type") or "").strip().lower(),
+        )
+
+    def _rank(row: dict[str, Any]) -> tuple[int, ...]:
+        return (
+            1 if str(row.get("artist_name") or "").strip() else 0,
+            1 if str(row.get("album_name") or "").strip() else 0,
+            1 if row.get("release_date") else 0,
+            1 if str(row.get("release_group_mbid") or "").strip() else 0,
+            -int(row.get("id") or 0),
+        )
+
+    def _is_blank(value: Any) -> bool:
+        return value is None or (isinstance(value, str) and not value.strip()) or value == []
+
+    for raw in releases:
+        row = dict(raw)
+        key = _key(row)
+        if key not in grouped:
+            grouped[key] = row
+            order.append(key)
+            continue
+        current = grouped[key]
+        if _rank(row) > _rank(current):
+            preferred, other = row, current
+            grouped[key] = preferred
+        else:
+            preferred, other = current, row
+        for field, value in other.items():
+            if _is_blank(preferred.get(field)) and not _is_blank(value):
+                preferred[field] = value
+
+    deduped = [grouped[key] for key in order]
+    return deduped, max(0, len(releases) - len(deduped))
 
 
 @upcoming_bp.route("/sources", methods=["GET"])

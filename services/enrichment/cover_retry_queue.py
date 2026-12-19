@@ -259,6 +259,43 @@ enqueue_retry = enqueue_cover_retry
 enqueue = enqueue_cover_retry
 
 
+def list_pending_retries(limit: int = 50) -> list[dict[str, Any]]:
+    """Return pending/retry rows for triage surfaces (newest attempt first)."""
+    try:
+        if not _ensure_table():
+            return []
+        with db_session() as session:
+            rows = session.execute(
+                text(
+                    f"SELECT retry_key, track_id, scope_type, scope_key, artist, album, "
+                    "work_mbid, recording_mbid, title, attempt_count, next_retry_at, "
+                    "last_error, status "
+                    f"FROM {TABLE} "
+                    "WHERE status IN ('pending', 'retry', 'in_progress') "
+                    "ORDER BY COALESCE(next_retry_at, created_at), retry_key "
+                    "LIMIT :limit"
+                ),
+                {"limit": max(1, min(int(limit or 50), 500))},
+            ).fetchall() or []
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            mapping = getattr(r, "_mapping", None)
+            if mapping is not None:
+                out.append(dict(mapping))
+            else:
+                out.append({
+                    "retry_key": r[0], "track_id": r[1], "scope_type": r[2],
+                    "scope_key": r[3], "artist": r[4], "album": r[5],
+                    "work_mbid": r[6], "recording_mbid": r[7], "title": r[8],
+                    "attempt_count": r[9], "next_retry_at": r[10],
+                    "last_error": r[11], "status": r[12],
+                })
+        return out
+    except Exception as exc:
+        logger.debug("cover_retry_queue list failed: %s", exc)
+        return []
+
+
 def backlog_count() -> int:
     try:
         if not _ensure_table():

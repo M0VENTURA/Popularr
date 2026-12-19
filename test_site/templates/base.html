@@ -243,7 +243,7 @@
             </a>
             <ul class="dropdown-menu dropdown-menu-dark">
               <li><a class="dropdown-item" href="{{ url_for('ui.artists') }}"><i class="bi bi-people me-2"></i> All Artists</a></li>
-              <li><a class="dropdown-item" href="{{ url_for('ui.bookmarks') }}?filter=artist"><i class="bi bi-star-fill text-warning me-2"></i> Favourite Artists</a></li>
+              <li><a class="dropdown-item" href="{{ url_for('ui.artists', tab='favourites') }}"><i class="bi bi-star-fill text-warning me-2"></i> Favourite Artists</a></li>
               <li><hr class="dropdown-divider"></li>
               <li><a class="dropdown-item" href="{{ url_for('ui.correcting') }}"><i class="bi bi-tools me-2"></i> Tag Corrections</a></li>
             </ul>

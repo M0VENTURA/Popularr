@@ -171,6 +171,70 @@
 
   // ── API ─────────────────────────────────────────────────────────────────
 
+  function _normReleaseKey(value) {
+    return String(value == null ? '' : value).toLowerCase().replace(/[^a-z0-9]/g, '');
+  }
+
+  function _isBlankValue(value) {
+    return value == null || (typeof value === 'string' && !value.trim()) ||
+      (Array.isArray(value) && !value.length);
+  }
+
+  /**
+   * Collapse duplicate release rows by MusicBrainz release-group MBID, falling
+   * back to the normalised artist/album/type tuple. A duplicate is merged into
+   * the row that actually carries the resolved artist so a blank-artist row
+   * never renders alongside its populated twin.
+   */
+  function dedupeReleases(items) {
+    const list = Array.isArray(items) ? items : [];
+    const grouped = new Map();
+    const order = [];
+
+    function keyFor(release) {
+      const mbid = String((release && release.release_group_mbid) || '').trim().toLowerCase();
+      if (mbid) return 'mbid:' + mbid;
+      return 'pair:' + _normReleaseKey(release && release.artist_name) + '|' +
+        _normReleaseKey(release && release.album_name) + '|' +
+        String((release && release.primary_type) || '').trim().toLowerCase();
+    }
+
+    function score(release) {
+      return (String((release && release.artist_name) || '').trim() ? 4 : 0) +
+        (String((release && release.album_name) || '').trim() ? 2 : 0) +
+        ((release && release.release_date) ? 1 : 0) +
+        (String((release && release.release_group_mbid) || '').trim() ? 1 : 0);
+    }
+
+    list.forEach((release) => {
+      if (!release) return;
+      const key = keyFor(release);
+      if (!grouped.has(key)) {
+        grouped.set(key, Object.assign({}, release));
+        order.push(key);
+        return;
+      }
+      const current = grouped.get(key);
+      let preferred;
+      let other;
+      if (score(release) > score(current)) {
+        preferred = Object.assign({}, release);
+        other = current;
+        grouped.set(key, preferred);
+      } else {
+        preferred = current;
+        other = release;
+      }
+      Object.keys(other).forEach((field) => {
+        if (_isBlankValue(preferred[field]) && !_isBlankValue(other[field])) {
+          preferred[field] = other[field];
+        }
+      });
+    });
+
+    return order.map((key) => grouped.get(key));
+  }
+
   async function fetchReleases(params) {
     const filters = Object.assign({}, state.filters, params || {});
     const qs = new URLSearchParams();
@@ -184,8 +248,9 @@
     qs.set('limit', String(filters.limit || DEFAULT_LIMIT));
 
     const data = await global.api.getJson(`${RELEASES_ENDPOINT}?${qs.toString()}`);
+    data.releases = dedupeReleases(data.releases || []);
 
-    state.items = data.releases || [];
+    state.items = data.releases;
     state.total = data.total || 0;
     state.outsideWindow = Number(data.outside_window) || 0;
     state.hasMore = !!data.has_more;
@@ -255,12 +320,12 @@
     // was indistinguishable from one you do. Naming it here is what makes
     // "new releases from other artists" visible at all.
     if (source.toLowerCase().includes('discovery')) {
-      return '<span class="badge bg-success"><i class="bi bi-stars"></i> Discovered</span>';
+      return '<span class="badge bg-success-subtle text-success-emphasis"><i class="bi bi-stars"></i> Discovered</span>';
     }
     const isMusicBrainz = source.toLowerCase().includes('musicbrainz');
     return isMusicBrainz
-      ? '<span class="badge bg-info"><i class="bi bi-hexagon-fill"></i> MusicBrainz</span>'
-      : '<span class="badge bg-secondary"><i class="bi bi-wikipedia"></i> Wikipedia</span>';
+      ? '<span class="badge bg-info-subtle text-info-emphasis"><i class="bi bi-hexagon-fill"></i> MusicBrainz</span>'
+      : '<span class="badge bg-secondary-subtle text-secondary-emphasis"><i class="bi bi-wikipedia"></i> Wikipedia</span>';
   }
 
   /** True when the release date is a real date that is today or earlier. */
@@ -816,6 +881,7 @@
     set onRefresh(fn) { onRefresh = fn; },
     get onRefresh() { return onRefresh; },
     fetchReleases,
+    dedupeReleases,
     fetchSources,
     triggerScrape,
     fetchScrapeStatus,

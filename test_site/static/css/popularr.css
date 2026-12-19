@@ -285,10 +285,47 @@
     }
     /* Fixed icon column so every label starts on the same x, whatever the
        glyph's natural width. */
-    & > i { width: 1.25rem; text-align: center; flex: 0 0 auto; }
+    & > i { width: 1.25rem; text-align: center; flex: 0 0 auto; color: var(--text-muted); }
 }
 
 .system-sheet-static { cursor: default; color: var(--text-secondary); }
+
+.system-sheet-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-top: 0.25rem;
+    padding: 0.5rem 1.25rem;
+    border-top: 1px solid color-mix(in srgb, var(--text-primary) 12%, transparent);
+    font-size: 0.85rem;
+}
+
+.system-sheet-account {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    color: var(--text-secondary);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+
+    & > i { flex: 0 0 auto; }
+}
+
+.system-sheet-logout {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex: 0 0 auto;
+    padding: 0.3rem 0.25rem;
+    color: var(--status-danger);
+    text-decoration: none;
+    font-weight: 500;
+
+    &:hover, &:focus-visible { color: var(--status-danger); text-decoration: underline; }
+}
 
 /* ── Scan sheet (components/_scan_modal.html) ────────────────────────────────
    Bottom-anchored like the system sheet — it is opened from a card in the page
@@ -901,13 +938,13 @@ form .form-check-input[name="force"] + .form-check-label {
    pages/dashboard.js for Wikipedia-scraped rows carrying a source_key. */
 .source-key-badge {
     display: inline-block;
-    padding: 0 0.5rem;
+    padding: 0 0.45rem;
     font-size: 10px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     line-height: 1.5;
-    color: #c4b5fd;
-    background: color-mix(in srgb, #581c87 55%, transparent);
-    border: 1px solid color-mix(in srgb, #a855f7 45%, transparent);
+    color: var(--text-secondary);
+    background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+    border: 1px solid color-mix(in srgb, var(--text-primary) 18%, transparent);
     border-radius: 0.25rem;
     white-space: nowrap;
 }
