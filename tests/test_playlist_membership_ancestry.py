@@ -43,3 +43,16 @@ def test_alternative_metal_does_not_roll_into_the_alternative_rock_playlist():
 
     assert "Alternative Metal" in membership
     assert "Alternative Rock" not in membership
+
+
+def test_post_hardcore_and_screamo_do_not_roll_into_hardcore_punk():
+    assert playlist_membership_genres("Post-Hardcore", limit=4) == ["Post-Hardcore"]
+    screamo = playlist_membership_genres("Screamo", limit=4)
+    assert "Screamo" in screamo
+    assert "Hardcore Punk" not in screamo
+
+
+def test_hardcore_metal_is_not_hardcore_punk():
+    membership = playlist_membership_genres("Hardcore", limit=4)
+    assert "Hardcore" in membership
+    assert "Hardcore Punk" not in membership

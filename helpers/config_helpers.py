@@ -1805,6 +1805,8 @@ DEFAULT_ROLLUP_EXCLUSIONS: dict[str, tuple[str, ...]] = {
         "Post-Punk",
         "Post-Punk Revival",
         "Hardcore Punk",
+        "Post-Hardcore",
+        "Screamo",
         "Ska",
         "Ska Punk",
     ),

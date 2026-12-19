@@ -48,6 +48,14 @@ def test_discogs_hardcore_without_rock_or_punk_context_stays_hardcore():
     assert "hardcore_punk" not in ids
 
 
+def test_discogs_hardcore_with_only_rock_context_stays_hardcore():
+    """Discogs files metallic Hardcore under Rock too; Rock alone is not punk."""
+    ids = _ids({"discogs": ["Rock", "Hardcore"]})
+
+    assert "hardcore" in ids
+    assert "hardcore_punk" not in ids
+
+
 def test_listenbrainz_hardcore_in_punk_context_is_hardcore_punk():
     ids = _ids({"listenbrainz@track": ["punk", "rock", "hardcore"]})
 

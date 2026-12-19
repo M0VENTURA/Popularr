@@ -126,6 +126,9 @@ def test_genre_lists_are_written_as_one_delimited_cell():
     assert svc._genre_cell('["Rock", "Pop"]') == "Rock; Pop"
     assert svc._genre_cell("Rock, Pop") == "Rock; Pop"
     assert svc._genre_cell(None) == ""
+    assert svc._genre_cell("alternative rock; post-hardcore") == (
+        "Alternative Rock; Post-Hardcore"
+    )
 
 
 class TestTheMusicBrainzIdDiagnostic:

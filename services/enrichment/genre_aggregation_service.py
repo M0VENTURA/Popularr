@@ -585,6 +585,15 @@ def playlist_membership_genres(
 
     out = list(direct)
     seen = {str(name).casefold() for name in out}
+    #: Playlist-only ancestor blocks. A genre may descend from another in the
+    #: taxonomy without belonging in that ancestor's audience playlist:
+    #: Post-Hardcore and Screamo are closer to Emo than to raw Punk/Hardcore
+    #: Punk, and Hardcore (metal) is not Hardcore Punk.
+    ancestor_exclusions: dict[str, frozenset[str]] = {
+        "post_hardcore": frozenset({"hardcore_punk"}),
+        "screamo": frozenset({"hardcore_punk"}),
+        "hardcore": frozenset({"hardcore_punk"}),
+    }
     for name in list(direct):
         try:
             classification = vocab.classify(name)
@@ -596,7 +605,10 @@ def playlist_membership_genres(
             ancestors = entry.ancestors(vocab.genres)
         except Exception:
             continue
+        blocked_ancestors = ancestor_exclusions.get(genre_id, frozenset())
         for ancestor_id in ancestors:
+            if ancestor_id in blocked_ancestors:
+                continue
             ancestor = vocab.genres.get(ancestor_id)
             display = str(getattr(ancestor, "display", "") or "").strip()
             if not display or not is_playlist_pool_genre(display):

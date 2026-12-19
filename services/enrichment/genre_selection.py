@@ -830,17 +830,13 @@ def _settings_from_config(settings: SelectionSettings | None) -> SelectionSettin
 # ---------------------------------------------------------------------------
 
 def _hardcore_is_punk_in_context(raw_values: Iterable[Any], vocab: Vocabulary) -> bool:
-    """A bare "Hardcore" value on a Rock/Punk list means HARDCORE PUNK.
+    """A bare "Hardcore" value in explicit PUNK context means HARDCORE PUNK.
 
-    Discogs files the style "Hardcore" under its Rock genre, and ListenBrainz's
-    MusicBrainz-derived tags use the same bare token for punk bands. The bare
-    vocabulary token ``Hardcore`` is the metallic-hardcore genre in the METAL
-    family. Taken literally, one such value pushed Bad Religion, Misfits, AFI
-    and Bratakus into the metal family (and left the punk-specific
-    ``hardcore_punk`` unnamed). The provider's own value list carries the
-    context: a rock/punk value with no competing metal-family value means the
-    punk sense. A list that also names a metal genre (Metalcore, Heavy Metal,
-    Death Metal…) keeps the metallic reading.
+    The bare vocabulary token ``Hardcore`` is the metallic-hardcore genre in
+    the METAL family. Some providers use it for punk bands, but Discogs files
+    metal styles under Rock too, so a generic "Rock" value is not punk
+    evidence. Only an explicit punk-family value (Punk, Hardcore Punk, …) with
+    no competing metal-family value selects the punk reading.
     """
     tokens = [
         str(value or "").strip()
@@ -850,7 +846,7 @@ def _hardcore_is_punk_in_context(raw_values: Iterable[Any], vocab: Vocabulary) -
     if not any(token.casefold() == "hardcore" for token in tokens):
         return False
 
-    has_rock_or_punk = False
+    has_punk_context = False
     has_other_metal = False
     for token in tokens:
         try:
@@ -861,14 +857,15 @@ def _hardcore_is_punk_in_context(raw_values: Iterable[Any], vocab: Vocabulary) -
         family = str(classification.family or "").casefold()
         if canonical and canonical != "hardcore" and family == "metal":
             has_other_metal = True
-        if family in {"rock", "punk"} or canonical in {
-            "rock",
-            "punk",
-            "rock_and_roll",
-            "hardcore_punk",
-        }:
-            has_rock_or_punk = True
-    return has_rock_or_punk and not has_other_metal
+        # Generic "Rock" is NOT proof of the punk sense. Discogs files both
+        # punk and metallic hardcore under Rock, so treating bare Rock as
+        # context rewrote metal Hardcore tracks into Hardcore Punk. Require an
+        # explicit punk-family value ("Punk", "Hardcore Punk", etc.).
+        if canonical and canonical != "hardcore" and (
+            family == "punk" or canonical in {"punk", "hardcore_punk"}
+        ):
+            has_punk_context = True
+    return has_punk_context and not has_other_metal
 
 
 def _remap_hardcore_in_context(values: list[str], vocab: Vocabulary) -> list[str]:

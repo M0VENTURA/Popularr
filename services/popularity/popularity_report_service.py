@@ -374,9 +374,20 @@ def _genre_cell(value: Any) -> str:
     ``genres`` is TEXT while the provider columns are JSONB; a JSONB column
     arrives as a Python list from psycopg and as JSON text from SQLite, so the
     shared :func:`parse_genre_value` is what keeps both dialects and both column
-    types reading out as ``"Rock; Pop"``.
+    types reading out as ``"Rock; Pop"``. Known genres are rendered in their
+    vocabulary display spelling so legacy lowercase rows do not look like a
+    second genre (``Alternative Rock`` vs ``alternative rock``).
     """
-    return "; ".join(parse_genre_value(value))
+    names = parse_genre_value(value)
+    try:
+        from services.enrichment.genre_aggregation_service import (
+            _canonical_display_name,
+        )
+
+        names = [_canonical_display_name(name) or name for name in names]
+    except Exception:
+        pass
+    return "; ".join(names)
 
 
 def ensure_playlist_index() -> dict[str, int]:

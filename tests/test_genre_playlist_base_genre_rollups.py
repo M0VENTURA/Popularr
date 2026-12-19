@@ -204,6 +204,18 @@ class TestParentRollupPlaylists:
         ])
         assert {"gr4", "ar4"} <= set(lists.get("Rock - Top Tracks", [])), lists
 
+    def test_post_hardcore_and_screamo_stay_out_of_punk(self, fs, builder, monkeypatch):
+        lists = _run(fs, builder, monkeypatch, [
+            _row("ph4", 4, "Post-Hardcore"),
+            _row("scr4", 4, "Screamo"),
+            _row("punk4", 4, "Punk"),
+        ])
+        assert "punk4" in lists.get("Punk - Top Tracks", []), lists
+        assert "ph4" not in lists.get("Punk - Top Tracks", []), lists
+        assert "scr4" not in lists.get("Punk - Top Tracks", []), lists
+        assert "ph4" in lists.get("Post-hardcore - Top Tracks", []), lists
+        assert lists.get("Screamo - Top Tracks") == ["scr4"]
+
     def test_the_leaf_playlists_are_still_created(self, fs, builder, monkeypatch):
         """⭐ THE ROLLUP IS ADDITIVE — no leaf list is replaced."""
         lists = _run(fs, builder, monkeypatch, [

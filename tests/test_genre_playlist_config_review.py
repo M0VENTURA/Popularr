@@ -58,6 +58,8 @@ def test_punk_excludes_post_punk_hardcore_punk_and_ska():
     punk = {v.casefold() for v in exclusions.get("punk", ())}
     assert "post-punk" in punk
     assert "hardcore punk" in punk
+    assert "post-hardcore" in punk
+    assert "screamo" in punk
     assert "ska" in punk
 
 
