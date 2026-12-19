@@ -14,10 +14,16 @@ from typing import Any, Callable
 import structlog
 
 try:  # pragma: no cover - engine always exists in the app
-    from db.engine import DatabaseUnavailable as _DatabaseUnavailable
+    from db.engine import (
+        DatabaseUnavailable as _DatabaseUnavailable,
+        db_outage_retry_after as _db_outage_retry_after,
+    )
 except Exception:  # pragma: no cover - defensive for stripped test harnesses
     class _DatabaseUnavailable(RuntimeError):  # type: ignore[no-redef]
         pass
+
+    def _db_outage_retry_after() -> float:  # type: ignore[no-redef]
+        return 0.0
 
 from services.popularity import scan_cancellation as _scan_cancellation
 from services.popularity.progress_tracker import update
@@ -227,6 +233,23 @@ def _log_scan_config() -> None:
         logger.debug("Scan config dump skipped", error=str(exc))
 
 
+def _is_db_outage_error(exc: BaseException) -> bool:
+    """True for connection/outage failures, including raw provider errors.
+
+    ``db_session`` normally raises ``DatabaseUnavailable``, but an inner
+    pipeline can still surface the original psycopg2/SQLAlchemy error. Treat
+    those the same when a connection-level failure is evident.
+    """
+    if isinstance(exc, _DatabaseUnavailable):
+        return True
+    try:
+        from db.engine import _is_connection_level_db_error, is_db_outage_active
+
+        return is_db_outage_active() or _is_connection_level_db_error(exc)
+    except Exception:
+        return False
+
+
 def _db_outage_max_wait_seconds() -> float:
     try:
         return float(os.environ.get("POPULARR_DB_OUTAGE_MAX_WAIT_SECONDS", "600") or 600)
@@ -371,22 +394,34 @@ def run_popularity_scan(
         from services.scanning.scan_concurrency import scan_slot
 
         _db_outage_started: float | None = None
+        _healthy_run_seconds = 60.0
         with scan_slot(f"popularity:{artist_filter or 'ALL'}"):
             while True:
+                _attempt_started = time.monotonic()
                 try:
                     result = scanner(**kwargs)
                     break
-                except _DatabaseUnavailable as _db_exc:
+                except Exception as _db_exc:
+                    if not _is_db_outage_error(_db_exc):
+                        raise
                     # ⚠️ PAUSE AND RETRY — DO NOT DEFER IMMEDIATELY. The full
                     # scan loop already did this, but the popularity/singles
                     # modes fell straight through to "deferred" and nothing
                     # ever resumed them after PostgreSQL came back.
+                    _now = time.monotonic()
+                    if (
+                        _db_outage_started is not None
+                        and _now - _attempt_started >= _healthy_run_seconds
+                    ):
+                        _db_outage_started = None
                     _db_outage_started = _pause_for_db_outage(
                         f"during scanner ({artist_filter or 'ALL'})",
                         _db_outage_started,
                     )
                     if _db_outage_started is None:
-                        raise
+                        if isinstance(_db_exc, _DatabaseUnavailable):
+                            raise
+                        raise _DatabaseUnavailable(_db_outage_retry_after()) from _db_exc
                     if not any(
                         (artist_filter, album_filter, artists, track_id_filter)
                     ):

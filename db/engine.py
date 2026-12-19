@@ -492,6 +492,7 @@ def _is_connection_level_db_error(exc: BaseException) -> bool:
         for phrase in (
             "the database system is in recovery mode",
             "the database system is starting up",
+            "the database system is not yet accepting connections",
             "the database system was interrupted",
             "is shutting down",
             "cannot connect now",

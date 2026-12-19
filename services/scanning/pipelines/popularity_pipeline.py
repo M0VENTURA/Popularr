@@ -312,6 +312,31 @@ def run_popularity_mode(
 # FULL SCAN (dashboard "All") — aligned with the artist page pipeline
 # =============================================================================
 
+_DB_OUTAGE_HEALTHY_RUN_SECONDS = 60.0
+
+
+def _update_outage_budget(
+    outage_started_at: float | None,
+    attempt_started_at: float,
+    now: float,
+) -> tuple[float, float]:
+    """Return ``(outage_started_at, elapsed)`` for this failed retry.
+
+    A retry that ran healthily for a long period (e.g. an entire artist with
+    hundreds of albums) proves the PREVIOUS outage ended. Without clearing the
+    old timestamp, the NEXT unrelated outage inherits an already-expired
+    budget and aborts the scan after seconds.
+    """
+    if (
+        outage_started_at is not None
+        and now - attempt_started_at >= _DB_OUTAGE_HEALTHY_RUN_SECONDS
+    ):
+        outage_started_at = None
+    if outage_started_at is None:
+        outage_started_at = now
+    return outage_started_at, now - outage_started_at
+
+
 def _run_full_scan_as_artist_pipeline(
     *,
     force: bool = False,
@@ -760,6 +785,7 @@ def _run_full_scan_as_artist_pipeline(
             except (TypeError, ValueError):
                 _outage_max_wait = 600.0
             while True:
+                _attempt_started_at = time.monotonic()
                 _artist_report = _bounded_call_report(
                     _run_one_artist,
                     seconds=_artist_budget,
@@ -788,10 +814,11 @@ def _run_full_scan_as_artist_pipeline(
                     _outage_started_at = None
                     break
 
-                _now = time.monotonic()
-                if _outage_started_at is None:
-                    _outage_started_at = _now
-                _outage_elapsed = _now - _outage_started_at
+                _outage_started_at, _outage_elapsed = _update_outage_budget(
+                    _outage_started_at,
+                    _attempt_started_at,
+                    time.monotonic(),
+                )
                 if _outage_max_wait > 0 and _outage_elapsed >= _outage_max_wait:
                     status = "error"
                     log_unified(
