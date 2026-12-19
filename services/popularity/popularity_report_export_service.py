@@ -36,10 +36,9 @@ _LOCK = threading.Lock()
 _MAX_JOBS = 5
 _JOB_PREFIX = "report-"
 
-#: How long the export waits for a running catalogue job (import / rating or
-#: genre apply) before giving up and reporting BLOCKED.
-_LOCK_WAIT_SECONDS = 20.0
-
+#: The export is READ-ONLY and runs on its own background thread. It must not
+#: be blocked by import / rating / genre-apply jobs, which can hold the
+#: catalogue mutation lock for a long time; streaming keeps its DB load bounded.
 _UNSAFE_RE = re.compile(r'[\\/:*?"<>|]+')
 
 
@@ -79,46 +78,19 @@ def _worker(job: dict[str, Any]) -> None:
         # playlist column is derived and can be one export behind. The trailing
         # refresh below runs only after the job is already marked done.
         job["status"] = "running"
-        job["phase"] = "Waiting for catalogue lock…"
+        job["phase"] = "Building the CSV…"
         _persist(job)
-        # ⭐⭐ SERIALISE THE EXPORT AGAINST CATALOGUE MUTATIONS.
-        #
-        # Reported: exporting the CSV WHILE a genre rebuild ran took Postgres
-        # down. The export streams ~68k rows while the rebuild writes chunked
-        # UPDATEs and re-tags files; together they were more concurrent work
-        # than the server could absorb.
-        #
-        # The export is READ-ONLY, so it does not need the lock's write
-        # authority — but it DOES need to not run alongside a mutation. Taking
-        # the same bounded lock means the two jobs queue instead of colliding.
-        # If the wait expires the job reports BLOCKED with a clear reason and
-        # the user can retry, rather than the export silently starting anyway.
-        try:
-            from services.catalogue_mutation_lock import catalogue_mutation_lock
 
-            with catalogue_mutation_lock(
-                "popularity_export", timeout=_LOCK_WAIT_SECONDS
-            ) as acquired:
-                if not acquired:
-                    job.update({
-                        "status": "blocked",
-                        "phase": "Blocked by another catalogue job",
-                        "error": (
-                            "A catalogue job (import / rating or genre apply) is "
-                            "still running — retry the export when it finishes."
-                        ),
-                        "finished": time.time(),
-                    })
-                    _persist(job)
-                    return
-                job["phase"] = "Building the CSV…"
-                _persist(job)
-                report = build_collection_popularity_report() or ""
-        except Exception as exc:
-            logger.debug("Catalogue lock unavailable for export", error=str(exc))
-            job["phase"] = "Building the CSV…"
-            _persist(job)
+        # ⚠️ NO CATALOGUE-LOCK GATE. The export is read-only and already runs
+        # off-request on its own thread with a server-side streaming cursor.
+        # Waiting for (or refusing because of) an import / rating / genre apply
+        # made the collection CSV report "blocked" for hours during ordinary
+        # scans, so it now runs regardless of those jobs.
+        try:
             report = build_collection_popularity_report() or ""
+        except Exception as exc:
+            logger.debug("Collection CSV build failed", error=str(exc))
+            raise
 
         filename = popularity_report_filename()
         filename = _UNSAFE_RE.sub("_", filename) or "popularity-report.csv"

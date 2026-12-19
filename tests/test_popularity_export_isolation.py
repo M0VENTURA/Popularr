@@ -18,20 +18,29 @@ def test_the_export_streams_rows_instead_of_materialising_them():
     )
 
 
-def test_the_export_takes_the_catalogue_lock():
+def test_the_export_is_not_gated_by_the_catalogue_lock():
     body = inspect.getsource(export._worker)
-    assert "catalogue_mutation_lock" in body
-    assert "popularity_export" in body
+    assert "catalogue_mutation_lock" not in body, (
+        "the read-only collection export must run even while an import/rating/"
+        "genre job holds the catalogue mutation lock"
+    )
 
 
-def test_a_held_lock_reports_blocked(monkeypatch):
+def test_a_held_lock_does_not_stop_the_export(monkeypatch, tmp_path):
     calls = {"built": 0}
+    from services.infrastructure import job_store
 
+    monkeypatch.setattr(job_store, "exports_root", lambda: str(tmp_path))
+    monkeypatch.setattr(
+        export, "_export_dir", lambda job_id: str(tmp_path / f"report-{job_id}")
+    )
     monkeypatch.setattr(
         "services.popularity.popularity_report_service.build_collection_popularity_report",
-        lambda: calls.__setitem__("built", calls["built"] + 1) or "x",
+        lambda: calls.__setitem__("built", calls["built"] + 1) or "artist,title\nA,One\n",
     )
     monkeypatch.setattr(svc, "playlist_index_has_entries", lambda: True, raising=False)
+    monkeypatch.setattr(svc, "ensure_playlist_index", lambda: None, raising=False)
+    monkeypatch.setattr(svc, "popularity_report_filename", lambda: "report.csv", raising=False)
 
     import services.catalogue_mutation_lock as lock
 
@@ -46,19 +55,13 @@ def test_a_held_lock_reports_blocked(monkeypatch):
 
     started = export.create_report_job()
 
-    # ⚠️ POLL THE JOB, NOT THE SNAPSHOT ``create_report_job`` RETURNED.
-    # ``_view`` copies the dict, so the returned object keeps whatever status it
-    # had at call time. This test only used to pass because the worker thread
-    # happened to finish before the copy was taken: the worker is dispatched
-    # asynchronously, so the snapshot is usually "running". Wait for the LIVE
-    # job to reach a terminal state instead, and allow for the worker being
-    # slow to be scheduled.
+    # Poll the LIVE job, not the snapshot create_report_job returned.
     for _ in range(200):
         job = export.get_report_job(started["id"]) or {}
         if job.get("status") in {"blocked", "done", "error"}:
             break
         time.sleep(0.05)
 
-    assert job["status"] == "blocked"
-    assert "retry the export" in job["error"]
-    assert calls["built"] == 0, "a blocked export must not read the library"
+    assert job["status"] == "done", job
+    assert calls["built"] == 1, "the export must still read the library"
+    assert job.get("download_url")

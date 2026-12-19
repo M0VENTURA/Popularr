@@ -1753,7 +1753,25 @@ form .form-check-input[name="force"] + .form-check-label {
 /* ── Misc ─────────────────────────────────────────────────────────────────── */
 .category-empty { display: none !important; }
 .sticky-save-bar { position: fixed; bottom: var(--footer-stack-height); left: 0; right: 0; z-index: 2020; background: color-mix(in srgb, #121212 98%, transparent); border-top: 1px solid color-mix(in srgb, #22c55e 50%, transparent); box-shadow: 0 -4px 20px color-mix(in srgb, black 50%, transparent); padding: 0.6rem 1rem; &.d-none { display: none; } }
-.config-save-bar { position: sticky; bottom: 0; z-index: 2010; background: color-mix(in srgb, #121212 96%, transparent); border-top: 1px solid color-mix(in srgb, #22c55e 40%, transparent); box-shadow: 0 -4px 20px color-mix(in srgb, black 50%, transparent); padding: 0.6rem 1rem; border-radius: 0.5rem 0.5rem 0 0; }
+/* The Config actions live in normal flow under the form. A sticky/fixed bar
+   sat on top of the lower options at every scroll position and had a z-index
+   above Bootstrap's modal backdrop, so it also stayed visible over the log
+   viewer. Keep it in flow and let an open modal cover/hide it. */
+.config-save-bar {
+    position: static;
+    z-index: auto;
+    background: var(--secondary-bg);
+    border: 1px solid var(--border-color);
+    border-top: 1px solid color-mix(in srgb, #22c55e 40%, transparent);
+    box-shadow: none;
+    padding: 0.6rem 1rem;
+    border-radius: var(--radius-card, 0.5rem);
+}
+
+.modal-open .config-save-bar,
+.modal-open .sticky-save-bar {
+    display: none !important;
+}
 
 /* ── Album page: rules that used to be an inline <style> block ─────────────
    Moved out of album_detail.html so the page carries no stylesheet of its
