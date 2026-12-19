@@ -71,6 +71,14 @@ _CIRCUIT_OPEN_UNTIL = 0.0
 #: overload usually shows up as repeated read timeouts; require that pattern.
 _TRANSPORT_FAILURE_THRESHOLD = 3
 _TRANSPORT_FAILURES = 0
+#: Exponential cooldown ladder for sustained outages. A flat 60s window meant a
+#: multi-hour MusicBrainz outage reopened the breaker every minute and logged a
+#: warning per reopen. The first open is still 60s; consecutive opens back off.
+_CIRCUIT_BACKOFF_SECONDS = (60.0, 120.0, 300.0, 900.0)
+_CIRCUIT_LEVEL = 0
+_CIRCUIT_OPEN_COUNT = 0
+_CIRCUIT_LAST_WARNING_AT = 0.0
+_CIRCUIT_WARNING_INTERVAL = 300.0
 #: Requests dropped because the breaker was open. Callers that can degrade
 #: gracefully (cover detection) read this before/after a pass so they can say
 #: "incomplete due to provider outage" instead of reporting a confident zero.
@@ -141,10 +149,38 @@ def _record_circuit_drop() -> None:
     _THREAD_DROP_COUNT.count = int(getattr(_THREAD_DROP_COUNT, "count", 0) or 0) + 1
 
 
+def _open_circuit_locked() -> tuple[float, float, bool, int]:
+    """Open/escalate the breaker while ``_CIRCUIT_LOCK`` is held.
+
+    Returns ``(open_until, cooldown_seconds, should_warn, open_count)``.
+    """
+    global _CIRCUIT_OPEN_UNTIL, _CIRCUIT_LEVEL, _CIRCUIT_OPEN_COUNT
+    global _CIRCUIT_LAST_WARNING_AT
+    now = time.monotonic()
+    if _CIRCUIT_OPEN_UNTIL <= 0.0:
+        # A manually reset/test breaker starts its ladder from the top.
+        _CIRCUIT_LEVEL = 0
+    was_open = now < _CIRCUIT_OPEN_UNTIL
+    level = min(_CIRCUIT_LEVEL, len(_CIRCUIT_BACKOFF_SECONDS) - 1)
+    cooldown = float(_CIRCUIT_BACKOFF_SECONDS[level])
+    _CIRCUIT_LEVEL = min(level + 1, len(_CIRCUIT_BACKOFF_SECONDS) - 1)
+    _CIRCUIT_OPEN_UNTIL = max(_CIRCUIT_OPEN_UNTIL, now + cooldown)
+    _CIRCUIT_OPEN_COUNT += 1
+    should_warn = (
+        not was_open
+        or (now - _CIRCUIT_LAST_WARNING_AT) >= _CIRCUIT_WARNING_INTERVAL
+    )
+    if should_warn:
+        _CIRCUIT_LAST_WARNING_AT = now
+    return _CIRCUIT_OPEN_UNTIL, cooldown, should_warn, _CIRCUIT_OPEN_COUNT
+
+
 def _close_breaker() -> None:
-    global _CIRCUIT_OPEN_UNTIL
+    global _CIRCUIT_OPEN_UNTIL, _CIRCUIT_LEVEL, _CIRCUIT_LAST_WARNING_AT
     with _CIRCUIT_LOCK:
         _CIRCUIT_OPEN_UNTIL = 0.0
+        _CIRCUIT_LEVEL = 0
+        _CIRCUIT_LAST_WARNING_AT = 0.0
 
 
 def circuit_drop_count() -> int:
@@ -189,9 +225,21 @@ def _record_transport_failure(endpoint: str, exc: BaseException) -> bool:
             )
             return False
         _TRANSPORT_FAILURES = 0
-        _CIRCUIT_OPEN_UNTIL = max(
-            _CIRCUIT_OPEN_UNTIL, time.monotonic() + 60.0
-        )
+        _, cooldown, should_warn, open_count = _open_circuit_locked()
+        if should_warn:
+            logger.warning(
+                "MusicBrainz timed out repeatedly. Circuit breaker open.",
+                endpoint=endpoint,
+                cooldown_seconds=cooldown,
+                open_count=open_count,
+            )
+        else:
+            logger.debug(
+                "MusicBrainz timeout while breaker already open",
+                endpoint=endpoint,
+                cooldown_seconds=cooldown,
+                open_count=open_count,
+            )
         return True
 
 
@@ -647,12 +695,25 @@ class MusicBrainzHttpClient:
                     # below does — not to ask again.
                     _reset_transport_failures()
                     with _CIRCUIT_LOCK:
-                        _CIRCUIT_OPEN_UNTIL = time.monotonic() + 60.0
-                    logger.warning(
-                        "MusicBrainz overloaded (5xx). Circuit breaker open for 60s.",
-                        endpoint=endpoint,
-                        status_code=exc.response.status_code,
-                    )
+                        _CIRCUIT_OPEN_UNTIL, _cooldown, _should_warn, _open_count = (
+                            _open_circuit_locked()
+                        )
+                    if _should_warn:
+                        logger.warning(
+                            "MusicBrainz overloaded (5xx). Circuit breaker open.",
+                            endpoint=endpoint,
+                            status_code=exc.response.status_code,
+                            cooldown_seconds=_cooldown,
+                            open_count=_open_count,
+                        )
+                    else:
+                        logger.debug(
+                            "MusicBrainz still overloaded; breaker already open",
+                            endpoint=endpoint,
+                            status_code=exc.response.status_code,
+                            cooldown_seconds=_cooldown,
+                            open_count=_open_count,
+                        )
                     return {}
                     
                 if exc.response.status_code in (400, 404):
@@ -692,9 +753,8 @@ class MusicBrainzHttpClient:
                     # search/match for 60s. A run of transport failures is the
                     # overload signal.
                     if _record_transport_failure(endpoint, exc):
-                        logger.warning(
-                            "MusicBrainz timed out repeatedly. "
-                            "Circuit breaker open for 60s.",
+                        logger.debug(
+                            "MusicBrainz timeout opened circuit breaker",
                             endpoint=endpoint,
                             threshold=_TRANSPORT_FAILURE_THRESHOLD,
                             error=str(exc),

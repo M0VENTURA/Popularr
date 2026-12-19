@@ -349,6 +349,11 @@ _empty_streak_tripped_at: float | None = None
 #: Automatic-search pause for a zero-result streak. Deliberately separate from
 #: the connection breaker so the dashboard does not claim slskd is unreachable.
 _empty_search_pause_until = 0.0
+_empty_search_pause_level = 0
+#: Throttle repeated outage/park log lines: one line per item turned a single
+#: outage into hundreds of identical lines in unified_scan.log.
+_park_log_until = 0.0
+_disconnected_log_until = 0.0
 
 
 #: Backoff tiers for the shared search breaker (seconds).
@@ -459,36 +464,47 @@ def _bump_empty_streak(had_results: bool) -> int:
     the service-outage state the dashboard renders.
     """
     global _empty_search_streak, _empty_streak_tripped_at, _empty_search_pause_until
+    global _empty_search_pause_level
 
     if had_results:
         _empty_search_streak = 0
         _empty_streak_tripped_at = None
         _empty_search_pause_until = 0.0
+        _empty_search_pause_level = 0
         _note_search_success()
         return 0
 
     _empty_search_streak += 1
-    if _empty_search_streak >= _EMPTY_STREAK_LIMIT and _empty_streak_tripped_at is None:
-        _empty_streak_tripped_at = time.time()
-        _empty_search_pause_until = time.time() + _SEARCH_BACKOFF_SECONDS[0]
-        try:
-            from services.downloads.search_service_state import (
-                mark_search_health_warning,
-            )
+    if _empty_search_streak >= _EMPTY_STREAK_LIMIT:
+        now = time.time()
+        first_trip = _empty_streak_tripped_at is None
+        if first_trip or now >= _empty_search_pause_until:
+            level = min(_empty_search_pause_level, len(_SEARCH_BACKOFF_SECONDS) - 1)
+            pause_seconds = _SEARCH_BACKOFF_SECONDS[level]
+            _empty_search_pause_level = min(level + 1, len(_SEARCH_BACKOFF_SECONDS) - 1)
+            _empty_search_pause_until = now + pause_seconds
+            if first_trip:
+                _empty_streak_tripped_at = now
+            try:
+                from services.downloads.search_service_state import (
+                    mark_search_health_warning,
+                )
 
-            mark_search_health_warning(
-                "slskd returned 10 consecutive zero-result searches — automatic "
-                "searching paused for a health probe",
-                pause_seconds=_SEARCH_BACKOFF_SECONDS[0],
+                mark_search_health_warning(
+                    f"slskd returned {_EMPTY_STREAK_LIMIT} consecutive zero-result "
+                    "searches — automatic searching paused for a health probe",
+                    pause_seconds=pause_seconds,
+                )
+            except Exception:
+                pass
+            logger.warning(
+                "Consecutive empty searches — pausing automatic searching for a "
+                "slskd health probe",
+                empty_streak=_empty_search_streak,
+                limit=_EMPTY_STREAK_LIMIT,
+                pause_seconds=pause_seconds,
+                tier=level + 1,
             )
-        except Exception:
-            pass
-        logger.warning(
-            "Consecutive empty searches — pausing automatic searching for a "
-            "slskd health probe",
-            empty_streak=_empty_search_streak,
-            limit=_EMPTY_STREAK_LIMIT,
-        )
     return _empty_search_streak
 
 
@@ -505,11 +521,15 @@ def _search_service_looks_down() -> bool:
 def reset_empty_search_streak() -> None:
     """Clear the breaker — exposed so a restart or config change can re-probe."""
     global _empty_search_streak, _empty_streak_tripped_at, _empty_search_pause_until
+    global _empty_search_pause_level, _park_log_until, _disconnected_log_until
     global _search_unavailable_until, _search_backoff_level, _infra_failure_streak
 
     _empty_search_streak = 0
     _empty_streak_tripped_at = None
     _empty_search_pause_until = 0.0
+    _empty_search_pause_level = 0
+    _park_log_until = 0.0
+    _disconnected_log_until = 0.0
     _search_unavailable_until = 0.0
     _search_backoff_level = 0
     _infra_failure_streak = 0
@@ -723,9 +743,19 @@ def _park_behind_search_breaker(
         )
     except Exception:
         pass
-    log_unified(
-        f"[QUEUE] {artist} - {title} → {reason}, retrying in {wait_seconds}s"
-    )
+    global _park_log_until
+    now = time.time()
+    if now >= _park_log_until:
+        _park_log_until = now + max(60, min(wait_seconds, 300))
+        log_unified(
+            f"[QUEUE] {artist} - {title} → {reason}, retrying in {wait_seconds}s"
+        )
+    else:
+        logger.debug(
+            "Queue item parked behind health pause (log suppressed)",
+            queue_id=queue_id,
+            retry_seconds=wait_seconds,
+        )
     _log_queue_event(
         "queued",
         f"{artist} - {title} → {reason}, retrying in {wait_seconds}s",
@@ -766,10 +796,20 @@ def search_disconnected(
         )
     except Exception:
         pass
-    log_unified(
-        f"[QUEUE] {artist} - {title} → search service unavailable, "
-        f"retrying in {wait_seconds}s"
-    )
+    global _disconnected_log_until
+    now = time.time()
+    if now >= _disconnected_log_until:
+        _disconnected_log_until = now + max(60, min(wait_seconds, 300))
+        log_unified(
+            f"[QUEUE] {artist} - {title} → search service unavailable, "
+            f"retrying in {wait_seconds}s"
+        )
+    else:
+        logger.debug(
+            "Queue item parked behind search outage (log suppressed)",
+            queue_id=queue_id,
+            retry_seconds=wait_seconds,
+        )
     _log_queue_event(
         "queued",
         f"{artist} - {title} → search service unavailable, retrying in {wait_seconds}s",
@@ -2297,22 +2337,21 @@ def process_queue_item(item: dict, slskd: SlskdService) -> dict:
 
             # ⚠️ AN OUTAGE MUST NOT BECOME A MISS.
             # ...but a streak of empty RESULTS is not proof of an outage; it is
-            # evidence that these particular tracks are hard to find. Only the
-            # streak form applies here, and the wording says so.
+            # evidence that these particular tracks are hard to find.
+            #
+            # Use the SAME per-item progressive backoff ladder as any other
+            # search miss. Parking every zero-result track behind a fixed 300s
+            # window bypassed retry_count, so the same small set of tracks
+            # cycled forever (the reported Delta Goodrem x24 / several x10).
             if _empty_streak >= _EMPTY_STREAK_LIMIT:
-                log_unified(
-                    f"[QUEUE] {expected_artist} - {expected_title} → no results "
-                    f"({_empty_streak} in a row), not counted as a miss"
+                _schedule_search_retry(
+                    queue_id, item, f"no results ({elapsed:.0f}s)"
                 )
-                _log_queue_event(
-                    "queued",
-                    f"{expected_artist} - {expected_title} → no results in a "
-                    "row; retrying shortly",
-                    queue_id,
-                )
-                _park_behind_search_breaker(
-                    queue_id, expected_artist, expected_title,
-                    reason="search returned no results repeatedly",
+                logger.debug(
+                    "Zero-result search scheduled with progressive backoff",
+                    queue_id=queue_id,
+                    empty_streak=_empty_streak,
+                    limit=_EMPTY_STREAK_LIMIT,
                 )
                 return {"success": False, "status": "search_service_down", "skipped": True}
 

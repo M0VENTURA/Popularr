@@ -211,6 +211,7 @@ def scan_completed(
     tracks: int,
     preserved: int = 0,
     failed: int = 0,
+    skipped: int = 0,
     duration_s: float | None = None,
     playlists: dict[str, int] | None = None,
 ) -> None:
@@ -223,7 +224,8 @@ def scan_completed(
     lines = [f"Finished: {scope or 'library'}{duration} — {outcome}"]
     lines.append(
         f"  {int(albums or 0)} albums · {int(tracks or 0)} tracks processed · "
-        f"{int(preserved or 0)} preserved · {int(failed or 0)} failed"
+        f"{int(preserved or 0)} preserved · {int(skipped or 0)} skipped · "
+        f"{int(failed or 0)} failed"
     )
     if playlists:
         lines.append(
@@ -294,6 +296,7 @@ class ScanHeartbeat:
         self._activity = activity
         self._started_at = time.monotonic()
         self._last_progress = self._started_at
+        self._last_heartbeat = self._started_at
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -316,7 +319,9 @@ class ScanHeartbeat:
             self._activity = activity
 
     def touch(self) -> None:
-        self._last_progress = time.monotonic()
+        now = time.monotonic()
+        self._last_progress = now
+        self._last_heartbeat = now
         self._warned = False
         self._cancelled = False
 
@@ -332,7 +337,7 @@ class ScanHeartbeat:
 
     @staticmethod
     def dump_stacks() -> list[str]:
-        """Log the blocking frame of every thread (diagnostics on stall)."""
+        """Log one aggregated blocking-frame snapshot for every thread."""
         frames = sys._current_frames()
         tops: list[str] = []
         for thread in threading.enumerate():
@@ -345,16 +350,32 @@ class ScanHeartbeat:
             last = stack[-1]
             where = f"{last.filename}:{last.lineno} in {last.name}"
             tops.append(f"{thread.name} @ {where}")
+        if tops:
+            summary = "; ".join(tops[:8])
+            if len(tops) > 8:
+                summary += f"; +{len(tops) - 8} more"
             log_event(
                 "scan.stall_stack",
-                f"thread {thread.name} blocked at {where}",
+                f"blocked threads ({len(tops)}): {summary}",
                 level=_WARN,
-                thread=thread.name,
-                file=last.filename,
-                line=last.lineno,
-                function=last.name,
+                blocked=len(tops),
             )
         return tops
+
+    def _heartbeat_interval_for(self, quiet: float) -> float:
+        """Throttle repeat heartbeats during a long quiet period.
+
+        Short quiet periods keep the configured cadence; once a stall is minutes
+        long, emitting every 15s produces hundreds of identical lines. The
+        stall_warn/stall_cancel checks still run every loop.
+        """
+        if quiet < 60.0:
+            return self._interval
+        if quiet < 300.0:
+            return max(self._interval, 60.0)
+        if quiet < 900.0:
+            return max(self._interval, 120.0)
+        return max(self._interval, 300.0)
 
     def _run(self) -> None:
         wait_for = max(0.2, self._interval / 2.0)
@@ -406,7 +427,8 @@ class ScanHeartbeat:
                     activity=label,
                 )
 
-            if quiet < self._interval:
+            threshold = self._heartbeat_interval_for(quiet)
+            if time.monotonic() - self._last_heartbeat < threshold:
                 continue
             log_event(
                 "scan.heartbeat",
@@ -416,6 +438,7 @@ class ScanHeartbeat:
                 elapsed_seconds=round(total, 1),
                 activity=label,
             )
+            self._last_heartbeat = time.monotonic()
             # ⚠️ DO NOT reset ``_last_progress`` here. That was the bug: every
             # heartbeat restarted the quiet clock, so a scan frozen for 17 hours
             # reported "no new result for 15s" on every line.

@@ -757,6 +757,54 @@ class CoverDetector:
 
     # -- search helpers ---------------------------------------------------
 
+    def _defer_album_cover_retry(
+        self,
+        artist: str,
+        album: str,
+        *,
+        dropped: int = 1,
+        reason: str = "",
+    ) -> int:
+        """Persist ONE album-scoped retry row for an outage-deferred pass.
+
+        A full cover pass fans out into several lookups per track; enqueuing a
+        row per track turned one 90-track outage into hundreds of rows and
+        dropped-request counts. The drain worker already re-runs the whole
+        album for a group, so a single `__album__` row is enough.
+        """
+        try:
+            from services.enrichment import cover_retry_queue as _crq
+
+            item = {
+                "track_id": None,
+                "scope_type": "track",
+                "scope_key": f"{album}|__album__",
+                "artist": artist,
+                "album": album,
+                "title": "",
+                "lookup_metadata": {
+                    "stage": "cover_detection",
+                    "dropped_requests": int(dropped or 0),
+                    "seat": "album_pass",
+                },
+                "last_error": (
+                    "MusicBrainz lookups incomplete: "
+                    f"{int(dropped or 0)} request(s) dropped during a provider outage"
+                    + (f" ({reason})" if reason else "")
+                ),
+                "next_retry_at": datetime.now(),
+                "attempt_count": 0,
+            }
+            queued = int(_crq.enqueue_cover_retries([item]) or 0)
+            if queued:
+                _crq.hold_rescan_for_cover_incomplete(
+                    f"cover_retry_pending:{artist} - {album}"
+                )
+            return queued
+        except Exception as exc:
+            logger.debug("Cover album retry enqueue failed", error=str(exc))
+            return 0
+
     def _mb_call(self, fn: Any, *, label: str = "") -> Any:
         """Call one MusicBrainz operation with a bounded inline retry.
 
@@ -769,9 +817,7 @@ class CoverDetector:
         attempts = max(0, int(_INLINE_COVER_RETRY_ATTEMPTS))
         for attempt in range(attempts + 1):
             if _mb_circuit_remaining() > 0:
-                self._pass_deferred_lookups = int(
-                    getattr(self, "_pass_deferred_lookups", 0) or 0
-                ) + 1
+                self._pass_breaker_deferred = True
                 logger.debug(
                     "MusicBrainz breaker open — deferring cover lookup",
                     lookup=label or "",
@@ -782,9 +828,7 @@ class CoverDetector:
             except Exception as exc:
                 if _is_transient_mb_error(exc):
                     if _mb_circuit_remaining() > 0:
-                        self._pass_deferred_lookups = int(
-                            getattr(self, "_pass_deferred_lookups", 0) or 0
-                        ) + 1
+                        self._pass_breaker_deferred = True
                     elif (
                         attempt >= attempts
                         or int(getattr(self, "_pass_inline_retries", 0) or 0)
@@ -1760,6 +1804,39 @@ class CoverDetector:
         self._pass_deferred_lookups = 0
         self._pass_inline_retries = 0
         self._pass_failed_lookups = 0
+        self._pass_breaker_deferred = False
+
+        # ⚡ ALBUM-LEVEL FAST FAIL. Walking every track's six techniques while
+        # the shared breaker is already open only manufactured hundreds of
+        # "dropped" lookups (the 2026-12-18 log recorded 857 for one album).
+        # Stop before any work and queue ONE album retry.
+        if _mb_circuit_remaining() > 0:
+            self._pass_breaker_deferred = True
+            _queued = self._defer_album_cover_retry(
+                artist, album, dropped=1, reason="breaker open at pass start"
+            )
+            self.last_pass_counts = {
+                "cover_total": 0,
+                "new_count": 0,
+                "repaired_count": 0,
+                "dropped_requests": 1,
+                "incomplete": True,
+                "incomplete_reason": "musicbrainz_provider_outage",
+                "deferred": True,
+            }
+            if _queued:
+                self.last_pass_counts["retry_queued"] = _queued
+            log_unified(
+                f"[COVER_DETECT] {artist} - {album}: deferred — MusicBrainz "
+                "circuit breaker is open; single album retry queued"
+            )
+            logger.debug(
+                "Cover detection deferred at album scope",
+                album=album,
+                artist=artist,
+                retry_queued=_queued,
+            )
+            return []
 
         logger.info(
             "Starting cover detection",
@@ -2133,6 +2210,9 @@ class CoverDetector:
             tid = track.get("id")
             if not tid or tid in seen_track_ids:
                 continue
+            if self._pass_breaker_deferred or _mb_circuit_remaining() > 0:
+                self._pass_breaker_deferred = True
+                break
             work_mbid = str(track.get("work_mbid") or "").strip()
             if not work_mbid:
                 log_scan_detail(
@@ -2196,6 +2276,9 @@ class CoverDetector:
             tid = track.get("id")
             if not tid or tid in seen_track_ids:
                 continue
+            if self._pass_breaker_deferred or _mb_circuit_remaining() > 0:
+                self._pass_breaker_deferred = True
+                break
             isrc = str(track.get("isrc") or "").strip()
             if not isrc:
                 continue
@@ -2230,6 +2313,8 @@ class CoverDetector:
         _album_release_mbid = (
             self._resolve_album_release_mbid(album, artist, tracks)
             if _needs_release_lookup
+            and not self._pass_breaker_deferred
+            and _mb_circuit_remaining() <= 0
             else ""
         )
         if _album_release_mbid:
@@ -2241,6 +2326,9 @@ class CoverDetector:
             tid = track.get("id")
             if not tid or tid in seen_track_ids:
                 continue
+            if self._pass_breaker_deferred or _mb_circuit_remaining() > 0:
+                self._pass_breaker_deferred = True
+                break
             # Skip tracks without any logged MusicBrainz identity: resolving
             # the recording here would search MusicBrainz for a track the
             # metadata pass already failed to resolve — the exact duplicate
@@ -2304,7 +2392,13 @@ class CoverDetector:
         # settle the track without a writer ever being consulted. Building it
         # here — after the work, ISRC and relation steps — skips that work for
         # every track those steps answered.
-        track_writers = self._collect_track_writers(tracks, artist, seen_track_ids)
+        track_writers = (
+            {}
+            if self._pass_breaker_deferred or _mb_circuit_remaining() > 0
+            else self._collect_track_writers(tracks, artist, seen_track_ids)
+        )
+        if self._pass_breaker_deferred or _mb_circuit_remaining() > 0:
+            self._pass_breaker_deferred = True
 
         if not is_compilation and track_writers:
             coverage = writer_coverage_for_artist(self.db_conn, artist)
@@ -2321,6 +2415,9 @@ class CoverDetector:
         for tid, info in track_writers.items():
             if tid in seen_track_ids or writer_skip_all:
                 continue
+            if self._pass_breaker_deferred or _mb_circuit_remaining() > 0:
+                self._pass_breaker_deferred = True
+                break
 
             source = tracks_by_id.get(tid, {})
             # ⭐ The TRACK's artist. Falling back to the album artist is the bug
@@ -2384,6 +2481,9 @@ class CoverDetector:
             tid = track.get("id")
             if not tid or tid in seen_track_ids:
                 continue
+            if self._pass_breaker_deferred or _mb_circuit_remaining() > 0:
+                self._pass_breaker_deferred = True
+                break
             # Do not trust a title "(X Cover)" suffix that was previously
             # injected by our own scanner when ``force=True`` is re-evaluating
             #whether the track is actually a cover!
@@ -2475,6 +2575,9 @@ class CoverDetector:
             tid = track.get("id")
             if not tid or tid in seen_track_ids:
                 continue
+            if self._pass_breaker_deferred or _mb_circuit_remaining() > 0:
+                self._pass_breaker_deferred = True
+                break
             if not self._is_cover_flagged(track):
                 continue
             if (track.get("original_cover_artist") or "").strip() and not force:
@@ -2553,7 +2656,7 @@ class CoverDetector:
             int(self._pass_failed_lookups or 0),
         )
         _breaker_open = _mb_circuit_remaining() > 0
-        if _breaker_open and _mb_dropped == 0:
+        if (getattr(self, "_pass_breaker_deferred", False) or _breaker_open) and _mb_dropped == 0:
             _mb_dropped = 1
         _incomplete = bool(_mb_dropped) or _breaker_open
         _retry_queued = 0
@@ -2621,84 +2724,16 @@ class CoverDetector:
                 "and deferring clears, file tags and Navidrome rescans"
             )
             try:
-                from services.enrichment.cover_retry_queue import (
-                    enqueue_cover_retries as _enqueue_cover_retries,
+                _retry_queued = self._defer_album_cover_retry(
+                    artist,
+                    album,
+                    dropped=_mb_dropped,
+                    reason="provider outage",
                 )
-
-                _pending_retry_tracks = [
-                    tracks_by_id[tid]
-                    for tid in _to_check
-                    if tid in tracks_by_id and tid not in seen_track_ids
-                ]
-                _retry_items = [
-                    {
-                        "track_id": str(_t.get("id") or ""),
-                        "scope_type": "track",
-                        "scope_key": f"{album}|{_t.get('id')}",
-                        "artist": artist,
-                        "album": album,
-                        "work_mbid": str(
-                            _t.get("work_mbid")
-                            or _t.get("musicbrainz_workid")
-                            or ""
-                        ).strip(),
-                        "recording_mbid": str(
-                            _t.get("recording_mbid")
-                            or _t.get("mbid")
-                            or _t.get("musicbrainz_trackid")
-                            or ""
-                        ).strip(),
-                        "title": str(_t.get("title") or ""),
-                        "lookup_metadata": {
-                            "stage": "cover_detection",
-                            "dropped_requests": _mb_dropped,
-                            "seat": "album_pass",
-                        },
-                        "last_error": (
-                            "MusicBrainz lookups incomplete: "
-                            f"{_mb_dropped} request(s) dropped during a provider outage"
-                        ),
-                        "next_retry_at": datetime.now(),
-                        "attempt_count": 0,
-                    }
-                    for _t in _pending_retry_tracks
-                ]
-                if not _retry_items:
-                    # The pass is incomplete even if no individual track row
-                    # stayed unresolved (e.g. a dropped shared work-chain
-                    # lookup). Persist an album-scope retry so the worker
-                    # re-runs the album and clears the rescan hold later.
-                    _retry_items = [{
-                        "track_id": None,
-                        "scope_type": "track",
-                        "scope_key": f"{album}|__album__",
-                        "artist": artist,
-                        "album": album,
-                        "title": "",
-                        "lookup_metadata": {
-                            "stage": "cover_detection",
-                            "dropped_requests": _mb_dropped,
-                            "seat": "album_pass",
-                        },
-                        "last_error": (
-                            "MusicBrainz lookups incomplete: "
-                            f"{_mb_dropped} request(s) dropped during a provider outage"
-                        ),
-                        "next_retry_at": datetime.now(),
-                        "attempt_count": 0,
-                    }]
-                if _retry_items:
-                    _retry_queued = int(_enqueue_cover_retries(_retry_items) or 0)
+                if _retry_queued:
                     log_unified(
-                        f"[COVER_DETECT] queued {_retry_queued} track(s) for "
-                        "durable cover retry"
+                        "[COVER_DETECT] queued 1 album retry for durable cover retry"
                     )
-                    if _retry_queued:
-                        from services.enrichment import cover_retry_queue as _crq
-
-                        _crq.hold_rescan_for_cover_incomplete(
-                            f"cover_retry_pending:{artist} - {album}"
-                        )
             except Exception as exc:
                 logger.debug("Cover retry queue enqueue failed", error=str(exc))
 
@@ -2747,6 +2782,8 @@ class CoverDetector:
             self.last_pass_counts["retry_queued"] = _retry_queued
         if _mb_dropped:
             self.last_pass_counts["incomplete_reason"] = "musicbrainz_provider_outage"
+        if getattr(self, "_pass_breaker_deferred", False):
+            self.last_pass_counts["deferred"] = True
         log_unified(
             f"[COVER_DETECT] {artist} - {album}: {_cover_total} cover(s) "
             f"(new={len(cover_results)}) | "
@@ -2761,7 +2798,7 @@ class CoverDetector:
             )
         )
 
-        logger.info(
+        logger.debug(
             "Cover detection complete",
             album=album,
             found_count=_cover_total,

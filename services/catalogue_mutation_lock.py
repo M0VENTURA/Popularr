@@ -15,6 +15,7 @@ import json
 import os
 import threading
 import time
+import traceback
 from contextlib import contextmanager
 from functools import wraps
 from typing import Any, Callable, Iterator
@@ -164,12 +165,23 @@ def catalogue_lock_status() -> dict[str, Any]:
 
 
 def _write_meta(reason: str) -> None:
+    caller = ""
+    try:
+        stack = traceback.extract_stack(limit=5)
+        if len(stack) >= 2:
+            last = stack[-2]
+            caller = f"{last.filename}:{last.lineno} in {last.name}"
+    except Exception:
+        caller = ""
     try:
         with open(_meta_path(), "w", encoding="utf-8") as handle:
             json.dump({
                 "pid": os.getpid(),
                 "job": reason,
                 "held_since": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "thread": threading.current_thread().name,
+                "thread_id": threading.get_ident(),
+                "caller": caller,
             }, handle)
     except Exception:
         pass
@@ -256,6 +268,7 @@ def catalogue_mutation_lock(
         return
 
     deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
+    wait_started = time.monotonic()
     handle = None
     acquired = False
     try:
@@ -284,6 +297,19 @@ def catalogue_mutation_lock(
             else:
                 acquired = _try_exclusive_file_lock(handle)
             if acquired:
+                waited = time.monotonic() - wait_started
+                if waited >= 5.0:
+                    try:
+                        import structlog
+
+                        structlog.get_logger(__name__).warning(
+                            "Catalogue mutation lock acquisition was slow",
+                            reason=reason,
+                            waited_seconds=round(waited, 1),
+                            holder=catalogue_lock_status(),
+                        )
+                    except Exception:
+                        pass
                 _write_meta(reason)
                 _STATE.depth = 1
                 try:
@@ -314,6 +340,18 @@ def catalogue_mutation_lock(
             handle.close()
         except Exception:
             pass
+    try:
+        import structlog
+
+        structlog.get_logger(__name__).warning(
+            "Catalogue mutation lock timed out — failing fast",
+            reason=reason,
+            waited_seconds=round(time.monotonic() - wait_started, 1),
+            nonblocking=bool(nonblocking),
+            holder=catalogue_lock_status(),
+        )
+    except Exception:
+        pass
     yield False
 
 

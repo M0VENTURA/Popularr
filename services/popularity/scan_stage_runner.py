@@ -1816,14 +1816,34 @@ def _run_album_cover_detection(artist: str, album: str, tracks: list[dict[str, A
         tracks = _overlaid_mbids
 
     try:
+        _force_covers = _stage_is_forced(options, "force_cover_detection")
+        # Don't re-run an album that already has a durable outage retry pending:
+        # the low-concurrency retry worker owns it until the queue is clean.
+        if not _force_covers:
+            try:
+                from services.enrichment.cover_retry_queue import has_pending_for_album
+
+                if has_pending_for_album(artist, album):
+                    options["_last_cover_pass_state"] = {
+                        "incomplete": True,
+                        "retry_pending": True,
+                        "dropped_requests": 0,
+                        "incomplete_reason": "cover_retry_pending",
+                    }
+                    log_unified(
+                        f"[COVER_DETECT] {artist} - {album}: skipped — durable "
+                        "cover retry is already pending"
+                    )
+                    return set()
+            except Exception:
+                pass
         # NOTE: no summary is logged here. ``detect_covers_for_album`` reports
         # its own START line, per-technique progress and a full breakdown
         # (checked / settled-in-window / already-confirmed), because it is the
         # only place that knows those counts — this caller sees just the album
         # and a track list. The single count this function used to log said only
-        # "N cover(s) found", so an album where nothing needed checking and one
+        # "N cover(s) found", so an album where nothing needed to be checked and one
         # where every track was checked both produced one identical line.
-        _force_covers = _stage_is_forced(options, "force_cover_detection")
         _results = detect_covers_for_album(
             album=album,
             artist=artist,
@@ -6099,6 +6119,7 @@ def run_scan(
                 tracks=tracks_processed,
                 preserved=_preserved_tracks,
                 failed=abandoned_albums,
+                skipped=skipped_albums,
                 duration_s=time.monotonic() - _scan_started_monotonic,
                 playlists=_playlist_counts,
             )
