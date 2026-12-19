@@ -90,6 +90,15 @@
       out.innerHTML = '<span class="text-danger">Export failed: ' + esc(job.error || 'unknown error') + '</span>';
       return;
     }
+    if (job.status === 'blocked') {
+      out.innerHTML = '<span class="text-warning"><i class="bi bi-exclamation-triangle"></i> Export blocked — '
+        + esc(job.error || 'another catalogue job is running. Retry when it finishes.') + '</span>';
+      return;
+    }
+    if (job.status !== 'pending' && job.status !== 'running') {
+      out.innerHTML = '<span class="text-muted">Export status: ' + esc(job.status || 'unknown') + '</span>';
+      return;
+    }
     // ⚠️ SAY WHICH PHASE IT IS IN. The job used to spend its whole life reading
     // "Building the CSV…" even while it was syncing playlists from Navidrome
     // (which is the slow part), so a long wait looked like a stuck CSV build.
@@ -113,7 +122,7 @@
         return;
       }
       renderPopularityExport(data.job);
-      pollPopularityExport(data.job.id);
+      pollPopularityExport(data.job.id, 0);
     } catch (error) {
       if (out) out.innerHTML = '<span class="text-danger">' + esc(String(error)) + '</span>';
     } finally {
@@ -121,17 +130,29 @@
     }
   }
 
-  async function pollPopularityExport(jobId) {
+  async function pollPopularityExport(jobId, failures) {
+    const misses = Number(failures) || 0;
     try {
       const resp = await fetch(POPULARITY_EXPORT_STATUS + encodeURIComponent(jobId), { cache: 'no-store' });
       const data = await resp.json().catch(() => null);
-      if (!data || !data.job) return;
+      if (!resp.ok || !data || !data.job) {
+        if (resp.status === 404 && misses >= 5) {
+          const out = document.getElementById('popularity_export_output');
+          if (out) out.innerHTML = '<span class="text-danger">Export job not found — try starting the export again.</span>';
+          return;
+        }
+        // Do NOT stop polling on a transient worker/network miss: one failed
+        // request used to leave the spinner turning forever.
+        setTimeout(function () { pollPopularityExport(jobId, misses + 1); }, Math.min(10000, 1500 * (misses + 1)));
+        return;
+      }
       renderPopularityExport(data.job);
       if (data.job.status === 'pending' || data.job.status === 'running') {
-        setTimeout(function () { pollPopularityExport(jobId); }, 1500);
+        setTimeout(function () { pollPopularityExport(jobId, 0); }, 1500);
       }
     } catch (_error) {
-      // A failed poll is not a failed export.
+      // A failed poll is not a failed export; retry with a capped backoff.
+      setTimeout(function () { pollPopularityExport(jobId, misses + 1); }, Math.min(10000, 1500 * (misses + 1)));
     }
   }
 

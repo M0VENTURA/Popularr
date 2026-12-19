@@ -116,11 +116,14 @@ class TestTheCollectionExportIsNotBlockedByThePlaylistSync:
         start = source.index("def _worker(")
         return source[start:source.index("def create_report_job(")]
 
-    def test_the_refresh_is_conditional_on_an_empty_index(self):
+    def test_the_refresh_never_gates_the_csv_build(self):
         body = self._worker()
-        assert "if not playlist_index_has_entries():" in body, (
-            "a populated index is enough to build the CSV; a full Navidrome "
-            "re-sync of every changed playlist must not gate the file"
+        assert "if not playlist_index_has_entries():" not in body, (
+            "an empty index must not gate the export behind a full Navidrome "
+            "playlist sync — that made a first export look stuck forever"
+        )
+        assert body.index('handle.write(report)') < body.index("ensure_playlist_index()"), (
+            "the playlist refresh must run only after the CSV has been written"
         )
 
     def test_the_csv_is_written_before_the_trailing_refresh(self):

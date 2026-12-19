@@ -67,35 +67,19 @@ def _worker(job: dict[str, Any]) -> None:
         from services.popularity.popularity_report_service import (
             build_collection_popularity_report,
             ensure_playlist_index,
-            playlist_index_has_entries,
             popularity_report_filename,
         )
 
-        # ⚠️⚠️ THE FILE IS THE POINT — DO NOT MAKE IT WAIT FOR A PLAYLIST SYNC.
+        # ⚠️⚠️ THE FILE IS THE POINT — NEVER GATE IT BEHIND A PLAYLIST SYNC.
         #
-        # Reported: "collection csv seems to take a long time to complete".
-        # The playlist column is DERIVED from the index this refresh maintains,
-        # and the refresh re-fetches every playlist whose changed-stamp moved —
-        # one Navidrome round trip each (~5s per ~1,200-track playlist; the
-        # service's own note records 66 changed playlists taking 5m36s). The
-        # export sat in "pending" through ALL of it before writing a row.
-        #
-        # So: refresh only when the index is EMPTY (a first export needs it, or
-        # the column would be blank), build and publish the CSV, then bring the
-        # index up to date afterwards for the NEXT export. The column can be one
-        # export behind; it is never wrong, only older.
-        if not playlist_index_has_entries():
-            job["phase"] = "Building the playlist index (first export)…"
-            _persist(job)
-            try:
-                ensure_playlist_index()
-            except Exception as exc:
-                logger.debug(
-                    "Playlist index refresh failed before report", error=str(exc)
-                )
-
+        # The old code refreshed the playlist index BEFORE building when the
+        # index was empty, so a first export waited on every changed Navidrome
+        # playlist (minutes, or indefinitely on a slow/unreachable server) and
+        # looked like it never completed. Build and publish the CSV first; the
+        # playlist column is derived and can be one export behind. The trailing
+        # refresh below runs only after the job is already marked done.
         job["status"] = "running"
-        job["phase"] = "Building the CSV…"
+        job["phase"] = "Waiting for catalogue lock…"
         _persist(job)
         # ⭐⭐ SERIALISE THE EXPORT AGAINST CATALOGUE MUTATIONS.
         #
@@ -118,17 +102,22 @@ def _worker(job: dict[str, Any]) -> None:
                 if not acquired:
                     job.update({
                         "status": "blocked",
+                        "phase": "Blocked by another catalogue job",
                         "error": (
                             "A catalogue job (import / rating or genre apply) is "
                             "still running — retry the export when it finishes."
                         ),
+                        "finished": time.time(),
                     })
                     _persist(job)
                     return
                 job["phase"] = "Building the CSV…"
+                _persist(job)
                 report = build_collection_popularity_report() or ""
         except Exception as exc:
             logger.debug("Catalogue lock unavailable for export", error=str(exc))
+            job["phase"] = "Building the CSV…"
+            _persist(job)
             report = build_collection_popularity_report() or ""
 
         filename = popularity_report_filename()
@@ -144,16 +133,21 @@ def _worker(job: dict[str, Any]) -> None:
 
         job.update({
             "status": "done",
+            "phase": "Ready",
             "path": path,
             "filename": filename,
+            "finished": time.time(),
             # Measuring the written file avoids encoding a second full copy of
             # the CSV purely to learn its size.
             "bytes": os.path.getsize(path),
             "rows": max(0, report.count("\n") - 1),
         })
+        # Persist the terminal record BEFORE housekeeping so a slow playlist
+        # sync can never make a finished download look unfinished.
         _persist(job)
 
-        # Housekeeping AFTER the download is available. Failure is harmless.
+        # Housekeeping AFTER the download is available. Failure/hang here is
+        # harmless to the completed job.
         job["phase"] = "Refreshing the playlist index…"
         try:
             ensure_playlist_index()
@@ -161,10 +155,15 @@ def _worker(job: dict[str, Any]) -> None:
             logger.debug("Playlist index refresh after report failed", error=str(exc))
     except Exception as exc:
         logger.error("Popularity report export failed", error=str(exc))
-        job.update({"status": "error", "error": str(exc)})
+        job.update({
+            "status": "error",
+            "phase": "Failed",
+            "error": str(exc),
+            "finished": time.time(),
+        })
         _persist(job)
     finally:
-        job["finished"] = time.time()
+        job.setdefault("finished", time.time())
         # Always land the terminal record, even on the error path — a worker
         # serving the download must be able to see WHY the job failed.
         _persist(job)
@@ -201,6 +200,7 @@ def _view(job: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": job.get("id"),
         "status": job.get("status"),
+        "phase": job.get("phase"),
         "filename": job.get("filename"),
         "bytes": job.get("bytes") or 0,
         "rows": job.get("rows") or 0,
