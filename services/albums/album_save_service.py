@@ -254,10 +254,6 @@ class AlbumSaveService:
                 track.get("album_artist") or track.get("artist")
             ):
                 payload["album_artist"] = context.new_artist
-            if context.new_artist and context.new_artist != (
-                track.get("album_artist") or track.get("artist")
-            ):
-                payload["artist"] = context.new_artist
 
             # Backfilled MB album metadata — applied to EVERY track so the
             # audio files carry the complete, consistent tag set.

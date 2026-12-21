@@ -231,6 +231,13 @@ def apply_clean_proposal(
             # silently re-bind an album to a release nobody chose.
             if field in _IDENTITY_COLUMNS:
                 continue
+            if field == "disc_number" and (
+                change.get("clear")
+                or change.get("proposed") is None
+                or str(change.get("proposed")).strip() == ""
+            ):
+                payload["disc_number"] = None
+                continue
             payload[field] = change.get("proposed")
         if len(payload) > 1:
             payloads.append(payload)
@@ -260,6 +267,16 @@ def _album_level_updates(proposal: dict[str, Any]) -> dict[str, Any]:
     updates: dict[str, Any] = {}
     for change in proposal.get("album_changes") or []:
         field = str(change.get("field") or "").strip()
+        if field == "album_type":
+            value = change.get("proposed")
+            if value is None or str(value).strip() == "":
+                continue
+            # All three columns feed album-type reads; keeping them in step
+            # stops the UI classifying an applied EP back as an album.
+            updates["releasetype"] = value
+            updates["musicbrainz_albumtype"] = value
+            updates["spotify_album_type"] = value
+            continue
         column = ALBUM_FIELD_COLUMNS.get(field)
         if not column or column in _IDENTITY_COLUMNS:
             continue

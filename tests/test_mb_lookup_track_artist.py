@@ -160,3 +160,35 @@ class TestTheCompilationGuard:
             _local(artist="Midnight Oil", album_artist="Various Artists"),
             _metadata(artist=""),
         ) == []
+
+    def test_a_stale_album_artist_does_not_hide_the_track_artist(self):
+        """The guard compares the RELEASE credit, not the stored album artist.
+
+        Reported: an album whose stored album artist carried the featured credit
+        (``Escape the Fate feat. Spencer Charnas``) hid the per-track credit that
+        matched it, so the track artist was only offered after saving the album
+        artist and running a second lookup.
+        """
+        metadata = _metadata(artist="Escape the Fate feat. Spencer Charnas")
+        metadata["artist"] = "Escape the Fate"
+        changes = _artist_changes(
+            _local(
+                artist="Escape the Fate",
+                album_artist="Escape the Fate feat. Spencer Charnas",
+            ),
+            metadata,
+        )
+
+        assert [c["proposed"] for c in changes] == [
+            "Escape the Fate feat. Spencer Charnas"
+        ]
+
+    def test_the_releases_album_credit_is_still_never_offered(self):
+        metadata = _metadata(artist="Various Artists")
+        metadata["artist"] = "Various Artists"
+        changes = _artist_changes(
+            _local(artist="Midnight Oil", album_artist="Various Artists"),
+            metadata,
+        )
+
+        assert changes == []

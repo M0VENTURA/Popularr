@@ -142,14 +142,14 @@ class TestEnsureAlbumTypeReturnsVerdict:
         import services.popularity.stages.album_stage as album_stage
 
         # No stored verdict + no network: name-based detection returns "album".
-        monkeypatch.setattr(album_stage, "_lookup_musicbrainz_album_type", lambda artist, album: (None, None))
+        monkeypatch.setattr(album_stage, "_lookup_musicbrainz_album_type", lambda *a, **k: (None, None))
 
         # Avoid opening a real DB connection — the persist helper is patched
         # away so only the detection path is exercised.
         persisted = {}
 
-        def fake_persist(conn, cursor, artist, album, tracks, album_type, rg_mbid):
-            persisted["album_type"] = album_type
+        def fake_persist(*a, **k):
+            persisted["album_type"] = k.get("album_type") if "album_type" in k else a[3]
 
         monkeypatch.setattr(album_stage, "_persist_album_type_to_tracks", fake_persist)
 

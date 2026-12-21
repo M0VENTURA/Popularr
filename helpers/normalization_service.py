@@ -1380,6 +1380,41 @@ def repair_annotations(name: str) -> str:
     )
 
 
+#: A trailing EP marker: ``Title EP``, ``Title - EP``, ``Title (EP)``,
+#: ``Title [EP]`` (and ``E.P.`` / ``Extended Play``).  "EP" is a RELEASE TYPE
+#: marker, not an edition annotation: it belongs in the album's release type,
+#: not in its display name or search query.
+_EP_MARKER_TAIL_RE = re.compile(
+    r"(?:"
+    r"\s*[\(\[]\s*(?:ep|e\.?p\.?|extended\s+play)\s*[\)\]]"
+    r"|\s*[-–—:]\s*(?:ep|e\.?p\.?|extended\s+play)\s*\.?"
+    r"|\s+(?:ep|e\.?p\.?|extended\s+play)\s*\.?"
+    r")\s*$",
+    re.IGNORECASE,
+)
+
+
+def strip_ep_marker(value: str) -> str:
+    """Return ``value`` without a trailing EP release-type marker.
+
+    ``"Fallen Archangel (EP)"`` -> ``"Fallen Archangel"``
+    ``"Fallen Archangel - EP"`` -> ``"Fallen Archangel"``
+    ``"Fallen Archangel [EP]"`` -> ``"Fallen Archangel"``
+    ``"Fallen Archangel EP"``  -> ``"Fallen Archangel"``
+
+    A title that is ONLY the marker is left alone, and a word merely ending
+    in "ep" (``"Deep"``) is untouched.  Idempotent.
+    """
+    original = str(value or "")
+    cleaned = original
+    for _ in range(4):
+        stripped = _EP_MARKER_TAIL_RE.sub("", cleaned).strip()
+        if not stripped or stripped == cleaned:
+            break
+        cleaned = stripped
+    return cleaned or original
+
+
 def strip_album_edition_marker(value: str) -> str:
     """Return the album title with trailing edition marker(s) removed.
 
@@ -1446,6 +1481,8 @@ def strip_album_edition_marker(value: str) -> str:
         stripped = _ALBUM_EDITION_STRIP_RE.sub("", cleaned).strip()
         # Generic dedup of an identical repeated trailing marker.
         stripped = _REPEATED_TRAILING_MARKER_RE.sub("", stripped).strip()
+        # A trailing EP marker is a release-type marker, not part of the name.
+        stripped = strip_ep_marker(stripped)
         if stripped == cleaned or stripped == prev:
             break
         prev = cleaned

@@ -196,7 +196,22 @@ class TestThePayload:
         assert result.updated_count == 1
         payload = writers.payloads[0]
         assert payload["album"] == "Renamed"
-        assert payload["artist"] == "New Artist"
+        assert payload["album_artist"] == "New Artist"
+        assert "artist" not in payload, (
+            "the Album Artist box is album-level; it must not overwrite the "
+            "track artist (a featured performer stays on the track)"
+        )
+
+    def test_changing_the_album_artist_keeps_a_different_track_artist(self, writers):
+        tracks = [_track(artist="Guests", album_artist="Old Band")]
+        _apply(
+            _context(tracks=tracks, new_artist="New Band"),
+            writers,
+        )
+
+        payload = writers.payloads[0]
+        assert payload["album_artist"] == "New Band"
+        assert "artist" not in payload
 
     def test_an_unchanged_value_is_not_written(self, writers):
         """A payload that only carries ``id`` costs a row write for nothing."""

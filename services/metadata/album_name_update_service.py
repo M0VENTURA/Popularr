@@ -110,7 +110,11 @@ def _release_title_for_album(artist: str, album: str) -> str | None:
             return None
         # Never "correct" to something that looks like the same name.
         cleaned_current = _cleaned_name(album)
-        from helpers.normalization_service import normalize_title_for_lookup
+        from helpers.normalization_service import (
+            normalize_title_for_lookup,
+            strip_ep_marker,
+        )
+        title = strip_ep_marker(title)
         if normalize_title_for_lookup(title) == normalize_title_for_lookup(cleaned_current):
             return None
         return title
@@ -223,7 +227,15 @@ def resolve_album_name(
     # A dedupe is safe by construction: `repair_annotations()` only removes
     # annotations that duplicate an earlier one, so no distinct annotation
     # and no edition can be lost.
+    from helpers.normalization_service import strip_ep_marker
+
     repaired = _repaired_name(current)
+    # The EP marker is a release-type marker, so it is removed from the album
+    # header in every naming mode (dedupe included), while the scan's album-type
+    # classification has already read it from the original name.
+    repaired_without_ep = strip_ep_marker(repaired)
+    if repaired_without_ep and repaired_without_ep != repaired:
+        repaired = repaired_without_ep
     if repaired and repaired != current:
         return repaired, "deduped"
 

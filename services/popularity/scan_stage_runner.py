@@ -1368,6 +1368,69 @@ def _build_album_recording_batch(
     return batch
 
 
+def _select_album_release_mbid(
+    track_contexts: list[dict[str, Any]] | None,
+    artist: str,
+    album: str,
+    *,
+    expected_track_count: int | None = None,
+) -> str:
+    """Concrete release ID for a scanned album.
+
+    The release ID must win over the release-group ID: album-level proposals
+    fetch ``/release/{id}``, so a group ID silently returns no metadata and
+    leaves the release fields waiting for a manual lookup. A group-only album is
+    resolved to a concrete release for the same reason.
+    """
+    release_mbid = ""
+    group_mbid = ""
+    for ctx in track_contexts or []:
+        row = ctx.get("track") if isinstance(ctx, dict) else None
+        if not isinstance(row, dict):
+            continue
+        if not release_mbid:
+            for col in ("musicbrainz_album_mbid", "musicbrainz_albumid"):
+                candidate = str(row.get(col) or "").strip()
+                if candidate:
+                    release_mbid = candidate
+                    break
+        if not group_mbid:
+            group_mbid = str(row.get("musicbrainz_releasegroupid") or "").strip()
+        if release_mbid and group_mbid:
+            break
+    if not release_mbid:
+        try:
+            from services.popularity.stages.album_stage import (
+                _resolve_album_release_mbid,
+            )
+
+            release_mbid = _resolve_album_release_mbid(artist, album)
+        except Exception:
+            release_mbid = ""
+    if group_mbid and (
+        not release_mbid or release_mbid.casefold() == group_mbid.casefold()
+    ):
+        try:
+            from services.enrichment.musicbrainz_service import resolve_release_id
+
+            resolved = str(
+                resolve_release_id(
+                    group_mbid,
+                    expected_track_count=expected_track_count or None,
+                )
+                or ""
+            ).strip()
+            if resolved:
+                release_mbid = resolved
+        except Exception as exc:
+            logger.debug(
+                "Could not resolve album release id from release group",
+                artist=artist, album=album,
+                release_group_mbid=group_mbid, error=str(exc),
+            )
+    return release_mbid
+
+
 def _year_of_value(value: Any) -> int | None:
     """Leading 4-digit year of a tag value ("2018", "2018-04-20", 2018) or None."""
     text_value = str(value or "").strip()
@@ -5352,29 +5415,12 @@ def run_scan(
                     and not _mode_finalise
                 ):
                     try:
-                        _release_mbid = ""
-                        for _ctx in track_contexts:
-                            _row = _ctx.get("track") or {}
-                            for _col in ("musicbrainz_releasegroupid", "musicbrainz_album_mbid",
-                                         "musicbrainz_albumid"):
-                                _candidate = str(_row.get(_col) or "").strip()
-                                if _candidate:
-                                    _release_mbid = _candidate
-                                    break
-                            if _release_mbid:
-                                break
-
-                        # A just-identified album may not have the MBID on the
-                        # loaded rows yet — read the persisted value.
-                        if not _release_mbid:
-                            try:
-                                from services.popularity.stages.album_stage import (
-                                    _resolve_album_release_mbid,
-                                )
-
-                                _release_mbid = _resolve_album_release_mbid(artist, album)
-                            except Exception:
-                                _release_mbid = ""
+                        _release_mbid = _select_album_release_mbid(
+                            track_contexts,
+                            artist,
+                            album,
+                            expected_track_count=len(track_contexts) or None,
+                        )
 
                         # "Recommend only" stashes every difference, as it always
                         # has. In APPLY mode we only pay for a proposal (a
@@ -5515,62 +5561,34 @@ def run_scan(
                         # ⚠️ IDENTITY COLUMNS ARE NEVER WRITTEN HERE — a release
                         # read must not silently re-point rows at another release
                         # or artist. ``apply_clean_proposal`` enforces that.
-                        _album_fields_settled = False
                         _album_apply_failed = False
+                        _album_changes: list[dict[str, Any]] = []
                         if _release_mbid and not _recommend_only:
                             try:
                                 from services.metadata.metadata_proposal_service import (
                                     propose_album_level_only,
-                                )
-                                from services.metadata.recheck_service import (
-                                    apply_clean_proposal,
                                 )
 
                                 # Album-level only: no track comparison, which is
                                 # the expensive half and is not what this answers.
                                 _album_changes = propose_album_level_only(
                                     artist, album, _release_mbid
-                                )
-                                if _album_changes:
-                                    apply_clean_proposal(
-                                        artist,
-                                        album,
-                                        {
-                                            "success": True,
-                                            "album_changes": _album_changes,
-                                            "track_changes": [],
-                                            "release_mbid": _release_mbid,
-                                        },
-                                    )
-                                    logger.debug(
-                                        "[METADATA_REVIEW] album-level fields applied during the scan",
-                                        artist=artist, album=album,
-                                        fields=len(_album_changes),
-                                    )
-                                    if not _has_title_gap:
-                                        # Nothing else to offer; the titles
-                                        # were already correct and the album
-                                        # fields are now written. Skip the full
-                                        # proposal below rather than paying for
-                                        # a track comparison to stash an empty
-                                        # result — ``apply_clean_proposal`` has
-                                        # already cleared the album's stash.
-                                        _album_fields_settled = True
+                                ) or []
                             except Exception as _apply_exc:
-                                # A failed apply must degrade to the old
-                                # behaviour (offer it in review), never lose the
-                                # changes entirely.
                                 logger.warning(
-                                    "Could not apply album-level fields during the scan — offering them instead",
+                                    "Could not compare album-level fields during the scan — offering them instead",
                                     artist=artist, album=album,
                                     error=str(_apply_exc),
                                 )
-                                _album_fields_settled = False
                                 _album_apply_failed = True
 
-                        if _release_mbid and not _album_fields_settled and (
-                            _recommend_only or _has_title_gap or _album_apply_failed
-                        ):
+                        _run_full_proposal = bool(_release_mbid) and (
+                            _recommend_only
+                            or _has_title_gap
+                            or bool(_album_changes)
+                            or _album_apply_failed
+                        )
+                        if _run_full_proposal:
                             from services.metadata.metadata_proposal_service import (
                                 limit_proposal_to_fields,
                                 propose_album_metadata,
@@ -5582,53 +5600,96 @@ def run_scan(
                                 apply_clean_proposal,
                             )
 
-                            _proposal = propose_album_metadata(
-                                artist,
-                                album,
-                                _release_mbid,
-                                # The scan applies the single-disc clear through
-                                # the import payload; offering it here would put
-                                # every single-disc album in "needs review".
-                                include_disc_clear=False,
-                            )
-                            if _recommend_only or _album_apply_failed:
-                                # Recommend-only, or the album-level apply
-                                # failed: offer the WHOLE proposal.
-                                _review_proposal = _proposal
-                            else:
-                                # ⭐ APPLY MODE + a title gap. Write every change
-                                # the scan can write (recording and release-track
-                                # identities, composer, …) and leave ONLY the
-                                # unconfident title for review.
-                                #
-                                # Reported: with apply_during_scan ON, albums
-                                # still showed "MusicBrainz Recording ID" and
-                                # "Release Track ID" rows waiting for review. The
-                                # full proposal was stashed verbatim, so values
-                                # the scan was supposed to apply sat behind a
-                                # save button that never applied them (the stash
-                                # is a review, not a writer).
-                                apply_clean_proposal(
+                            try:
+                                _proposal = propose_album_metadata(
                                     artist,
                                     album,
-                                    _proposal,
-                                    exclude_fields=frozenset({"title"}),
+                                    _release_mbid,
+                                    # In APPLY mode the scan clears a single-disc
+                                    # position as part of the reviewed write. In
+                                    # recommend-only mode it stays out of the review
+                                    # so every single-disc album is not flagged.
+                                    include_disc_clear=not _recommend_only,
                                 )
-                                _review_proposal = limit_proposal_to_fields(
-                                    _proposal, {"title"}
-                                )
+                            except Exception as _proposal_exc:
+                                _proposal = {
+                                    "success": False,
+                                    "error": str(_proposal_exc),
+                                    "album_changes": [],
+                                    "track_changes": [],
+                                }
 
-                            _stash = stash_album_recommendations(
-                                artist, album, _review_proposal
-                            )
-                            if _stash.get("stashed"):
-                                logger.debug(
-                                    "[METADATA_REVIEW] stashed unapplied MusicBrainz changes for review",
-                                    artist=artist, album=album, stashed=_stash.get("stashed"),
+                            if _proposal.get("success"):
+                                if _recommend_only or _album_apply_failed:
+                                    # Recommend-only, or the album-level compare
+                                    # failed: offer the WHOLE proposal for review.
+                                    _review_proposal = _proposal
+                                else:
+                                    # ⭐ APPLY MODE. Write every change the scan
+                                    # can write (album fields, track artist,
+                                    # single-disc clear, recording and release-track
+                                    # identities, composer, …) and leave ONLY the
+                                    # unconfident title for review. Applying in ONE
+                                    # batch keeps the album-artist key stable until
+                                    # every row-level write has been found.
+                                    apply_clean_proposal(
+                                        artist,
+                                        album,
+                                        _proposal,
+                                        exclude_fields=frozenset({"title"}),
+                                    )
+                                    _review_proposal = limit_proposal_to_fields(
+                                        _proposal, {"title"}
+                                    )
+                                    if _album_changes:
+                                        logger.debug(
+                                            "[METADATA_REVIEW] album-level fields applied during the scan",
+                                            artist=artist, album=album,
+                                            fields=len(_album_changes),
+                                        )
+
+                                _stash = stash_album_recommendations(
+                                    artist, album, _review_proposal
                                 )
-                        elif not _recommend_only and (
-                            _release_mbid or _album_fields_settled
-                        ):
+                                if _stash.get("stashed"):
+                                    logger.debug(
+                                        "[METADATA_REVIEW] stashed unapplied MusicBrainz changes for review",
+                                        artist=artist, album=album, stashed=_stash.get("stashed"),
+                                    )
+                            else:
+                                # The full proposal could not be built (release
+                                # fetch/comparison failed). Fall back to the cheap
+                                # album-level write so those fields still apply
+                                # while the album key is unchanged.
+                                if _album_changes and not _album_apply_failed:
+                                    try:
+                                        apply_clean_proposal(
+                                            artist,
+                                            album,
+                                            {
+                                                "success": True,
+                                                "album_changes": _album_changes,
+                                                "track_changes": [],
+                                                "release_mbid": _release_mbid,
+                                            },
+                                        )
+                                        logger.debug(
+                                            "[METADATA_REVIEW] album-level fields applied during the scan (track comparison unavailable)",
+                                            artist=artist, album=album,
+                                            fields=len(_album_changes),
+                                        )
+                                    except Exception as _fallback_exc:
+                                        logger.warning(
+                                            "Could not apply album-level fields during the scan",
+                                            artist=artist, album=album,
+                                            error=str(_fallback_exc),
+                                        )
+                                logger.warning(
+                                    "Could not build MusicBrainz proposal during the scan",
+                                    artist=artist, album=album,
+                                    error=str(_proposal.get("error") or ""),
+                                )
+                        elif not _recommend_only and _release_mbid:
                             # ⭐ APPLY MODE WITH NOTHING TO OFFER. A stash left by
                             # an earlier recommend-only scan must not keep the
                             # album "waiting for review" forever. Only clear when
@@ -5646,27 +5707,6 @@ def run_scan(
                                     "Could not clear the album's stale review stash",
                                     artist=artist, album=album, error=str(exc),
                                 )
-                            if _album_fields_settled:
-                                logger.debug(
-                                    "[METADATA_REVIEW] album fields applied and titles already correct — nothing to offer",
-                                    artist=artist, album=album,
-                                )
-                            elif _release_mbid:
-                                logger.debug(
-                                    "[METADATA_REVIEW] release titles already applied — nothing to offer",
-                                    artist=artist, album=album,
-                                )
-                            else:
-                                logger.debug(
-                                    "[METADATA_REVIEW] no release MBID resolved — nothing to recommend",
-                                    artist=artist, album=album,
-                                )
-                        elif _album_fields_settled:
-                            logger.debug(
-                                "[METADATA_REVIEW] album fields applied and titles already correct — nothing to offer",
-                                artist=artist, album=album,
-                            )
-                        elif _release_mbid:
                             logger.debug(
                                 "[METADATA_REVIEW] release titles already applied — nothing to offer",
                                 artist=artist, album=album,

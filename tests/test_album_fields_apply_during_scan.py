@@ -172,3 +172,91 @@ class TestWhatMayBeWritten:
             ]
         })
         assert updates == {}
+
+    def test_a_single_disc_clear_is_written_as_null(self, monkeypatch) -> None:
+        """The scan's single-disc clear must clear the column, not write ''."""
+        captured: list[dict] = []
+
+        def _capture(payloads, *, genres=""):
+            captured.extend(payloads)
+            return {"updated": len(payloads), "failed": 0,
+                    "genres_written": 0, "genre_failed": 0}
+
+        monkeypatch.setattr(recheck_service, "apply_track_field_payloads", _capture)
+        monkeypatch.setattr(recheck_service, "discard_album_recommendations", lambda *a: {})
+        recheck_service.apply_clean_proposal(
+            "Escape the Fate",
+            "Cheers to Goodbye",
+            {
+                "success": True,
+                "album_changes": [],
+                "track_changes": [{
+                    "track_id": "t1",
+                    "changes": [{
+                        "field": "disc_number",
+                        "label": "Disc #",
+                        "current": "1",
+                        "proposed": "",
+                        "clear": True,
+                    }],
+                }],
+            },
+        )
+
+        assert captured == [{"id": "t1", "disc_number": None}]
+
+
+class TestTheAlbumReleaseMbidSelection:
+    def test_the_release_id_wins_over_the_release_group_id(self) -> None:
+        from services.popularity import scan_stage_runner
+
+        release = scan_stage_runner._select_album_release_mbid(
+            [{"track": {
+                "musicbrainz_album_mbid": "release-1",
+                "musicbrainz_releasegroupid": "group-1",
+            }}],
+            "Artist",
+            "Album",
+        )
+
+        assert release == "release-1"
+
+    def test_the_legacy_release_column_is_used(self) -> None:
+        from services.popularity import scan_stage_runner
+
+        release = scan_stage_runner._select_album_release_mbid(
+            [{"track": {
+                "musicbrainz_albumid": "release-legacy",
+                "musicbrainz_releasegroupid": "group-1",
+            }}],
+            "Artist",
+            "Album",
+        )
+
+        assert release == "release-legacy"
+
+    def test_a_group_only_album_resolves_to_a_concrete_release(self, monkeypatch) -> None:
+        from services.enrichment import musicbrainz_service
+        from services.popularity import scan_stage_runner
+
+        calls = []
+
+        def _resolve(group_id, expected_track_count=None):
+            calls.append((group_id, expected_track_count))
+            return "release-from-group"
+
+        monkeypatch.setattr(musicbrainz_service, "resolve_release_id", _resolve)
+        monkeypatch.setattr(
+            "services.popularity.stages.album_stage._resolve_album_release_mbid",
+            lambda *_a, **_k: "",
+        )
+
+        release = scan_stage_runner._select_album_release_mbid(
+            [{"track": {"musicbrainz_releasegroupid": "group-1"}}],
+            "Artist",
+            "Album",
+            expected_track_count=1,
+        )
+
+        assert release == "release-from-group"
+        assert calls == [("group-1", 1)]

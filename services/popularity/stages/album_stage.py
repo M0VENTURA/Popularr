@@ -81,6 +81,7 @@ from services.enrichment.musicbrainz_service import (
 )
 from helpers.normalization_service import (
     append_annotation_once,
+    strip_ep_marker,
     strip_live_acoustic_suffix,
 )
 Logger = structlog.get_logger(__name__)
@@ -398,6 +399,15 @@ def _stored_album_type(tracks: list[dict[str, Any]] | None) -> str:
     return next(iter(values)) if len(values) == 1 else ""
 
 
+def _album_title_has_ep_marker(album: str) -> bool:
+    """True when the album name ends with an explicit EP marker."""
+    text = str(album or "").strip()
+    if not text:
+        return False
+    stripped = strip_ep_marker(text)
+    return bool(stripped) and stripped != text
+
+
 def _title_detected_album_type(
     artist: str,
     album: str,
@@ -438,6 +448,8 @@ def _title_detected_album_type(
         return "album+live"
     if "+remix" in album_lower or "(remix)" in album_lower:
         return "album+remix"
+    if _album_title_has_ep_marker(album):
+        return "ep"
     # A release explicitly marked as a single is a SINGLE even when its file
     # tags carry no release type. Navidrome/library naming commonly uses
     # ``Guardian [Single]`` / ``Song (Single)`` / ``Song - Single``.
@@ -458,6 +470,14 @@ def _detect_album_type(
 ) -> str:
     raw_stored = str(spotify_type or "").strip().lower()
     stored = _rich_stored_album_type(raw_stored)
+    if stored and stored not in {"ep", "single"}:
+        return stored
+
+    # An explicit EP marker in the album name is release-type evidence, and
+    # must not be masked by a stale plain "album"/"single" stored type.
+    if _album_title_has_ep_marker(album):
+        return "ep"
+
     if stored:
         return stored
 
@@ -1797,6 +1817,7 @@ def _resolve_album_type(
     context = {"artist": artist, "album": album}
     effective_stored = spotify_type or _stored_album_type(tracks)
     detected = _detect_album_type(artist, album, album_artist, effective_stored)
+    _title_ep_marker = _album_title_has_ep_marker(album)
 
     try:
         from services.metadata.album_lookup_skip_service import album_lookup_skip
@@ -1836,12 +1857,13 @@ def _resolve_album_type(
         except Exception:
             mbid_bound = False
 
-        if (
-            (mb_type == "album" and detected.casefold().endswith("+compilation"))
-            or detected == "album"
-            or ("+" not in mb_type and (title_only or mbid_bound))
-        ):
-            detected = mb_type
+        if not (_title_ep_marker and normalize_primary_release_type(mb_type) != "ep"):
+            if (
+                (mb_type == "album" and detected.casefold().endswith("+compilation"))
+                or detected == "album"
+                or ("+" not in mb_type and (title_only or mbid_bound))
+            ):
+                detected = mb_type
 
     return detected, mb_type, release_group_mbid, original_mb_type
 
@@ -1873,6 +1895,7 @@ def _persist_album_type_to_tracks(
     *,
     replace_secondary: bool = False,
     replace_release_group: bool = False,
+    replace_ep_marker: bool = False,
 ) -> None:
     context = {"artist": artist, "album": album, "album_type": album_type}
     if not album_type:
@@ -1898,6 +1921,13 @@ def _persist_album_type_to_tracks(
                     in {"ep", "single"}
                 )
             )
+            # An explicit EP marker in the album name upgrades a stale plain
+            # "album"/"single" type to EP.
+            or (
+                replace_ep_marker
+                and str(track.get("musicbrainz_albumtype") or "").strip().lower()
+                in {"album", "single"}
+            )
         )
     ]
     if pending:
@@ -1920,6 +1950,10 @@ def _persist_album_type_to_tracks(
                                       OR LOWER(TRIM(musicbrainz_albumtype)) IN ('ep', 'single')
                                   )
                               )
+                              OR (
+                                  :replace_ep_marker = TRUE
+                                  AND LOWER(TRIM(musicbrainz_albumtype)) IN ('album', 'single')
+                              )
                           )
                     """).bindparams(bindparam("track_ids", expanding=True)),
                     {
@@ -1928,6 +1962,7 @@ def _persist_album_type_to_tracks(
                         "track_ids": pending,
                         "is_rich": is_rich,
                         "replace_secondary": bool(replace_secondary),
+                        "replace_ep_marker": bool(replace_ep_marker),
                     },
                 )
             for track in tracks or []:
@@ -2031,12 +2066,17 @@ def _resolve_album_release_mbid(artist: str, album: str) -> str:
         with db_session() as session:
             row = session.execute(
                 text(
-                    "SELECT musicbrainz_album_mbid "
+                    "SELECT COALESCE("
+                    "NULLIF(TRIM(musicbrainz_album_mbid), ''), "
+                    "NULLIF(TRIM(musicbrainz_albumid), '')"
+                    ") "
                     "FROM tracks "
                     "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
                     "  AND LOWER(album) = LOWER(:album) "
-                    "  AND musicbrainz_album_mbid IS NOT NULL "
-                    "  AND TRIM(musicbrainz_album_mbid) <> '' "
+                    "  AND ("
+                    "    (musicbrainz_album_mbid IS NOT NULL AND TRIM(musicbrainz_album_mbid) <> '') "
+                    "    OR (musicbrainz_albumid IS NOT NULL AND TRIM(musicbrainz_albumid) <> '')"
+                    "  ) "
                     "LIMIT 1"
                 ),
                 {"artist": artist, "album": album},
@@ -2201,7 +2241,8 @@ def ensure_album_type(album_row: dict[str, Any], options: dict[str, Any] | None 
     stored_values = [value for value in stored_values if value]
     stored = set(stored_values)
     stored_rg = _stored_release_group_mbid(tracks)
-    if stored and not options.get("force") and stored_rg:
+    _title_ep_marker = _album_title_has_ep_marker(album)
+    if stored and not options.get("force") and stored_rg and not _title_ep_marker:
         if len(stored) == 1:
             return next(iter(stored))
         # ⭐ MIXED STORED TAGS ARE NOT A REASON TO RE-SEARCH A BOUND RELEASE.
@@ -2232,6 +2273,12 @@ def ensure_album_type(album_row: dict[str, Any], options: dict[str, Any] | None 
             ):
                 return consensus
 
+    detected = _detect_album_type(
+        artist,
+        album,
+        str(album_row.get("album_artist") or "") or None,
+        str(album_row.get("spotify_album_type") or "") or None,
+    )
     try:
         detected, _mb_type, release_group_mbid, _mb_type_raw = _resolve_album_type(
             artist,
@@ -2257,6 +2304,7 @@ def ensure_album_type(album_row: dict[str, Any], options: dict[str, Any] | None 
             # album-sized release; otherwise only blanks are filled.
             replace_secondary=_override,
             replace_release_group=_override,
+            replace_ep_marker=_title_ep_marker,
         )
         return detected
     except Exception:
@@ -2963,6 +3011,7 @@ def enrich_album(
                     release_group_mbid,
                     replace_secondary=_override,
                     replace_release_group=_override,
+                    replace_ep_marker=_album_title_has_ep_marker(album),
                 )
 
                 if "+compilation" in detected_type.casefold() or "+soundtrack" in detected_type.casefold():

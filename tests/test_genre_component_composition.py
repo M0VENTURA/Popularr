@@ -214,6 +214,18 @@ def test_a_parent_with_no_source_is_marked_not_named():
     assert rows[0]["parent_named"] is False
 
 
+def test_dry_run_parses_stored_comma_and_json_genres():
+    from tools import album_first_dry_run as dry
+
+    assert dry.split_cell("Hip-Hop, Alternative Rock, Big Beat") == [
+        "Hip-Hop",
+        "Alternative Rock",
+        "Big Beat",
+    ]
+    assert dry.split_cell('["Rock", "Pop"]') == ["Rock", "Pop"]
+    assert dry.split_cell(["Rock", "Pop"]) == ["Rock", "Pop"]
+
+
 def test_a_named_parent_is_marked_named():
     """CONTROL: when the parent WAS named, its votes are a real comparison."""
     from services.enrichment.genre_audit import specific_loss_rows

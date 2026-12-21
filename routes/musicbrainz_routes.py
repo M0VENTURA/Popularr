@@ -456,6 +456,15 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
     year_to = str(payload.get("year_to", "")).strip()
     genre = str(payload.get("genre", "")).strip()
     query = str(payload.get("query", "")).strip()
+    try:
+        from helpers.normalization_service import strip_ep_marker
+
+        if album:
+            album = strip_ep_marker(album) or album
+        if query and not album:
+            query = strip_ep_marker(query) or query
+    except Exception:
+        pass
     artist_only = bool(payload.get("artist_only", False))
     release_type = str(payload.get("type") or payload.get("release_type") or "").strip().lower()
     include_owned = bool(payload.get("include_owned", False))
@@ -987,6 +996,9 @@ def api_musicbrainz_search_releases() -> Any:
     if not artist or not album:
         return jsonify({"error": "artist and album required"}), 400
     try:
+        from helpers.normalization_service import strip_ep_marker
+
+        album = strip_ep_marker(album) or album
         client = _get_mb_client()
         releases = client.search_releases(
             f'artist:"{artist}" AND release:"{album}"',
@@ -1013,6 +1025,9 @@ def api_musicbrainz_search_releases_modal() -> Any:
         return jsonify({"releases": []})
 
     try:
+        from helpers.normalization_service import strip_ep_marker
+
+        query = strip_ep_marker(query) or query
         client = _get_mb_client()
         mb_query_parts = [f'releasegroup:"{query.replace(chr(34), "")}"']
         if release_type and release_type not in ("", "all"):

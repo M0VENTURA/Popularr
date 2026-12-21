@@ -943,14 +943,22 @@ def _track_proposals(
                 and _same_release_group
             ):
                 continue
-            # A track artist equal to the ALBUM artist is either the flatten's
-            # fallback (a compilation's recording had no credit of its own, so
-            # it fell back to the release credit) or nothing to change.
-            # Proposing it is exactly how "Various Artists" got stamped onto
-            # every track of a compilation — see
-            # tests/test_va_track_artist_preserved.py.
-            if field == "artist" and _norm(proposed) == _norm(local.get("album_artist")):
-                continue
+            # A track artist equal to the RELEASE's album credit is either the
+            # flatten's fallback (a recording had no credit of its own, so it
+            # fell back to the release credit) or nothing to change. Proposing
+            # that is how "Various Artists" got stamped onto every track of a
+            # compilation — see tests/test_va_track_artist_preserved.py.
+            #
+            # Compare against the RELEASE metadata, not the stored album_artist:
+            # when the stored album artist itself is wrong (e.g. it still carries
+            # a featured credit), comparing against it hid the genuine track
+            # artist and only offered it after the album artist was saved.
+            if field == "artist":
+                _release_credit_name = _norm(_as_text(metadata.get("artist")))
+                if not _release_credit_name:
+                    _release_credit_name = _norm(_as_text(local.get("album_artist")))
+                if _release_credit_name and _norm(proposed) == _release_credit_name:
+                    continue
             current = current_map.get(field, "")
             # A CREDIT is a set of people, not a string: "Korn, Brian Welch" and
             # "Brian Welch, Korn" are the same credit, and Navidrome joins them

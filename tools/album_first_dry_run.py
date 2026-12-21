@@ -20,7 +20,9 @@ Rules implemented (per the approved review)
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
+import json
 import logging
 import re
 import sys
@@ -69,8 +71,51 @@ SETTINGS = gs.SelectionSettings(**{**gs.SelectionSettings().__dict__,
     "source_weights": {**gs.DEFAULT_SOURCE_WEIGHTS, "lastfm": 0.0}})
 
 
+def _split_one_cell(v):
+    if v is None:
+        return []
+    if isinstance(v, dict):
+        for key in ("name", "display", "genre", "title"):
+            if v.get(key):
+                return [str(v[key]).strip()]
+        return [str(x).strip() for x in v.values() if str(x).strip()]
+    if isinstance(v, (list, tuple, set)):
+        out = []
+        for item in v:
+            out.extend(_split_one_cell(item))
+        return out
+    text = str(v).strip()
+    if not text or text.lower() in {"[]", "{}", "null", "none"}:
+        return []
+    if text[0] in "[{":
+        parsed = None
+        for loader in (json.loads, ast.literal_eval):
+            try:
+                parsed = loader(text)
+                break
+            except Exception:
+                continue
+        if isinstance(parsed, (list, tuple, set)):
+            out = []
+            for item in parsed:
+                out.extend(_split_one_cell(item))
+            return out
+        if isinstance(parsed, dict):
+            return _split_one_cell(parsed)
+    # Stored provider columns also use JSON lists; legacy/CSV cells use
+    # pipes/semicolons; the written ``genres`` column is comma-joined.
+    return [p.strip() for p in re.split(r"[|;,]", text) if p.strip()]
+
+
 def split_cell(v):
-    return [p.strip() for p in str(v or "").replace("|", ";").split(";") if p.strip()]
+    out = []
+    seen = set()
+    for item in _split_one_cell(v):
+        key = item.casefold()
+        if item and key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out
 
 
 def canon(d):
