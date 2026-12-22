@@ -56,11 +56,17 @@ def should_freeze_track(track: dict[str, Any]) -> bool:
 
     The minimum age threshold is read from config key
     ``features.mature_track_min_age_years`` (default 2 years).
+
+    A track whose popularity sources were never all consulted is NOT frozen:
+    freezing it would preserve a partial score (for example a legacy Spotify
+    score with no Last.fm/ListenBrainz evidence) forever instead of letting the
+    scan fill the missing source once.
     """
     cutoff = _get_mature_cutoff_years()
     return (
         is_track_older_than_years(track.get("year"), cutoff)
         and track.get("final_score")
+        and popularity_sources_are_complete(track)
     )
 
 

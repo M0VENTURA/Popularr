@@ -147,6 +147,7 @@ _GENRE_SOURCE_FIELDS: tuple[str, ...] = (
 #: every album whose folder holds extras no release track can map. The stamp
 #: ages out so a corrected release or a newly added edition is retried monthly.
 _RELEASE_IDENTITY_RETRY_DAYS = 30
+_CONFIRMED_MISS_RETRY_DAYS = 30
 
 _EMPTY_GENRE_MARKERS: tuple[Any, ...] = (None, "", [], {}, "null", "none", "[]", "{}")
 
@@ -190,6 +191,29 @@ def _release_identity_checked_recently(track: dict[str, Any]) -> bool:
     return datetime.now(timezone.utc) - checked < timedelta(
         seconds=_RELEASE_IDENTITY_RETRY_DAYS * 86400
     )
+
+
+def _metadata_lookup_checked_recently(
+    track: dict[str, Any],
+    field: str,
+    *,
+    days: int | None = None,
+) -> bool:
+    """True when a confirmed metadata lookup stamp is still within its window."""
+    raw = track.get(field)
+    if not raw:
+        return False
+    if isinstance(raw, datetime):
+        checked = raw
+    else:
+        try:
+            checked = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return False
+    if checked.tzinfo is None:
+        checked = checked.replace(tzinfo=timezone.utc)
+    window_days = _CONFIRMED_MISS_RETRY_DAYS if days is None else max(1, int(days))
+    return datetime.now(timezone.utc) - checked < timedelta(days=window_days)
 
 
 def _album_is_release_bound(tracks: list[dict[str, Any]]) -> bool:
@@ -698,6 +722,7 @@ def is_album_incomplete(
     tracks: list[dict[str, Any]],
     *,
     require_all_genre_sources: bool = False,
+    include_metadata_targets: bool = True,
 ) -> tuple[bool, str]:
     """Is any track of this album still missing something a re-run could fill?
 
@@ -785,6 +810,8 @@ def is_album_incomplete(
                 return True, f"track '{title}' is missing {_source_field}"
 
         for field in required_single_fields:
+            if field == "musicbrainz_albumtype" and not include_metadata_targets:
+                continue
             val = track.get(field)
             # ⚠️ See the note above: 0.0 is a real assessment for final_score,
             # so the ``<= 0`` arm must NOT run for it. ``musicbrainz_albumtype``
@@ -793,7 +820,18 @@ def is_album_incomplete(
                 if val is None or val == "":
                     return True, f"track '{title}' missing final score"
             elif val is None or val == "":
+                if (
+                    field == "musicbrainz_albumtype"
+                    and "musicbrainz_albumtype_checked_at" in track
+                    and _metadata_lookup_checked_recently(
+                        track, "musicbrainz_albumtype_checked_at"
+                    )
+                ):
+                    continue
                 return True, f"track '{title}' missing {field}"
+
+        if not include_metadata_targets:
+            continue
 
         mbid = str(track.get("recording_mbid") or track.get("mbid") or "").strip()
         if not mbid:
@@ -872,13 +910,29 @@ def is_album_incomplete(
             has_release = str(track.get("musicbrainz_album_mbid") or "").strip()
             has_rg = str(track.get("musicbrainz_releasegroupid") or "").strip()
             if has_release and not has_rg:
-                return True, f"track '{title}' missing release-group MBID"
+                if (
+                    "release_group_checked_at" in track
+                    and _metadata_lookup_checked_recently(
+                        track, "release_group_checked_at"
+                    )
+                ):
+                    pass
+                else:
+                    return True, f"track '{title}' missing release-group MBID"
 
         if "discogs_album_id" in track and "discogs_genres" in track:
             discogs_knows_album = track.get("discogs_genres") not in _EMPTY_GENRE_MARKERS
             has_discogs_id = str(track.get("discogs_album_id") or "").strip()
             if discogs_knows_album and not has_discogs_id:
-                return True, f"track '{title}' missing Discogs album id"
+                if (
+                    "discogs_album_id_checked_at" in track
+                    and _metadata_lookup_checked_recently(
+                        track, "discogs_album_id_checked_at"
+                    )
+                ):
+                    pass
+                else:
+                    return True, f"track '{title}' missing Discogs album id"
 
     return False, ""
 
@@ -3892,6 +3946,9 @@ def run_scan(
                     incomplete, reason = is_album_incomplete(
                         tracks,
                         require_all_genre_sources=_mode_genres,
+                        include_metadata_targets=not (
+                            _mode_pop or _mode_singles or _mode_finalise
+                        ),
                     )
                     if incomplete:
                         skip_album = False
@@ -4462,6 +4519,17 @@ def run_scan(
                     and _release_identity_incomplete
                 )
                 try:
+                    from api_clients.musicbrainz_http import (
+                        circuit_drop_count as _mb_drops_now,
+                        circuit_remaining_seconds as _mb_remaining_now,
+                    )
+
+                    _release_drops_before = int(_mb_drops_now() or 0)
+                except Exception:
+                    _mb_drops_now = lambda: 0  # type: ignore[assignment]
+                    _mb_remaining_now = lambda: 0.0  # type: ignore[assignment]
+                    _release_drops_before = 0
+                try:
                     _album_snapshot = build_album_release_snapshot(
                         artist,
                         album,
@@ -4480,6 +4548,35 @@ def run_scan(
                     )
                     _album_snapshot = None
 
+                _snapshot_source = getattr(_album_snapshot, "source", "") if _album_snapshot else ""
+                _release_provider_outage = False
+                try:
+                    _release_provider_outage = bool(
+                        int(_mb_drops_now() or 0) > _release_drops_before
+                        or float(_mb_remaining_now() or 0.0) > 0.0
+                    )
+                except Exception:
+                    _release_provider_outage = False
+                options["album_release_resolved"] = bool(
+                    _snapshot_source == "musicbrainz"
+                )
+                # A lookup that completed and found NO release is a confirmed
+                # miss, not an outage: stamp it so this album stops forcing a
+                # metadata pass every scan. An outage leaves the stamp unset so
+                # the next scan retries.
+                options["album_release_checked_empty"] = bool(
+                    _allow_release_network
+                    and _snapshot_source != "musicbrainz"
+                    and not _release_provider_outage
+                    and (
+                        getattr(_album_snapshot, "release_mbid", "")
+                        or any(
+                            str(_t.get("musicbrainz_releasegroupid") or "").strip()
+                            for _t in track_dicts
+                        )
+                    )
+                )
+
                 # Hand the cover pass the per-recording details the album
                 # release already carried. Without this, its recording-relations
                 # step fetches every track's recording again (~1 request per
@@ -4492,9 +4589,7 @@ def run_scan(
                 # to stamp ``release_identity_checked_at``, so the completeness
                 # gate can require release-track/artist IDs without rerunning an
                 # album forever for extras no release track can map.
-                options["album_release_resolved"] = bool(
-                    getattr(_album_snapshot, "source", "") == "musicbrainz"
-                )
+                # (Set above, together with the confirmed-empty lookup flag.)
 
                 # -------------------------------------------------------------
                 # Album-level ListenBrainz tracklist resolution (+ cache write).
@@ -6166,6 +6261,15 @@ def run_scan(
     except Exception as _completion_exc:
         logger.debug("Scan completion event failed", error=str(_completion_exc))
 
+    _preserved_ratio = (
+        round((_preserved_tracks / tracks_processed) * 100.0, 1)
+        if tracks_processed
+        else 0.0
+    )
+    log_unified(
+        f"[POPULARITY] Preservation audit: {_preserved_tracks}/{tracks_processed} "
+        f"processed track(s) preserved ({_preserved_ratio:.1f}%)"
+    )
     update(stage="complete", progress=100, message="Popularity scan complete.", processed=total_albums, total_items=total_albums)
     finish(success=True)
 
@@ -6176,5 +6280,7 @@ def run_scan(
         # Additive: the subset of albums_skipped that blew their time budget.
         "abandoned_albums": abandoned_albums,
         "tracks_processed": tracks_processed,
+        "tracks_preserved": _preserved_tracks,
+        "preservation_rate": _preserved_ratio,
         "run_essentia": _essentia_enabled,
     }

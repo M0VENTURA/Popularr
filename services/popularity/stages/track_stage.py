@@ -1586,7 +1586,9 @@ def _resolve_track_mb_metadata(
     edition_annotation: str | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {}
-    if options.get("album_release_resolved"):
+    if options.get("album_release_resolved") or options.get(
+        "album_release_checked_empty"
+    ):
         # ⭐ DURABLE "CHECKED AGAINST THE ALBUM RELEASE" STAMP.
         #
         # Written even when this row did NOT map to a release track: an extra no

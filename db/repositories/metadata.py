@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import logging
 import os
+from datetime import datetime, timezone
 from typing import Any
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from db.engine import db_session
 from helpers.track_ordering import album_track_sort_key
 
@@ -358,6 +359,51 @@ def fill_album_discogs_id(artist: str = "", album: str = "", discogs_id: str = "
                   AND COALESCE(discogs_album_id, '') = ''
             """),
             {"did": discogs_id, "artist": artist, "album": album},
+        )
+        return result.rowcount or 0
+
+
+def stamp_album_type_lookup_checked(
+    track_ids: list[str],
+    *,
+    checked_at: Any = None,
+) -> int:
+    """Record that album type / release-group lookup completed for these tracks."""
+    ids = [str(tid) for tid in (track_ids or []) if str(tid or "").strip()]
+    if not ids:
+        return 0
+    now = checked_at or datetime.now(timezone.utc)
+    with db_session() as session:
+        result = session.execute(
+            text(
+                "UPDATE tracks "
+                "SET musicbrainz_albumtype_checked_at = :now, "
+                "    release_group_checked_at = :now "
+                "WHERE CAST(id AS TEXT) IN :ids"
+            ).bindparams(bindparam("ids", expanding=True)),
+            {"now": now, "ids": ids},
+        )
+        return result.rowcount or 0
+
+
+def stamp_discogs_album_id_checked(
+    artist: str = "",
+    album: str = "",
+    *,
+    checked_at: Any = None,
+) -> int:
+    """Record that the Discogs album-id lookup completed for this album."""
+    if not artist or not album:
+        return 0
+    now = checked_at or datetime.now(timezone.utc)
+    with db_session() as session:
+        result = session.execute(
+            text(
+                "UPDATE tracks SET discogs_album_id_checked_at = :now "
+                "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
+                "  AND LOWER(album) = LOWER(:album)"
+            ),
+            {"now": now, "artist": artist, "album": album},
         )
         return result.rowcount or 0
 

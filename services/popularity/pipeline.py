@@ -428,13 +428,23 @@ def run_popularity_scan(
                         _resume_artist = _resume_artist_from_checkpoint(
                             progress_file
                         )
-                        if _resume_artist and not kwargs.get("resume_from"):
+                        if _resume_artist and kwargs.get("resume_from") != _resume_artist:
+                            # Always advance to the LIVE checkpoint. The initial
+                            # resume_from can be stale (the artist the run
+                            # started at), and keeping it restarted the whole
+                            # library from that old position after an outage.
+                            previous_resume = kwargs.get("resume_from")
                             kwargs["resume_from"] = _resume_artist
                             from helpers.logging_config import log_unified
 
                             log_unified(
                                 f"[POPULARITY] Resuming from checkpoint artist "
                                 f"'{_resume_artist}'"
+                                + (
+                                    f" (was '{previous_resume}')"
+                                    if previous_resume
+                                    else ""
+                                )
                             )
                     logger.warning(
                         "Popularity scan interrupted by database outage; retrying",

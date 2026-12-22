@@ -1807,6 +1807,34 @@ def _lookup_musicbrainz_album_type(
         return None, None
 
 
+def _stamp_album_lookup_checked(
+    tracks: list[dict[str, Any]] | None,
+    *,
+    checked_at: Any = None,
+) -> None:
+    """Persist the confirmed album-type/release-group lookup timestamp."""
+    from datetime import datetime, timezone
+
+    now = checked_at or datetime.now(timezone.utc)
+    ids: list[str] = []
+    for track in tracks or []:
+        if not isinstance(track, dict):
+            continue
+        track_id = str(track.get("id") or "").strip()
+        if track_id:
+            ids.append(track_id)
+        track["musicbrainz_albumtype_checked_at"] = now
+        track["release_group_checked_at"] = now
+    if not ids:
+        return
+    try:
+        from db.repositories.metadata import stamp_album_type_lookup_checked
+
+        stamp_album_type_lookup_checked(ids, checked_at=now)
+    except Exception as exc:
+        logger.debug("Album type lookup stamp persist failed", error=str(exc))
+
+
 def _resolve_album_type(
     artist: str,
     album: str,
@@ -1827,9 +1855,32 @@ def _resolve_album_type(
     if _skip_album_lookup:
         return detected, None, None, None
 
+    try:
+        from api_clients.musicbrainz_http import (
+            circuit_drop_count as _mb_drops,
+            circuit_remaining_seconds as _mb_remaining,
+        )
+
+        _drops_before = int(_mb_drops() or 0)
+    except Exception:
+        _mb_drops = lambda: 0  # type: ignore[assignment]
+        _mb_remaining = lambda: 0.0  # type: ignore[assignment]
+        _drops_before = 0
+
     mb_type, release_group_mbid = _lookup_musicbrainz_album_type(
         artist, album, album_artist, tracks
     )
+    try:
+        _provider_outage = (
+            int(_mb_drops() or 0) > _drops_before
+            or float(_mb_remaining() or 0.0) > 0.0
+        )
+    except Exception:
+        _provider_outage = False
+    if not _provider_outage:
+        # A confirmed lookup that found no type/group is terminal for the
+        # completeness gate; an outage leaves the stamp untouched to retry.
+        _stamp_album_lookup_checked(tracks)
     original_mb_type = mb_type
 
     if mb_type:
@@ -2663,7 +2714,11 @@ def _run_full_enrichment(
     return metadata, similar
 
 
+_DISCOGS_LOOKUP_STATUS = __import__("threading").local()
+
+
 def _resolve_discogs_album_id(artist: str, album: str) -> str | None:
+    _DISCOGS_LOOKUP_STATUS.confirmed = False
     try:
         from services.metadata.album_lookup_skip_service import album_lookup_skip
         if album_lookup_skip(artist, album):
@@ -2693,6 +2748,7 @@ def _resolve_discogs_album_id(artist: str, album: str) -> str | None:
         if cached_title and cached_title == wanted:
             release_id = str(row.get("release_id") or "").strip()
             if release_id:
+                _DISCOGS_LOOKUP_STATUS.confirmed = True
                 return release_id
 
     try:
@@ -2701,6 +2757,7 @@ def _resolve_discogs_album_id(artist: str, album: str) -> str | None:
         return None
     if not payload.get("success"):
         return None
+    _DISCOGS_LOOKUP_STATUS.confirmed = True
     for hit in payload.get("results") or []:
         hit_title = normalize_title_for_lookup(
             _sanitize_release_name(str(hit.get("title") or ""))
@@ -2716,19 +2773,34 @@ def _record_discogs_album_id(artist: str, album: str, token: str | None) -> None
     if not token:
         return
     try:
+        from datetime import datetime, timezone
+
         from db.repositories.metadata import (
             album_missing_discogs_id,
             fill_album_discogs_id,
+            stamp_discogs_album_id_checked,
         )
 
         if not album_missing_discogs_id(artist=artist, album=album):
             return
+        _DISCOGS_LOOKUP_STATUS.confirmed = None
         resolved = _resolve_discogs_album_id(artist, album)
-        if not resolved:
+        _confirmed = getattr(_DISCOGS_LOOKUP_STATUS, "confirmed", None)
+        if resolved:
+            fill_album_discogs_id(
+                artist=artist, album=album, discogs_id=resolved
+            )
+            if _confirmed is True:
+                stamp_discogs_album_id_checked(
+                    artist=artist, album=album,
+                    checked_at=datetime.now(timezone.utc),
+                )
             return
-        fill_album_discogs_id(
-            artist=artist, album=album, discogs_id=resolved
-        )
+        if _confirmed is True:
+            stamp_discogs_album_id_checked(
+                artist=artist, album=album,
+                checked_at=datetime.now(timezone.utc),
+            )
     except Exception:
         pass
 

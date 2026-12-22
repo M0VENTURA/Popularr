@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -29,6 +30,9 @@ from services.foreground_priority import (
 )
 from services.musicbrainz_priority import (
     acquire_turn as _acquire_shared_turn,
+    clear_shared_breaker_until as _clear_shared_breaker_until,
+    publish_breaker_open_until as _publish_shared_breaker_until,
+    read_breaker_open_until as _read_shared_breaker_until,
     register_foreground_scope as _register_foreground_scope,
     release_foreground_scope as _release_foreground_scope,
     release_turn as _release_shared_turn,
@@ -89,6 +93,11 @@ _CIRCUIT_LEVEL = 0
 _CIRCUIT_OPEN_COUNT = 0
 _CIRCUIT_LAST_WARNING_AT = 0.0
 _CIRCUIT_WARNING_INTERVAL = 300.0
+#: Shared breaker state cache. Other processes publish their open deadline;
+#: refresh at most twice per second instead of locking a file per request.
+_SHARED_BREAKER_CACHE_EPOCH = 0.0
+_SHARED_BREAKER_CACHE_AT = 0.0
+_SHARED_BREAKER_CACHE_TTL = 0.5
 #: Requests dropped because the breaker was open. Callers that can degrade
 #: gracefully (cover detection) read this before/after a pass so they can say
 #: "incomplete due to provider outage" instead of reporting a confident zero.
@@ -211,9 +220,49 @@ def _scheduled_turn(foreground: bool, priority: int) -> Iterator[None]:
         turn.__exit__(None, None, None)
 
 
+def _shared_breaker_remaining() -> float:
+    """Remaining shared breaker delay published by ANOTHER process."""
+    global _SHARED_BREAKER_CACHE_EPOCH, _SHARED_BREAKER_CACHE_AT
+    now_mono = time.monotonic()
+    with _CIRCUIT_LOCK:
+        fresh = (
+            _SHARED_BREAKER_CACHE_AT > 0.0
+            and (now_mono - _SHARED_BREAKER_CACHE_AT) < _SHARED_BREAKER_CACHE_TTL
+        )
+        cached_epoch = _SHARED_BREAKER_CACHE_EPOCH
+    if not fresh:
+        cached_epoch = 0.0
+        try:
+            until_epoch, owner_pid = _read_shared_breaker_until()
+            if owner_pid != os.getpid() and until_epoch > time.time():
+                cached_epoch = until_epoch
+        except Exception:
+            cached_epoch = 0.0
+        with _CIRCUIT_LOCK:
+            _SHARED_BREAKER_CACHE_EPOCH = cached_epoch
+            _SHARED_BREAKER_CACHE_AT = now_mono
+    return max(0.0, cached_epoch - time.time())
+
+
+def _publish_local_breaker_open(open_until_mono: float) -> None:
+    try:
+        remaining = max(0.0, float(open_until_mono or 0.0) - time.monotonic())
+        if remaining > 0:
+            # Small per-process jitter avoids every worker probing at the exact
+            # same moment when the shared cooldown expires.
+            _publish_shared_breaker_until(
+                time.time() + remaining + random.uniform(0.0, 1.0)
+            )
+    except Exception:
+        pass
+
+
 def _breaker_open() -> bool:
     with _CIRCUIT_LOCK:
-        return time.monotonic() < _CIRCUIT_OPEN_UNTIL
+        local_open = time.monotonic() < _CIRCUIT_OPEN_UNTIL
+    if local_open:
+        return True
+    return _shared_breaker_remaining() > 0.0
 
 
 def _record_circuit_drop() -> None:
@@ -252,9 +301,15 @@ def _open_circuit_locked() -> tuple[float, float, bool, int]:
 def _close_breaker() -> None:
     global _CIRCUIT_OPEN_UNTIL, _CIRCUIT_LEVEL, _CIRCUIT_LAST_WARNING_AT
     with _CIRCUIT_LOCK:
+        was_open = _CIRCUIT_OPEN_UNTIL > 0.0 or _CIRCUIT_LEVEL > 0
         _CIRCUIT_OPEN_UNTIL = 0.0
         _CIRCUIT_LEVEL = 0
         _CIRCUIT_LAST_WARNING_AT = 0.0
+    if was_open:
+        try:
+            _clear_shared_breaker_until()
+        except Exception:
+            pass
 
 
 def circuit_drop_count() -> int:
@@ -300,31 +355,35 @@ def _record_transport_failure(endpoint: str, exc: BaseException) -> bool:
             return False
         _TRANSPORT_FAILURES = 0
         _, cooldown, should_warn, open_count = _open_circuit_locked()
-        if should_warn:
-            logger.warning(
-                "MusicBrainz timed out repeatedly. Circuit breaker open.",
-                endpoint=endpoint,
-                cooldown_seconds=cooldown,
-                open_count=open_count,
-            )
-        else:
-            logger.debug(
-                "MusicBrainz timeout while breaker already open",
-                endpoint=endpoint,
-                cooldown_seconds=cooldown,
-                open_count=open_count,
-            )
-        return True
+        _open_until = _CIRCUIT_OPEN_UNTIL
+    _publish_local_breaker_open(_open_until)
+    if should_warn:
+        logger.warning(
+            "MusicBrainz timed out repeatedly. Circuit breaker open.",
+            endpoint=endpoint,
+            cooldown_seconds=cooldown,
+            open_count=open_count,
+        )
+    else:
+        logger.debug(
+            "MusicBrainz timeout while breaker already open",
+            endpoint=endpoint,
+            cooldown_seconds=cooldown,
+            open_count=open_count,
+        )
+    return True
 
 
 def circuit_remaining_seconds() -> float:
     """Seconds until the circuit breaker closes (0 when it is closed).
 
     Scan orchestration uses this to PAUSE on a provider outage instead of
-    walking an album whose MusicBrainz calls would all be dropped.
+    walking an album whose MusicBrainz calls would all be dropped. Includes a
+    breaker opened by another process so every worker honours one outage.
     """
     with _CIRCUIT_LOCK:
-        return max(0.0, _CIRCUIT_OPEN_UNTIL - time.monotonic())
+        local_remaining = max(0.0, _CIRCUIT_OPEN_UNTIL - time.monotonic())
+    return max(local_remaining, _shared_breaker_remaining())
 
 
 def circuit_reset_at() -> float:
@@ -496,7 +555,7 @@ class MusicBrainzHttpClient:
         _ETAG_CACHE.clear()
 
     def is_available(self) -> bool:
-        return time.monotonic() >= _CIRCUIT_OPEN_UNTIL
+        return not _breaker_open()
 
     #: Per-ATTEMPT read timeout for one MusicBrainz request.
     #:
@@ -760,9 +819,10 @@ class MusicBrainzHttpClient:
                     # below does — not to ask again.
                     _reset_transport_failures()
                     with _CIRCUIT_LOCK:
-                        _CIRCUIT_OPEN_UNTIL, _cooldown, _should_warn, _open_count = (
+                        _circuit_until, _cooldown, _should_warn, _open_count = (
                             _open_circuit_locked()
                         )
+                    _publish_local_breaker_open(_circuit_until)
                     # The request that trips the breaker did not get an answer.
                     # Callers read the drop counter to avoid stamping a
                     # confirmed miss / cover check for a request the provider

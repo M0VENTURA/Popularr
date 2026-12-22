@@ -32,6 +32,22 @@ TABLES_TO_ENSURE: dict[str, str] = {
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """,
+    # Durable retry queue for background MusicBrainz tasks delayed by an
+    # outage/breaker. Work is delayed, never dropped, and survives restarts.
+    "musicbrainz_retry_queue": """
+        CREATE TABLE IF NOT EXISTS musicbrainz_retry_queue (
+            retry_key TEXT PRIMARY KEY,
+            job_type TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            priority INTEGER NOT NULL DEFAULT 3,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            next_retry_at TIMESTAMP,
+            last_error TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
     # Resume state for a long Rating V2 write. A DB restart mid-run no longer
     # forces the diagnostics to be rewritten from the first batch; the cursor is
     # the last track id committed and `computed_at` is the run's own timestamp.
@@ -496,6 +512,12 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         # release-bound album (a release already holds them) without rerunning an
         # album forever for extras no release track can map.
         "release_identity_checked_at": "TIMESTAMP",
+        # Confirmed lookups that returned no usable value (as opposed to a
+        # provider outage). is_album_incomplete treats a fresh stamp as terminal
+        # so a permanently-unfillable album is not forced through every scan.
+        "musicbrainz_albumtype_checked_at": "TIMESTAMP",
+        "release_group_checked_at": "TIMESTAMP",
+        "discogs_album_id_checked_at": "TIMESTAMP",
         # Two-phase star rating (2026-10-14). Per ALBUM (read as a group over
         # its tracks), not a per-track fact:
         #   * FALSE — the album's current ``stars`` were posted by the PER-ALBUM

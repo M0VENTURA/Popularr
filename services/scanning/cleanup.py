@@ -77,10 +77,44 @@ def sanitize_artist_rows_safe(*, canonical_artist_name: str) -> None:
         logger.debug("Artist row sanitization skipped", canonical_artist=canonical_artist_name, error=str(err))
 
 
-from services.catalogue_mutation_lock import locked
+from functools import wraps
+
+from services.catalogue_mutation_lock import (
+    catalogue_mutation_lock,
+    process_holds_catalogue_lock,
+)
 
 
-@locked("destructive_cleanup")
+def _cleanup_lock(reason: str = "destructive_cleanup"):
+    """Lock destructive cleanup unless the calling process already owns the lock.
+
+    Navidrome import holds the catalogue lock while its album worker threads
+    call these helpers. A thread-local re-entry check sees no owner there and
+    every worker waited 30s then skipped cleanup; the process-wide check lets
+    them proceed under the import's lock. When the lock belongs to another
+    process the cleanup is deferred immediately rather than retried inline.
+    """
+
+    def decorator(fn):
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            if process_holds_catalogue_lock("navidrome_import"):
+                return fn(*args, **kwargs)
+            with catalogue_mutation_lock(reason, nonblocking=True) as acquired:
+                if not acquired:
+                    logger.debug(
+                        "Destructive cleanup deferred — catalogue mutation lock is held",
+                        reason=reason,
+                    )
+                    return None
+                return fn(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
+
+
+@_cleanup_lock("destructive_cleanup")
 def cleanup_stale_album_tracks_if_needed(
     *,
     artist_name: str,
@@ -157,7 +191,7 @@ def cleanup_stale_album_tracks_if_needed(
         log_unified(f"Navidrome Import - {artist_name} - Removed {removed} stale track(s) from album '{album_name}'")
 
 
-@locked("destructive_cleanup")
+@_cleanup_lock("destructive_cleanup")
 def cleanup_stale_artist_tracks_if_needed(
     *,
     artist_name: str,

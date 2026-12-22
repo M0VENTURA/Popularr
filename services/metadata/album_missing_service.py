@@ -416,7 +416,13 @@ def _prefer_edition_matching_library(
         return mb_release
 
 
-def get_missing_tracks(artist: str, album: str, release_mbid: str | None = None) -> dict[str, Any]:
+def get_missing_tracks(
+    artist: str,
+    album: str,
+    release_mbid: str | None = None,
+    *,
+    enqueue_retry: bool = True,
+) -> dict[str, Any]:
     """Check which tracks are in the MusicBrainz release but missing from the library.
 
     Computes the missing set from the MusicBrainz release tracklist, persists
@@ -487,6 +493,48 @@ def get_missing_tracks(artist: str, album: str, release_mbid: str | None = None)
     if release_mbid:
         mb_mbid = str(release_mbid).strip()
 
+    try:
+        from api_clients.musicbrainz_http import (
+            circuit_drop_count as _mb_drop_count,
+            circuit_remaining_seconds as _mb_remaining_seconds,
+        )
+
+        _mb_drops_before = int(_mb_drop_count() or 0)
+    except Exception:
+        _mb_drop_count = lambda: 0  # type: ignore[assignment]
+        _mb_remaining_seconds = lambda: 0.0  # type: ignore[assignment]
+        _mb_drops_before = 0
+
+    def _provider_outage() -> bool:
+        try:
+            return bool(
+                int(_mb_drop_count() or 0) > _mb_drops_before
+                or float(_mb_remaining_seconds() or 0.0) > 0.0
+            )
+        except Exception:
+            return False
+
+    def _queue_for_retry(target_mbid: str) -> None:
+        if not enqueue_retry:
+            return
+        try:
+            from services.enrichment.musicbrainz_retry_queue import (
+                enqueue_musicbrainz_retry,
+            )
+
+            enqueue_musicbrainz_retry(
+                "album_missing_tracks",
+                {
+                    "artist": artist,
+                    "album": album,
+                    "release_mbid": str(target_mbid or "").strip(),
+                },
+                priority=3,
+                last_error="MusicBrainz unavailable during missing-track refresh",
+            )
+        except Exception as exc:
+            logger.debug("Missing-track retry enqueue failed", error=str(exc))
+
     if not mb_mbid and not release_mbid:
         # ✅ Use shared MusicBrainz client singleton instead of raw instantiation
         try:
@@ -501,7 +549,16 @@ def get_missing_tracks(artist: str, album: str, release_mbid: str | None = None)
             logger.debug("MB release search fallback failed", error=str(exc))
 
     if not mb_mbid:
-        return {"missing_tracks": [], "missing_count": 0, "mb_total": 0, "library_count": library_count}
+        payload = {
+            "missing_tracks": [],
+            "missing_count": 0,
+            "mb_total": 0,
+            "library_count": library_count,
+        }
+        if _provider_outage():
+            _queue_for_retry("")
+            payload["provider_error"] = "MusicBrainz unavailable during release search"
+        return payload
 
     try:
         mb_release = fetch_musicbrainz_release_metadata(mb_mbid)
@@ -510,7 +567,16 @@ def get_missing_tracks(artist: str, album: str, release_mbid: str | None = None)
         mb_release = None
 
     if not mb_release:
-        return {"missing_tracks": [], "missing_count": 0, "mb_total": 0, "library_count": library_count}
+        payload = {
+            "missing_tracks": [],
+            "missing_count": 0,
+            "mb_total": 0,
+            "library_count": library_count,
+        }
+        if _provider_outage():
+            _queue_for_retry(mb_mbid)
+            payload["provider_error"] = "MusicBrainz unavailable during release fetch"
+        return payload
 
     # ⭐⭐ COMPARE AGAINST THE EDITION THE LIBRARY ACTUALLY HOLDS.
     #

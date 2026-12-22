@@ -28,6 +28,36 @@ _STATE = threading.local()
 _PRIORITY_COND = threading.Condition()
 _FG_WAITERS = 0
 _FG_HOLDERS = 0
+_HELD_BY_PROCESS = ""
+_HELD_BY_PROCESS_LOCK = threading.Lock()
+
+
+def process_holds_catalogue_lock(reason: str | None = None) -> bool:
+    """True when this PROCESS already holds the cross-process lock.
+
+    Worker threads inside a locked operation (for example a Navidrome import's
+    album cleanup pool) cannot re-enter the owner thread's RLock, yet the
+    process already owns the exclusive file lock. Asking here avoids a 30s
+    timeout per worker while keeping unrelated processes serialized.
+    """
+    with _HELD_BY_PROCESS_LOCK:
+        held = _HELD_BY_PROCESS
+    if not held:
+        return False
+    return reason is None or held == reason
+
+
+def _set_process_lock_reason(reason: str) -> None:
+    global _HELD_BY_PROCESS
+    with _HELD_BY_PROCESS_LOCK:
+        _HELD_BY_PROCESS = str(reason or "")
+
+
+def _clear_process_lock_reason(reason: str) -> None:
+    global _HELD_BY_PROCESS
+    with _HELD_BY_PROCESS_LOCK:
+        if _HELD_BY_PROCESS == str(reason or ""):
+            _HELD_BY_PROCESS = ""
 
 
 @contextmanager
@@ -312,10 +342,12 @@ def catalogue_mutation_lock(
                         pass
                 _write_meta(reason)
                 _STATE.depth = 1
+                _set_process_lock_reason(reason)
                 try:
                     yield True
                 finally:
                     _STATE.depth = 0
+                    _clear_process_lock_reason(reason)
                     try:
                         os.unlink(_meta_path())
                     except OSError:
@@ -343,13 +375,20 @@ def catalogue_mutation_lock(
     try:
         import structlog
 
-        structlog.get_logger(__name__).warning(
-            "Catalogue mutation lock timed out — failing fast",
-            reason=reason,
-            waited_seconds=round(time.monotonic() - wait_started, 1),
-            nonblocking=bool(nonblocking),
-            holder=catalogue_lock_status(),
-        )
+        if nonblocking:
+            structlog.get_logger(__name__).debug(
+                "Catalogue mutation lock busy — deferring",
+                reason=reason,
+                holder=catalogue_lock_status(),
+            )
+        else:
+            structlog.get_logger(__name__).warning(
+                "Catalogue mutation lock timed out — failing fast",
+                reason=reason,
+                waited_seconds=round(time.monotonic() - wait_started, 1),
+                nonblocking=False,
+                holder=catalogue_lock_status(),
+            )
     except Exception:
         pass
     yield False

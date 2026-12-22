@@ -155,6 +155,7 @@ def _recreate_test_schema():
     with engine.begin() as conn:
         for _name in (
                       "cover_retry_queue",
+                      "musicbrainz_retry_queue",
                       "album_art", "missing_releases", "artist_aliases",
                       # The playlist index (migration 025). In this list rather
                       # than the ORM because the tables are declared in
@@ -189,6 +190,7 @@ def _recreate_test_schema():
     try:
         with engine.begin() as conn:
             conn.execute(_text("DELETE FROM cover_retry_queue"))
+            conn.execute(_text("DELETE FROM musicbrainz_retry_queue"))
     except Exception:
         pass
     yield

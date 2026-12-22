@@ -132,6 +132,9 @@ class Track(Base):
     # musicbrainz_releasetrackid is a genuine extra, not an unapplied update —
     # see db/schema.py and is_album_incomplete.
     release_identity_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    musicbrainz_albumtype_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    release_group_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    discogs_album_id_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
     # ── Local metadata authority / Navidrome reconciliation ───────────────
     # See db/schema.py. A local file-tag correction keeps these fields dirty
     # until a VERIFIED Navidrome import observes the corrected values.

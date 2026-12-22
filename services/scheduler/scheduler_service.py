@@ -365,6 +365,7 @@ _JOB_LOCK_KEY_MAP = {
     "queue_processor_watchdog": "popularr_scheduler_queue_watchdog",
     "rating_push_drain": "popularr_scheduler_rating_push",
     "cover_retry_drain": "popularr_scheduler_cover_retry",
+    "musicbrainz_retry_drain": "popularr_scheduler_musicbrainz_retry",
     "missing_releases_scan": "popularr_scheduler_missing_releases",
     "upcoming_wikipedia_scrape": "popularr_scheduler_upcoming_wikipedia",
     "upcoming_musicbrainz_scan": "popularr_scheduler_upcoming_musicbrainz",
@@ -990,6 +991,23 @@ def _register_default_jobs(
         except Exception as exc:
             logger.warning("APScheduler failed to register cover_retry_drain", error=str(exc))
 
+    # Durable retry queue for background MusicBrainz operations delayed by an
+    # outage/breaker. Never dropped; retried after the shared breaker closes.
+    musicbrainz_retry_interval = _interval("musicbrainz_retry_drain", "interval_minutes", 1)
+    if musicbrainz_retry_interval <= 0 or not _enabled("musicbrainz_retry_drain", None, True):
+        _remove_job("musicbrainz_retry_drain")
+    else:
+        try:
+            _put(
+                "musicbrainz_retry_drain", "Drain queued MusicBrainz background retries",
+                IntervalTrigger(minutes=musicbrainz_retry_interval),
+                func=_run_musicbrainz_retry_drain_job,
+                max_instances=1,
+                coalesce=True,
+            )
+        except Exception as exc:
+            logger.warning("APScheduler failed to register musicbrainz_retry_drain", error=str(exc))
+
     # ── Missing releases scan ──
     try:
         from helpers.config_helpers import get_config as _get_config
@@ -1232,6 +1250,33 @@ def _run_cover_retry_drain_job() -> None:
             )
         except Exception as exc:
             logger.warning("cover_retry_drain tick failed", error=str(exc))
+
+
+def _run_musicbrainz_retry_drain_job() -> None:
+    """Drain delayed background MusicBrainz jobs once the provider recovers."""
+    with _job_tick_lock("musicbrainz_retry_drain") as _acquired:
+        if not _acquired:
+            logger.debug("Skipping musicbrainz_retry_drain tick — another worker holds the lock")
+            return
+        try:
+            from services.enrichment.musicbrainz_retry_queue import (
+                backlog_count,
+                drain_musicbrainz_retry_queue,
+            )
+
+            if backlog_count() <= 0:
+                return
+            stats = drain_musicbrainz_retry_queue(limit=25)
+            logger.info(
+                "Drained the MusicBrainz retry queue",
+                processed=stats.get("processed", 0),
+                completed=stats.get("completed", 0),
+                retry=stats.get("retry", 0),
+                backlog=stats.get("backlog", 0),
+                deferred=stats.get("deferred", False),
+            )
+        except Exception as exc:
+            logger.warning("musicbrainz_retry_drain tick failed", error=str(exc))
 
 
 def _run_missing_releases_job() -> None:

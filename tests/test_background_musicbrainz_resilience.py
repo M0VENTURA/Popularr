@@ -1,0 +1,405 @@
+"""Regression coverage for the background MusicBrainz resilience improvements."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import threading
+import time
+import types
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from db.engine import DatabaseUnavailable
+
+
+# ---------------------------------------------------------------------------
+# 1. Catalogue lock: Navidrome import worker threads can run cleanup under the
+#    import's already-held lock instead of timing out.
+# ---------------------------------------------------------------------------
+
+
+def test_import_worker_thread_can_run_cleanup_under_process_lock(tmp_path, monkeypatch):
+    import services.scanning.cleanup as cleanup
+    import services.catalogue_mutation_lock as lock
+
+    monkeypatch.setenv("SCAN_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(lock, "_lock_path", lambda: str(tmp_path / "catalogue.lock"))
+    monkeypatch.setattr(lock, "_meta_path", lambda: str(tmp_path / "catalogue.json"))
+    monkeypatch.setattr(cleanup, "_ids_with_unconfirmed_local_edits", lambda ids: set())
+    deleted: list[set[str]] = []
+    monkeypatch.setattr(
+        cleanup,
+        "delete_tracks_by_id",
+        lambda ids, context="": deleted.append(set(ids)) or len(ids),
+    )
+
+    held = threading.Event()
+    release = threading.Event()
+
+    def _hold_import_lock():
+        with lock.catalogue_mutation_lock("navidrome_import"):
+            held.set()
+            release.wait(5.0)
+
+    owner = threading.Thread(target=_hold_import_lock)
+    owner.start()
+    assert held.wait(2.0)
+
+    finished = threading.Event()
+
+    def _worker():
+        cleanup.cleanup_stale_artist_tracks_if_needed(
+            artist_name="Artist",
+            existing_track_ids={"gone"},
+            navidrome_track_ids={"live"},
+            allow_cleanup=True,
+        )
+        finished.set()
+
+    worker = threading.Thread(target=_worker)
+    worker.start()
+    try:
+        assert finished.wait(2.0), (
+            "cleanup waited on the catalogue lock held by its own import process"
+        )
+    finally:
+        release.set()
+        owner.join(2.0)
+        worker.join(2.0)
+
+    assert deleted == [{"gone"}]
+    assert lock.process_holds_catalogue_lock() is False
+
+
+# ---------------------------------------------------------------------------
+# 2. Shared circuit breaker across processes
+# ---------------------------------------------------------------------------
+
+
+def _reset_breaker(monkeypatch, tmp_path):
+    import api_clients.musicbrainz_http as mb
+    import services.musicbrainz_priority as mp
+
+    path = tmp_path / "musicbrainz_breaker.json"
+    monkeypatch.setenv(mp.BREAKER_FILE_ENV, str(path))
+    monkeypatch.setattr(mb, "_CIRCUIT_OPEN_UNTIL", 0.0)
+    monkeypatch.setattr(mb, "_CIRCUIT_LEVEL", 0)
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_EPOCH", 0.0)
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_AT", 0.0)
+    return mb, mp, path
+
+
+def test_another_process_breaker_deadline_is_honoured(monkeypatch, tmp_path):
+    mb, mp, path = _reset_breaker(monkeypatch, tmp_path)
+    path.write_text(
+        json.dumps({"open_until": time.time() + 60, "pid": os.getpid() + 1}),
+        encoding="utf-8",
+    )
+
+    assert mb._breaker_open() is True
+    assert mb.circuit_remaining_seconds() > 50
+    assert mb.MusicBrainzHttpClient().is_available() is False
+
+
+def test_opening_and_closing_publishes_shared_deadline(monkeypatch, tmp_path):
+    mb, mp, _path = _reset_breaker(monkeypatch, tmp_path)
+
+    mb._publish_local_breaker_open(time.monotonic() + 30)
+    until, owner = mp.read_breaker_open_until()
+    assert owner == os.getpid()
+    assert until > time.time() + 25
+
+    monkeypatch.setattr(mb, "_CIRCUIT_OPEN_UNTIL", time.monotonic() + 30)
+    mb._close_breaker()
+    until_after, _owner_after = mp.read_breaker_open_until()
+    assert until_after == 0.0
+
+
+# ---------------------------------------------------------------------------
+# 3. Durable MusicBrainz retry queue
+# ---------------------------------------------------------------------------
+
+
+def test_musicbrainz_retry_queue_persists_and_drains(monkeypatch):
+    from services.enrichment import musicbrainz_retry_queue as q
+
+    monkeypatch.setattr(q, "_breaker_remaining", lambda: 0.0)
+    seen: list[dict] = []
+    job_type = "test_success_job"
+    q.register_musicbrainz_retry_job(job_type, lambda payload: seen.append(payload))
+
+    q.enqueue_musicbrainz_retry(job_type, {"artist": "Adele", "album": "21"}, retry_key="ok-1")
+    assert q.backlog_count() == 1
+
+    stats = q.drain_musicbrainz_retry_queue(limit=10)
+
+    assert stats["completed"] == 1
+    assert seen == [{"artist": "Adele", "album": "21"}]
+    assert q.backlog_count() == 0
+
+
+def test_musicbrainz_retry_queue_reschedules_failures_with_backoff(monkeypatch):
+    from services.enrichment import musicbrainz_retry_queue as q
+
+    monkeypatch.setattr(q, "_breaker_remaining", lambda: 0.0)
+    monkeypatch.setattr(q, "_breaker_reset_epoch", lambda: 0.0)
+    job_type = "test_failure_job"
+
+    def _boom(_payload):
+        raise RuntimeError("provider still unavailable")
+
+    q.register_musicbrainz_retry_job(job_type, _boom)
+    q.enqueue_musicbrainz_retry(job_type, {"x": 1}, retry_key="fail-1")
+
+    stats = q.drain_musicbrainz_retry_queue(limit=10)
+
+    assert stats["retry"] == 1
+    rows = q.list_pending_retries()
+    assert len(rows) == 1
+    assert rows[0]["retry_key"] == "fail-1"
+    assert rows[0]["status"] == "retry"
+    assert rows[0]["attempt_count"] == 1
+
+
+def test_musicbrainz_retry_queue_defers_while_breaker_is_open(monkeypatch):
+    from services.enrichment import musicbrainz_retry_queue as q
+
+    monkeypatch.setattr(q, "_breaker_remaining", lambda: 60.0)
+    q.enqueue_musicbrainz_retry("any_job", {"x": 1}, retry_key="deferred-1")
+
+    stats = q.drain_musicbrainz_retry_queue(limit=10)
+
+    assert stats["deferred"] is True
+    assert stats["processed"] == 0
+    assert q.backlog_count() == 1
+
+
+def test_missing_track_refresh_outage_enqueues_durable_retry(monkeypatch):
+    import services.metadata.album_missing_service as ams
+    import api_clients.musicbrainz_http as mb
+    from services.enrichment import musicbrainz_retry_queue as q
+
+    monkeypatch.setattr(
+        ams, "fetch_musicbrainz_release_metadata", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(mb, "circuit_remaining_seconds", lambda: 30.0)
+    monkeypatch.setattr(mb, "circuit_drop_count", lambda: 1)
+
+    result = ams.get_missing_tracks("Adele", "Greatest Hits", release_mbid="rel-1")
+
+    assert result.get("provider_error")
+    rows = q.list_pending_retries()
+    assert len(rows) == 1
+    assert rows[0]["job_type"] == "album_missing_tracks"
+    assert rows[0]["payload"]["release_mbid"] == "rel-1"
+
+
+# ---------------------------------------------------------------------------
+# 4. Confirmed misses vs provider-outage misses
+# ---------------------------------------------------------------------------
+
+
+FRESH = datetime.now(timezone.utc)
+STALE = datetime.now(timezone.utc) - timedelta(days=60)
+
+
+def _complete_track(**overrides):
+    track = {
+        "id": "t1",
+        "title": "Track",
+        "genres": "Rock",
+        "lastfm_tags": "Rock",
+        "musicbrainz_genres": None,
+        "discogs_genres": None,
+        "listenbrainz_genres": None,
+        "spotify_genres": None,
+        "essentia_genres": None,
+        "manual_genres": None,
+        "navidrome_genres": None,
+        "final_score": 55.0,
+        "musicbrainz_albumtype": "album",
+        "recording_mbid": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "lastfm_last_updated": "2026-01-01T00:00:00",
+        "listenbrainz_last_updated": None,
+    }
+    track.update(overrides)
+    return track
+
+
+def test_confirmed_album_type_miss_stops_forcing_rerun():
+    from services.popularity.scan_stage_runner import is_album_incomplete
+
+    complete, _reason = is_album_incomplete([
+        _complete_track(
+            musicbrainz_albumtype="",
+            musicbrainz_albumtype_checked_at=FRESH,
+        )
+    ])
+    stale, reason = is_album_incomplete([
+        _complete_track(
+            musicbrainz_albumtype="",
+            musicbrainz_albumtype_checked_at=STALE,
+        )
+    ])
+
+    assert complete is False
+    assert stale is True and "musicbrainz_albumtype" in reason
+
+
+def test_confirmed_release_group_and_discogs_misses_stop_reruns():
+    from services.popularity.scan_stage_runner import is_album_incomplete
+
+    rg_complete, _ = is_album_incomplete([
+        _complete_track(
+            musicbrainz_album_mbid="rel-1",
+            musicbrainz_releasegroupid="",
+            release_group_checked_at=FRESH,
+        )
+    ])
+    discogs_complete, _ = is_album_incomplete([
+        _complete_track(
+            discogs_genres="Rock",
+            discogs_album_id="",
+            discogs_album_id_checked_at=FRESH,
+        )
+    ])
+    discogs_stale, reason = is_album_incomplete([
+        _complete_track(
+            discogs_genres="Rock",
+            discogs_album_id="",
+            discogs_album_id_checked_at=STALE,
+        )
+    ])
+
+    assert rg_complete is False
+    assert discogs_complete is False
+    assert discogs_stale is True and "Discogs album id" in reason
+
+
+def test_popularity_only_pass_does_not_force_metadata_lookups():
+    from services.popularity.scan_stage_runner import is_album_incomplete
+
+    track = _complete_track(
+        musicbrainz_albumtype="",
+        recording_mbid="",
+        musicbrainz_releasegroupid="",
+    )
+    incomplete, reason = is_album_incomplete(
+        [track], include_metadata_targets=False
+    )
+    assert incomplete is False, reason
+
+
+def test_album_type_stamp_only_written_when_lookup_completed(monkeypatch):
+    from services.popularity.stages import album_stage
+
+    monkeypatch.setattr(
+        "services.metadata.album_lookup_skip_service.album_lookup_skip",
+        lambda *_a, **_k: False,
+    )
+    monkeypatch.setattr(
+        album_stage,
+        "_lookup_musicbrainz_album_type",
+        lambda *_a, **_k: (None, None),
+    )
+    import api_clients.musicbrainz_http as mb
+
+    monkeypatch.setattr(mb, "circuit_remaining_seconds", lambda: 0.0)
+    monkeypatch.setattr(mb, "circuit_drop_count", lambda: 0)
+    tracks = [{"title": "Track"}]
+    album_stage._resolve_album_type("Artist", "Album", None, None, tracks)
+    assert "musicbrainz_albumtype_checked_at" in tracks[0]
+    assert "release_group_checked_at" in tracks[0]
+
+    monkeypatch.setattr(mb, "circuit_remaining_seconds", lambda: 30.0)
+    tracks = [{"title": "Track"}]
+    album_stage._resolve_album_type("Artist", "Album", None, None, tracks)
+    assert "musicbrainz_albumtype_checked_at" not in tracks[0]
+
+
+def test_confirmed_empty_release_lookup_also_stamps_track_identity():
+    from services.popularity.stages import track_stage
+
+    payload = track_stage._resolve_track_mb_metadata(
+        track_id="t1",
+        track={
+            "id": "t1",
+            "title": "Track",
+            "artist": "Artist",
+            "recording_mbid": "rec-1",
+            "genres": "Rock",
+        },
+        track_title="Track",
+        track_artist="Artist",
+        frozen_track=True,
+        force_meta=False,
+        options={"mb_batch_metadata": {}, "album_release_checked_empty": True},
+    )
+    assert "release_identity_checked_at" in payload["payload"]
+
+
+# ---------------------------------------------------------------------------
+# 5. Full-scan resume advances to the live checkpoint after an outage
+# ---------------------------------------------------------------------------
+
+
+def test_retry_uses_live_checkpoint_over_initial_resume_from(monkeypatch):
+    from services.popularity import pipeline as pp
+
+    calls: list[dict] = []
+
+    def _scan(**kwargs):
+        calls.append(dict(kwargs))
+        if len(calls) == 1:
+            raise DatabaseUnavailable(1.0)
+        return {"tracks_processed": 1}
+
+    scanner = types.SimpleNamespace(__name__="fake_scanner", run_scan=_scan)
+    monkeypatch.setattr(pp, "_load_scanner_module", lambda: scanner)
+    monkeypatch.setattr(pp, "_reload_config_before_scan", lambda: None)
+    monkeypatch.setattr(pp, "_log_scan_config", lambda: None)
+    monkeypatch.setattr(pp, "clear_stop_request", lambda *a, **k: None)
+    monkeypatch.setattr(pp, "_resume_artist_from_checkpoint", lambda _p: "Korn")
+    monkeypatch.setattr("db.engine.is_db_outage_active", lambda: True)
+    monkeypatch.setattr("db.engine.wait_for_db_available", lambda **kwargs: True)
+    monkeypatch.setattr(
+        "services.scanning.scan_concurrency.scan_slot",
+        lambda *a, **k: contextlib.nullcontext(),
+    )
+    monkeypatch.setattr(pp, "refresh_curated_playlists", lambda **k: None, raising=False)
+    monkeypatch.setattr(pp, "write_progress_with_current_artist", lambda *a, **k: None)
+
+    result = pp.run_popularity_scan(
+        progress_file="popularity_scan", resume_from="Drowning Pool"
+    )
+
+    assert result == {"tracks_processed": 1}
+    assert len(calls) == 2
+    assert calls[0].get("resume_from") == "Drowning Pool"
+    assert calls[1].get("resume_from") == "Korn"
+
+
+# ---------------------------------------------------------------------------
+# 6. Preservation rate: incomplete popularity evidence is not frozen
+# ---------------------------------------------------------------------------
+
+
+def test_freeze_requires_complete_popularity_sources():
+    from services.popularity.popularity_cache_policy import should_freeze_track
+
+    complete = {
+        "year": "2000",
+        "final_score": 55.0,
+        "lastfm_listeners": 100,
+        "lastfm_last_updated": "2026-01-01T00:00:00",
+        "listenbrainz_listens": 0,
+        "listenbrainz_last_updated": "2026-01-01T00:00:00",
+    }
+    never_asked = dict(complete)
+    never_asked["listenbrainz_last_updated"] = None
+
+    assert should_freeze_track(complete) is True
+    assert should_freeze_track(never_asked) is False

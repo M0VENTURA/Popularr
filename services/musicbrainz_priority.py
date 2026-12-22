@@ -46,6 +46,8 @@ logger = structlog.get_logger(__name__)
 
 STATE_FILE_NAME = "musicbrainz_priority.json"
 STATE_FILE_ENV = "MUSICBRAINZ_PRIORITY_STATE_FILE"
+BREAKER_FILE_NAME = "musicbrainz_breaker.json"
+BREAKER_FILE_ENV = "MUSICBRAINZ_BREAKER_STATE_FILE"
 
 #: How long a foreground request lease survives without a refresh.
 _FOREGROUND_LEASE_TTL_SECONDS = 600.0
@@ -67,6 +69,101 @@ def state_file_path() -> str:
     except Exception:
         base = os.environ.get("SCAN_STATE_DIR", "/state")
     return os.path.join(base, STATE_FILE_NAME)
+
+
+def breaker_state_file_path() -> str:
+    override = str(os.environ.get(BREAKER_FILE_ENV) or "").strip()
+    if override:
+        return override
+    try:
+        from helpers.config_helpers import get_state_directory
+
+        base = get_state_directory()
+    except Exception:
+        base = os.environ.get("SCAN_STATE_DIR", "/state")
+    return os.path.join(base, BREAKER_FILE_NAME)
+
+
+def read_breaker_open_until() -> tuple[float, int]:
+    """Return the shared ``(open_until_epoch, owner_pid)`` breaker deadline."""
+    path = breaker_state_file_path()
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if not isinstance(payload, dict):
+            return 0.0, 0
+        return max(0.0, float(payload.get("open_until") or 0.0)), int(
+            payload.get("pid") or 0
+        )
+    except Exception:
+        return 0.0, 0
+
+
+def _write_breaker_deadline(until_epoch: float, pid: int) -> None:
+    path = breaker_state_file_path()
+    with _shared_file_lock(path + ".lock") as acquired:
+        if not acquired:
+            return
+        try:
+            _write_state(
+                path,
+                {
+                    "open_until": max(0.0, float(until_epoch or 0.0)),
+                    "pid": int(pid or 0),
+                    "updated": time.time(),
+                },
+            )
+        except Exception:
+            pass
+
+
+def publish_breaker_open_until(until_epoch: float) -> None:
+    """Publish the breaker deadline, keeping a longer live deadline elsewhere."""
+    until_epoch = float(until_epoch or 0.0)
+    if until_epoch <= time.time():
+        return
+    path = breaker_state_file_path()
+    now = time.time()
+    pid = os.getpid()
+    with _shared_file_lock(path + ".lock") as acquired:
+        if not acquired:
+            return
+        current = 0.0
+        current_pid = 0
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+            if isinstance(payload, dict):
+                current = max(0.0, float(payload.get("open_until") or 0.0))
+                current_pid = int(payload.get("pid") or 0)
+        except Exception:
+            pass
+        if current > until_epoch and current > now:
+            return
+        try:
+            _write_state(
+                path,
+                {"open_until": until_epoch, "pid": pid, "updated": now},
+            )
+        except Exception:
+            pass
+
+
+def clear_shared_breaker_until() -> None:
+    """Clear a deadline this process owns; leave another live worker's intact."""
+    path = breaker_state_file_path()
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if not isinstance(payload, dict):
+            return
+        owner = int(payload.get("pid") or 0)
+        until = float(payload.get("open_until") or 0.0)
+    except Exception:
+        return
+    if owner not in (0, os.getpid()) and until > time.time():
+        return
+    _write_breaker_deadline(0.0, 0)
 
 
 @contextlib.contextmanager
