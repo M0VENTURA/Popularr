@@ -424,7 +424,13 @@ def process_queue_item(
         return _ok(skipped=True, queue_id=queue_id, reason="not_claimable")
 
     try:
-        result = resolved_processor(claimed)
+        from services.foreground_priority import (
+            PRIORITY_DOWNLOAD_QUEUE,
+            priority_mode,
+        )
+
+        with priority_mode(PRIORITY_DOWNLOAD_QUEUE):
+            result = resolved_processor(claimed)
         payload, status = normalise_result(result)
         payload.setdefault("queue_id", queue_id)
 

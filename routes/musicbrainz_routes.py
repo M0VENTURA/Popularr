@@ -22,7 +22,6 @@ from helpers.normalization_service import (
     normalize_title_for_compare,
 )
 from services.downloads.download_pipeline_service import start_release_download
-from services.foreground_priority import is_foreground
 from services.downloads.download_processing_service import queue_add
 from services.downloads.download_matching_service import get_musicbrainz_release_tracks
 import structlog
@@ -480,25 +479,10 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
     # tables — the album-page lookup and universal search request it.
     with_tracklists = bool(payload.get("with_tracklists", False))
 
-    # ⭐ AN OUTAGE MUST NOT LOOK LIKE "NO RESULTS" — AND MUST NOT DISCARD THE
-    # LOCAL RESULTS EITHER.
-    #
-    # This endpoint merges a local cache with several MusicBrainz fallbacks
-    # (exact → looser → artist-only). A dropped request returns ``[]`` without
-    # raising, so an outage used to produce a DIFFERENT partial subset on every
-    # refresh — the reported "1 result, refresh, 2 results" in the release modal.
-    # Keep the search running against the local cache and flag it as degraded,
-    # rather than returning a hard error or a smaller, confident-looking list.
+    # MusicBrainz requests now delay inside the priority scheduler when the
+    # breaker is open instead of being skipped or dropped. Keeping cached
+    # results only happens if the provider actually fails during this search.
     _degraded_reason = ""
-    try:
-        if not is_foreground() and not _get_mb_client().is_available():
-            _degraded_reason = (
-                "Search is slowed because MusicBrainz is temporarily "
-                "unavailable (circuit breaker open). Showing cached results "
-                "only; the list may be incomplete."
-            )
-    except Exception:
-        pass
 
     def _esc(value: str) -> str:
         return value.replace('"', "")

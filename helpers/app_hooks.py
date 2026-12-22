@@ -23,7 +23,12 @@ from werkzeug.exceptions import HTTPException
 
 # FIX: Moved to top level to avoid import overhead on every single HTTP request
 from helpers.config_helpers import needs_setup
-from services.foreground_priority import reset_foreground, set_foreground
+from services.foreground_priority import (
+    begin_foreground_request_scope,
+    end_foreground_request_scope,
+    reset_foreground,
+    set_foreground,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -110,6 +115,7 @@ def register_app_hooks(app: Any) -> None:
         # into Quart's sync-view / to_thread executor, but NOT into the plain
         # threading.Thread workers scans use, so background work stays False.
         g.foreground_token = set_foreground(True)
+        g.foreground_scope_token = begin_foreground_request_scope()
 
         endpoint = request.endpoint or ""
 
@@ -135,6 +141,16 @@ def register_app_hooks(app: Any) -> None:
 
     @app.teardown_request
     async def teardown_request(_exc: Any) -> None:
+        scope_token = getattr(g, "foreground_scope_token", None)
+        if scope_token is not None:
+            # Keep background MusicBrainz work paused briefly between the
+            # sequential requests of one UI action (e.g. best-release followed
+            # immediately by the metadata proposal).
+            end_foreground_request_scope(scope_token, grace_seconds=5.0)
+            try:
+                del g.foreground_scope_token
+            except Exception:
+                pass
         token = getattr(g, "foreground_token", None)
         if token is not None:
             reset_foreground(token)

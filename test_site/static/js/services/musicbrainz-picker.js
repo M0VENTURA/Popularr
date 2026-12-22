@@ -357,10 +357,19 @@
 
     const resultsEl = document.getElementById('mbSearchResults')
       || document.getElementById('mbResults');
+    let waitingTimer = null;
     if (resultsEl && !silent) {
       resultsEl.innerHTML =
         '<div class="text-center mt-4"><div class="spinner-border text-info"></div>' +
         '<p class="mt-2 text-muted">Searching MusicBrainz…</p></div>';
+      waitingTimer = setTimeout(function () {
+        if (token !== _mbPollToken || !resultsEl.isConnected) return;
+        const note = resultsEl.querySelector('p.mt-2');
+        if (note) {
+          note.textContent =
+            'Waiting for background MusicBrainz tasks to finish — this search will continue automatically…';
+        }
+      }, 1500);
     }
 
     try {
@@ -385,10 +394,13 @@
         ? new AbortController()
         : null;
       _mbAbort = controller;
+      const requestOptions = controller
+        ? { signal: controller.signal, timeoutMs: 130000 }
+        : { timeoutMs: 130000 };
       const data = await global.api.postJson(
         SEARCH_ENDPOINT,
         payload,
-        controller ? { signal: controller.signal } : {},
+        requestOptions,
       );
       if (_mbAbort === controller) _mbAbort = null;
 
@@ -456,6 +468,8 @@
         resultsEl.innerHTML =
           `<div class="alert alert-danger"><i class="bi bi-exclamation-triangle"></i> Error: ${esc(error.message)}</div>`;
       }
+    } finally {
+      if (waitingTimer) clearTimeout(waitingTimer);
     }
   }
 

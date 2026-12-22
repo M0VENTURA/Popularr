@@ -19,7 +19,6 @@ from sqlalchemy import text
 import structlog
 
 from db.engine import db_session
-from services.foreground_priority import is_foreground
 
 from services.metadata.album_service import (
     rename_album_files_service,
@@ -67,7 +66,7 @@ album_bp = Blueprint('album_routes', __name__, url_prefix='/api/album')
 #: release-group browse, proposal). Kept BELOW the browser's fetch timeout so
 #: the page receives a JSON explanation instead of a bare client timeout, while
 #: still allowing a page search to wait behind one in-flight background request.
-_MB_LOOKUP_DEADLINE_SECONDS = 60.0
+_MB_LOOKUP_DEADLINE_SECONDS = 120.0
 
 
 def _pop_status(result: Any, default: int = 200) -> tuple[dict[str, Any], int]:
@@ -79,23 +78,13 @@ def _pop_status(result: Any, default: int = 200) -> tuple[dict[str, Any], int]:
 
 
 def _musicbrainz_available() -> bool:
-    """False while the MusicBrainz circuit breaker is open.
+    """Page MusicBrainz work is never refused because the breaker is open.
 
-    A UI lookup started during an outage cannot succeed; failing fast turns a
-    generic 30s client timeout into an actionable message, and keeps the route
-    from occupying a worker thread for the whole breaker window. If the check
-    itself fails, assume available — this guard must never block a lookup.
+    The breaker is now a delay in the shared priority scheduler rather than a
+    failure: a WebUI request waits for the current background request, pauses
+    lower-priority work, and probes MusicBrainz (a success closes the breaker).
     """
-    try:
-        if is_foreground():
-            # Page work gets a probe even when background scans have opened
-            # the breaker; a success closes it and a failure re-opens it.
-            return True
-        from services.enrichment.musicbrainz_service import get_shared_mb_client
-
-        return bool(get_shared_mb_client().is_available())
-    except Exception:
-        return True
+    return True
 
 
 def _musicbrainz_unavailable(**extra: Any) -> tuple[Any, int]:

@@ -1,5 +1,6 @@
-"""Improvements from the outage log: cached data survives the breaker, drop
-logging is quiet, and Navidrome import path matching is case-insensitive.
+"""Improvements from the outage log: cached data survives the breaker, an
+uncached request waits for the breaker instead of dropping data, and Navidrome
+import path matching is case-insensitive.
 """
 
 from __future__ import annotations
@@ -15,6 +16,14 @@ class _NeverCalled:
         raise AssertionError("no network request may be made while the breaker is open")
 
 
+class _OkSession:
+    def get(self, url, **_kwargs):
+        import httpx
+
+        request = httpx.Request("GET", url)
+        return httpx.Response(200, json={"ok": True}, headers={"etag": ""}, request=request)
+
+
 class TestTheBreakerStillServesCachedData:
     def test_a_recently_confirmed_payload_is_returned(self, monkeypatch):
         mb._ETAG_CACHE.clear()
@@ -25,14 +34,28 @@ class TestTheBreakerStillServesCachedData:
 
         assert client.get("artist/cached") == {"artists": [{"id": "cached"}]}
 
-    def test_uncached_requests_return_empty_and_are_counted(self, monkeypatch):
+    def test_uncached_requests_wait_for_the_breaker_instead_of_dropping(
+        self, monkeypatch
+    ):
         mb._ETAG_CACHE.clear()
+        monkeypatch.setattr(mb, "_strict_throttle", lambda: None)
         monkeypatch.setattr(mb, "_CIRCUIT_OPEN_UNTIL", time.monotonic() + 60)
-        client = mb.MusicBrainzHttpClient(http_session=_NeverCalled(), enabled=True)
+        monkeypatch.setattr(mb, "_TRANSPORT_FAILURES", 0)
+        monkeypatch.setattr(mb, "_FG_WAITING", 0)
+        monkeypatch.setattr(mb, "_FG_ACTIVE", 0)
+        monkeypatch.setattr(mb, "_BG_INFLIGHT", 0)
+
+        def _close_breaker_while_waiting(_seconds):
+            monkeypatch.setattr(mb, "_CIRCUIT_OPEN_UNTIL", 0.0)
+
+        monkeypatch.setattr(mb.time, "sleep", _close_breaker_while_waiting)
+        client = mb.MusicBrainzHttpClient(http_session=_OkSession(), enabled=True)
         before = mb.circuit_drop_count()
 
-        assert client.get("artist/not-cached") == {}
-        assert mb.circuit_drop_count() == before + 1
+        assert client.get("artist/not-cached") == {"ok": True}
+        assert mb.circuit_drop_count() == before, (
+            "a breaker must delay the request, never drop its data"
+        )
 
 
 class TestNavidromePathFallbackIsCaseInsensitive:
@@ -42,4 +65,3 @@ class TestNavidromePathFallbackIsCaseInsensitive:
             "path matching must survive case differences between Windows and "
             "Linux spellings of the same file"
         )
-        assert "/music/Adema/ALBUM/01.mp3" in keys

@@ -92,7 +92,7 @@
   /** POST JSON through the page's api helper when present, else raw fetch. */
   async function postJson(url, body) {
     if (global.api && typeof global.api.postJson === 'function') {
-      return global.api.postJson(url, body);
+      return global.api.postJson(url, body, { timeoutMs: 130000 });
     }
     const resp = await fetch(url, {
       method: 'POST',

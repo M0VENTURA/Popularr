@@ -4445,11 +4445,18 @@ def compare_musicbrainz_release(
     try:
         from api_clients.musicbrainz_http import circuit_remaining_seconds
 
-        if circuit_remaining_seconds() > 0:
-            return {
-                "success": False,
-                "error": "MusicBrainz is temporarily unavailable; try again shortly.",
-            }
+        # A breaker opened by background traffic must not fail a foreground
+        # page action; browser work probes through it. Background traffic waits
+        # for the breaker window in the HTTP client instead of returning empty.
+        circuit_open = circuit_remaining_seconds() > 0
+        try:
+            from services.foreground_priority import is_foreground
+
+            foreground = is_foreground()
+        except Exception:
+            foreground = False
+        if circuit_open and foreground:
+            logger.debug("Foreground compare probing through open breaker")
 
         client = get_shared_mb_client()
         try:
@@ -4464,15 +4471,9 @@ def compare_musicbrainz_release(
         except Exception:
             direct = None
 
-        # The direct lookup is an existence check. If it ended in a timeout/5xx,
-        # the breaker is now open — do NOT cascade into best-release searching,
-        # which used to add another 30s+ before the route timed out.
-        if not (direct and direct.get("id")) and circuit_remaining_seconds() > 0:
-            return {
-                "success": False,
-                "error": "MusicBrainz timed out; try again shortly.",
-            }
-
+        # The direct lookup is an existence check. Background callers wait for
+        # the breaker window inside the HTTP client, so only a genuine empty
+        # result should fall through to best-release resolution.
         best_result: dict[str, Any] = {}
         if direct and direct.get("id"):
             release_id = release_group_mbid
@@ -4483,11 +4484,6 @@ def compare_musicbrainz_release(
             )
             if not release_id:
                 release_id = resolve_release_id(release_group_mbid)
-            if not release_id and circuit_remaining_seconds() > 0:
-                return {
-                    "success": False,
-                    "error": "MusicBrainz timed out; try again shortly.",
-                }
 
         original_track_count = (best_result or {}).get("original_track_count")
 

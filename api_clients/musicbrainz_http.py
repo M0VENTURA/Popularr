@@ -22,7 +22,17 @@ import httpx
 import structlog
 
 from api_clients import timeout_safe_session as _default_http_session
-from services.foreground_priority import is_foreground
+from services.foreground_priority import (
+    PRIORITY_WEBUI,
+    current_foreground_request_token,
+    current_priority,
+)
+from services.musicbrainz_priority import (
+    acquire_turn as _acquire_shared_turn,
+    register_foreground_scope as _register_foreground_scope,
+    release_foreground_scope as _release_foreground_scope,
+    release_turn as _release_shared_turn,
+)
 from services.infrastructure.api_rate_limiter import get_rate_limiter
 
 logger = structlog.get_logger(__name__)
@@ -100,41 +110,105 @@ _BG_INFLIGHT = 0
 
 
 @contextmanager
-def _priority_turn(foreground: bool) -> Iterator[None]:
+def _priority_turn(
+    foreground: bool = False,
+    priority: int | None = None,
+) -> Iterator[None]:
+    """Hold one scheduled MusicBrainz request turn.
+
+    Priority 1 = WebUI, 2 = download queue, 3 = background scan.  The in-process
+    condition preserves the existing fast gate; the shared state-file scheduler
+    adds cross-process priority and pauses lower tiers for a whole WebUI task.
+    """
     global _FG_WAITING, _FG_ACTIVE, _BG_INFLIGHT
+    if priority is None:
+        priority = PRIORITY_WEBUI if foreground else 3
+    foreground = priority == PRIORITY_WEBUI
+    ephemeral_scope = ""
+    if foreground:
+        request_token = current_foreground_request_token()
+        if request_token:
+            _register_foreground_scope(request_token)
+        else:
+            ephemeral_scope = f"fg-http:{os.getpid()}:{threading.get_ident()}:{time.time_ns()}"
+            _register_foreground_scope(ephemeral_scope)
+
+    shared_turn: str | None = None
+    entered_local = False
     if foreground:
         with _PRIORITY_COND:
             _FG_WAITING += 1
-            entered = False
-            try:
+        try:
+            shared_turn = _acquire_shared_turn(priority)
+            with _PRIORITY_COND:
                 while _BG_INFLIGHT > 0:
                     _PRIORITY_COND.wait(0.05)
-                _FG_WAITING -= 1
+                _FG_WAITING = max(0, _FG_WAITING - 1)
                 _FG_ACTIVE += 1
-                entered = True
-            except Exception:
-                if not entered:
-                    _FG_WAITING -= 1
-                    _PRIORITY_COND.notify_all()
-                raise
-        try:
-            yield
-        finally:
+                entered_local = True
+        except Exception:
             with _PRIORITY_COND:
-                _FG_ACTIVE = max(0, _FG_ACTIVE - 1)
-                _PRIORITY_COND.notify_all()
-        return
+                if not entered_local:
+                    _FG_WAITING = max(0, _FG_WAITING - 1)
+                    _PRIORITY_COND.notify_all()
+            _release_shared_turn(shared_turn)
+            if ephemeral_scope:
+                _release_foreground_scope(ephemeral_scope)
+            raise
+    else:
+        with _PRIORITY_COND:
+            while _FG_WAITING > 0 or _FG_ACTIVE > 0:
+                _PRIORITY_COND.wait(0.1)
+        shared_turn = _acquire_shared_turn(priority)
+        with _PRIORITY_COND:
+            _BG_INFLIGHT += 1
 
-    with _PRIORITY_COND:
-        while _FG_WAITING > 0 or _FG_ACTIVE > 0:
-            _PRIORITY_COND.wait(0.1)
-        _BG_INFLIGHT += 1
     try:
         yield
     finally:
-        with _PRIORITY_COND:
-            _BG_INFLIGHT = max(0, _BG_INFLIGHT - 1)
-            _PRIORITY_COND.notify_all()
+        if foreground:
+            with _PRIORITY_COND:
+                _FG_ACTIVE = max(0, _FG_ACTIVE - 1)
+                _PRIORITY_COND.notify_all()
+        else:
+            with _PRIORITY_COND:
+                _BG_INFLIGHT = max(0, _BG_INFLIGHT - 1)
+                _PRIORITY_COND.notify_all()
+        _release_shared_turn(shared_turn)
+        if ephemeral_scope:
+            _release_foreground_scope(ephemeral_scope)
+
+
+@contextmanager
+def _scheduled_turn(foreground: bool, priority: int) -> Iterator[None]:
+    """Wait for any breaker delay outside the turn, then hold a priority turn.
+
+    Background work is DELAYED while the breaker is open, never dropped.  A
+    WebUI task still probes through a breaker opened by background traffic; a
+    successful probe closes it.
+    """
+    while True:
+        if not foreground and _breaker_open():
+            remaining = circuit_remaining_seconds()
+            logger.debug(
+                "MusicBrainz request delayed while breaker is open",
+                remaining_seconds=round(remaining, 2),
+                priority=priority,
+            )
+            time.sleep(min(1.0, max(0.05, remaining)))
+            continue
+        turn = _priority_turn(foreground, priority)
+        turn.__enter__()
+        if foreground or not _breaker_open():
+            break
+        # The breaker reopened while this request waited for its turn.  Release
+        # the turn so a WebUI task is not blocked behind a sleeping background
+        # request, then wait for the breaker window outside the scheduler.
+        turn.__exit__(None, None, None)
+    try:
+        yield
+    finally:
+        turn.__exit__(None, None, None)
 
 
 def _breaker_open() -> bool:
@@ -521,11 +595,11 @@ class MusicBrainzHttpClient:
         if timeout is None:
             timeout = self._timeout_for_params(params)
 
-        foreground = is_foreground()
+        priority = current_priority()
+        foreground = priority == PRIORITY_WEBUI
         if _breaker_open():
             # A payload confirmed recently is still valid — serve it rather than
-            # dropping a request whose answer we already hold. This keeps a
-            # cover/scan pass going through cached data during an outage.
+            # delaying a request whose answer we already hold.
             _cache_entry = _ETAG_CACHE.get(_etag_cache_key(endpoint, params or {}))
             if isinstance(_cache_entry, list) and len(_cache_entry) == 3:
                 _cache_age = time.monotonic() - float(_cache_entry[2] or 0.0)
@@ -536,22 +610,20 @@ class MusicBrainzHttpClient:
                     )
                     _cached_payload = _cache_entry[1]
                     return _cached_payload if isinstance(_cached_payload, dict) else {}
-            if not foreground:
-                _record_circuit_drop()
-                # One line per request at DEBUG: the WARNING when the breaker OPENED
-                # already tells the operator what is happening; hundreds of identical
-                # warnings buried the rest of the log.
+            if foreground:
+                # Foreground page work probes through a breaker opened by
+                # background traffic; a success closes it, and background tasks
+                # are delayed (not dropped) by _scheduled_turn.
                 logger.debug(
-                    "Circuit breaker open: dropping request to MusicBrainz",
+                    "Foreground MusicBrainz request probing through open breaker",
                     endpoint=endpoint,
                 )
-                return {}
-            # Foreground page work takes precedence: probe through the breaker;
-            # a success closes it and a failure re-opens it as usual.
-            logger.debug(
-                "Foreground MusicBrainz request probing through open breaker",
-                endpoint=endpoint,
-            )
+            else:
+                logger.debug(
+                    "MusicBrainz request delayed until breaker closes",
+                    endpoint=endpoint,
+                    priority=priority,
+                )
 
         url = f"{self.base_url}{endpoint.lstrip('/')}"
         query_params = params or {}
@@ -600,14 +672,7 @@ class MusicBrainzHttpClient:
         max_retries = 3
         for attempt in range(max_retries):
             try:
-                with _priority_turn(foreground):
-                    if not foreground and _breaker_open():
-                        _record_circuit_drop()
-                        logger.debug(
-                            "Circuit breaker open: dropping request to MusicBrainz",
-                            endpoint=endpoint,
-                        )
-                        return {}
+                with _scheduled_turn(foreground, priority):
                     _strict_throttle()
                     response = self.session.get(
                         url,
@@ -698,6 +763,11 @@ class MusicBrainzHttpClient:
                         _CIRCUIT_OPEN_UNTIL, _cooldown, _should_warn, _open_count = (
                             _open_circuit_locked()
                         )
+                    # The request that trips the breaker did not get an answer.
+                    # Callers read the drop counter to avoid stamping a
+                    # confirmed miss / cover check for a request the provider
+                    # never answered, so count this breaker event too.
+                    _record_circuit_drop()
                     if _should_warn:
                         logger.warning(
                             "MusicBrainz overloaded (5xx). Circuit breaker open.",
@@ -753,6 +823,7 @@ class MusicBrainzHttpClient:
                     # search/match for 60s. A run of transport failures is the
                     # overload signal.
                     if _record_transport_failure(endpoint, exc):
+                        _record_circuit_drop()
                         logger.debug(
                             "MusicBrainz timeout opened circuit breaker",
                             endpoint=endpoint,

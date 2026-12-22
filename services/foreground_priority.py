@@ -1,17 +1,35 @@
-"""Request-scoped priority marker for user-facing work.
+"""Request-scoped priority markers for user-facing and background work.
 
 Browser requests run with this ContextVar set to True. Background scan, queue
 and scheduler threads do not inherit the request context, so they see False.
-MusicBrainz scheduling and mutation locks use it to yield to page work.
+
+MusicBrainz requests are scheduled in three tiers:
+    1. WebUI tasks (browser requests)
+    2. Download queue tasks
+    3. Background scans / maintenance
+
+The tier is carried by a ContextVar so a download-queue worker can mark its
+whole cycle as tier 2 while WebUI requests stay tier 1.
 """
 
 from __future__ import annotations
 
+import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from typing import Iterator
 
+PRIORITY_WEBUI = 1
+PRIORITY_DOWNLOAD_QUEUE = 2
+PRIORITY_BACKGROUND_SCAN = 3
+
 _FOREGROUND: ContextVar[bool] = ContextVar("popularr_foreground", default=False)
+_PRIORITY: ContextVar[int] = ContextVar(
+    "popularr_musicbrainz_priority", default=PRIORITY_BACKGROUND_SCAN
+)
+_FOREGROUND_SCOPE: ContextVar[str] = ContextVar(
+    "popularr_foreground_scope", default=""
+)
 
 
 def is_foreground() -> bool:
@@ -28,6 +46,63 @@ def set_foreground(enabled: bool = True) -> Token[bool]:
 def reset_foreground(token: Token[bool]) -> None:
     try:
         _FOREGROUND.reset(token)
+    except Exception:
+        pass
+
+
+def current_priority() -> int:
+    """Numeric MusicBrainz scheduling tier for the current execution context."""
+    if is_foreground():
+        return PRIORITY_WEBUI
+    try:
+        return int(_PRIORITY.get() or PRIORITY_BACKGROUND_SCAN)
+    except Exception:
+        return PRIORITY_BACKGROUND_SCAN
+
+
+@contextmanager
+def priority_mode(priority: int = PRIORITY_BACKGROUND_SCAN) -> Iterator[None]:
+    token = _PRIORITY.set(int(priority))
+    try:
+        yield
+    finally:
+        try:
+            _PRIORITY.reset(token)
+        except Exception:
+            pass
+
+
+def begin_foreground_request_scope() -> str:
+    """Start a browser-request lifetime scope; returns its shared-state token.
+
+    The shared lease is only published lazily when the request first touches
+    MusicBrainz, so opening the dashboard does not pause background work.
+    """
+    token = uuid.uuid4().hex
+    _FOREGROUND_SCOPE.set(token)
+    return token
+
+
+def current_foreground_request_token() -> str:
+    try:
+        return str(_FOREGROUND_SCOPE.get() or "")
+    except Exception:
+        return ""
+
+
+def end_foreground_request_scope(
+    token: str | None = None, *, grace_seconds: float = 0.0
+) -> None:
+    token = str(token or "").strip()
+    if not token:
+        token = current_foreground_request_token()
+    _FOREGROUND_SCOPE.set("")
+    if not token:
+        return
+    try:
+        from services.musicbrainz_priority import release_foreground_scope
+
+        release_foreground_scope(token, grace_seconds=grace_seconds)
     except Exception:
         pass
 

@@ -963,6 +963,24 @@
    */
   let lookupBusy = null;
 
+  function updateLookupBusy(label) {
+    if (!lookupBusy || !global.busyPopup) return;
+    if (lookupBusy.waitingNoticeTimer) {
+      clearTimeout(lookupBusy.waitingNoticeTimer);
+      lookupBusy.waitingNoticeTimer = null;
+    }
+    global.busyPopup.update(lookupBusy, label);
+    const handle = lookupBusy;
+    handle.waitingNoticeTimer = setTimeout(function () {
+      handle.waitingNoticeTimer = null;
+      if (lookupBusy !== handle) return;
+      global.busyPopup.update(
+        handle,
+        'Waiting for background MusicBrainz tasks to finish — applying automatically…'
+      );
+    }, 1200);
+  }
+
   /**
    * Acquire the lookup popup for the apply phase.
    *
@@ -975,11 +993,26 @@
   function startLookupBusy(label) {
     endLookupBusy();
     lookupBusy = global.busyPopup ? global.busyPopup.show(label) : null;
+    if (lookupBusy) {
+      const handle = lookupBusy;
+      handle.waitingNoticeTimer = setTimeout(function () {
+        handle.waitingNoticeTimer = null;
+        if (lookupBusy !== handle) return;
+        global.busyPopup.update(
+          handle,
+          'Waiting for background MusicBrainz tasks to finish — applying automatically…'
+        );
+      }, 1200);
+    }
     return lookupBusy;
   }
 
   /** Release the lookup popup. Safe to call repeatedly / with no popup. */
   function endLookupBusy() {
+    if (lookupBusy && lookupBusy.waitingNoticeTimer) {
+      clearTimeout(lookupBusy.waitingNoticeTimer);
+      lookupBusy.waitingNoticeTimer = null;
+    }
     if (global.busyPopup) global.busyPopup.hide(lookupBusy);
     lookupBusy = null;
   }
@@ -1791,7 +1824,7 @@
 
     // Re-label for the second phase. Everything below (best-release probe +
     // metadata preview) is more network work the user should see acknowledged.
-    if (global.busyPopup) global.busyPopup.update(lookupBusy, 'Resolving release details…');
+    updateLookupBusy('Resolving release details…');
 
     // The release-GROUP id belongs in the release-group field.
     setFieldValue('album_release_group_mbid', release.id);
@@ -1835,7 +1868,7 @@
         release_group_mbid: release.id,
         artist: pageArtist(),
         album: pageAlbum(),
-      });
+      }, { timeoutMs: 130000 });
 
       const best = (data && data.best_release) || null;
       if (best && best.id) {
@@ -1887,7 +1920,7 @@
     // Runs while the busy popup is still up so the lookup never "finishes"
     // before the tracklist has settled.
     if (global.busyPopup) {
-      global.busyPopup.update(lookupBusy, 'Checking the tracklist against this release…');
+      updateLookupBusy('Checking the tracklist against this release…');
     }
     try {
       await refreshAlbumTrackFindings(resolvedReleaseId);
@@ -3072,7 +3105,7 @@
         release_group_mbid: groupId,
         artist: pageArtist(),
         album: pageAlbum(),
-      });
+      }, { timeoutMs: 130000 });
       const best = (data && data.best_release) || null;
       return { releaseId: (best && best.id) ? String(best.id) : '', groupId };
     } catch (error) {
@@ -4131,7 +4164,8 @@
         // form is the one the album page's Lookup MBID contract pins.
         + (releaseMbid
           ? `&refresh=1&release_mbid=${encodeURIComponent(releaseMbid)}`
-          : '&refresh=1')
+          : '&refresh=1'),
+        { timeoutMs: 130000 }
       );
       // mb_total == 0 → no release could be fetched (bad id, offline);
       // keep whatever is rendered rather than replacing a good list with
