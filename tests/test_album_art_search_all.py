@@ -194,6 +194,37 @@ class TestAllSourceSearch:
 
         assert result["source"] == "all"
 
+    async def test_musicbrainz_art_search_runs_at_webui_priority(self, client, monkeypatch):
+        from services.foreground_priority import current_priority
+        from services.enrichment.album_art_service import _musicbrainz_art_candidates
+
+        from routes import album_routes as ar
+
+        captured = []
+
+        def _fake_candidates(artist, album):
+            captured.append(current_priority())
+            return []
+
+        monkeypatch.setattr(ar, "search_album_art_external", lambda a, b, s: (
+            _fake_candidates(a, b) or ({"success": True, "images": []}, 200)
+        ))
+        resp = await client.get("/api/album/search-art?artist=Artist&album=Album&source=musicbrainz")
+        assert resp.status_code == 200
+        assert captured == [1]
+
+    def test_art_candidate_search_uses_the_shared_musicbrainz_client(self, monkeypatch):
+        calls = []
+
+        class _FakeClient:
+            def search_release_groups(self, query, limit=5):
+                calls.append(query)
+                return []
+
+        monkeypatch.setattr(aas, "_shared_musicbrainz_client", lambda: _FakeClient())
+        assert aas._musicbrainz_art_candidates("Artist", "Album") == []
+        assert calls
+
 
 class TestImportArtLooksUnderBothCredits:
     def test_a_copy_queued_under_the_track_artist_finds_the_albums_art(self, monkeypatch):

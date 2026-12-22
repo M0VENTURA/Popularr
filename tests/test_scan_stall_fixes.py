@@ -230,7 +230,7 @@ class TestScanRunnerStallGuards:
         assert "_bounded_album_phase(" in source
         assert "_execute_track_jobs_safely," in source
         assert "section=\"album_track_phase\"" in source
-        assert "seconds=_scale_album_budget(_album_budget, len(_track_jobs))" in source
+        assert "seconds=_scale_album_budget(_album_budget, len(_jobs))" in source
         # The deliberate removal is documented at the worker definition.
         assert "Removed timeouts to prevent zombie thread leaks" in source
 

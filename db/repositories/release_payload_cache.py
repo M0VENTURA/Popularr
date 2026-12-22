@@ -61,6 +61,7 @@ logger = structlog.get_logger(__name__)
 
 __all__ = [
     "get_cached_release_payload",
+    "get_cached_release_payload_by_group",
     "store_release_payload",
     "invalidate_release_payload",
     "TTL_SECONDS",
@@ -195,6 +196,65 @@ def get_cached_release_payload(
     if not payload.get("tracks"):
         return None
     return payload
+
+
+def get_cached_release_payload_by_group(
+    release_group_id: str,
+    *,
+    max_age_seconds: float = TTL_SECONDS,
+) -> dict[str, Any] | None:
+    """Find a cached release payload belonging to *release_group_id*.
+
+    The search modal and album lookup often hold a RELEASE-GROUP id while the
+    lossless payload cache is keyed by concrete RELEASE id. During a provider
+    outage that group id must still resolve to metadata already cached for any
+    of its releases, so a cached search result stays usable.
+    """
+    group_id = str(release_group_id or "").strip()
+    if not group_id:
+        return None
+    try:
+        from db.engine import db_session
+    except Exception:
+        return None
+    try:
+        with db_session() as session:
+            if not _cache_table_exists(session):
+                return None
+            rows = session.execute(
+                text(
+                    "SELECT release_id, payload, fetched_at "
+                    "FROM musicbrainz_release_payloads "
+                    "WHERE CAST(payload AS TEXT) LIKE :needle"
+                ),
+                {"needle": f"%{group_id}%"},
+            ).mappings().all()
+    except Exception as exc:
+        logger.debug(
+            "Release group payload cache read failed",
+            release_group_id=group_id,
+            error=str(exc),
+        )
+        return None
+
+    best: tuple[float, dict[str, Any]] | None = None
+    for row in rows or []:
+        payload = _decode(row.get("payload"))
+        if not payload or not payload.get("tracks"):
+            continue
+        if str(payload.get("release_group_mbid") or "").strip() != group_id:
+            continue
+        age = _age_seconds(row.get("fetched_at"))
+        if (
+            max_age_seconds is not None
+            and age is not None
+            and age > float(max_age_seconds)
+        ):
+            continue
+        rank = age if age is not None else float("inf")
+        if best is None or rank < best[0]:
+            best = (rank, payload)
+    return best[1] if best else None
 
 
 def store_release_payload(release_id: str, payload: dict[str, Any]) -> bool:

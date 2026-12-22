@@ -462,7 +462,12 @@ def api_album_search_art() -> Any:
     if not artist or not album:
         return jsonify({"error": "Artist and album name required"}), 400
         
-    result, status_code = search_album_art_external(artist, album, source)
+    from services.foreground_priority import foreground_mode
+
+    # Album-art search is a WebUI action: it must claim priority 1 even when
+    # the sync view executes off the event loop.
+    with foreground_mode(True):
+        result, status_code = search_album_art_external(artist, album, source)
     return jsonify(result), status_code
 
 

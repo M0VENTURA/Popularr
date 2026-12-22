@@ -37,6 +37,12 @@ from helpers.normalization_service import (
     normalize_artist,
 )
 
+
+def _shared_musicbrainz_client() -> MusicBrainzHttpClient:
+    from services.enrichment.musicbrainz_service import get_shared_mb_client
+
+    return get_shared_mb_client()
+
 logger = structlog.get_logger(__name__)
 
 # Negative-result cache for the Navidrome art lookup
@@ -105,7 +111,7 @@ def fetch_album_art_from_musicbrainz(artist_name: str, album_name: str) -> bytes
     """Fetch cover art cleanly via MusicBrainz release-group and Cover Art Archive client."""
     clean_album = _sanitize_release_name(album_name)
     try:
-        musicbrainz = MusicBrainzHttpClient()
+        musicbrainz = _shared_musicbrainz_client()
         release_groups = musicbrainz.search_release_groups(f'release:"{clean_album}" AND artist:"{artist_name}"', limit=1)
         if not release_groups:
             return None
@@ -725,7 +731,7 @@ def _musicbrainz_art_candidates(artist: str, album: str) -> list[dict[str, str]]
     clean_album = _sanitize_release_name(album)
     candidates: list[dict[str, str]] = []
     try:
-        client = MusicBrainzHttpClient()
+        client = _shared_musicbrainz_client()
         query = (
             f'release:"{escape_lucene_special_chars(clean_album)}" '
             f'AND artist:"{escape_lucene_special_chars(artist)}"'

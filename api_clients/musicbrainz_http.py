@@ -85,10 +85,11 @@ _CIRCUIT_OPEN_UNTIL = 0.0
 #: overload usually shows up as repeated read timeouts; require that pattern.
 _TRANSPORT_FAILURE_THRESHOLD = 3
 _TRANSPORT_FAILURES = 0
-#: Exponential cooldown ladder for sustained outages. A flat 60s window meant a
-#: multi-hour MusicBrainz outage reopened the breaker every minute and logged a
-#: warning per reopen. The first open is still 60s; consecutive opens back off.
-_CIRCUIT_BACKOFF_SECONDS = (60.0, 120.0, 300.0, 900.0)
+#: Cooldown ladder for provider failures. Bounded by MusicBrainz's rate-limit
+#: guidance: the shared limiter already enforces 1 req/s, and a rate-limit
+#: block is seconds (usually ~10s), not minutes. A server ``Retry-After``
+#: header replaces this ladder value when present; the cap stays at 60s.
+_CIRCUIT_BACKOFF_SECONDS = (10.0, 30.0, 60.0)
 _CIRCUIT_LEVEL = 0
 _CIRCUIT_OPEN_COUNT = 0
 _CIRCUIT_LAST_WARNING_AT = 0.0
@@ -281,10 +282,17 @@ def _record_circuit_drop() -> None:
     _THREAD_DROP_COUNT.count = int(getattr(_THREAD_DROP_COUNT, "count", 0) or 0) + 1
 
 
-def _open_circuit_locked() -> tuple[float, float, bool, int]:
+def _open_circuit_locked(
+    *,
+    escalate: bool = True,
+    retry_after: float | None = None,
+) -> tuple[float, float, bool, int]:
     """Open/escalate the breaker while ``_CIRCUIT_LOCK`` is held.
 
     Returns ``(open_until, cooldown_seconds, should_warn, open_count)``.
+    ``retry_after`` (from the provider's ``Retry-After`` header) wins over the
+    local ladder. ``escalate=False`` opens at the base cooldown without
+    advancing the ladder (used for foreground page probes).
     """
     global _CIRCUIT_OPEN_UNTIL, _CIRCUIT_LEVEL, _CIRCUIT_OPEN_COUNT
     global _CIRCUIT_LAST_WARNING_AT
@@ -293,9 +301,13 @@ def _open_circuit_locked() -> tuple[float, float, bool, int]:
         # A manually reset/test breaker starts its ladder from the top.
         _CIRCUIT_LEVEL = 0
     was_open = now < _CIRCUIT_OPEN_UNTIL
-    level = min(_CIRCUIT_LEVEL, len(_CIRCUIT_BACKOFF_SECONDS) - 1)
-    cooldown = float(_CIRCUIT_BACKOFF_SECONDS[level])
-    _CIRCUIT_LEVEL = min(level + 1, len(_CIRCUIT_BACKOFF_SECONDS) - 1)
+    level = min(_CIRCUIT_LEVEL, len(_CIRCUIT_BACKOFF_SECONDS) - 1) if escalate else 0
+    if retry_after is not None and float(retry_after) > 0:
+        cooldown = max(1.0, min(float(retry_after), 60.0))
+    else:
+        cooldown = float(_CIRCUIT_BACKOFF_SECONDS[level])
+        if escalate:
+            _CIRCUIT_LEVEL = min(level + 1, len(_CIRCUIT_BACKOFF_SECONDS) - 1)
     _CIRCUIT_OPEN_UNTIL = max(_CIRCUIT_OPEN_UNTIL, now + cooldown)
     _CIRCUIT_OPEN_COUNT += 1
     should_warn = (
@@ -350,11 +362,15 @@ def _reset_transport_failures() -> None:
         _TRANSPORT_FAILURES = 0
 
 
-def _record_transport_failure(endpoint: str, exc: BaseException) -> bool:
+def _record_transport_failure(
+    endpoint: str, exc: BaseException, *, foreground: bool = False
+) -> bool:
     """Count one transport failure; open the breaker only on a run of them.
 
     Returns True when this failure opened the breaker. A lone read timeout on a
     heavy release fetch is normal and must not block searches/matching for 60s.
+    Foreground failures can open the base 60s window but never advance the
+    escalated backoff ladder.
     """
     global _TRANSPORT_FAILURES, _CIRCUIT_OPEN_UNTIL
     with _CIRCUIT_LOCK:
@@ -370,7 +386,9 @@ def _record_transport_failure(endpoint: str, exc: BaseException) -> bool:
             )
             return False
         _TRANSPORT_FAILURES = 0
-        _, cooldown, should_warn, open_count = _open_circuit_locked()
+        _, cooldown, should_warn, open_count = _open_circuit_locked(
+            escalate=not foreground
+        )
         _open_until = _CIRCUIT_OPEN_UNTIL
     _publish_local_breaker_open(_open_until)
     if should_warn:
@@ -658,6 +676,29 @@ class MusicBrainzHttpClient:
 
     def get(self, endpoint: str, *, params: dict[str, Any] | None = None,
             timeout: float | None = None) -> dict[str, Any]:
+        """Queue a MusicBrainz GET through the cross-process priority queue.
+
+        Falls back to a direct request when the queue table has not been
+        migrated or queueing is disabled (``MUSICBRAINZ_REQUEST_QUEUE=0``).
+        """
+        if self.enabled:
+            try:
+                from services.enrichment import musicbrainz_request_dispatcher as _mq
+
+                if _mq.queue_available():
+                    return _mq.submit_and_wait(
+                        self, endpoint, params=params, timeout=timeout
+                    )
+            except Exception as exc:
+                logger.debug(
+                    "MusicBrainz request queue unavailable; using direct call",
+                    endpoint=endpoint,
+                    error=str(exc),
+                )
+        return self._get_direct(endpoint, params=params, timeout=timeout)
+
+    def _get_direct(self, endpoint: str, *, params: dict[str, Any] | None = None,
+                    timeout: float | None = None) -> dict[str, Any]:
         global _CIRCUIT_OPEN_UNTIL
 
         from services.scan_work_cancel import check_cancelled, wait_unless_cancelled
@@ -849,11 +890,39 @@ class MusicBrainzHttpClient:
                     # answer is to STOP ASKING, which is what the circuit breaker
                     # below does — not to ask again.
                     _reset_transport_failures()
-                    with _CIRCUIT_LOCK:
-                        _circuit_until, _cooldown, _should_warn, _open_count = (
-                            _open_circuit_locked()
+                    _cooldown = 0.0
+                    _should_warn = False
+                    _open_count = 0
+                    _retry_after_value = None
+                    try:
+                        from api_clients.http_utils import parse_retry_after
+
+                        _retry_after_value = parse_retry_after(
+                            exc.response.headers.get("Retry-After"), default=None
                         )
-                    _publish_local_breaker_open(_circuit_until)
+                    except Exception:
+                        _retry_after_value = None
+                    if not (_breaker_was_open and foreground):
+                        with _CIRCUIT_LOCK:
+                            _circuit_until, _cooldown, _should_warn, _open_count = (
+                                _open_circuit_locked(
+                                    escalate=not foreground,
+                                    retry_after=_retry_after_value,
+                                )
+                            )
+                            _circuit_until = _CIRCUIT_OPEN_UNTIL
+                        _publish_local_breaker_open(_circuit_until)
+                    else:
+                        # A WebUI probe failing while the breaker is ALREADY
+                        # open must not extend/escalate the shared cooldown: a
+                        # user search during a background outage would otherwise
+                        # turn a 60s breaker into a 300s one.
+                        logger.debug(
+                            "Foreground probe failed while breaker already open; "
+                            "keeping existing cooldown",
+                            endpoint=endpoint,
+                            status_code=exc.response.status_code,
+                        )
                     # The request that trips the breaker did not get an answer.
                     # Callers read the drop counter to avoid stamping a
                     # confirmed miss / cover check for a request the provider
@@ -909,11 +978,21 @@ class MusicBrainzHttpClient:
                         endpoint=endpoint,
                         error=str(exc),
                     )
+                    if foreground and _breaker_was_open:
+                        # A user search must not keep extending/escalating an
+                        # already-open background breaker into a long hold.
+                        logger.debug(
+                            "Foreground transport failure while breaker already open; "
+                            "keeping existing cooldown",
+                            endpoint=endpoint,
+                            error=str(exc),
+                        )
+                        return {}
                     # ⚠️ REPEATED TIMEOUTS, NOT ONE. A single heavy release
                     # fetch timing out is normal; opening on it blocked every
                     # search/match for 60s. A run of transport failures is the
                     # overload signal.
-                    if _record_transport_failure(endpoint, exc):
+                    if _record_transport_failure(endpoint, exc, foreground=foreground):
                         _record_circuit_drop()
                         logger.debug(
                             "MusicBrainz timeout opened circuit breaker",

@@ -99,7 +99,7 @@ class TestTheTrackPhaseUsesTheScaledBudget:
 
     def test_the_track_phase_call_scales(self):
         source = _source()
-        assert "seconds=_scale_album_budget(_album_budget, len(_track_jobs))" in source, (
+        assert "seconds=_scale_album_budget(_album_budget, len(_jobs))" in source, (
             "the track phase must scale its budget by the album's track count"
         )
 

@@ -8,7 +8,7 @@ import threading
 from typing import Any
 
 from quart import Blueprint, jsonify, request
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from api_clients.musicbrainz_http import (
     MUSICBRAINZ_UUID_RE,
@@ -710,8 +710,41 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                         """),
                         {"q": artist or query},
                     )
+                    local_rows = result.fetchall() or []
+                elif artist or album:
+                    # The local missing-releases cache must not answer an
+                    # artist+album search with an unrelated title that merely
+                    # contains one of the query words ("Various Artists" matched
+                    # "Duets With Various Artists" for a Punk Goes Pop search).
+                    if artist:
+                        result = session.execute(
+                            text("""
+                                SELECT artist, release_id, title, primary_type, first_release_date, cover_art_url, category
+                                FROM missing_releases
+                                WHERE LOWER(artist) = LOWER(:artist)
+                                ORDER BY first_release_date DESC
+                                LIMIT 500
+                            """),
+                            {"artist": artist},
+                        )
+                    else:
+                        result = session.execute(
+                            text("""
+                                SELECT artist, release_id, title, primary_type, first_release_date, cover_art_url, category
+                                FROM missing_releases
+                                ORDER BY artist, first_release_date DESC
+                                LIMIT 2000
+                            """)
+                        )
+                    local_rows = [
+                        row for row in (result.fetchall() or [])
+                        if not album
+                        or release_title_relevance(
+                            album, str(row._mapping["title"] or "")
+                        ) >= _ARTIST_FALLBACK_MIN_RELEVANCE
+                    ]
                 else:
-                    term = f"%{(artist or album or track or query)}%"
+                    term = f"%{(track or query)}%"
                     result = session.execute(
                         text("""
                             SELECT artist, release_id, title, primary_type, first_release_date, cover_art_url, category
@@ -722,7 +755,8 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                         """),
                         {"term": term},
                     )
-                for row in result.fetchall() or []:
+                    local_rows = result.fetchall() or []
+                for row in local_rows:
                     _m = row._mapping
                     artist_name = str(_m["artist"] or "")
                     release_id = str(_m["release_id"] or "")
@@ -750,6 +784,62 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                     })
         except Exception as exc:
             logger.debug("Local missing-releases merge failed", error=str(exc))
+
+        # An exact owned-album search should still return the album identity
+        # when MusicBrainz is unavailable: the tracks table already records the
+        # release-group (or release) id for albums in the library.
+        if (
+            not releases
+            and not _provider_answered
+            and not artist_only
+            and artist
+            and album
+            and not track
+        ):
+            try:
+                with db_session() as session:
+                    _local_album_rows = session.execute(
+                        text("""
+                            SELECT album,
+                                   COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)) AS artist_name,
+                                   COALESCE(NULLIF(TRIM(musicbrainz_releasegroupid), ''),
+                                            NULLIF(TRIM(musicbrainz_albumid), '')) AS mb_id,
+                                   MAX(year) AS year
+                            FROM tracks
+                            WHERE LOWER(album) = LOWER(:album)
+                              AND LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist)
+                              AND (
+                                  COALESCE(NULLIF(TRIM(musicbrainz_releasegroupid), ''), '') <> ''
+                                  OR COALESCE(NULLIF(TRIM(musicbrainz_albumid), ''), '') <> ''
+                              )
+                            GROUP BY album, artist_name, mb_id
+                            LIMIT 5
+                        """),
+                        {"artist": artist, "album": album},
+                    ).mappings().all()
+                for _m in _local_album_rows or []:
+                    mb_id = str(_m.get("mb_id") or "").strip()
+                    artist_name = str(_m.get("artist_name") or artist).strip()
+                    if not mb_id:
+                        continue
+                    result_id = f"{artist_name}_{mb_id}"
+                    if result_id in seen_ids:
+                        continue
+                    seen_ids.add(result_id)
+                    releases.append({
+                        "id": mb_id,
+                        "title": str(_m.get("album") or album),
+                        "primary_type": "Album",
+                        "secondary_types": [],
+                        "category": "Album",
+                        "first_release_date": str(_m.get("year") or ""),
+                        "artist": artist_name,
+                        "artist-credit": [{"name": artist_name}],
+                        "cover_art_url": "",
+                        "source": "local",
+                    })
+            except Exception as exc:
+                logger.debug("Local library album fallback failed", error=str(exc))
 
         if _degraded_reason:
             # Keep the local/cached results; the MusicBrainz queries would only
@@ -936,7 +1026,10 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
             if _ids:
                 with db_session() as session:
                     for row in session.execute(
-                        text("SELECT release_id, total_tracks FROM musicbrainz_releases WHERE release_id IN :ids"),
+                        text(
+                            "SELECT release_id, total_tracks FROM musicbrainz_releases "
+                            "WHERE release_id IN :ids"
+                        ).bindparams(bindparam("ids", expanding=True)),
                         {"ids": tuple(_ids)},
                     ).fetchall():
                         if row[1]:
@@ -970,8 +1063,17 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
         if _degraded_reason:
             response["degraded"] = True
             response["warning"] = _degraded_reason
-            # The breaker window; the page may retry once it has passed.
-            response["retry_after_seconds"] = 60
+            # Poll at the provider's actual cooldown when it is known; the
+            # modal caps the wait at 60s.
+            try:
+                from api_clients.musicbrainz_http import circuit_remaining_seconds
+
+                _remaining = float(circuit_remaining_seconds() or 0.0)
+            except Exception:
+                _remaining = 0.0
+            response["retry_after_seconds"] = (
+                max(5, min(60, int(_remaining) + 1)) if _remaining > 0 else 60
+            )
         return jsonify(response)
     except Exception as exc:
         logger.error("MusicBrainz search failed", error=str(exc), exc_info=True)

@@ -73,3 +73,82 @@ async def test_a_provider_answered_search_is_not_marked_cached_only(
     )
     assert "warning" not in data
     assert data["releases"] == []
+
+
+async def test_local_cache_results_are_scoped_to_the_album_title(client, monkeypatch):
+    from sqlalchemy import text
+
+    from db.engine import db_session, get_engine
+    from db.schema import TABLES_TO_ENSURE
+    from routes import musicbrainz_routes as mr
+
+    with get_engine().begin() as conn:
+        conn.execute(text(TABLES_TO_ENSURE["missing_releases"]))
+        conn.execute(text(TABLES_TO_ENSURE["musicbrainz_releases"]))
+    with db_session() as session:
+        session.execute(text("DELETE FROM missing_releases"))
+        session.execute(
+            text(
+                "INSERT INTO missing_releases "
+                "(artist, release_id, title, primary_type, first_release_date) VALUES "
+                "('Sheryl Crow', 'rg-sheryl', 'Duets With Various Artists', 'Album', '2002-01-01'), "
+                "('Various Artists', 'rg-punk', 'Punk Goes Pop, Volume 3', 'Album', '2008-01-01')"
+            )
+        )
+        session.commit()
+
+    monkeypatch.setattr(mr, "_get_mb_client", lambda: _UnavailableMB())
+    monkeypatch.setattr(mr, "_dedupe_owned_releases", lambda releases: releases)
+
+    resp = await client.post(
+        "/api/musicbrainz/search",
+        json={"artist": "Various Artists", "album": "Punk Goes Pop, Volume 3"},
+    )
+    assert resp.status_code == 200
+    data = await resp.get_json()
+    titles = [str(r.get("title") or "") for r in data["releases"]]
+    assert titles == ["Punk Goes Pop, Volume 3"], (
+        "an unrelated cached title containing the artist name must not match"
+    )
+    with get_engine().begin() as conn:
+        conn.execute(text(TABLES_TO_ENSURE["missing_releases"]))
+        conn.execute(text("DELETE FROM missing_releases"))
+
+
+async def test_owned_album_search_falls_back_to_library_identity(
+    client, monkeypatch
+):
+    from sqlalchemy import text
+
+    from db.engine import db_session, get_engine
+    from db.schema import TABLES_TO_ENSURE
+    from routes import musicbrainz_routes as mr
+
+    with get_engine().begin() as conn:
+        conn.execute(text(TABLES_TO_ENSURE["missing_releases"]))
+        conn.execute(text(TABLES_TO_ENSURE["musicbrainz_releases"]))
+    with db_session() as session:
+        session.execute(
+            text(
+                "INSERT INTO tracks "
+                "(id, title, artist, album_artist, album, year, musicbrainz_releasegroupid) "
+                "VALUES ('tr-local-1', 'Track', 'Various Artists', 'Various Artists', "
+                "'Punk Goes Pop, Volume 3', '2008', 'rg-local-punk-3')"
+            )
+        )
+        session.commit()
+
+    monkeypatch.setattr(mr, "_get_mb_client", lambda: _UnavailableMB())
+    monkeypatch.setattr(mr, "_dedupe_owned_releases", lambda releases: releases)
+
+    resp = await client.post(
+        "/api/musicbrainz/search",
+        json={"artist": "Various Artists", "album": "Punk Goes Pop, Volume 3"},
+    )
+    assert resp.status_code == 200
+    data = await resp.get_json()
+    ids = [str(r.get("id") or "") for r in data["releases"]]
+    assert "rg-local-punk-3" in ids
+
+    with db_session() as session:
+        session.execute(text("DELETE FROM tracks WHERE id = 'tr-local-1'"))

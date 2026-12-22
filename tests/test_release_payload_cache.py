@@ -131,6 +131,28 @@ class TestStoring:
         cache.invalidate_release_payload("rel-4")
         assert cache.get_cached_release_payload("rel-4") is None
 
+    def test_a_release_group_id_resolves_the_cached_payload(self):
+        payload = _payload()
+        payload["release_group_mbid"] = "rg-group-1"
+        cache.store_release_payload("rel-group-1", payload)
+
+        found = cache.get_cached_release_payload_by_group("rg-group-1")
+        assert found == payload
+        assert cache.get_cached_release_payload_by_group("rg-other") is None
+
+    def test_release_metadata_group_fallback_is_used_when_fetch_fails(
+        self, monkeypatch
+    ):
+        from services.enrichment import musicbrainz_service as mbs
+
+        payload = _payload()
+        payload["release_group_mbid"] = "rg-group-2"
+        cache.store_release_payload("rel-group-2", payload)
+        monkeypatch.setattr(mbs, "_fetch_raw_release", lambda *_a, **_k: {})
+
+        found = mbs.fetch_musicbrainz_release_metadata("rg-group-2")
+        assert found == payload
+
 
 class TestFreshness:
     def test_a_stale_payload_is_not_served_normally(self):

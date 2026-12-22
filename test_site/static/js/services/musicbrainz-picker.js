@@ -446,7 +446,8 @@
       const countEl = document.getElementById('mbResultCount');
       if (countEl) {
         countEl.textContent = releases.length
-          ? `${releases.length} result${releases.length === 1 ? '' : 's'}`
+          ? `${releases.length} result${releases.length === 1 ? '' : 's'}` +
+            (warning ? ' · saved results' : '')
           : '';
       }
 
@@ -544,7 +545,9 @@
         </div>`;
     }).join('');
 
-    const notice = warning ? _degradedBanner(warning, retrySeconds) : '';
+    // Results are actionable — don't cover them with the outage/retry banner.
+    // The count cell notes that they came from the saved fallback instead.
+    const notice = '';
     container.innerHTML = notice + `<div class="list-group">${cards}</div>`;
     _wireStop(container);
 

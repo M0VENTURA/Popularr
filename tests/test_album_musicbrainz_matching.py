@@ -296,6 +296,40 @@ def test_compare_uses_concrete_release_directly(monkeypatch, mb_env):
     assert by_num[1]["matched"] is True
 
 
+def test_compare_uses_cached_group_payload_when_breaker_is_open(monkeypatch, mb_env):
+    """A cached search result must still open its review during an outage."""
+    import services.enrichment.musicbrainz_service as svc
+    from db.repositories import release_payload_cache
+    from services.foreground_priority import foreground_mode
+
+    group_id = "rg-0000-0000-0000-000000000001"
+    payload = svc._flatten_release(
+        _make_release_tracks(), "rel-0000-0000-0000-000000000001"
+    )
+    payload["release_group_mbid"] = group_id
+    monkeypatch.setattr(
+        release_payload_cache,
+        "get_cached_release_payload_by_group",
+        lambda gid, **_k: payload if gid == group_id else None,
+    )
+    monkeypatch.setattr(
+        "api_clients.musicbrainz_http.circuit_remaining_seconds", lambda: 60.0
+    )
+
+    def _no_network_client():
+        raise AssertionError("compare must reuse the cached payload instead of probing")
+
+    monkeypatch.setattr(svc, "get_shared_mb_client", _no_network_client)
+
+    with foreground_mode(True):
+        result = svc.compare_musicbrainz_release("Artist", "Album", group_id)
+
+    assert result["success"] is True, result
+    assert result["release_mbid"] == "rel-0000-0000-0000-000000000001"
+    assert result["mb_release_mbid"] == "rel-0000-0000-0000-000000000001"
+    assert result["comparison"]
+
+
 def test_local_track_count_is_case_insensitive(mb_env):
     """_get_local_track_count must find tracks when the URL-decoded artist/
     album names differ in case from the stored values (the album page itself

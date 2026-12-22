@@ -7,6 +7,25 @@ from __future__ import annotations
 # =============================================================================
 
 TABLES_TO_ENSURE: dict[str, str] = {
+    # Cross-process MusicBrainz request queue. Callers enqueue a request and
+    # wait for its result; one dispatcher thread per process claims the highest
+    # priority pending row (WebUI > download queue > background scan), then
+    # executes it through the shared rate limiter / breaker.
+    "musicbrainz_request_queue": """
+    CREATE TABLE IF NOT EXISTS musicbrainz_request_queue (
+    request_id TEXT PRIMARY KEY,
+    priority INTEGER NOT NULL DEFAULT 3,
+    endpoint TEXT NOT NULL,
+    params TEXT,
+    timeout DOUBLE PRECISION,
+    status TEXT NOT NULL DEFAULT 'pending',
+    result TEXT,
+    error TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    started_at TIMESTAMP,
+    completed_at TIMESTAMP
+    )
+    """,
     # Durable queue for cover lookups that hit a MusicBrainz outage (503 /
     # open circuit breaker). The cover pass records confirmed hits inline,
     # marks the pass incomplete, and never clears verdicts or writes tags while
@@ -916,6 +935,7 @@ INDEXES_TO_ENSURE: tuple[str, ...] = (
     # New JSONB GIN Indexes for fast querying
     "CREATE INDEX IF NOT EXISTS idx_tracks_audiodb_genres_gin ON tracks USING gin (audiodb_genres)",
     "CREATE INDEX IF NOT EXISTS idx_tracks_wikidata_genres_gin ON tracks USING gin (wikidata_genres)",
+    "CREATE INDEX IF NOT EXISTS idx_mb_request_queue_pending ON musicbrainz_request_queue (status, priority, created_at)",
 )
 
 # =============================================================================

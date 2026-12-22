@@ -2330,7 +2330,7 @@ class MusicBrainzService:
         try:
             recording = self.http.get_recording(recording_mbid) or {}
         except Exception as exc:
-            logger.debug(
+            Logger.debug(
                 "Recording identity fetch failed",
                 recording_mbid=recording_mbid,
                 error=str(exc),
@@ -2729,6 +2729,10 @@ def fetch_musicbrainz_release_metadata(release_id: str) -> dict[str, Any] | None
         stale = release_payload_cache.get_cached_release_payload(
             release_id, max_age_seconds=None
         )
+        if stale is None:
+            stale = release_payload_cache.get_cached_release_payload_by_group(
+                release_id, max_age_seconds=None
+            )
         if stale is not None:
             Logger.debug(
                 "Release metadata served from STALE cache (fetch failed)",
@@ -2741,6 +2745,10 @@ def fetch_musicbrainz_release_metadata(release_id: str) -> dict[str, Any] | None
         stale = release_payload_cache.get_cached_release_payload(
             release_id, max_age_seconds=None
         )
+        if stale is None:
+            stale = release_payload_cache.get_cached_release_payload_by_group(
+                release_id, max_age_seconds=None
+            )
         return stale
 
     flattened = _flatten_release(release, release_id)
@@ -4460,43 +4468,68 @@ def compare_musicbrainz_release(
         except Exception:
             foreground = False
         if circuit_open and foreground:
-            logger.debug("Foreground compare probing through open breaker")
+            Logger.debug("Foreground compare probing through open breaker")
 
-        client = get_shared_mb_client()
-        try:
-            direct = _call_with_heartbeat(
-                "compare.direct_release_get",
-                client.get_release,
-                release_group_mbid,
-                inc="",
-                timeout=8.0,
-                log_context=context,
-            )
-        except Exception:
-            direct = None
+        cached_group_payload: dict[str, Any] | None = None
+        if release_group_mbid:
+            try:
+                from db.repositories import release_payload_cache
 
-        # The direct lookup is an existence check. Background callers wait for
-        # the breaker window inside the HTTP client, so only a genuine empty
-        # result should fall through to best-release resolution.
+                cached_group_payload = release_payload_cache.get_cached_release_payload_by_group(
+                    release_group_mbid, max_age_seconds=None
+                )
+            except Exception:
+                cached_group_payload = None
+
         best_result: dict[str, Any] = {}
-        if direct and direct.get("id"):
-            release_id = release_group_mbid
-        else:
-            best_result = get_musicbrainz_best_release(artist, album, release_group_mbid)
+        if circuit_open and foreground and cached_group_payload:
+            # Foreground action during an outage: reuse the cached release
+            # instead of probing the failing provider again.
+            mb_release = cached_group_payload
             release_id = str(
-                ((best_result or {}).get("best_release") or {}).get("id") or ""
+                mb_release.get("release_mbid")
+                or cached_group_payload.get("release_id")
+                or release_group_mbid
             )
-            if not release_id:
-                release_id = resolve_release_id(release_group_mbid)
+            original_track_count = None
+        else:
+            client = get_shared_mb_client()
+            try:
+                direct = _call_with_heartbeat(
+                    "compare.direct_release_get",
+                    client.get_release,
+                    release_group_mbid,
+                    inc="",
+                    timeout=8.0,
+                    log_context=context,
+                )
+            except Exception:
+                direct = None
 
-        original_track_count = (best_result or {}).get("original_track_count")
+            # The direct lookup is an existence check. Background callers wait for
+            # the breaker window inside the HTTP client, so only a genuine empty
+            # result should fall through to best-release resolution.
+            if direct and direct.get("id"):
+                release_id = release_group_mbid
+            else:
+                best_result = get_musicbrainz_best_release(artist, album, release_group_mbid)
+                release_id = str(
+                    ((best_result or {}).get("best_release") or {}).get("id") or ""
+                )
+                if not release_id:
+                    release_id = resolve_release_id(release_group_mbid)
 
-        mb_release = fetch_musicbrainz_release_metadata(release_id)
+            original_track_count = (best_result or {}).get("original_track_count")
+
+            mb_release = fetch_musicbrainz_release_metadata(release_id)
+            if not mb_release and cached_group_payload:
+                mb_release = cached_group_payload
         if not mb_release:
             return {
                 "success": False,
                 "error": "Could not fetch MusicBrainz release data",
             }
+        release_id = str(mb_release.get("release_mbid") or release_id)
 
         library_tracks = _fetch_library_tracks(artist, album)
         if not library_tracks:
@@ -4536,7 +4569,14 @@ def compare_musicbrainz_release(
             "mb_original_track_count": original_track_count,
         }
         return result
-    except Exception:
+    except Exception as exc:
+        Logger.debug(
+            "MusicBrainz comparison failed",
+            artist=artist,
+            album=album,
+            release_group_mbid=release_group_mbid,
+            error=_error(exc),
+        )
         return {"success": False, "error": "Could not fetch MusicBrainz release data"}
 
 

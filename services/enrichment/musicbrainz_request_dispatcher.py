@@ -1,0 +1,284 @@
+"""DB-backed priority dispatcher for MusicBrainz HTTP requests.
+
+Every MusicBrainz request is inserted into ``musicbrainz_request_queue`` with a
+priority tier (1 = WebUI, 2 = download queue, 3 = background scan).  A daemon
+dispatcher per process claims the highest-priority pending row and executes it
+through the shared MusicBrainz client, which enforces the cross-process 1 req/s
+rate limiter and circuit breaker.  Callers block on the request row result.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta
+
+from db.repositories import musicbrainz_request_queue as repo
+
+logger = logging.getLogger(__name__)
+
+_LOCK = threading.Lock()
+_THREAD: threading.Thread | None = None
+_STOP = threading.Event()
+_WAITERS_LOCK = threading.Lock()
+_WAITERS: dict[str, threading.Event] = {}
+_AVAILABLE: bool | None = None
+_AVAILABLE_AT = 0.0
+_AVAILABLE_TTL_SECONDS = 1.0
+_LAST_CLEANUP_AT = 0.0
+
+
+def _env_disabled() -> bool:
+    return str(os.getenv("MUSICBRAINZ_REQUEST_QUEUE", "1")).strip().lower() in {
+        "0", "false", "no", "off",
+    }
+
+
+def queue_available(*, refresh: bool = False) -> bool:
+    global _AVAILABLE, _AVAILABLE_AT
+    if _env_disabled():
+        return False
+    now = time.monotonic()
+    if not refresh and _AVAILABLE is True:
+        return True
+    if not refresh and _AVAILABLE is not None and (now - _AVAILABLE_AT) < _AVAILABLE_TTL_SECONDS:
+        return bool(_AVAILABLE)
+    _AVAILABLE = repo.table_available()
+    _AVAILABLE_AT = now
+    return bool(_AVAILABLE)
+
+
+def reset_for_tests() -> None:
+    global _AVAILABLE, _AVAILABLE_AT, _THREAD, _LAST_CLEANUP_AT
+    _STOP.set()
+    thread = _THREAD
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=2.0)
+    with _LOCK:
+        _THREAD = None
+    with _WAITERS_LOCK:
+        _WAITERS.clear()
+    _AVAILABLE = None
+    _AVAILABLE_AT = 0.0
+    _LAST_CLEANUP_AT = 0.0
+
+
+def stop_dispatcher(timeout: float = 2.0) -> None:
+    _STOP.set()
+    thread = _THREAD
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=timeout)
+
+
+def _signal(request_id: str) -> None:
+    with _WAITERS_LOCK:
+        event = _WAITERS.get(request_id)
+    if event is not None:
+        event.set()
+
+
+def _register_waiter(request_id: str) -> threading.Event:
+    event = threading.Event()
+    with _WAITERS_LOCK:
+        _WAITERS[request_id] = event
+    return event
+
+
+def _unregister_waiter(request_id: str) -> None:
+    with _WAITERS_LOCK:
+        _WAITERS.pop(request_id, None)
+
+
+def _ensure_worker() -> None:
+    global _THREAD
+    if _THREAD is not None and _THREAD.is_alive():
+        return
+    with _LOCK:
+        if _THREAD is not None and _THREAD.is_alive():
+            return
+        _STOP.clear()
+        _THREAD = threading.Thread(
+            target=_run_dispatcher,
+            name="musicbrainz-request-dispatcher",
+            daemon=True,
+        )
+        _THREAD.start()
+
+
+def _cleanup_if_due() -> None:
+    global _LAST_CLEANUP_AT
+    now = time.monotonic()
+    if now - _LAST_CLEANUP_AT < 60.0:
+        return
+    _LAST_CLEANUP_AT = now
+    cutoff = (datetime.utcnow() - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    repo.cleanup_old_rows(cutoff)
+
+
+def _watch_cancelled_row(request_id: str, stop: threading.Event, token) -> None:
+    while not stop.is_set():
+        try:
+            row = repo.get_request(request_id)
+            if row is None:
+                return
+            status = str(row.get("status") or "").lower()
+            if status not in ("pending", "running"):
+                token.set()
+                return
+        except Exception:
+            pass
+        stop.wait(0.5)
+
+
+def process_next_request(client=None) -> bool:
+    """Claim and execute one pending request. Returns False when none was run."""
+    if not queue_available():
+        return False
+    row = repo.peek_next_pending()
+    if not row:
+        return False
+    priority = int(row.get("priority") or 3)
+    if priority > 1:
+        try:
+            from api_clients.musicbrainz_http import _breaker_open, circuit_remaining_seconds
+        except Exception:
+            _breaker_open = None  # type: ignore[assignment]
+            circuit_remaining_seconds = None  # type: ignore[assignment]
+        if callable(_breaker_open) and _breaker_open():
+            remaining = 0.0
+            if callable(circuit_remaining_seconds):
+                try:
+                    remaining = float(circuit_remaining_seconds() or 0.0)
+                except Exception:
+                    remaining = 0.0
+            _STOP.wait(min(0.25, max(0.05, remaining)))
+            return False
+    request_id = str(row.get("request_id") or "")
+    if not request_id or not repo.claim_request(request_id):
+        return False
+
+    if client is None:
+        from services.enrichment.musicbrainz_service import get_shared_mb_client
+
+        client = get_shared_mb_client()
+    endpoint = str(row.get("endpoint") or "")
+    raw_params = row.get("params")
+    try:
+        params = json.loads(raw_params) if isinstance(raw_params, str) and raw_params else (
+            raw_params if isinstance(raw_params, dict) else None
+        )
+    except Exception:
+        params = None
+    timeout = row.get("timeout")
+    from services.scan_work_cancel import CancelToken, bind_cancel_token
+
+    token = CancelToken()
+    watch_stop = threading.Event()
+    watcher = threading.Thread(
+        target=_watch_cancelled_row,
+        args=(request_id, watch_stop, token),
+        name=f"mb-request-watch-{request_id[:8]}",
+        daemon=True,
+    )
+    watcher.start()
+    try:
+        from services.foreground_priority import priority_mode
+
+        with bind_cancel_token(token), priority_mode(priority):
+            result = client._get_direct(endpoint, params=params, timeout=timeout)
+        payload = result if isinstance(result, dict) else {}
+        repo.complete_request(
+            request_id,
+            json.dumps(payload, default=str),
+        )
+    except BaseException as exc:
+        try:
+            repo.complete_request(request_id, "{}", error=f"{type(exc).__name__}: {exc}")
+        except Exception:
+            pass
+    finally:
+        watch_stop.set()
+        watcher.join(timeout=0.5)
+        _signal(request_id)
+        _cleanup_if_due()
+    return True
+
+
+def _run_dispatcher() -> None:
+    while not _STOP.is_set():
+        try:
+            if not queue_available():
+                _STOP.wait(0.25)
+                continue
+            did_work = process_next_request()
+            if not did_work:
+                _STOP.wait(0.1)
+        except Exception as exc:
+            logger.debug("MusicBrainz dispatcher loop error: %s", exc)
+            _STOP.wait(0.25)
+
+
+def _max_wait_seconds(timeout: float | None) -> float:
+    try:
+        configured = float(
+            os.getenv("MUSICBRAINZ_REQUEST_QUEUE_MAX_WAIT_SECONDS", "3600") or 0
+        )
+    except Exception:
+        configured = 3600.0
+    return max(10.0, configured, float(timeout or 0.0) + 60.0)
+
+
+def submit_and_wait(
+    client,
+    endpoint: str,
+    *,
+    params: dict | None = None,
+    timeout: float | None = None,
+) -> dict:
+    from services.foreground_priority import current_priority
+    from services.scan_work_cancel import ScanWorkCancelled, check_cancelled
+
+    check_cancelled()
+    request_id = uuid.uuid4().hex
+    params_json = json.dumps(params or {}, default=str, sort_keys=True)
+    event = _register_waiter(request_id)
+    _ensure_worker()
+    inserted = repo.enqueue(
+        request_id,
+        priority=int(current_priority()),
+        endpoint=str(endpoint or ""),
+        params=params_json,
+        timeout=float(timeout) if timeout is not None else None,
+    )
+    if not inserted:
+        _unregister_waiter(request_id)
+        return client._get_direct(endpoint, params=params, timeout=timeout)
+    deadline = time.monotonic() + _max_wait_seconds(timeout)
+    try:
+        while True:
+            check_cancelled()
+            row = repo.get_request(request_id)
+            if row is not None:
+                status = str(row.get("status") or "").lower()
+                if status == "done":
+                    raw = row.get("result")
+                    try:
+                        decoded = json.loads(raw) if isinstance(raw, str) and raw else {}
+                    except Exception:
+                        decoded = {}
+                    return decoded if isinstance(decoded, dict) else {}
+                if status in ("failed", "cancelled"):
+                    return {}
+            if time.monotonic() >= deadline:
+                repo.cancel_request(request_id)
+                return {}
+            event.wait(0.25)
+    except ScanWorkCancelled:
+        repo.cancel_request(request_id)
+        raise
+    finally:
+        _unregister_waiter(request_id)

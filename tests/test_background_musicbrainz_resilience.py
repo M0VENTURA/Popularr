@@ -188,6 +188,115 @@ def test_foreground_probe_closes_another_processes_shared_breaker(
     assert client.is_available() is True
 
 
+def test_foreground_503_does_not_escalate_an_already_open_shared_breaker(
+    monkeypatch, tmp_path
+):
+    import contextlib
+
+    import httpx
+
+    from services.foreground_priority import foreground_mode
+
+    mb, mp, path = _reset_breaker(monkeypatch, tmp_path)
+    until = time.time() + 60
+    path.write_text(
+        json.dumps({"open_until": until, "pid": os.getpid() + 1}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_AT", 0.0)
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_EPOCH", 0.0)
+    monkeypatch.setattr(mb, "_strict_throttle", lambda: None)
+    monkeypatch.setattr(mb, "_CIRCUIT_LEVEL", 0)
+    monkeypatch.setattr(mb, "_CIRCUIT_OPEN_UNTIL", 0.0)
+
+    @contextlib.contextmanager
+    def _noop_scheduled_turn(*_args, **_kwargs):
+        yield
+
+    monkeypatch.setattr(mb, "_scheduled_turn", _noop_scheduled_turn)
+
+    class _Session:
+        def get(self, url, **_kwargs):
+            request = httpx.Request("GET", url)
+            response = httpx.Response(503, request=request)
+            response.raise_for_status()
+            return response
+
+    client = mb.MusicBrainzHttpClient(http_session=_Session())
+    with foreground_mode(True):
+        result = client.get(
+            "release-group/", params={"query": "artist:\"Adele\"", "fmt": "json"}
+        )
+
+    assert result == {}
+    until_after, owner_after = mp.read_breaker_open_until()
+    assert owner_after == os.getpid() + 1
+    assert until_after <= until + 1.0, (
+        "a foreground probe failure extended an already-open breaker window"
+    )
+    assert mb._CIRCUIT_LEVEL == 0
+
+
+def test_retry_after_header_bounds_breaker_cooldown(monkeypatch, tmp_path):
+    import contextlib
+
+    import httpx
+
+    mb, mp, path = _reset_breaker(monkeypatch, tmp_path)
+    path.write_text(
+        json.dumps({"open_until": 0, "pid": 0}), encoding="utf-8"
+    )
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_AT", 0.0)
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_EPOCH", 0.0)
+    monkeypatch.setattr(mb, "_strict_throttle", lambda: None)
+
+    @contextlib.contextmanager
+    def _noop_scheduled_turn(*_args, **_kwargs):
+        yield
+
+    monkeypatch.setattr(mb, "_scheduled_turn", _noop_scheduled_turn)
+
+    class _Session:
+        def get(self, url, **_kwargs):
+            request = httpx.Request("GET", url)
+            return httpx.Response(
+                503, headers={"Retry-After": "12"}, request=request
+            )
+
+    client = mb.MusicBrainzHttpClient(http_session=_Session())
+    client.get("release-group/", params={"query": "artist:\"Adele\"", "fmt": "json"})
+    remaining = mb.circuit_remaining_seconds()
+    assert 10.0 <= remaining <= 13.0, (
+        f"server Retry-After did not bound cooldown: {remaining}"
+    )
+    # A server-provided delay does not advance the local escalation ladder.
+    assert mb._CIRCUIT_LEVEL == 0
+
+
+def test_foreground_transport_failure_does_not_escalate_breaker(monkeypatch, tmp_path):
+    import httpx
+
+    mb, mp, path = _reset_breaker(monkeypatch, tmp_path)
+    path.write_text(
+        json.dumps({"open_until": time.time() + 60, "pid": os.getpid() + 1}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_AT", 0.0)
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_EPOCH", 0.0)
+    monkeypatch.setattr(mb, "_CIRCUIT_LEVEL", 0)
+    monkeypatch.setattr(mb, "_CIRCUIT_OPEN_UNTIL", 0.0)
+    monkeypatch.setattr(mb, "_TRANSPORT_FAILURES", 0)
+    monkeypatch.setattr(mb, "_TRANSPORT_FAILURE_THRESHOLD", 1)
+
+    exc = httpx.ConnectError("no route")
+    opened = mb._record_transport_failure("release-group/", exc, foreground=True)
+    assert opened is True
+    # Foreground opens at the base 60s cooldown and leaves the ladder at 0.
+    assert mb._CIRCUIT_LEVEL == 0
+    remaining = mb.circuit_remaining_seconds()
+    assert remaining <= 61.0, "foreground failure opened an escalated long hold"
+
+
 def test_opening_and_closing_publishes_shared_deadline(monkeypatch, tmp_path):
     mb, mp, _path = _reset_breaker(monkeypatch, tmp_path)
 
