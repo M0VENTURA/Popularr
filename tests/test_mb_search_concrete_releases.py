@@ -150,3 +150,64 @@ async def test_single_release_group_still_enriched(client, fake_mb, monkeypatch)
     group = next((r for r in data["releases"] if r.get("id") == RGID), None)
     assert group is not None
     assert len(group.get("releases") or []) == 1
+
+
+async def test_tracklist_request_is_cache_only_and_never_blocks_the_search(
+    client, fake_mb, monkeypatch
+):
+    """A cache miss must NOT trigger a release metadata fetch in the search."""
+    from db.repositories import release_payload_cache
+
+    def _must_not_fetch(*_args, **_kwargs):
+        raise AssertionError("search must not fetch release metadata synchronously")
+
+    monkeypatch.setattr(
+        release_payload_cache, "get_cached_release_payload", _must_not_fetch
+    )
+
+    resp = await client.post("/api/musicbrainz/search", json={
+        "artist": "Fleshgod Apocalypse",
+        "album": "Parallels",
+        "with_releases": True,
+        "with_tracklists": True,
+    })
+    data = await resp.get_json()
+    assert resp.status_code == 200
+    assert data["success"] is True
+    group = next((r for r in data["releases"] if r.get("id") == RGID), None)
+    assert group is not None
+    for release in group.get("releases") or []:
+        assert release["tracks"] == []
+        assert release["tracks_pending"] is True
+
+
+async def test_tracklist_request_attaches_cached_tracklists(
+    client, fake_mb, monkeypatch
+):
+    """Cached tracklists are still returned inline — no extra request needed."""
+    from db.repositories import release_payload_cache
+
+    monkeypatch.setattr(
+        release_payload_cache,
+        "get_cached_release_payload",
+        lambda release_id, **kwargs: (
+            {"tracks": [{"position": 1, "title": "The Fool", "length": 180000}]}
+            if release_id == "rel-a" else None
+        ),
+    )
+
+    resp = await client.post("/api/musicbrainz/search", json={
+        "artist": "Fleshgod Apocalypse",
+        "album": "Parallels",
+        "with_releases": True,
+        "with_tracklists": True,
+    })
+    data = await resp.get_json()
+    group = next((r for r in data["releases"] if r.get("id") == RGID), None)
+    by_id = {r["id"]: r for r in group["releases"]}
+    assert by_id["rel-a"]["tracks"] == [
+        {"position": 1, "title": "The Fool", "length": 180000}
+    ]
+    assert by_id["rel-a"]["tracks_pending"] is False
+    assert by_id["rel-b"]["tracks"] == []
+    assert by_id["rel-b"]["tracks_pending"] is True

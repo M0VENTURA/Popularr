@@ -221,3 +221,23 @@ def test_queue_dispatched_request_skips_the_shared_turn_gate(monkeypatch):
         result = client._get_direct("release-group/", params={"query": "x", "fmt": "json"})
     assert result == {"release-groups": []}
     assert session.calls == 1
+
+
+def test_foreground_request_bypasses_queue_while_another_request_runs():
+    """A WebUI search must not wait behind a slow claimed background request."""
+    repo.enqueue("bg", priority=3, endpoint="release/bg", params="{}", timeout=1.0)
+    assert repo.claim_request("bg") is True
+
+    calls: list[tuple[str, int]] = []
+    shared = MusicBrainzHttpClient(enabled=True)
+    shared._get_direct = (
+        lambda endpoint, *, params=None, timeout=None:
+            calls.append((endpoint, current_priority())) or {"direct": True}
+    )
+
+    with foreground_mode(True):
+        result = shared.get("release-group/", params={"query": "x", "fmt": "json"})
+
+    assert result == {"direct": True}
+    assert calls and calls[0][1] == 1, "foreground call must stay at priority 1"
+    assert repo.peek_next_pending() is None, "the bypass must not enqueue a queue row"

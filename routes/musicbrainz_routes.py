@@ -23,7 +23,6 @@ from helpers.normalization_service import (
 )
 from services.downloads.download_pipeline_service import start_release_download
 from services.downloads.download_processing_service import queue_add
-from services.downloads.download_matching_service import get_musicbrainz_release_tracks
 import structlog
 
 logger = structlog.get_logger(__name__)
@@ -650,16 +649,36 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
             logger.debug("Concrete-release enrich skipped", release_group_id=rgid, error=str(exc))
         return rg
 
-    def _attach_tracklists(rg: dict[str, Any]) -> dict[str, Any]:
-        """Attach each concrete release's full track list.
+    def _cached_tracklist(release_id: str) -> list[dict[str, Any]]:
+        """A release's already-cached tracklist, never a network fetch.
 
-        This is what makes releases easy to tell apart: every release in
-        ``rg["releases"]`` gains a ``tracks`` array (disc/track number,
-        title, duration, recording MBID).  The album-page lookup and the
-        universal-search modal request it so the per-release tracklist can
-        be rendered inline — mirroring the old system's per-release track
-        tables.  Costs one throttled MB release call per concrete release,
-        so it stays opt-in.
+        The search must answer promptly even when a release fetch is slow or
+        the provider is down; a missing tracklist is loaded on demand by the
+        modal (``POST /api/album/musicbrainz/release/tracks``) when the user
+        expands a release or queues it.
+        """
+        try:
+            from db.repositories import release_payload_cache
+
+            payload = release_payload_cache.get_cached_release_payload(
+                release_id, max_age_seconds=None
+            )
+        except Exception:
+            return []
+        if not isinstance(payload, dict):
+            return []
+        tracks = payload.get("tracks")
+        return list(tracks) if isinstance(tracks, list) else []
+
+    def _attach_tracklists(rg: dict[str, Any]) -> dict[str, Any]:
+        """Attach CACHED tracklists and mark the rest pending for lazy loading.
+
+        This used to call ``get_musicbrainz_release_tracks`` (a full release
+        fetch, timeout 30s + retry) for every concrete release before the
+        search response was sent — one slow release fetch held the whole
+        search and the modal never received its results. The tracklists are
+        now fetched on demand per opened release; ``tracks_pending`` tells the
+        client which ones still need that call.
         """
         releases = rg.get("releases") or []
         if not releases:
@@ -668,14 +687,11 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
             rid = str(rel.get("id") or "")
             if not rid:
                 continue
-            try:
-                tracks = get_musicbrainz_release_tracks(rid)
-            except Exception as exc:
-                logger.debug("Tracklist attach failed", release_id=rid, error=str(exc))
-                tracks = []
-            rel["tracks"] = tracks or []
-            if not rel.get("track_count"):
-                rel["track_count"] = len(rel["tracks"])
+            tracks = _cached_tracklist(rid)
+            rel["tracks"] = tracks
+            rel["tracks_pending"] = not bool(tracks)
+            if tracks and not rel.get("track_count"):
+                rel["track_count"] = len(tracks)
         return rg
 
     def _enrich_release_group_with_releases(rg: dict[str, Any], source: str) -> dict[str, Any]:

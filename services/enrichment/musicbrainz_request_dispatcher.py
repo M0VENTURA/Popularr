@@ -267,17 +267,28 @@ def submit_and_wait(
     params: dict | None = None,
     timeout: float | None = None,
 ) -> dict:
-    from services.foreground_priority import current_priority
+    from services.foreground_priority import PRIORITY_WEBUI, current_priority
     from services.scan_work_cancel import ScanWorkCancelled, check_cancelled
 
     check_cancelled()
+    priority = int(current_priority())
+    if priority == PRIORITY_WEBUI and repo.running_request_exists():
+        # A foreground page/search action must not sit behind the single
+        # claimed background request (e.g. a slow release.fetch_metadata
+        # waiting on a provider timeout). Run it directly instead: the shared
+        # rate limiter and foreground turn gate still apply, and the queued
+        # background row keeps its claim.
+        logger.debug(
+            "Foreground MusicBrainz request bypassing queue while a request runs"
+        )
+        return client._get_direct(endpoint, params=params, timeout=timeout)
     request_id = uuid.uuid4().hex
     params_json = json.dumps(params or {}, default=str, sort_keys=True)
     event = _register_waiter(request_id)
     _ensure_worker()
     inserted = repo.enqueue(
         request_id,
-        priority=int(current_priority()),
+        priority=priority,
         endpoint=str(endpoint or ""),
         params=params_json,
         timeout=float(timeout) if timeout is not None else None,

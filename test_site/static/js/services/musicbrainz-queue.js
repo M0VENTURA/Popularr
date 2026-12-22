@@ -145,6 +145,101 @@
     return '';
   }
 
+  function _looksLikeMbid(value) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+      .test(String(value || '').trim());
+  }
+
+  /** Normalize a search/lazy-load track row (flattened or raw MB fields). */
+  function normalizeTrack(track) {
+    if (!track || typeof track !== 'object') return null;
+    const position = track.position !== undefined && track.position !== null
+      ? track.position
+      : (track.track_number !== undefined && track.track_number !== null
+        ? track.track_number
+        : (track.number || ''));
+    let lengthMs = track.length !== undefined && track.length !== null
+      ? track.length
+      : (track.duration !== undefined ? track.duration : null);
+    if (typeof lengthMs === 'string') {
+      const m = lengthMs.match(/^(\d+):(\d{2})$/);
+      if (m) {
+        lengthMs = (parseInt(m[1], 10) * 60 + parseInt(m[2], 10)) * 1000;
+      } else if (/^\d+(\.\d+)?$/.test(lengthMs.trim())) {
+        lengthMs = Number(lengthMs.trim());
+      } else {
+        lengthMs = null;
+      }
+    }
+    if (typeof lengthMs !== 'number' || !isFinite(lengthMs)) lengthMs = null;
+    return Object.assign({}, track, {
+      position: position,
+      title: track.title || track.mb_title || '',
+      length: lengthMs,
+      duration: lengthMs !== null && lengthMs !== undefined
+        ? trackDuration({ length: lengthMs }) : '',
+      artist: track.artist || '',
+      recording_mbid: track.recording_mbid || track.mb_recording_mbid || '',
+    });
+  }
+
+  function normalizeTracks(tracks) {
+    return (Array.isArray(tracks) ? tracks : [])
+      .map(normalizeTrack)
+      .filter(Boolean);
+  }
+
+  /**
+   * Flatten the universal search response into one row per concrete release.
+   *
+   * The endpoint returns release-GROUP objects with a nested `releases` array
+   * (and each concrete release's `tracks` when cached). This renderer works on
+   * concrete releases: release_id for queueing, release_group_id for matching,
+   * and the tracklist for per-track selection.
+   */
+  function flattenSearchResults(results) {
+    const out = [];
+    (results || []).forEach((item) => {
+      if (!item || typeof item !== 'object') return;
+      const nested = Array.isArray(item.releases) ? item.releases : null;
+      if (nested && nested.length) {
+        nested.forEach((rel) => {
+          if (!rel || typeof rel !== 'object') return;
+          const tracks = normalizeTracks(rel.tracks);
+          out.push(Object.assign({}, item, rel, {
+            id: rel.id || item.id,
+            release_id: rel.id || null,
+            release_group_id: item.id || null,
+            title: rel.title || item.title || '',
+            artist: item.artist || '',
+            year: rel.date || item.first_release_date || '',
+            date: rel.date || item.first_release_date || '',
+            cover_art_url: rel.cover_art_url || item.cover_art_url || '',
+            source: item.source || 'musicbrainz',
+            tracks: tracks,
+            tracks_pending: rel.tracks_pending === true
+              || (tracks.length === 0 && rel.tracks_pending !== false),
+          }));
+        });
+        return;
+      }
+      const tracks = normalizeTracks(item.tracks);
+      out.push(Object.assign({}, item, {
+        release_id: item.release_id || null,
+        release_group_id: item.release_group_id || null,
+        title: item.title || '',
+        artist: item.artist || '',
+        source: item.source || 'musicbrainz',
+        tracks: tracks,
+        tracks_pending: item.tracks_pending === true
+          || (tracks.length === 0
+            && (item.source || 'musicbrainz') === 'musicbrainz'
+            && _looksLikeMbid(item.id || item.release_id)),
+      }));
+    });
+    return out;
+  }
+
   // ── Search ────────────────────────────────────────────────────────────
 
   /**
@@ -227,16 +322,20 @@
 
     try {
       // The universal endpoint takes artist/album/track and returns
-      // ``{releases: [...]}``. ``with_tracklists`` asks it to attach each
-      // concrete release's tracklist, which this modal needs to offer per-track
-      // selection and "Download All Tracks".
+      // ``{releases: [...]}`` (release-group rows with nested concrete
+      // releases). ``with_releases``/``with_tracklists`` ask it for the
+      // concrete releases and any CACHED tracklists; the server never blocks
+      // the search on a release fetch — uncached tracklists are loaded lazily
+      // when the release is expanded or queued.
       const data = await global.api.postJson(SEARCH_ENDPOINT, {
         artist,
         album,
         with_releases: true,
         with_tracklists: true,
       });
-      const mbResults = Array.isArray(data.releases) ? data.releases : [];
+      const mbResults = flattenSearchResults(
+        Array.isArray(data.releases) ? data.releases : []
+      );
 
       // ⚠️ Do not gate on ``data.success``. The universal endpoint reports
       // success only on some paths, and an EMPTY-but-valid result is a real
@@ -347,12 +446,14 @@
     const html = (results || []).map((release, index) => {
       const releaseId = `mb-release-${index}`;
       const dataKey = `release_${index}`;
-      const tracks = release.tracks || [];
+      const tracks = normalizeTracks(release.tracks);
+      const tracksPending = release.tracks_pending === true;
 
       releaseCache[dataKey] = {
         artist: release.artist,
         album: release.title,
         tracks: tracks,
+        tracksPending: tracksPending,
         year: release.year || release.date,
         // Kept DISTINCT — see divergence 1 in the header.
         release_id: release.release_id || null,
@@ -365,9 +466,11 @@
         ? '<span class="badge bg-info ms-2">Discogs</span>'
         : '<span class="badge bg-primary ms-2">MusicBrainz</span>';
 
-      const tracksHtml = tracks
-        .map((track, i) => buildTrackRow(track, i, dataKey))
-        .join('');
+      const tracksHtml = tracks.length
+        ? tracks.map((track, i) => buildTrackRow(track, i, dataKey)).join('')
+        : (tracksPending
+            ? '<tr><td colspan="5" class="text-muted small">Loading tracklist…</td></tr>'
+            : '<tr><td colspan="5" class="text-muted small">No tracks listed for this release.</td></tr>');
 
       const trackCount = release.track_count || tracks.length;
 
@@ -405,7 +508,8 @@
                 </button>
                 ${matchButton}
               </div>
-              <table class="table table-sm table-hover table-striped table-dark mb-track-table">
+              <table class="table table-sm table-hover table-striped table-dark mb-track-table"
+                     data-release-key="${esc(dataKey)}">
                 <thead>
                   <tr>
                     <th style="width:2.5rem;">
@@ -418,7 +522,7 @@
                     <th style="width:4rem;"></th>
                   </tr>
                 </thead>
-                <tbody>${tracksHtml}</tbody>
+                <tbody data-release-key="${esc(dataKey)}">${tracksHtml}</tbody>
               </table>
             </div>
           </div>
@@ -427,6 +531,90 @@
 
     container.innerHTML = `<div class="accordion" id="mbResultsAccordion">${html}</div>`;
     attachHandlers(container);
+    container.querySelectorAll('.accordion-collapse.show').forEach((collapse) => {
+      const tbodyEl = collapse.querySelector('tbody[data-release-key]');
+      if (tbodyEl) ensureTracklist(tbodyEl.dataset.releaseKey, container);
+    });
+  }
+
+  // ── On-demand tracklists ────────────────────────────────────────────────
+
+  const tracklistLoads = Object.create(null);
+
+  function _renderTracklistMessage(container, dataKey, message) {
+    const tbody = container.querySelector(`tbody[data-release-key="${dataKey}"]`);
+    if (!tbody) return;
+    tbody.innerHTML = `<tr><td colspan="5" class="text-muted small">${esc(message)}</td></tr>`;
+  }
+
+  /**
+   * Load one release's tracklist on demand.
+   *
+   * Search no longer blocks on release fetches; a release whose tracklist was
+   * not already cached is fetched here when its accordion opens (or when the
+   * user queues it). Existing per-release endpoints are reused:
+   *   musicbrainz → POST /api/album/musicbrainz/release/tracks
+   *   discogs     → GET  /api/downloads/release/discogs/<id>/tracks
+   */
+  async function ensureTracklist(dataKey, container) {
+    const data = releaseCache[dataKey];
+    if (!data || !data.tracksPending) return;
+    if (!data.release_id || !_looksLikeMbid(data.release_id)) {
+      data.tracksPending = false;
+      _renderTracklistMessage(container, dataKey, 'No tracks listed for this release.');
+      return;
+    }
+    if (tracklistLoads[dataKey]) return tracklistLoads[dataKey];
+
+    _renderTracklistMessage(container, dataKey, 'Loading tracklist…');
+    const load = (async () => {
+      let tracks = [];
+      try {
+        if (data.source === 'discogs') {
+          const response = await global.api.fetchJsonOrDefault(
+            `/api/downloads/release/discogs/${encodeURIComponent(data.release_id)}/tracks`,
+            {},
+            [],
+            65000
+          );
+          tracks = normalizeTracks(
+            Array.isArray(response) ? response : ((response && response.tracks) || [])
+          );
+        } else {
+          const payload = await global.api.postJson(
+            '/api/album/musicbrainz/release/tracks',
+            { release_mbid: data.release_id },
+            { timeoutMs: 65000 }
+          );
+          if (payload && payload.success === false) {
+            throw new Error(payload.error || 'Could not load tracklist');
+          }
+          tracks = normalizeTracks((payload && payload.tracks) || []);
+        }
+      } catch (error) {
+        _renderTracklistMessage(
+          container,
+          dataKey,
+          'Could not load tracklist: ' + (error && error.message ? error.message : error)
+        );
+        return;
+      }
+      data.tracks = tracks;
+      data.tracksPending = false;
+      const tbody = container.querySelector(`tbody[data-release-key="${dataKey}"]`);
+      if (!tbody) return;
+      tbody.innerHTML = tracks.length
+        ? tracks.map((track, i) => buildTrackRow(track, i, dataKey)).join('')
+        : '<tr><td colspan="5" class="text-muted small">No tracks listed for this release.</td></tr>';
+      _wireTrackControls(container);
+      updateSelectionUI(container, dataKey);
+    })();
+    tracklistLoads[dataKey] = load;
+    try {
+      await load;
+    } finally {
+      delete tracklistLoads[dataKey];
+    }
   }
 
   // ── Selection state ───────────────────────────────────────────────────
@@ -490,15 +678,21 @@
 
   // ── Event wiring ──────────────────────────────────────────────────────
 
-  function attachHandlers(container) {
+  function _bindOnce(element, eventName, handler) {
+    if (!element || element.dataset.mbBound === '1') return;
+    element.dataset.mbBound = '1';
+    element.addEventListener(eventName, handler);
+  }
+
+  function _wireTrackControls(container) {
     container.querySelectorAll('.mb-track-check').forEach((cb) => {
-      cb.addEventListener('change', function () {
+      _bindOnce(cb, 'change', function () {
         updateSelectionUI(container, this.dataset.releaseKey);
       });
     });
 
     container.querySelectorAll('.mb-track-check-all').forEach((cb) => {
-      cb.addEventListener('change', function () {
+      _bindOnce(cb, 'change', function () {
         const key = this.dataset.releaseKey;
         const checked = this.checked;
         container
@@ -510,14 +704,50 @@
       });
     });
 
+    container.querySelectorAll('.mb-download-track').forEach((button) => {
+      _bindOnce(button, 'click', function () {
+        const key = this.dataset.releaseKey;
+        const index = parseInt(this.dataset.trackIndex, 10);
+        const data = releaseCache[key];
+        if (!data || !data.tracks || !data.tracks[index]) {
+          return notifyError('Track data not found');
+        }
+
+        return global.buttonState.withBusy(this, '', async () => {
+          const ok = await queueRelease(
+            data.artist, data.album, [data.tracks[index]], data.year,
+            data.release_id, data.source,
+            { selectionLabel: '1 track' }
+          );
+          if (ok) markQueued(container, key, index);
+        });
+      });
+    });
+  }
+
+  function attachHandlers(container) {
+    _wireTrackControls(container);
+
+    container.querySelectorAll('.accordion-collapse').forEach((collapse) => {
+      collapse.addEventListener('shown.bs.collapse', function () {
+        const tbodyEl = this.querySelector('tbody[data-release-key]');
+        if (tbodyEl) ensureTracklist(tbodyEl.dataset.releaseKey, container);
+      });
+    });
+
     container.querySelectorAll('.mb-download-release').forEach((button) => {
       button.addEventListener('click', function () {
-        const data = releaseCache[this.dataset.releaseKey];
+        const key = this.dataset.releaseKey;
+        const data = releaseCache[key];
         if (!data) return notifyError('Release data not found');
-        return global.buttonState.withBusy(this, 'Queuing…', () =>
-          queueRelease(data.artist, data.album, data.tracks, data.year,
-            data.release_id, data.source)
-        );
+        return global.buttonState.withBusy(this, 'Queuing…', async () => {
+          if (data.tracksPending) await ensureTracklist(key, container);
+          if (!data.tracks || !data.tracks.length) {
+            return notifyError('No tracks to download');
+          }
+          return queueRelease(data.artist, data.album, data.tracks, data.year,
+            data.release_id, data.source);
+        });
       });
     });
 
@@ -537,24 +767,6 @@
             { selectionLabel: `${tracks.length} selected track${tracks.length === 1 ? '' : 's'}` }
           );
           if (ok) indexes.forEach((i) => markQueued(container, key, i));
-        });
-      });
-    });
-
-    container.querySelectorAll('.mb-download-track').forEach((button) => {
-      button.addEventListener('click', function () {
-        const key = this.dataset.releaseKey;
-        const index = parseInt(this.dataset.trackIndex, 10);
-        const data = releaseCache[key];
-        if (!data || !data.tracks[index]) return notifyError('Track data not found');
-
-        return global.buttonState.withBusy(this, '', async () => {
-          const ok = await queueRelease(
-            data.artist, data.album, [data.tracks[index]], data.year,
-            data.release_id, data.source,
-            { selectionLabel: '1 track' }
-          );
-          if (ok) markQueued(container, key, index);
         });
       });
     });

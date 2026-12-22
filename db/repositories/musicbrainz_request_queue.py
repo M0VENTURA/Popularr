@@ -68,6 +68,33 @@ def peek_next_pending() -> dict[str, Any] | None:
         return None
 
 
+def running_request_exists(*, lease_seconds: float = 600.0) -> bool:
+    """True while another process/worker has a live claimed request.
+
+    Used so a foreground (WebUI) call does not sit behind the single queued
+    execution slot for a slow background request (a release fetch waiting on a
+    timeout/breaker can hold it for 60s+).
+    """
+    stale_before = (
+        datetime.utcnow() - timedelta(seconds=float(lease_seconds or 600.0))
+    ).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with db_session() as session:
+            row = session.execute(
+                text(
+                    "SELECT 1 FROM musicbrainz_request_queue "
+                    "WHERE status = 'running' "
+                    "  AND started_at IS NOT NULL "
+                    "  AND started_at >= :stale_before "
+                    "LIMIT 1"
+                ),
+                {"stale_before": stale_before},
+            ).first()
+        return row is not None
+    except Exception:
+        return False
+
+
 def claim_request(request_id: str, *, lease_seconds: float = 600.0) -> bool:
     stale_before = (
         datetime.utcnow() - timedelta(seconds=float(lease_seconds or 600.0))
