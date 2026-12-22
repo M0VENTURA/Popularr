@@ -309,6 +309,9 @@ def _call_with_heartbeat(
     log_context: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> T:
+    from services.scan_work_cancel import check_cancelled
+
+    check_cancelled()
     context = dict(log_context or {})
     started = time.monotonic()
     _ensure_monitor()
@@ -324,6 +327,7 @@ def _call_with_heartbeat(
     Logger.debug("[MB] call started", section=section, **context)
     try:
         result = func(*args, **kwargs)
+        check_cancelled()
     except Exception as exc:
         Logger.exception(
             "[MB] call failed",

@@ -695,6 +695,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
         # Snapshot the breaker's drop counter so a request dropped MID-search is
         # reported as an outage, not as a smaller result set.
         _drops_before = circuit_drop_count()
+        _provider_answered = False
 
         try:
             with db_session() as session:
@@ -773,6 +774,8 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                 "query": track_query,
                 "limit": 50,
             })
+            if isinstance(raw, dict) and "releases" in raw:
+                _provider_answered = True
             raw_releases = raw.get("releases", []) if isinstance(raw.get("releases"), list) else []
 
             seen: set[str] = set()
@@ -830,6 +833,8 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                 "fmt": "json",
                 "limit": 50 if artist_only else 20,
             })
+            if isinstance(raw, dict) and "release-groups" in raw:
+                _provider_answered = True
             raw_groups = raw.get("release-groups", []) if isinstance(raw.get("release-groups"), list) else []
 
             if not raw_groups and album and not artist_only:
@@ -842,6 +847,8 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                             "fmt": "json",
                             "limit": 20,
                         })
+                        if isinstance(_rg_fallback, dict) and "release-groups" in _rg_fallback:
+                            _provider_answered = True
                         raw_groups = (
                             _rg_fallback.get("release-groups", [])
                             if isinstance(_rg_fallback.get("release-groups"), list)
@@ -865,6 +872,8 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                         "fmt": "json",
                         "limit": 20,
                     })
+                    if isinstance(raw_fallback, dict) and "release-groups" in raw_fallback:
+                        _provider_answered = True
                     raw_groups = (
                         raw_fallback.get("release-groups", [])
                         if isinstance(raw_fallback.get("release-groups"), list)
@@ -944,7 +953,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
             # A test double / older client without the breaker probe: treat it
             # as available and rely on the drop counter.
             _client_available = True
-        if not _degraded_reason and (
+        if not _degraded_reason and not _provider_answered and (
             circuit_drop_count() > _drops_before or not _client_available
         ):
             # A request was dropped by the breaker during this search, so the

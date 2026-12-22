@@ -2229,7 +2229,7 @@ def _queued_status_for_album(
     statuses = sorted(
         {"queued", "searching", "downloading", "processing", "moving", "matched",
          "backed_off", "pending_release", "pending_match", "awaiting_selection",
-         "possible_duplicate", "queried", "copy_recommended", "duplicate"}
+         "possible_duplicate", "queried", "copy_recommended"}
     )
     placeholders = ", ".join(f":s{i}" for i in range(len(statuses)))
     try:

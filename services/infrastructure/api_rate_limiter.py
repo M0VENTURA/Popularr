@@ -307,13 +307,15 @@ class APIRateLimiter:
         return max(0.0, allowed_time - now)
 
     def throttle_musicbrainz(self) -> None:
+        from services.scan_work_cancel import wait_unless_cancelled
+
         with self._mb_lock:
             wait_time = self._reserve_shared_slot(
                 "musicbrainz", MUSICBRAINZ_MIN_INTERVAL, "musicbrainz_daily_count"
             )
 
-        if wait_time > 0:
-            time.sleep(wait_time)
+            if wait_time > 0:
+                wait_unless_cancelled(wait_time)
 
     def throttle_lastfm(self) -> None:
         """Reserve a Last.fm slot, raising once the DAILY budget is spent.

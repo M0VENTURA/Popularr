@@ -622,7 +622,7 @@ def _file_artist_matches_queue_item(file_path: str, queue_item: dict[str, Any]) 
     try:
         from helpers.config_helpers import _GENERIC_COMPILATION_ARTISTS
         from helpers.metadata_reader import read_mp3_metadata
-        from helpers.normalization_service import normalize_artist
+        from helpers.normalization_service import normalize_artist, split_artist_credit
     except Exception:
         return None
 
@@ -633,22 +633,29 @@ def _file_artist_matches_queue_item(file_path: str, queue_item: dict[str, Any]) 
 
     file_artist = str(meta.get("artist") or "").strip()
     file_album_artist = str(meta.get("album_artist") or "").strip()
-    file_artist_norm = normalize_artist(file_artist)
-    file_album_artist_norm = normalize_artist(file_album_artist)
 
-    queue_artist = str(queue_item.get("artist") or "").strip()
-    queue_album_artist = str(queue_item.get("album_artist") or "").strip()
-    queue_artist_norm = normalize_artist(queue_artist)
-    queue_album_artist_norm = normalize_artist(queue_album_artist)
+    def _artist_keys(*values: str) -> list[str]:
+        keys: list[str] = []
+        for value in values:
+            raw = str(value or "").strip()
+            if not raw:
+                continue
+            for candidate in [raw, *split_artist_credit(raw)]:
+                key = normalize_artist(candidate)
+                if key and key not in keys:
+                    keys.append(key)
+        return keys
 
-    if not file_artist_norm and not file_album_artist_norm:
+    file_artists = _artist_keys(file_artist, file_album_artist)
+    if not file_artists:
         return None
-
-    file_artists = [a for a in (file_artist_norm, file_album_artist_norm) if a]
     if file_artists and all(a in _GENERIC_COMPILATION_ARTISTS for a in file_artists):
         return None
 
-    queue_artists = [a for a in (queue_artist_norm, queue_album_artist_norm) if a]
+    queue_artists = _artist_keys(
+        str(queue_item.get("artist") or "").strip(),
+        str(queue_item.get("album_artist") or "").strip(),
+    )
     if not queue_artists:
         return None
 

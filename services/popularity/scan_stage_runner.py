@@ -385,12 +385,20 @@ def _bounded_call_report(
 
     _outcome: dict[str, Any] = {}
     _errors: list[BaseException] = []
+    from services.scan_work_cancel import (
+        ScanWorkCancelled,
+        bind_cancel_token,
+        create_child_cancel_token,
+    )
+
+    cancel_token = create_child_cancel_token()
 
     def _target() -> None:
-        try:
-            _outcome["result"] = func(*args, **kwargs)
-        except BaseException as exc: 
-            _errors.append(exc)
+        with bind_cancel_token(cancel_token):
+            try:
+                _outcome["result"] = func(*args, **kwargs)
+            except BaseException as exc:
+                _errors.append(exc)
 
     thread = threading.Thread(target=_target, name=f"bounded-call-{section}", daemon=True)
     thread.start()
@@ -398,6 +406,10 @@ def _bounded_call_report(
     elapsed = round(time.monotonic() - start_ts, 3)
 
     if thread.is_alive():
+        # Tell the abandoned worker to unwind at its next provider wait/retry
+        # checkpoint instead of sleeping out breaker windows and reopening the
+        # breaker for minutes after the scan has moved on.
+        cancel_token.set()
         logger.warning(
             "[SCAN] section abandoned (timeout)",
             section=section,
@@ -411,6 +423,7 @@ def _bounded_call_report(
             "abandoned": True,
             "reason": f"exceeded {seconds}s budget",
             "budget_seconds": seconds,
+            "cancel_token": cancel_token,
             # ⚠️ The worker is STILL RUNNING. Callers that need to stop it (or
             # merely to know how many are outstanding) need the handle itself;
             # returning only a boolean is what let abandoned artists pile up
@@ -422,6 +435,21 @@ def _bounded_call_report(
 
     if _errors:
         exc = _errors[0]
+        if isinstance(exc, ScanWorkCancelled):
+            logger.debug(
+                "[SCAN] section cancelled",
+                section=section,
+                elapsed_s=elapsed,
+                **context,
+            )
+            return {
+                "ok": False,
+                "result": None,
+                "abandoned": True,
+                "reason": "cancelled",
+                "budget_seconds": seconds,
+                "cancel_token": cancel_token,
+            }
         logger.exception(
             "[SCAN] section failed",
             section=section,
@@ -2732,64 +2760,80 @@ def _execute_track_jobs_safely(
 
     def _cancelled() -> bool:
         try:
-            return bool(_scan_cancellation.is_cancelled(artist))
+            from services.scan_work_cancel import is_cancelled as _work_cancelled
+
+            return bool(
+                _scan_cancellation.is_cancelled(artist) or _work_cancelled()
+            )
         except Exception:
             return False
 
     if _cancelled():
         return {"ok": False, "abandoned": True, "reason": "artist scan cancelled"}
 
-    def _run_single(job_tuple):
-        # ⭐ A REAL TRACK START IS PROGRESS. A 95-track album (or its MB-outage
-        # retry) can run for many minutes before the album result exists; the
-        # stall watchdog otherwise sees "no result" and cancels a working album
-        # at 30m while the ListenBrainz limiter is simply serialising the calls.
-        if on_activity is not None:
-            try:
-                on_activity()
-            except Exception:
-                pass
-        _prepared, _tc, _opts, _frozen = job_tuple
-        title = _prepared.get("title", "Unknown")
-        # ⭐ ATTRIBUTE MB BREAKER DROPS TO THIS TRACK. The global counter cannot
-        # tell which of the four concurrent tracks dropped a request; the
-        # per-thread counter can, so only those tracks need the retry.
-        try:
-            from api_clients.musicbrainz_http import (
-                reset_thread_circuit_drop_count,
-                thread_circuit_drop_count,
-            )
+    from services.scan_work_cancel import (
+        bind_cancel_token,
+        check_cancelled,
+        current_cancel_token,
+    )
 
-            reset_thread_circuit_drop_count()
-            _track_drop_tracking = True
-        except Exception:
-            _track_drop_tracking = False
-        try:
-            res = process_track(
-                track=_prepared,
-                track_context=_tc,
-                album_context=_opts.get("album_context", {}),
-                album_result=_opts.get("album_result", {}),
-                options=_opts,
-                album_lb_listens=_opts.get("album_lb_listens"),
-                artist_max_lf_listeners=_opts.get("artist_max_lf_listeners", 0),
-                artist_lf_context=_opts.get("artist_lf_context", {}),
-                album_tracks=_opts.get("album_tracks", []),
-                mb_cached_singles=_opts.get("mb_cached_singles", set()),
-                discogs_cached_singles=_opts.get("discogs_cached_singles", set()),
-                discogs_cached_promos=_opts.get("discogs_cached_promos", set()),
-                prefetched_popularity=_opts.get("prefetched_popularity", {}),
-            )
-        except Exception as exc:
-            logger.error(f"[TRACK-WORKER] Error processing track '{title}': {exc}")
-            return None
-        if (
-            _track_drop_tracking
-            and isinstance(res, dict)
-            and thread_circuit_drop_count() > 0
-        ):
-            res["_mb_outage_dropped"] = True
-        return res
+    # Capture in the parent thread: ThreadPoolExecutor workers do not inherit
+    # ContextVars, so the token must be bound explicitly inside each worker.
+    _work_cancel_token = current_cancel_token()
+
+    def _run_single(job_tuple):
+        with bind_cancel_token(_work_cancel_token):
+            check_cancelled()
+            # ⭐ A REAL TRACK START IS PROGRESS. A 95-track album (or its MB-outage
+            # retry) can run for many minutes before the album result exists; the
+            # stall watchdog otherwise sees "no result" and cancels a working album
+            # at 30m while the ListenBrainz limiter is simply serialising the calls.
+            if on_activity is not None:
+                try:
+                    on_activity()
+                except Exception:
+                    pass
+            _prepared, _tc, _opts, _frozen = job_tuple
+            title = _prepared.get("title", "Unknown")
+            # ⭐ ATTRIBUTE MB BREAKER DROPS TO THIS TRACK. The global counter cannot
+            # tell which of the four concurrent tracks dropped a request; the
+            # per-thread counter can, so only those tracks need the retry.
+            try:
+                from api_clients.musicbrainz_http import (
+                    reset_thread_circuit_drop_count,
+                    thread_circuit_drop_count,
+                )
+
+                reset_thread_circuit_drop_count()
+                _track_drop_tracking = True
+            except Exception:
+                _track_drop_tracking = False
+            try:
+                res = process_track(
+                    track=_prepared,
+                    track_context=_tc,
+                    album_context=_opts.get("album_context", {}),
+                    album_result=_opts.get("album_result", {}),
+                    options=_opts,
+                    album_lb_listens=_opts.get("album_lb_listens"),
+                    artist_max_lf_listeners=_opts.get("artist_max_lf_listeners", 0),
+                    artist_lf_context=_opts.get("artist_lf_context", {}),
+                    album_tracks=_opts.get("album_tracks", []),
+                    mb_cached_singles=_opts.get("mb_cached_singles", set()),
+                    discogs_cached_singles=_opts.get("discogs_cached_singles", set()),
+                    discogs_cached_promos=_opts.get("discogs_cached_promos", set()),
+                    prefetched_popularity=_opts.get("prefetched_popularity", {}),
+                )
+            except Exception as exc:
+                logger.error(f"[TRACK-WORKER] Error processing track '{title}': {exc}")
+                return None
+            if (
+                _track_drop_tracking
+                and isinstance(res, dict)
+                and thread_circuit_drop_count() > 0
+            ):
+                res["_mb_outage_dropped"] = True
+            return res
 
     cancelled = False
     with concurrent.futures.ThreadPoolExecutor(
@@ -3896,9 +3940,16 @@ def run_scan(
 
             def _should_stop_scan() -> bool:
                 """User stop OR this artist's cancellation, checked while paused."""
+                try:
+                    from services.scan_work_cancel import is_cancelled as _work_cancelled
+
+                    _abandoned_work = bool(_work_cancelled())
+                except Exception:
+                    _abandoned_work = False
                 return bool(
                     (effective_stop_file and is_stop_requested(effective_stop_file))
                     or _scan_cancellation.is_cancelled(artist)
+                    or _abandoned_work
                 )
             # Snapshot the genres as LOADED. The scan's genre writers update
             # the database, and comparing this with the rows at finalise time
@@ -4430,46 +4481,48 @@ def run_scan(
                 else:
                     log_scan_detail(f"[POPULARITY] Enriching album: {artist} - {album}")
 
-                    if not _wait_for_musicbrainz(
-                        artist=artist, album=album, should_stop=_should_stop_scan
-                    ):
+                    _album_wait_stopped = False
+                    while True:
+                        if not _wait_for_musicbrainz(
+                            artist=artist, album=album, should_stop=_should_stop_scan
+                        ):
+                            _album_wait_stopped = True
+                            break
+
+                        album_result = _bounded_album_phase(
+                            enrich_album,
+                            album_row=album_row,
+                            album_context=album_context,
+                            stat_eligible_tracks=stat_eligible_tracks,
+                            options=options,
+                            section="enrich_album",
+                            log_context={"artist": artist, "album": album},
+                            seconds=_album_budget,
+                        ) or {}
+
+                        _album_abandoned, _album_abandon_reason = _album_phase_was_abandoned(
+                            album_result
+                        )
+                        if not _album_abandoned:
+                            break
+
+                        # COMPLETENESS BEFORE MOVING ON. A phase that hit its
+                        # wall-clock budget (typically while waiting on the
+                        # MusicBrainz breaker) is retried for THIS SAME ALBUM
+                        # instead of skipping it and leaving holes for another
+                        # full scan. Only an explicit user stop/artist cancel
+                        # may end the retry loop.
+                        log_unified(
+                            f"[POPULARITY] Album '{artist} - {album}' did not complete "
+                            f"({_album_abandon_reason}) — waiting and retrying the same album"
+                        )
+                        if _should_stop_scan():
+                            _album_wait_stopped = True
+                            break
+
+                    if _album_wait_stopped:
                         log_unified("Scan stopped while waiting for MusicBrainz")
                         break
-
-                    album_result = _bounded_album_phase(
-                        enrich_album,
-                        album_row=album_row,
-                        album_context=album_context,
-                        stat_eligible_tracks=stat_eligible_tracks,
-                        options=options,
-                        section="enrich_album",
-                        log_context={"artist": artist, "album": album},
-                        seconds=_album_budget,
-                    ) or {}
-
-                    # An album that blew the per-album budget is SKIPPED — the artist
-                    # keeps every remaining album.  This is deliberately NOT a
-                    # cancellation: the scan_cancellation registry is keyed per ARTIST,
-                    # so cancelling here would unwind the artist's remaining albums and
-                    # recreate the whole-artist loss one level down.
-                    _album_abandoned, _album_abandon_reason = _album_phase_was_abandoned(
-                        album_result
-                    )
-                    if _album_abandoned:
-                        skipped_albums += 1
-                        abandoned_albums += 1
-                        log_unified(
-                            f"[POPULARITY] Album '{artist} - {album}' skipped "
-                            f"({_album_abandon_reason}) — continuing with the artist's "
-                            "remaining albums"
-                        )
-                        record_scan(
-                            scan_type, "failed",
-                            message=f"Album exceeded its time budget: {_album_abandon_reason}",
-                            artist=artist, album=album,
-                        )
-                        albums_processed += 1
-                        continue
 
                     log_scan_detail(f"[POPULARITY] Album enriched: {artist} - {album} (type={album_result.get('detected_album_type')})")
 
@@ -5286,77 +5339,72 @@ def run_scan(
                         seconds=_scale_album_budget(_album_budget, len(_jobs)),
                     )
 
-                _track_results_ordered = _run_track_phase()
-                # ⭐ RETRY ONLY THE TRACKS THAT DROPPED. Re-running a 95-track VA
-                # album after any drop doubled a nine-minute phase for a handful
-                # of affected tracks. The per-thread marker identifies exactly
-                # which ones; the others keep their first-pass results.
-                _dropped_indices = (
-                    [
+                _track_results_ordered = None
+                _track_wait_stopped = False
+                while True:
+                    _track_results_ordered = _run_track_phase()
+
+                    if _track_phase_is_incomplete(_track_results_ordered):
+                        _track_reason = (
+                            str(_track_results_ordered.get("reason") or "did not complete")
+                            if isinstance(_track_results_ordered, dict)
+                            else "did not complete"
+                        )
+                        if _should_stop_scan():
+                            _track_wait_stopped = True
+                            break
+                        log_unified(
+                            f"[POPULARITY] Album '{artist} - {album}' track phase did not "
+                            f"complete ({_track_reason}) — waiting and retrying the same album"
+                        )
+                        if not _wait_for_musicbrainz(
+                            artist=artist, album=album, should_stop=_should_stop_scan
+                        ):
+                            _track_wait_stopped = True
+                            break
+                        continue
+
+                    # ⭐ RETRY ONLY THE TRACKS THAT DROPPED. Re-running a 95-track VA
+                    # album after any drop doubled a nine-minute phase for a handful
+                    # of affected tracks. The per-thread marker identifies exactly
+                    # which ones; the others keep their first-pass results.
+                    _dropped_indices = [
                         i
                         for i, result in enumerate(_track_results_ordered)
                         if isinstance(result, dict)
                         and result.get("_mb_outage_dropped")
                     ]
-                    if isinstance(_track_results_ordered, list)
-                    else []
-                )
-                if _dropped_indices and not _track_phase_is_incomplete(
-                    _track_results_ordered
-                ):
-                    log_unified(
-                        "[SCAN] MusicBrainz dropped requests on "
-                        f"{len(_dropped_indices)} track(s) — waiting and "
-                        "retrying only those"
-                    )
-                    if _wait_for_musicbrainz(
-                        artist=artist, album=album, should_stop=_should_stop_scan
-                    ):
+                    if _dropped_indices:
+                        log_unified(
+                            "[SCAN] MusicBrainz dropped requests on "
+                            f"{len(_dropped_indices)} track(s) — waiting and "
+                            "retrying only those"
+                        )
+                        if not _wait_for_musicbrainz(
+                            artist=artist, album=album, should_stop=_should_stop_scan
+                        ):
+                            _track_wait_stopped = True
+                            break
                         _retry_jobs = [
                             _track_jobs[index] for index in _dropped_indices
                         ]
                         _retry_results = _run_track_phase(_retry_jobs)
+                        if _track_phase_is_incomplete(_retry_results):
+                            log_unified(
+                                f"[POPULARITY] Album '{artist} - {album}' dropped-track "
+                                "retry did not complete — retrying the album track phase"
+                            )
+                            continue
                         _track_results_ordered = _merge_retry_track_results(
                             _track_results_ordered,
                             _retry_results,
                             _dropped_indices,
                         )
+                    break
 
-                # ⚠️ The track phase is where most of an album's wall-clock goes,
-                # so it MUST be bounded too — otherwise a hung album never reaches
-                # the budget at all, burns the whole ARTIST budget, and the artist
-                # is still abandoned wholesale (the reported behaviour).
-                #
-                # NOTE this bounds the CALL, not the per-track futures.  The
-                # per-track timeouts were deliberately removed (see
-                # ``_execute_track_jobs_safely``) because abandoning individual
-                # futures leaked zombie threads and starved the DB pool.  Skipping
-                # the whole ALBUM is the safe granularity: the workers that did
-                # finish have already persisted through the deferred sink.
-                if _track_phase_is_incomplete(_track_results_ordered):
-                    _track_reason = (
-                        str(_track_results_ordered.get("reason") or "did not complete")
-                        if isinstance(_track_results_ordered, dict)
-                        else "did not complete"
-                    )
-                    skipped_albums += 1
-                    abandoned_albums += 1
-                    log_unified(
-                        f"[POPULARITY] Album '{artist} - {album}' skipped "
-                        f"({_track_reason}) — continuing with the artist's "
-                        "remaining albums"
-                    )
-                    record_scan(
-                        scan_type, "failed",
-                        message="Album track phase exceeded its time budget",
-                        artist=artist, album=album,
-                    )
-                    try:
-                        _deferred_persist.drain()
-                    except Exception as exc:
-                        logger.debug("Deferred persist drain failed", error=str(exc))
-                    albums_processed += 1
-                    continue
+                if _track_wait_stopped:
+                    log_unified("Scan stopped while waiting for MusicBrainz")
+                    break
 
                 try:
                     _deferred_payloads = _dedupe_track_payloads(_deferred_persist.drain())
@@ -5535,17 +5583,34 @@ def run_scan(
                             logger.debug("Post-singles enrichment failed", artist=artist, album=album, error=str(exc))
 
                     log_scan_detail(f"[POPULARITY] Post-singles enrichment for '{artist} - {album}' (covers, genres, artist metadata)")
-                    if not _wait_for_musicbrainz(
-                        artist=artist, album=album, should_stop=_should_stop_scan
-                    ):
+                    _post_wait_stopped = False
+                    while True:
+                        if not _wait_for_musicbrainz(
+                            artist=artist, album=album, should_stop=_should_stop_scan
+                        ):
+                            _post_wait_stopped = True
+                            break
+                        _post_result = _bounded_album_phase(
+                            _post_singles_enrichment_work,
+                            section="post_singles_enrichment",
+                            log_context={"artist": artist, "album": album},
+                            seconds=_album_budget,
+                        )
+                        _post_abandoned, _post_reason = _album_phase_was_abandoned(
+                            _post_result
+                        )
+                        if not _post_abandoned:
+                            break
+                        log_unified(
+                            f"[POPULARITY] Album '{artist} - {album}' post-singles "
+                            f"enrichment did not complete ({_post_reason}) — retrying the same album"
+                        )
+                        if _should_stop_scan():
+                            _post_wait_stopped = True
+                            break
+                    if _post_wait_stopped:
                         log_unified("Scan stopped while waiting for MusicBrainz")
                         break
-                    _bounded_album_phase(
-                        _post_singles_enrichment_work,
-                        section="post_singles_enrichment",
-                        log_context={"artist": artist, "album": album},
-                        seconds=_album_budget,
-                    )
 
                 # ------------------------------------------------------------------
                 # Cover detection — given the artists the track stage RESOLVED.

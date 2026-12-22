@@ -239,6 +239,13 @@ QUEUE_DISPLAY_STATUSES: frozenset[str] = frozenset(
 # a separate check (``find_library_track``) with its own, more accurate message.
 # A ``removed``/``cancelled``/``deleted``/``failed`` row is explicitly one the
 # user wants gone or retried, so it must never block a fresh add either.
+#
+# ⚠️ EVERY STATUS HERE MUST ALSO BE IN ``QUEUE_DISPLAY_STATUSES``. ``duplicate``
+# used to be listed here while no queue-page section rendered it: a legacy
+# duplicate row therefore blocked a fresh add, returned
+# ``already_queued/displayable:false``, and left the album button showing the
+# green info state with no row the user could see or clear. A duplicate row is
+# not active work, so it must not block a new attempt.
 BLOCKING_REQUEUE_STATUSES: frozenset[str] = frozenset({
     "queued",
     "searching",
@@ -251,7 +258,6 @@ BLOCKING_REQUEUE_STATUSES: frozenset[str] = frozenset({
     "unmatched",
     "pending_match",
     "possible_duplicate",
-    "duplicate",
     "backed_off",
     "pending_release",
 })

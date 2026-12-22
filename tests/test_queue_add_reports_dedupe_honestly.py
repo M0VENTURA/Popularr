@@ -148,6 +148,25 @@ class TestAddToQueueReportsADedupe:
             "user has no way to act on the contradiction"
         )
 
+    def test_every_blocking_status_is_displayable_on_the_queue_page(self):
+        """A blocker the user cannot see must never exist.
+
+        ``duplicate`` was in ``BLOCKING_REQUEUE_STATUSES`` while no queue section
+        rendered it, so a fresh add returned the green info state pointing at an
+        invisible row and inserted nothing.
+        """
+        from services.queue.queue_constraints import (
+            BLOCKING_REQUEUE_STATUSES,
+            QUEUE_DISPLAY_STATUSES,
+        )
+
+        invisible = BLOCKING_REQUEUE_STATUSES - QUEUE_DISPLAY_STATUSES
+        assert not invisible, (
+            "blocking queue statuses not rendered anywhere on the queue page: "
+            f"{sorted(invisible)}"
+        )
+        assert "duplicate" not in BLOCKING_REQUEUE_STATUSES
+
     def test_the_displayable_flag_matches_the_shared_display_set(self, monkeypatch):
         """Pinned to the same source of truth the queue page uses, so a status
         moving in or out of the page's sections cannot leave this stale."""
@@ -163,6 +182,33 @@ class TestAddToQueueReportsADedupe:
             "id": 1, "status": "imported", "already_queued": True,
         })
         assert qps.add_to_queue("A", "T")["displayable"] is False
+
+
+def test_album_missing_queue_status_ignores_hidden_duplicate_rows():
+    """The album page must not annotate a track as queued from a row the queue
+    page cannot render (and which no longer blocks a fresh add)."""
+    from services.metadata import album_missing_service as ams
+
+    captured = {}
+
+    class _Result:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return []
+
+    class _Session:
+        def execute(self, _sql, params=None):
+            captured.update(params or {})
+            return _Result()
+
+    ams._queued_status_for_album(_Session(), "Artist", "Album")
+    status_params = {
+        value for key, value in captured.items() if key.startswith("s")
+    }
+    assert "duplicate" not in status_params
+    assert "queued" in status_params
 
 
 # ---------------------------------------------------------------------------

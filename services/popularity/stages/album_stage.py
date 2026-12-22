@@ -202,6 +202,9 @@ def _call_with_heartbeat(
     log_context: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> T:
+    from services.scan_work_cancel import check_cancelled
+
+    check_cancelled()
     context = dict(log_context or {})
     start = time.monotonic()
     _ensure_monitor()
@@ -217,6 +220,7 @@ def _call_with_heartbeat(
     Logger.debug("[ENRICH] call started", section=section, **context)
     try:
         result = func(*args, **kwargs)
+        check_cancelled()
     except Exception as exc:
         Logger.exception(
             "[ENRICH] call failed",

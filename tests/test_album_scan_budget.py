@@ -246,33 +246,36 @@ class TestOnlyTheAlbumIsSkippedNotTheArtist:
         assert runner._track_phase_is_incomplete([]) is False
         assert runner._track_phase_is_incomplete([{"score": 1}, None]) is False
 
-    def test_the_skip_branch_does_not_cancel_the_artist(self) -> None:
-        """No ``request_cancel`` may appear in the album-skip path."""
+    def test_the_retry_branch_does_not_cancel_the_artist(self) -> None:
+        """No ``request_cancel`` may appear in the album retry path."""
         source = SCANNER.read_text(encoding="utf-8")
         # Anchor on the CALL in the album loop, not the helper definition.
         idx = source.index(
             "_album_abandoned, _album_abandon_reason = _album_phase_was_abandoned("
         )
-        window = source[idx: idx + 1200]
+        window = source[idx: idx + 1400]
         assert "request_cancel" not in window, (
             "an album over budget must NOT cancel the whole artist — that "
             "recreates the original all-albums-lost behaviour"
         )
-        assert "continue" in window, (
-            "an abandoned album must skip only itself and continue"
+        assert "retrying the same album" in window, (
+            "an incomplete album must be retried before moving on"
+        )
+        assert "skipped_albums += 1" not in window, (
+            "an incomplete album must not be counted as skipped"
         )
 
-    def test_a_skipped_album_is_counted_and_progress_advances(self) -> None:
+    def test_an_incomplete_album_is_not_counted_as_skipped(self) -> None:
         source = SCANNER.read_text(encoding="utf-8")
         idx = source.index(
             "_album_abandoned, _album_abandon_reason = _album_phase_was_abandoned("
         )
-        window = source[idx: idx + 1200]
-        assert "skipped_albums += 1" in window, (
-            "the skip must be counted, or the summary misreports coverage"
+        window = source[idx: idx + 1400]
+        assert "abandoned_albums += 1" not in window, (
+            "a timed-out album is retried, not abandoned/skipped"
         )
-        assert "albums_processed += 1" in window, (
-            "progress must still advance, or the bar stalls"
+        assert "albums_processed += 1" not in window, (
+            "progress must not advance while the same album is being retried"
         )
 
 
@@ -1046,16 +1049,15 @@ class TestTheZeroTrackSummaryTellsTheTruth:
             "only when NOT forced — otherwise the advice would be true"
         )
 
-    def test_the_abandon_count_is_reported_additively(self):
-        """The counters feed the summary AND the run result; a second
-        increment site must be counted or the message under-reports."""
+    def test_timeouts_are_retried_not_counted_as_abandoned_albums(self):
+        """An incomplete album waits and retries until complete, so a timed-out
+        phase must not increment the skipped/abandoned counters or move on."""
         source = SCANNER.read_text(encoding="utf-8")
-        assert source.count("abandoned_albums += 1") == 2, (
-            "both abandon sites must count: the enrich phase and the track "
-            "phase (they are separate `_bounded_album_phase` call sites)"
+        assert source.count("abandoned_albums += 1") == 0, (
+            "timed-out albums are retried until complete, not abandoned"
         )
-        assert source.count("skipped_albums += 1") == 3, (
-            "the up-to-date skip plus the two abandon sites"
+        assert "retrying the same album" in source, (
+            "the retry path must be explicit for enrich and track phases"
         )
         assert '"abandoned_albums": abandoned_albums' in source, (
             "the additive result key lets the dashboard distinguish the cases"

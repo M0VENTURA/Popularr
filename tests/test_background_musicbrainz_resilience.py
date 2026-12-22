@@ -104,6 +104,90 @@ def test_another_process_breaker_deadline_is_honoured(monkeypatch, tmp_path):
     assert mb.MusicBrainzHttpClient().is_available() is False
 
 
+def test_foreground_probe_closes_another_processes_shared_breaker(
+    monkeypatch, tmp_path
+):
+    import contextlib
+
+    import httpx
+
+    from services.foreground_priority import foreground_mode
+
+    mb, mp, path = _reset_breaker(monkeypatch, tmp_path)
+    mp.publish_breaker_open_until(time.time() + 60)
+    # Simulate a deadline owned by a different process.
+    path.write_text(
+        json.dumps({"open_until": time.time() + 60, "pid": os.getpid() + 1}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_AT", 0.0)
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_EPOCH", 0.0)
+    monkeypatch.setattr(mb, "_strict_throttle", lambda: None)
+
+    @contextlib.contextmanager
+    def _noop_scheduled_turn(*_args, **_kwargs):
+        yield
+
+    monkeypatch.setattr(mb, "_scheduled_turn", _noop_scheduled_turn)
+
+    class _Response:
+        status_code = 200
+        headers = {"etag": '"probe-etag"'}
+
+        def __init__(self, url):
+            self.url = httpx.URL(url)
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"release-groups": []}
+
+    class _Session:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, url, **_kwargs):
+            self.calls += 1
+            return _Response(url)
+
+    session = _Session()
+    client = mb.MusicBrainzHttpClient(http_session=session)
+    client.clear_caches()
+    assert client.is_available() is False
+
+    with foreground_mode(True):
+        payload = client.get(
+            "release-group/",
+            params={"query": 'artist:"Ether Realm"', "fmt": "json"},
+        )
+
+    assert payload == {"release-groups": []}
+    assert session.calls == 1, "foreground search must probe through the shared breaker"
+    assert client.is_available() is True, (
+        "a successful foreground probe must close the shared breaker immediately"
+    )
+    until_after, owner_after = mp.read_breaker_open_until()
+    assert until_after == 0.0, "the other process's shared deadline was not cleared"
+    assert owner_after == 0
+
+    # A cached search payload must not suppress the foreground probe while the
+    # breaker has been reopened by another process.
+    path.write_text(
+        json.dumps({"open_until": time.time() + 60, "pid": os.getpid() + 1}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_AT", 0.0)
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_EPOCH", 0.0)
+    with foreground_mode(True):
+        client.get(
+            "release-group/",
+            params={"query": 'artist:"Ether Realm"', "fmt": "json"},
+        )
+    assert session.calls == 2, "foreground search was served stale cache-only content"
+    assert client.is_available() is True
+
+
 def test_opening_and_closing_publishes_shared_deadline(monkeypatch, tmp_path):
     mb, mp, _path = _reset_breaker(monkeypatch, tmp_path)
 

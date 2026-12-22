@@ -196,6 +196,25 @@ class TestInsertQueueItem:
         assert not result.get("already_queued"), terminal_status
         assert len(_statuses(queue_env)) == 2
 
+    def test_a_hidden_duplicate_row_does_not_block_a_new_add(self, queue_env):
+        """A legacy ``duplicate`` row has no queue-page section; it must not
+        swallow the add and leave the button on the green info state."""
+        from db.repositories.queue import insert_queue_item
+
+        _insert(
+            queue_env, artist="Artist", title="Song", album="Album",
+            status="duplicate", source="soulseek",
+            created_at="2026-01-01", updated_at="2026-01-01",
+        )
+
+        result = insert_queue_item(
+            artist="Artist", title="Song", album="Album", source="soulseek"
+        )
+
+        assert not result.get("already_queued")
+        assert result.get("id")
+        assert sorted(_statuses(queue_env)) == ["duplicate", "queued"]
+
     @pytest.mark.parametrize("blocking", ["queued", "searching", "downloading", "processing"])
     def test_an_in_progress_row_still_blocks(self, queue_env, blocking):
         """The guard must keep working for genuinely active rows, or the queue

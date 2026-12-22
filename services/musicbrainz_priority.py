@@ -149,8 +149,15 @@ def publish_breaker_open_until(until_epoch: float) -> None:
             pass
 
 
-def clear_shared_breaker_until() -> None:
-    """Clear a deadline this process owns; leave another live worker's intact."""
+def clear_shared_breaker_until(*, force: bool = False) -> None:
+    """Clear the shared breaker deadline.
+
+    Normal callers only clear a deadline this process owns, so one worker
+    cannot erase another live worker's open window. A validated provider
+    response is different evidence: it proves MusicBrainz is reachable now, so
+    ``_close_breaker`` passes ``force=True`` to close a breaker another process
+    published as well.
+    """
     path = breaker_state_file_path()
     try:
         with open(path, "r", encoding="utf-8") as handle:
@@ -161,7 +168,7 @@ def clear_shared_breaker_until() -> None:
         until = float(payload.get("open_until") or 0.0)
     except Exception:
         return
-    if owner not in (0, os.getpid()) and until > time.time():
+    if not force and owner not in (0, os.getpid()) and until > time.time():
         return
     _write_breaker_deadline(0.0, 0)
 
@@ -340,51 +347,65 @@ def acquire_turn(
     pid = os.getpid()
     call_id = f"{pid}:{threading.get_ident()}:{uuid.uuid4().hex}"
     path = state_file_path()
-    while True:
-        with _shared_file_lock(path + ".lock") as acquired:
-            if not acquired:
-                return None
-            now = time.time()
-            state = _read_state(path)
-            _prune_state(state, now)
-            waiting = state["waiting"]
-            active = state["active"]
-            foreground = state["foreground"]
+    from services.scan_work_cancel import check_cancelled, wait_unless_cancelled
 
-            waiting[call_id] = {
-                "priority": priority,
-                "pid": pid,
-                "expires": now + max(1.0, float(ttl_seconds)),
-            }
+    try:
+        while True:
+            check_cancelled()
+            with _shared_file_lock(path + ".lock") as acquired:
+                if not acquired:
+                    return None
+                now = time.time()
+                state = _read_state(path)
+                _prune_state(state, now)
+                waiting = state["waiting"]
+                active = state["active"]
+                foreground = state["foreground"]
 
-            active_priorities = {
-                int(entry.get("priority") or 3)
-                for entry in active.values()
-                if isinstance(entry, dict)
-            }
-            higher_waiting = any(
-                int(entry.get("priority") or 3) < priority
-                for key, entry in waiting.items()
-                if key != call_id and isinstance(entry, dict)
-            )
-            blocked = (
-                (bool(active_priorities) and active_priorities != {priority})
-                or higher_waiting
-                or (bool(foreground) and priority > 1)
-            )
-
-            if not blocked:
-                waiting.pop(call_id, None)
-                active[call_id] = {
+                waiting[call_id] = {
                     "priority": priority,
                     "pid": pid,
                     "expires": now + max(1.0, float(ttl_seconds)),
                 }
-            _write_state(path, state)
-            if not blocked:
-                return call_id
 
-        time.sleep(0.05)
+                active_priorities = {
+                    int(entry.get("priority") or 3)
+                    for entry in active.values()
+                    if isinstance(entry, dict)
+                }
+                higher_waiting = any(
+                    int(entry.get("priority") or 3) < priority
+                    for key, entry in waiting.items()
+                    if key != call_id and isinstance(entry, dict)
+                )
+                blocked = (
+                    (bool(active_priorities) and active_priorities != {priority})
+                    or higher_waiting
+                    or (bool(foreground) and priority > 1)
+                )
+
+                if not blocked:
+                    waiting.pop(call_id, None)
+                    active[call_id] = {
+                        "priority": priority,
+                        "pid": pid,
+                        "expires": now + max(1.0, float(ttl_seconds)),
+                    }
+                _write_state(path, state)
+                if not blocked:
+                    return call_id
+
+            wait_unless_cancelled(0.05)
+    except BaseException:
+        try:
+            with _shared_file_lock(path + ".lock") as acquired:
+                if acquired:
+                    state = _read_state(path)
+                    if state.get("waiting", {}).pop(call_id, None) is not None:
+                        _write_state(path, state)
+        except Exception:
+            pass
+        raise
 
 
 def release_turn(token: str | None) -> None:

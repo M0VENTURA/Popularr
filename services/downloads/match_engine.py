@@ -46,7 +46,9 @@ from helpers.normalization_service import (
     edition_annotations_compatible, 
     normalize_match_text,
     normalize_core_filename,
-    strip_brackets
+    split_artist_credit,
+    strip_brackets,
+    title_matching_variants,
 )
 from services.downloads.download_matching_service import get_release_tracks
 from services.queue.queue_scoring import _tokenize_meaningful
@@ -218,10 +220,51 @@ def score_folder_match(
     return total_score, details
 
 
+def _filename_title_norms(title: str) -> list[str]:
+    """Normalized filename-comparable forms of a queue title.
+
+    Includes medley sides (``A / B``), bracketed aliases (``멋 (The Real)`` ->
+    ``The Real``), and treats dots as word separators so ``F.O.A.D.`` matches
+    the filename token sequence ``f o a d``.
+    """
+    out: list[str] = []
+    direct_norm = normalize_match_text(strip_brackets(title))
+    direct_norm = re.sub(r"\.", " ", direct_norm)
+    direct_norm = " ".join(direct_norm.split())
+    if direct_norm:
+        out.append(direct_norm)
+    for raw in title_matching_variants(title):
+        normalized = normalize_match_text(strip_brackets(raw))
+        normalized = re.sub(r"\.", " ", normalized)
+        normalized = " ".join(normalized.split())
+        if normalized and normalized not in out:
+            out.append(normalized)
+    if not out:
+        fallback = normalize_match_text(strip_brackets(title or ""))
+        fallback = " ".join(re.sub(r"\.", " ", fallback).split())
+        if fallback:
+            out.append(fallback)
+    return out
+
+
+def _filename_artist_candidates(artist: str, album_artist: str) -> list[str]:
+    """Whole credit plus each credited participant, normalized for path checks."""
+    out: list[str] = []
+    for value in (artist, album_artist):
+        raw = str(value or "").strip()
+        if not raw:
+            continue
+        for candidate in [raw, *split_artist_credit(raw)]:
+            normalized = normalize_match_text(candidate)
+            if normalized and normalized not in out:
+                out.append(normalized)
+    return out
+
+
 def filename_evidence(
     file_path: str,
     queue_item: Dict[str, Any],
-) -> tuple[bool, bool]:
+    ) -> tuple[bool, bool]:
     """``(filename_matches, title_confirmed_by_filename)`` for a queue item.
 
     ⚠️ WHY THIS EXISTS AS A SECOND RETURN VALUE. ``filename_matches_queue_item``
@@ -251,18 +294,30 @@ def filename_evidence(
     if not title:
         return True, False
 
-    title_norm = normalize_match_text(strip_brackets(title))
+    title_norms = _filename_title_norms(title)
     path_norm = normalize_core_filename(os.path.basename(file_path))
-    if not title_norm or not path_norm:
+    if not title_norms or not path_norm:
         return True, False
 
-    if _title_token_confirmed(title_norm, path_norm):
-        return True, True
-    score = max(
-        _seq_ratio(title_norm, path_norm),
-        _token_overlap_score(title_norm, path_norm),
-    )
-    return True, score >= 0.85
+    _contraction_re = re.compile(r"\b([a-z]+)\s+(s|t|m|re|ve|ll|d)\b")
+    path_norm_col = _contraction_re.sub(r"\1\2", path_norm)
+    for title_norm in title_norms:
+        if _title_token_confirmed(title_norm, path_norm):
+            return True, True
+        title_norm_col = _contraction_re.sub(r"\1\2", title_norm)
+        if title_norm_col != title_norm and _title_token_confirmed(
+            title_norm_col, path_norm_col
+        ):
+            return True, True
+        score = max(
+            _seq_ratio(title_norm, path_norm),
+            _token_overlap_score(title_norm, path_norm),
+            _seq_ratio(title_norm_col, path_norm_col),
+            _token_overlap_score(title_norm_col, path_norm_col),
+        )
+        if score >= 0.85:
+            return True, True
+    return True, False
 
 
 def _title_token_confirmed(title_norm: str, path_norm: str) -> bool:
@@ -317,36 +372,35 @@ def filename_matches_queue_item(
     # turns them into spaces and keeps the words. Without this the score
     # compared "valhalla epic edition" against "feuerschwanz valhalla" and an
     # edition download could never match its OWN queue item.
-    title_norm = normalize_match_text(strip_brackets(title))
+    title_norms = _filename_title_norms(title)
     path_norm = normalize_core_filename(os.path.basename(file_path))
 
-    if not title_norm or not path_norm:
+    if not title_norms or not path_norm:
         return False
 
     _contraction_re = re.compile(r"\b([a-z]+)\s+(s|t|m|re|ve|ll|d)\b")
-    title_norm_col = _contraction_re.sub(r"\1\2", title_norm)
     path_norm_col = _contraction_re.sub(r"\1\2", path_norm)
 
-    artist_candidates = [
-        value for value in (artist_norm, album_artist_norm)
-        if value
-    ]
+    artist_candidates = _filename_artist_candidates(artist, album_artist)
 
-    title_in_path = (
-        _title_token_confirmed(title_norm, path_norm)
-        or (
-            bool(title_norm_col)
-            and _title_token_confirmed(title_norm_col, path_norm_col)
+    title_in_path = False
+    title_score = 0.0
+    for title_norm in title_norms:
+        title_norm_col = _contraction_re.sub(r"\1\2", title_norm)
+        confirmed = (
+            _title_token_confirmed(title_norm, path_norm)
+            or _title_token_confirmed(title_norm_col, path_norm_col)
         )
-    )
-
-    title_score = max(
-        _seq_ratio(title_norm, path_norm),
-        _seq_ratio(title_norm_col, path_norm_col),
-        _token_overlap_score(title_norm, path_norm),
-        _token_overlap_score(title_norm_col, path_norm_col),
-        1.0 if title_in_path else 0.0,
-    )
+        if confirmed:
+            title_in_path = True
+        title_score = max(
+            title_score,
+            _seq_ratio(title_norm, path_norm),
+            _seq_ratio(title_norm_col, path_norm_col),
+            _token_overlap_score(title_norm, path_norm),
+            _token_overlap_score(title_norm_col, path_norm_col),
+            1.0 if confirmed else 0.0,
+        )
 
     artist_score = 0.0
     for candidate in artist_candidates:
@@ -363,7 +417,7 @@ def filename_matches_queue_item(
     if title_score >= 0.80 and artist_score >= 0.35:
         return True
 
-    # LENIENCY: If title matches exceptionally well, accept it even if artist is missing 
+    # LENIENCY: If title matches exceptionally well, accept it even if artist is missing
     # from the filename (e.g. "01 - Breathe.mp3" in an album folder)
     if title_in_path or title_score >= 0.85:
         return True

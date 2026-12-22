@@ -2555,6 +2555,41 @@ def clean_discogs_biography(text: str) -> str:
     return cleaned.strip()
 
 
+_TITLE_VARIANT_SPLIT_RE = re.compile(r"\s+(?:/|\+|//)\s+")
+_TITLE_VARIANT_BRACKET_RE = re.compile(r"[\(\[]([^\)\]]+)[\)\]]")
+
+
+def title_matching_variants(value: str) -> list[str]:
+    """Alternative titles that legitimately name the same track.
+
+    Covers two common MusicBrainz/file-tag forms:
+    * bracket aliases: ``"멋 (The Real)"`` -> ``["멋 (The Real)", "The Real"]``;
+    * medley / combined titles: ``"Karmageddon / Sultão das Matas"`` ->
+      the full title and each side of `` / `` or `` + ``.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return []
+    out: list[str] = []
+
+    def _add(candidate: str) -> None:
+        cleaned = str(candidate or "").strip()
+        if cleaned and cleaned not in out:
+            out.append(cleaned)
+
+    def _expand(candidate: str) -> None:
+        _add(candidate)
+        parts = _TITLE_VARIANT_SPLIT_RE.split(candidate)
+        if len(parts) > 1:
+            for part in parts:
+                _add(part)
+
+    _expand(text)
+    for bracketed in _TITLE_VARIANT_BRACKET_RE.findall(text):
+        _expand(bracketed)
+    return out
+
+
 def normalize_core_title(value: str) -> str:
     """Strict title normalization for matching.
 

@@ -283,6 +283,133 @@ class TestEditionDetectionIsUnchanged:
 # ---------------------------------------------------------------------------
 
 
+class TestReportedFalseRejectionsAreAccepted:
+    @staticmethod
+    def _metadata_verdict(monkeypatch, path, item, tags):
+        from services.queue import queue_metadata_matcher as qmm
+
+        monkeypatch.setattr(qmm, "read_mp3_metadata", lambda _p: dict(tags))
+        detail: dict = {}
+        verdict = qmm._metadata_matches_queue_item(path, item, detail=detail)
+        return verdict, detail
+
+    def test_combined_credit_matches_one_of_its_artists(self, monkeypatch):
+        from services.downloads.match_engine import filename_matches_queue_item
+
+        item = {
+            "artist": "Adele & The Raconteurs",
+            "album_artist": "Adele & The Raconteurs",
+            "title": "Many Shades of Black",
+            "duration": 30,
+        }
+        path = (
+            "12 vinyl 02/the raconteurs - consolers of the lonely - "
+            "01 - many shades of black.mp3"
+        )
+        verdict, detail = self._metadata_verdict(
+            monkeypatch,
+            path,
+            item,
+            {
+                "title": "Many Shades of Black",
+                "artist": "The Raconteurs",
+                "album_artist": "The Raconteurs",
+                "duration_ms": 30_000,
+            },
+        )
+        assert verdict is True, detail
+        assert filename_matches_queue_item(path, item) is True
+
+    def test_medley_title_matches_one_side(self, monkeypatch):
+        from services.downloads.match_engine import filename_matches_queue_item
+
+        item = {
+            "artist": "Soulfly",
+            "album_artist": "Soulfly",
+            "title": "Karmageddon / Sultão das Matas",
+            "duration": 30,
+        }
+        path = (
+            "music/Soulfly/Soulfly (1998)/Soulfly - Soulfly - 15 - "
+            "Karmageddon + Sultão das Matas.flac"
+        )
+        verdict, detail = self._metadata_verdict(
+            monkeypatch,
+            path,
+            item,
+            {
+                "title": "Karmageddon",
+                "artist": "Soulfly",
+                "album_artist": "Soulfly",
+                "duration_ms": 30_000,
+            },
+        )
+        assert verdict is True, detail
+        assert filename_matches_queue_item(path, item) is True
+
+    def test_dotted_title_matches_filename_tokens(self):
+        from services.downloads.match_engine import filename_matches_queue_item
+
+        item = {
+            "artist": "Broken Bones",
+            "album_artist": "Broken Bones",
+            "title": "F.O.A.D.",
+        }
+        for path in (
+            "music/Punk Hardcore/Broken Bones/Broken Bones - 1987 - F.O.A.D/"
+            "01 - Broken Bones - F.O.A.D.mp3",
+            "16-44/Broken Bones - 1985 - F.O.A.D. & Bonecrusher/"
+            "Broken Bones - F.O.A.D. - 1 - F.O.A.D..flac",
+        ):
+            assert filename_matches_queue_item(path, item), path
+
+    def test_bracketed_alias_matches_filename_and_tag(self, monkeypatch):
+        from services.downloads.match_engine import filename_matches_queue_item
+
+        item = {
+            "artist": "BTOB, iKON, SF9, THE BOYZ, Stray Kids & ATEEZ",
+            "album_artist": "BTOB, iKON, SF9, THE BOYZ, Stray Kids & ATEEZ",
+            "title": "멋 (The Real)",
+            "duration": 30,
+        }
+        path = (
+            "music/Stray Kids/킹덤 <FINAL : WHO IS THE KING?>/"
+            "BTOB - 킹덤 FINAL - WHO IS THE KING! - 06 - The Real.mp3"
+        )
+        verdict, detail = self._metadata_verdict(
+            monkeypatch,
+            path,
+            item,
+            {
+                "title": "The Real",
+                "artist": "BTOB",
+                "album_artist": "BTOB",
+                "duration_ms": 30_000,
+            },
+        )
+        assert verdict is True, detail
+        assert filename_matches_queue_item(path, item) is True
+
+    def test_partial_title_control_still_rejects(self, monkeypatch):
+        from services.downloads.match_engine import filename_matches_queue_item
+
+        item = {
+            "artist": "Manntra",
+            "album_artist": "Manntra",
+            "title": "Dance Macabre",
+        }
+        path = "music/Manntra/Oyka!/Manntra - 04 - Dance.mp3"
+        verdict, detail = self._metadata_verdict(
+            monkeypatch,
+            path,
+            item,
+            {"title": "Dance", "artist": "Manntra", "duration_ms": 30_000},
+        )
+        assert verdict is False
+        assert detail.get("reason") == "title_mismatch"
+        assert filename_matches_queue_item(path, item) is False
+
+
 class TestFilenameConfirmedLengthVariance:
     """Reported (unified_scan (17) discard list):
 

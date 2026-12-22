@@ -25,6 +25,8 @@ from helpers.normalization_service import (
     normalize_string,
     normalize_artist,
     normalize_core_title,
+    split_artist_credit,
+    title_matching_variants,
     extract_version_info,
     queue_duration_seconds,
     edition_annotations_compatible,
@@ -123,6 +125,52 @@ def _meaningful_tokens(value: str) -> set[str]:
         tok for tok in re.findall(r"[^\W_]+", _collapse_for_compare(value).casefold())
         if len(tok) >= 3 and tok not in _TITLE_STOP_WORDS
     }
+
+
+def _artist_credit_keys(value: str) -> list[str]:
+    """Normalized keys for a credit and each individual credited artist.
+
+    ``normalize_artist`` strips a trailing ``& ...`` feature-style credit, so
+    ``"Adele & The Raconteurs"`` collapsed to ``"adele"`` and a file correctly
+    tagged ``The Raconteurs`` scored 0.0 (reported as wrong artist). Splitting
+    first keeps both the whole credit and each participant as valid evidence.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return []
+    keys: list[str] = []
+    raw = normalize_artist(text)
+    if raw:
+        keys.append(raw)
+    for part in split_artist_credit(text):
+        key = normalize_artist(part)
+        if key and key not in keys:
+            keys.append(key)
+    return keys
+
+
+def _title_similarity_variants(
+    file_title: str, queue_title: str, *, file_norm: str = "", queue_norm: str = ""
+) -> float:
+    """Best title similarity across medley sides and bracketed aliases."""
+    file_norms = [file_norm] if file_norm else []
+    queue_norms = [queue_norm] if queue_norm else []
+    for variant in title_matching_variants(file_title):
+        norm = normalize_core_title(variant)
+        if norm and norm not in file_norms:
+            file_norms.append(norm)
+    for variant in title_matching_variants(queue_title):
+        norm = normalize_core_title(variant)
+        if norm and norm not in queue_norms:
+            queue_norms.append(norm)
+    return max(
+        (
+            _title_similarity(f_norm, q_norm)
+            for f_norm in file_norms
+            for q_norm in queue_norms
+        ),
+        default=0.0,
+    )
 
 
 def _simple_similarity(a: str, b: str) -> float:
@@ -454,22 +502,31 @@ def _metadata_matches_queue_item(
     # Artist match (multi-source)
     # ------------------------------------------------------------------
 
-    artist_scores = []
+    file_artist_keys: list[str] = []
+    for value in (file_artist, file_album_artist):
+        for key in _artist_credit_keys(value):
+            if key not in file_artist_keys:
+                file_artist_keys.append(key)
+    queue_artist_keys: list[str] = []
+    for value in (queue_artist, queue_album_artist):
+        for key in _artist_credit_keys(value):
+            if key not in queue_artist_keys:
+                queue_artist_keys.append(key)
 
-    for candidate in [queue_artist_norm, queue_album_artist_norm]:
-        if not candidate:
-            continue
-
-        artist_scores.append(_simple_similarity(file_artist_norm, candidate))
-        artist_scores.append(_simple_similarity(file_album_artist_norm, candidate))
-
+    artist_scores = [
+        _simple_similarity(file_key, queue_key)
+        for file_key in file_artist_keys
+        for queue_key in queue_artist_keys
+    ]
     artist_score = max(artist_scores) if artist_scores else 0.0
 
     # ------------------------------------------------------------------
     # Title match
     # ------------------------------------------------------------------
 
-    title_score = _title_similarity(file_title_norm, queue_title_norm)
+    title_score = _title_similarity_variants(
+        file_title, queue_title, file_norm=file_title_norm, queue_norm=queue_title_norm
+    )
 
     # ------------------------------------------------------------------
     # Compilation tolerance

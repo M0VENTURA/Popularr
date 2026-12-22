@@ -44,3 +44,32 @@ async def test_the_release_modal_keeps_cached_results_and_reports_a_slow_search(
     # The local cache is still searched; in this test DB it is empty, but the
     # response must never be a bare "no results" without the degradation flag.
     assert isinstance(data["releases"], list)
+
+
+async def test_a_provider_answered_search_is_not_marked_cached_only(
+    client, monkeypatch
+):
+    from routes import musicbrainz_routes as mr
+
+    class _AnsweringButUnavailableBreaker:
+        def is_available(self) -> bool:
+            return False
+
+        def get(self, *_args, **_kwargs):
+            return {"release-groups": [], "count": 0}
+
+    monkeypatch.setattr(mr, "_get_mb_client", lambda: _AnsweringButUnavailableBreaker())
+
+    resp = await client.post(
+        "/api/musicbrainz/search",
+        json={"artist": "Ether Realm", "album": "Season Of Bloodshed"},
+    )
+
+    assert resp.status_code == 200
+    data = await resp.get_json()
+    assert data["success"] is True
+    assert not data.get("degraded"), (
+        "a search the provider actually answered must not show the stale breaker banner"
+    )
+    assert "warning" not in data
+    assert data["releases"] == []

@@ -151,11 +151,14 @@ def _priority_turn(
             shared_turn = _acquire_shared_turn(priority)
             with _PRIORITY_COND:
                 while _BG_INFLIGHT > 0:
+                    from services.scan_work_cancel import check_cancelled
+
+                    check_cancelled()
                     _PRIORITY_COND.wait(0.05)
                 _FG_WAITING = max(0, _FG_WAITING - 1)
                 _FG_ACTIVE += 1
                 entered_local = True
-        except Exception:
+        except BaseException:
             with _PRIORITY_COND:
                 if not entered_local:
                     _FG_WAITING = max(0, _FG_WAITING - 1)
@@ -165,8 +168,11 @@ def _priority_turn(
                 _release_foreground_scope(ephemeral_scope)
             raise
     else:
+        from services.scan_work_cancel import check_cancelled
+
         with _PRIORITY_COND:
             while _FG_WAITING > 0 or _FG_ACTIVE > 0:
+                check_cancelled()
                 _PRIORITY_COND.wait(0.1)
         shared_turn = _acquire_shared_turn(priority)
         with _PRIORITY_COND:
@@ -196,7 +202,10 @@ def _scheduled_turn(foreground: bool, priority: int) -> Iterator[None]:
     WebUI task still probes through a breaker opened by background traffic; a
     successful probe closes it.
     """
+    from services.scan_work_cancel import check_cancelled, wait_unless_cancelled
+
     while True:
+        check_cancelled()
         if not foreground and _breaker_open():
             remaining = circuit_remaining_seconds()
             logger.debug(
@@ -204,7 +213,7 @@ def _scheduled_turn(foreground: bool, priority: int) -> Iterator[None]:
                 remaining_seconds=round(remaining, 2),
                 priority=priority,
             )
-            time.sleep(min(1.0, max(0.05, remaining)))
+            wait_unless_cancelled(min(1.0, max(0.05, remaining)))
             continue
         turn = _priority_turn(foreground, priority)
         turn.__enter__()
@@ -300,16 +309,23 @@ def _open_circuit_locked() -> tuple[float, float, bool, int]:
 
 def _close_breaker() -> None:
     global _CIRCUIT_OPEN_UNTIL, _CIRCUIT_LEVEL, _CIRCUIT_LAST_WARNING_AT
+    global _SHARED_BREAKER_CACHE_EPOCH, _SHARED_BREAKER_CACHE_AT
     with _CIRCUIT_LOCK:
-        was_open = _CIRCUIT_OPEN_UNTIL > 0.0 or _CIRCUIT_LEVEL > 0
         _CIRCUIT_OPEN_UNTIL = 0.0
         _CIRCUIT_LEVEL = 0
         _CIRCUIT_LAST_WARNING_AT = 0.0
-    if was_open:
-        try:
-            _clear_shared_breaker_until()
-        except Exception:
-            pass
+        # Drop any cached shared deadline immediately: the request that just
+        # succeeded proves the provider is reachable, and a stale local cache
+        # would otherwise keep is_available() false for up to the cache TTL.
+        _SHARED_BREAKER_CACHE_EPOCH = 0.0
+        _SHARED_BREAKER_CACHE_AT = 0.0
+    # Always clear the shared file, even when the local breaker was not the one
+    # that opened: a WebUI process probing through a breaker published by the
+    # queue/scan worker must be able to close it on a successful response.
+    try:
+        _clear_shared_breaker_until(force=True)
+    except Exception:
+        pass
 
 
 def circuit_drop_count() -> int:
@@ -644,6 +660,9 @@ class MusicBrainzHttpClient:
             timeout: float | None = None) -> dict[str, Any]:
         global _CIRCUIT_OPEN_UNTIL
 
+        from services.scan_work_cancel import check_cancelled, wait_unless_cancelled
+
+        check_cancelled()
         if not self.enabled:
             return {}
 
@@ -656,13 +675,21 @@ class MusicBrainzHttpClient:
 
         priority = current_priority()
         foreground = priority == PRIORITY_WEBUI
-        if _breaker_open():
+        _breaker_was_open = _breaker_open()
+        if _breaker_was_open:
             # A payload confirmed recently is still valid — serve it rather than
-            # delaying a request whose answer we already hold.
+            # delaying a background request whose answer we already hold. A
+            # foreground page/search action probes through the open breaker
+            # instead, so a healthy provider immediately clears the shared
+            # deadline and the user sees current results rather than a stale
+            # cache-only banner.
             _cache_entry = _ETAG_CACHE.get(_etag_cache_key(endpoint, params or {}))
             if isinstance(_cache_entry, list) and len(_cache_entry) == 3:
                 _cache_age = time.monotonic() - float(_cache_entry[2] or 0.0)
-                if _cache_age < self._ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS:
+                if (
+                    _cache_age < self._ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS
+                    and not foreground
+                ):
                     logger.debug(
                         "MusicBrainz served from cache while the breaker is open",
                         endpoint=endpoint,
@@ -707,6 +734,7 @@ class MusicBrainzHttpClient:
                 _cached_at
                 and (time.monotonic() - _cached_at)
                 < self._ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS
+                and not (_breaker_was_open and foreground)
             ):
                 logger.debug(
                     "MusicBrainz served from cache without revalidating",
@@ -730,15 +758,18 @@ class MusicBrainzHttpClient:
 
         max_retries = 3
         for attempt in range(max_retries):
+            check_cancelled()
             try:
                 with _scheduled_turn(foreground, priority):
                     _strict_throttle()
+                    check_cancelled()
                     response = self.session.get(
                         url,
                         params=query_params,
                         headers=_req_headers,
                         timeout=timeout,
                     )
+                    check_cancelled()
 
                 # 304 MUST be handled BEFORE raise_for_status(): httpx (0.28+)
                 # raises HTTPStatusError for a 3xx "Redirect response '304
@@ -892,7 +923,7 @@ class MusicBrainzHttpClient:
                         )
                     return {}
                 if attempt < max_retries - 1:
-                    time.sleep(2 ** (attempt + 1))
+                    wait_unless_cancelled(2 ** (attempt + 1))
                     continue
                 logger.warning("MusicBrainz request failed permanently after retries", endpoint=endpoint, error=str(exc))
                 return {}
