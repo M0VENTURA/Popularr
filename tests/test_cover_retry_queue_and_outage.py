@@ -175,6 +175,65 @@ class TestOpenCircuitAndPartialPass:
         assert mb.browses == 0, "an open breaker must not be hammered inline"
         assert crq.backlog_count() >= 1
 
+    def test_a_dropped_lookup_defers_the_rest_of_the_pass(self, monkeypatch):
+        """A 5xx becomes an EMPTY payload, not an exception.
+
+        With a short breaker window the loop-top breaker check can miss the
+        outage entirely and walk every track/technique while MusicBrainz is
+        down. The drop counter must mark the pass deferred on the first drop.
+        """
+        import api_clients.musicbrainz_http as mbhttp
+
+        drops = {"n": 0}
+        monkeypatch.setattr(mbhttp, "circuit_drop_count", lambda: drops["n"])
+        monkeypatch.setattr(mbhttp, "circuit_remaining_seconds", lambda: 0.0)
+        monkeypatch.setattr(mbhttp, "circuit_reset_at", lambda: 0.0)
+
+        class _DroppingMB:
+            def __init__(self):
+                self.calls = 0
+
+            def get_recording(self, mbid, inc=None):
+                self.calls += 1
+                drops["n"] += 1
+                return {}
+
+            def search_recordings(self, query, limit=10):
+                self.calls += 1
+                drops["n"] += 1
+                return []
+
+            def browse_work_recordings(self, *a, **k):
+                self.calls += 1
+                drops["n"] += 1
+                return []
+
+        mb = _DroppingMB()
+        det = impl.CoverDetector(db_connection=None)
+        det.mb = mb
+        det._load_cover_checked_map = lambda ids: {}
+        det._clear_unconfirmed_verdicts = lambda *a, **k: None
+        det._persist_checked = lambda *a, **k: None
+        tracks = [
+            {
+                "id": f"t{i}",
+                "title": f"Song {i}",
+                "artist": "Covers Band",
+                "recording_mbid": f"rec-{i}",
+                "musicbrainz_album_mbid": "rel-1",
+            }
+            for i in range(1, 14)
+        ]
+
+        det.detect_covers_for_album("Album", "Covers Band", tracks)
+
+        assert mb.calls == 1, (
+            f"the pass kept querying MusicBrainz after a drop ({mb.calls} calls)"
+        )
+        assert det.last_pass_counts["incomplete"] is True
+        assert det.last_pass_counts["deferred"] is True
+        assert crq.has_pending_for_album("Covers Band", "Album")
+
 
 class TestRecoveryDrain:
     def test_clean_recovery_drains_queue_and_requests_one_rescan(self, monkeypatch):

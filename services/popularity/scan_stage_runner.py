@@ -666,6 +666,11 @@ def _album_phase_was_abandoned(result: Any) -> tuple[bool, str]:
     """
     if isinstance(result, dict) and result.get("abandoned"):
         return True, str(result.get("reason") or "exceeded its time budget")
+    if isinstance(result, dict) and result.get("album_scan_in_progress"):
+        # The per-album guard refused this attempt because a previous
+        # (abandoned) worker is still enriching the album — a fast empty
+        # return that must never be mistaken for a completed phase.
+        return True, "previous enrichment is still in progress"
     return False, ""
 
 
@@ -3801,6 +3806,29 @@ def run_scan(
         _scan_heartbeat = None
 
     _album_loop_exhausted = False
+    _registered_cancel_tokens: list[tuple[str, Any]] = []
+    try:
+        from services.scan_work_cancel import current_cancel_token as _current_work_cancel_token
+
+        _artist_cancel_token = _current_work_cancel_token()
+        if _artist_cancel_token is not None:
+            _registered_artists: set[str] = set()
+            for _cancel_row in albums:
+                _cancel_artist = _cancel_row.get("artist") or artist_filter
+                if _cancel_artist and _cancel_artist not in _registered_artists:
+                    _registered_artists.add(_cancel_artist)
+                    _scan_cancellation.register_cancel_token(
+                        _cancel_artist, _artist_cancel_token
+                    )
+                    _registered_cancel_tokens.append((_cancel_artist, _artist_cancel_token))
+            if artist_filter and artist_filter not in _registered_artists:
+                _scan_cancellation.register_cancel_token(artist_filter, _artist_cancel_token)
+                _registered_cancel_tokens.append((artist_filter, _artist_cancel_token))
+    except Exception as _cancel_token_exc:
+        logger.debug(
+            "Artist cancel-token registration failed",
+            error=str(_cancel_token_exc),
+        )
     try:
         for album_index, album_row in enumerate(albums, start=1):
             # A DB outage is INFRASTRUCTURE, not this album's failure. Abort at
@@ -4519,6 +4547,25 @@ def run_scan(
                         if _should_stop_scan():
                             _album_wait_stopped = True
                             break
+                        # Let the abandoned worker (cancel already requested by the
+                        # budget) unwind and release the per-album guard before
+                        # retrying. Without this wait the retry bounces straight
+                        # off the guard and used to look like a completed phase.
+                        try:
+                            from services.scanning.abandoned_workers import (
+                                drain_abandoned_workers,
+                            )
+
+                            drain_abandoned_workers(
+                                _abandoned_album_workers, 0, 0, label="[SCAN]"
+                            )
+                        except Exception as _drain_exc:
+                            logger.debug(
+                                "Album retry drain failed",
+                                artist=artist,
+                                album=album,
+                                error=str(_drain_exc),
+                            )
 
                     if _album_wait_stopped:
                         log_unified("Scan stopped while waiting for MusicBrainz")
@@ -4731,6 +4778,11 @@ def run_scan(
                     _mb_drops_now = lambda: 0  # type: ignore[assignment]
                     _mb_remaining_now = lambda: 0.0  # type: ignore[assignment]
                     _release_drops_before = 0
+                if not _wait_for_musicbrainz(
+                    artist=artist, album=album, should_stop=_should_stop_scan
+                ):
+                    log_unified("Scan stopped while waiting for MusicBrainz")
+                    break
                 try:
                     _album_snapshot = build_album_release_snapshot(
                         artist,
@@ -4832,6 +4884,11 @@ def run_scan(
                                     break
 
                         if _needs_album_lb:
+                            if not _wait_for_musicbrainz(
+                                artist=artist, album=album, should_stop=_should_stop_scan
+                            ):
+                                log_unified("Scan stopped while waiting for MusicBrainz")
+                                break
                             _clean_album = _sanitize_release_name(album)
                             try:
                                 _album_lb_by_title, _album_release_mbid = get_listenbrainz_album_tracklist_with_release(
@@ -6404,6 +6461,12 @@ def run_scan(
                 "Artist boundary unwind failed",
                 artist=_section_artist, error=str(exc),
             )
+
+        try:
+            for _cancel_artist, _cancel_token in _registered_cancel_tokens:
+                _scan_cancellation.unregister_cancel_token(_cancel_artist, _cancel_token)
+        except Exception as exc:
+            logger.debug("Artist cancel-token unregister failed", error=str(exc))
 
         try:
             if _scan_heartbeat:

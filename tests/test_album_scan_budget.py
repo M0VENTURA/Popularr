@@ -232,6 +232,29 @@ class TestOnlyTheAlbumIsSkippedNotTheArtist:
         assert abandoned is True
         assert reason, "the skip must be logged with a reason"
 
+    def test_a_guarded_in_progress_result_is_not_a_completed_album(self) -> None:
+        """The per-album guard's fast empty return must not read as success."""
+        import services.popularity.scan_stage_runner as runner
+
+        abandoned, reason = runner._album_phase_was_abandoned(
+            {"detected_album_type": "album", "album_scan_in_progress": True}
+        )
+        assert abandoned is True
+        assert "in progress" in reason
+
+    def test_enrich_album_marks_the_result_when_its_guard_is_held(self) -> None:
+        """A concurrent enrichment gets an explicit in-progress marker."""
+        from services.popularity.stages import album_stage
+
+        with album_stage._album_scan_guard("Artist", "Album"):
+            result = album_stage.enrich_album(
+                album_row={"artist": "Artist", "album": "Album", "tracks": []},
+                album_context={},
+                stat_eligible_tracks=[],
+                options={},
+            )
+        assert result.get("album_scan_in_progress") is True
+
     def test_an_incomplete_track_phase_is_detected(self) -> None:
         """A hung track phase returns the abandoned REPORT, not a list."""
         import services.popularity.scan_stage_runner as runner

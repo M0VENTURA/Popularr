@@ -3235,7 +3235,13 @@ def enrich_album(
 
     with _album_scan_guard(artist, album) as acquired:
         if not acquired:
-            return _result(detected_type, is_heterogeneous)
+            # A concurrent enrichment (typically the abandoned worker from the
+            # previous attempt, still holding the guard) owns this album. Mark
+            # the result so the scan runner does not read this fast, empty
+            # return as a completed enrichment and move on with no metadata.
+            in_progress = _result(detected_type, is_heterogeneous)
+            in_progress["album_scan_in_progress"] = True
+            return in_progress
 
         try:
             metadata_completion = bool(options.get("metadata_completion"))

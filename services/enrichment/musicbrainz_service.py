@@ -2017,9 +2017,14 @@ class MusicBrainzService:
         )
         # ⚠️ THESE FLAGS ARE THE WHOLE CORRECTNESS OF THE NEGATIVE CACHE.
         #
-        # ``search_ok`` records that MusicBrainz actually ANSWERED. An exception
-        # (timeout, open circuit breaker, 503) must leave it False, because the
-        # resulting ``[]`` is "we do not know" — not "there is nothing there".
+        # ``search_ok`` records that MusicBrainz actually ANSWERED. A 5xx is
+        # converted to an empty payload by the HTTP client (it does not raise),
+        # so the breaker's drop counter decides whether a request really ran:
+        # a drop must leave ``search_ok`` False, because the resulting ``[]`` is
+        # "we do not know" — not "there is nothing there". Remembering it would
+        # hide the album from every later scan for the cache TTL, and the next
+        # pass would see no drop and stamp the album as a confirmed miss.
+        _drops_before = circuit_drop_count()
         search_ok = False
         try:
             groups = _call_with_heartbeat(
@@ -2029,7 +2034,7 @@ class MusicBrainzService:
                 limit=limit,
                 log_context={**context, "query": exact_query},
             ) or []
-            search_ok = True
+            search_ok = circuit_drop_count() == _drops_before
         except Exception:
             groups = []
 
@@ -2037,6 +2042,7 @@ class MusicBrainzService:
             terms = Normalize_title_for_lucene_query(clean_album)
             if terms:
                 fallback_query = f'artist:"{escaped_artist}" AND releasegroup:{terms}'
+                _drops_before_fallback = circuit_drop_count()
                 try:
                     groups = _call_with_heartbeat(
                         "release_group.fallback_search",
@@ -2047,7 +2053,7 @@ class MusicBrainzService:
                     ) or []
                     # The looser query ANSWERED too; an empty result from it is
                     # still a confirmed miss.
-                    search_ok = True
+                    search_ok = circuit_drop_count() == _drops_before_fallback
                 except Exception:
                     groups = []
 

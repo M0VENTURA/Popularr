@@ -273,6 +273,49 @@ def test_retry_after_header_bounds_breaker_cooldown(monkeypatch, tmp_path):
     assert mb._CIRCUIT_LEVEL == 0
 
 
+def test_short_retry_after_does_not_shrink_the_breaker_ladder(monkeypatch, tmp_path):
+    import contextlib
+
+    import httpx
+
+    mb, mp, path = _reset_breaker(monkeypatch, tmp_path)
+    path.write_text(json.dumps({"open_until": 0, "pid": 0}), encoding="utf-8")
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_AT", 0.0)
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_EPOCH", 0.0)
+    monkeypatch.setattr(mb, "_strict_throttle", lambda: None)
+
+    @contextlib.contextmanager
+    def _noop_scheduled_turn(*_args, **_kwargs):
+        yield
+
+    monkeypatch.setattr(mb, "_scheduled_turn", _noop_scheduled_turn)
+
+    class _Session:
+        def get(self, url, **_kwargs):
+            request = httpx.Request("GET", url)
+            return httpx.Response(
+                503, headers={"Retry-After": "1"}, request=request
+            )
+
+    client = mb.MusicBrainzHttpClient(http_session=_Session())
+    client.get("release-group/", params={"query": "artist:\"Adele\"", "fmt": "json"})
+    assert mb._CIRCUIT_LEVEL == 1
+    first = mb.circuit_remaining_seconds()
+    assert first >= 9.0, (
+        f"a 1-second Retry-After collapsed the breaker window to {first}s"
+    )
+
+    # The cooldown expires; the next 5xx must continue up the ladder.
+    monkeypatch.setattr(mb, "_CIRCUIT_OPEN_UNTIL", time.monotonic() - 1.0)
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_AT", 0.0)
+    client.get("release-group/", params={"query": "artist:\"Adele\"", "fmt": "json"})
+    assert mb._CIRCUIT_LEVEL == 2
+    second = mb.circuit_remaining_seconds()
+    assert second >= 29.0, (
+        f"repeated 503s with a short Retry-After did not escalate: {second}s"
+    )
+
+
 def test_foreground_transport_failure_does_not_escalate_breaker(monkeypatch, tmp_path):
     import httpx
 

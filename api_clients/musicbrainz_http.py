@@ -16,7 +16,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any, Iterator
 
 import httpx
@@ -87,8 +87,10 @@ _TRANSPORT_FAILURE_THRESHOLD = 3
 _TRANSPORT_FAILURES = 0
 #: Cooldown ladder for provider failures. Bounded by MusicBrainz's rate-limit
 #: guidance: the shared limiter already enforces 1 req/s, and a rate-limit
-#: block is seconds (usually ~10s), not minutes. A server ``Retry-After``
-#: header replaces this ladder value when present; the cap stays at 60s.
+#: block is seconds, not minutes. A server ``Retry-After`` header longer than
+#: this ladder value is honoured verbatim (cap 60s); a SHORTER one (such as the
+#: ``Retry-After: 1`` MusicBrainz can send while overloaded) does not shrink the
+#: breaker below the ladder — the ladder is used and advanced instead.
 _CIRCUIT_BACKOFF_SECONDS = (10.0, 30.0, 60.0)
 _CIRCUIT_LEVEL = 0
 _CIRCUIT_OPEN_COUNT = 0
@@ -290,9 +292,13 @@ def _open_circuit_locked(
     """Open/escalate the breaker while ``_CIRCUIT_LOCK`` is held.
 
     Returns ``(open_until, cooldown_seconds, should_warn, open_count)``.
-    ``retry_after`` (from the provider's ``Retry-After`` header) wins over the
-    local ladder. ``escalate=False`` opens at the base cooldown without
-    advancing the ladder (used for foreground page probes).
+    ``retry_after`` (from the provider's ``Retry-After`` header) is honoured as
+    a MINIMUM when it is at least the local ladder value; a shorter value (e.g.
+    MusicBrainz sending ``Retry-After: 1`` during an overload) falls back to the
+    escalation ladder and advances it, so the breaker is never a 1-second no-op
+    that lets every call reach the overloaded server. ``escalate=False`` opens
+    at the base cooldown without advancing the ladder (used for foreground page
+    probes).
     """
     global _CIRCUIT_OPEN_UNTIL, _CIRCUIT_LEVEL, _CIRCUIT_OPEN_COUNT
     global _CIRCUIT_LAST_WARNING_AT
@@ -302,10 +308,14 @@ def _open_circuit_locked(
         _CIRCUIT_LEVEL = 0
     was_open = now < _CIRCUIT_OPEN_UNTIL
     level = min(_CIRCUIT_LEVEL, len(_CIRCUIT_BACKOFF_SECONDS) - 1) if escalate else 0
+    ladder_cooldown = float(_CIRCUIT_BACKOFF_SECONDS[level])
+    server_wait = None
     if retry_after is not None and float(retry_after) > 0:
-        cooldown = max(1.0, min(float(retry_after), 60.0))
+        server_wait = max(1.0, min(float(retry_after), 60.0))
+    if server_wait is not None and server_wait >= ladder_cooldown:
+        cooldown = server_wait
     else:
-        cooldown = float(_CIRCUIT_BACKOFF_SECONDS[level])
+        cooldown = ladder_cooldown
         if escalate:
             _CIRCUIT_LEVEL = min(level + 1, len(_CIRCUIT_BACKOFF_SECONDS) - 1)
     _CIRCUIT_OPEN_UNTIL = max(_CIRCUIT_OPEN_UNTIL, now + cooldown)
@@ -785,6 +795,37 @@ class MusicBrainzHttpClient:
                 _fresh_payload = _cached_entry[1]
                 return _fresh_payload if isinstance(_fresh_payload, dict) else {}
 
+        _queue_dispatched = False
+        try:
+            from services.enrichment.musicbrainz_request_dispatcher import (
+                is_queue_dispatched as _is_queue_dispatched,
+            )
+
+            _queue_dispatched = bool(_is_queue_dispatched())
+        except Exception:
+            _queue_dispatched = False
+        if _queue_dispatched and not foreground and _breaker_open():
+            # ⚠️ A CLAIMED QUEUE REQUEST MUST NOT WAIT OUT THE BREAKER.
+            #
+            # The queue claim is the deployment-wide single execution slot
+            # (``claim_request`` allows only one 'running' row globally). A
+            # claimed background request that goes to sleep inside
+            # ``_scheduled_turn`` waiting for the breaker holds that slot for
+            # the whole outage, starving every other queued request — the
+            # reported 40+ minute stalls (``compare.direct_release_get`` and
+            # the scan's release fetch both waited behind one claimed row).
+            # Release the slot with the same dropped-payload contract a 5xx
+            # uses; the caller's retry/breaker handling owns the outage, and
+            # ``process_next_request`` will not claim background rows again
+            # until the breaker is closed.
+            _record_circuit_drop()
+            logger.debug(
+                "MusicBrainz request dropped after queue claim — breaker open",
+                endpoint=endpoint,
+                priority=priority,
+            )
+            return {}
+
         # Conditional-GET (audit G7): revalidate an identical request with
         # If-None-Match instead of re-downloading the body. The cache entry is a
         # 3-tuple [etag, payload, cached_at]; a legacy 2-tuple is still accepted
@@ -801,7 +842,16 @@ class MusicBrainzHttpClient:
         for attempt in range(max_retries):
             check_cancelled()
             try:
-                with _scheduled_turn(foreground, priority):
+                # A queue-dispatched request already owns the single global
+                # execution slot, so the shared priority turn/breaker wait is
+                # skipped there (see the drop check above). Non-queued callers
+                # keep the turnstile + breaker delay unchanged.
+                _turn = (
+                    nullcontext()
+                    if _queue_dispatched
+                    else _scheduled_turn(foreground, priority)
+                )
+                with _turn:
                     _strict_throttle()
                     check_cancelled()
                     response = self.session.get(

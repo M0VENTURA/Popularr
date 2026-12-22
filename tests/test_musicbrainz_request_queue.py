@@ -142,3 +142,82 @@ def _process_with(fake):
     repo.complete_request(row["request_id"], json.dumps(result))
     mq._signal(row["request_id"])
     return True
+
+
+def test_dispatcher_marks_the_claimed_request_as_queue_dispatched():
+    seen: list[bool] = []
+
+    class _ObservingClient:
+        def _get_direct(self, endpoint, *, params=None, timeout=None):
+            seen.append(mq.is_queue_dispatched())
+            return {}
+
+    repo.enqueue("flag", priority=3, endpoint="release/flag", params="{}", timeout=1.0)
+    assert mq.process_next_request(_ObservingClient()) is True
+    assert seen == [True]
+    assert mq.is_queue_dispatched() is False
+
+
+def test_queue_dispatched_background_request_drops_instead_of_waiting_for_breaker(
+    monkeypatch,
+):
+    import api_clients.musicbrainz_http as mb
+
+    monkeypatch.setattr(mb, "_breaker_open", lambda: True)
+    monkeypatch.setattr(mb, "_strict_throttle", lambda: None)
+
+    def _must_not_wait(*_args, **_kwargs):
+        raise AssertionError("claimed queue request waited on the shared turn/breaker")
+
+    monkeypatch.setattr(mb, "_scheduled_turn", _must_not_wait)
+
+    class _Session:
+        def get(self, *args, **kwargs):
+            raise AssertionError("a dropped request must not reach the network")
+
+    client = mb.MusicBrainzHttpClient(http_session=_Session())
+    client.clear_caches()
+    drops_before = mb.circuit_drop_count()
+    with mq._queue_dispatched_scope(), priority_mode(3):
+        result = client._get_direct("release-group/", params={"query": "x", "fmt": "json"})
+    assert result == {}
+    assert mb.circuit_drop_count() > drops_before, (
+        "the drop must be counted so callers can tell an outage from a confirmed miss"
+    )
+
+
+def test_queue_dispatched_request_skips_the_shared_turn_gate(monkeypatch):
+    import httpx
+
+    import api_clients.musicbrainz_http as mb
+
+    monkeypatch.setattr(mb, "_breaker_open", lambda: False)
+    monkeypatch.setattr(mb, "_close_breaker", lambda: None)
+    monkeypatch.setattr(mb, "_strict_throttle", lambda: None)
+
+    def _must_not_wait(*_args, **_kwargs):
+        raise AssertionError("claimed queue request entered the shared turn gate")
+
+    monkeypatch.setattr(mb, "_scheduled_turn", _must_not_wait)
+
+    class _Session:
+        calls = 0
+
+        def get(self, url, **_kwargs):
+            self.calls += 1
+            request = httpx.Request("GET", url)
+            response = httpx.Response(
+                200,
+                headers={"etag": '"q-etag"'},
+                request=request,
+                json={"release-groups": []},
+            )
+            return response
+
+    session = _Session()
+    client = mb.MusicBrainzHttpClient(http_session=session)
+    client.clear_caches()
+    with mq._queue_dispatched_scope(), priority_mode(3):
+        result = client._get_direct("release-group/", params={"query": "x", "fmt": "json"})
+    assert result == {"release-groups": []}
+    assert session.calls == 1

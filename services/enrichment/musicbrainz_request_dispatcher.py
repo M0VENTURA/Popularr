@@ -15,6 +15,8 @@ import os
 import threading
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 
 from db.repositories import musicbrainz_request_queue as repo
@@ -30,6 +32,32 @@ _AVAILABLE: bool | None = None
 _AVAILABLE_AT = 0.0
 _AVAILABLE_TTL_SECONDS = 1.0
 _LAST_CLEANUP_AT = 0.0
+#: True while the dispatcher is executing a request it has already claimed.
+#: The queue claim is the deployment-wide execution slot, so the HTTP client
+#: must not block inside that slot waiting for the shared priority turn or a
+#: circuit-breaker window: doing so stalls every other queued request (a 40+
+#: minute stall in the reported scan). Priority is decided at claim time by
+#: ``peek_next_pending``; a breaker-delayed background request is not claimed
+#: at all (see ``process_next_request``).
+_QUEUE_DISPATCHED: ContextVar[bool] = ContextVar(
+    "musicbrainz_queue_dispatched", default=False
+)
+
+
+def is_queue_dispatched() -> bool:
+    try:
+        return bool(_QUEUE_DISPATCHED.get())
+    except Exception:
+        return False
+
+
+@contextmanager
+def _queue_dispatched_scope():
+    token = _QUEUE_DISPATCHED.set(True)
+    try:
+        yield
+    finally:
+        _QUEUE_DISPATCHED.reset(token)
 
 
 def _env_disabled() -> bool:
@@ -188,7 +216,7 @@ def process_next_request(client=None) -> bool:
     try:
         from services.foreground_priority import priority_mode
 
-        with bind_cancel_token(token), priority_mode(priority):
+        with bind_cancel_token(token), priority_mode(priority), _queue_dispatched_scope():
             result = client._get_direct(endpoint, params=params, timeout=timeout)
         payload = result if isinstance(result, dict) else {}
         repo.complete_request(

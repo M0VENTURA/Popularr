@@ -40,6 +40,7 @@ unwinding there cannot corrupt the DB or leave a half-written album.
 from __future__ import annotations
 
 import threading
+from typing import Any
 
 __all__ = [
     "begin_scan",
@@ -48,6 +49,8 @@ __all__ = [
     "clear_artist",
     "reset",
     "cancelled_artists",
+    "register_cancel_token",
+    "unregister_cancel_token",
 ]
 
 #: Guard for every piece of shared state below.
@@ -55,6 +58,13 @@ _LOCK = threading.Lock()
 
 #: Normalised artist keys cancelled in the CURRENT scan.
 _cancelled: set[str] = set()
+
+#: Work-cancel tokens (``services.scan_work_cancel.CancelToken``) bound to an
+#: artist's running pipeline. ``request_cancel`` sets them so a worker blocked
+#: inside a provider wait (MusicBrainz queue poll, breaker delay, retry sleep)
+#: unwinds instead of waiting out the whole breaker window — the stall watchdog
+#: cancels an artist precisely when it is stuck in one of those waits.
+_ARTIST_TOKENS: dict[str, set[Any]] = {}
 
 #: Bumped by ``begin_scan``. Cancellations carry the epoch they were raised
 #: in, so a straggler from a previous scan cannot cancel a same-named artist
@@ -67,6 +77,39 @@ def _key(artist: str | None) -> str:
     return str(artist or "").strip().casefold()
 
 
+def register_cancel_token(artist: str | None, token: Any) -> None:
+    """Attach a work-cancel token to *artist* for the current scan.
+
+    If the artist is ALREADY cancelled, the token is set immediately so a
+    worker that registers late still unwinds at its next checkpoint.
+    """
+    key = _key(artist)
+    if not key or token is None:
+        return
+    with _LOCK:
+        _ARTIST_TOKENS.setdefault(key, set()).add(token)
+        cancelled_now = key in _cancelled
+    if cancelled_now:
+        try:
+            token.set()
+        except Exception:
+            pass
+
+
+def unregister_cancel_token(artist: str | None, token: Any) -> None:
+    """Detach a token once its artist pipeline has finished."""
+    key = _key(artist)
+    if not key or token is None:
+        return
+    with _LOCK:
+        tokens = _ARTIST_TOKENS.get(key)
+        if tokens is None:
+            return
+        tokens.discard(token)
+        if not tokens:
+            _ARTIST_TOKENS.pop(key, None)
+
+
 def begin_scan() -> int:
     """Start a new scan generation, clearing any previous cancellations.
 
@@ -77,6 +120,7 @@ def begin_scan() -> int:
     with _LOCK:
         _epoch += 1
         _cancelled.clear()
+        _ARTIST_TOKENS.clear()
         return _epoch
 
 
@@ -88,8 +132,8 @@ def request_cancel(artist: str | None, epoch: int | None = None) -> bool:
     supplied it must still be current, so a late straggler cannot cancel an
     artist in a newer scan. Pass ``None`` to always record.
 
-    This is advisory: it cannot interrupt a blocked syscall, it only makes the
-    pipeline stop at the next boundary it checks.
+    Registered work-cancel tokens are set as well, so a worker blocked in a
+    cancellable wait wakes immediately instead of waiting out a breaker window.
     """
     key = _key(artist)
     if not key:
@@ -98,7 +142,13 @@ def request_cancel(artist: str | None, epoch: int | None = None) -> bool:
         if epoch is not None and epoch != _epoch:
             return False
         _cancelled.add(key)
-        return True
+        tokens = tuple(_ARTIST_TOKENS.get(key) or ())
+    for token in tokens:
+        try:
+            token.set()
+        except Exception:
+            pass
+    return True
 
 
 def is_cancelled(artist: str | None) -> bool:
@@ -130,4 +180,5 @@ def reset() -> None:
     global _epoch
     with _LOCK:
         _cancelled.clear()
+        _ARTIST_TOKENS.clear()
         _epoch = 0

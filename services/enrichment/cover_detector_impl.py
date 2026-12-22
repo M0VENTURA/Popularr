@@ -813,7 +813,20 @@ class CoverDetector:
         is open we return ``None`` immediately so the caller falls through and
         the durable cover-retry queue handles it later — no hammering, no long
         sleeps inside a scan.
+
+        ⚠️ A 5xx is converted to an EMPTY payload by the HTTP client (it does
+        not raise), so an empty dict is indistinguishable from a confirmed miss
+        unless the breaker's drop counter is consulted. Snapshot it around the
+        call: a drop means the provider was overloaded, so the pass is marked
+        deferred and the remaining tracks/techniques stop making requests
+        instead of grinding through the whole album while MusicBrainz is down.
         """
+        if getattr(self, "_pass_breaker_deferred", False):
+            logger.debug(
+                "MusicBrainz breaker already deferred this cover pass",
+                lookup=label or "",
+            )
+            return None
         attempts = max(0, int(_INLINE_COVER_RETRY_ATTEMPTS))
         for attempt in range(attempts + 1):
             if _mb_circuit_remaining() > 0:
@@ -823,11 +836,13 @@ class CoverDetector:
                     lookup=label or "",
                 )
                 return None
+            drops_before = _mb_circuit_drops()
             try:
-                return fn()
+                result = fn()
             except Exception as exc:
+                _dropped = _mb_circuit_drops() > drops_before
                 if _is_transient_mb_error(exc):
-                    if _mb_circuit_remaining() > 0:
+                    if _dropped or _mb_circuit_remaining() > 0:
                         self._pass_breaker_deferred = True
                     elif (
                         attempt >= attempts
@@ -839,6 +854,7 @@ class CoverDetector:
                         ) + 1
                 if (
                     not _is_transient_mb_error(exc)
+                    or _dropped
                     or _mb_circuit_remaining() > 0
                     or attempt >= attempts
                     or int(getattr(self, "_pass_inline_retries", 0) or 0)
@@ -863,6 +879,18 @@ class CoverDetector:
                     error=str(exc),
                 )
                 time.sleep(delay)
+            else:
+                if _mb_circuit_drops() > drops_before:
+                    self._pass_breaker_deferred = True
+                    self._pass_failed_lookups = int(
+                        getattr(self, "_pass_failed_lookups", 0) or 0
+                    ) + 1
+                    logger.debug(
+                        "MusicBrainz cover lookup dropped during a provider outage",
+                        lookup=label or "",
+                    )
+                    return None
+                return result
         return None
 
     def _search_recordings_by_title(
@@ -1493,11 +1521,14 @@ class CoverDetector:
                 if page == 0:
                     page_recs = self._work_recordings(work_mbid)
                 else:
-                    page_recs = self.mb.browse_work_recordings(
-                        work_mbid,
-                        inc="artist-credits",
-                        limit=100,
-                        offset=page * 100,
+                    page_recs = self._mb_call(
+                        lambda: self.mb.browse_work_recordings(
+                            work_mbid,
+                            inc="artist-credits",
+                            limit=100,
+                            offset=page * 100,
+                        ),
+                        label="browse_work_recordings",
                     ) or []
             except TypeError:
                 break
@@ -3123,9 +3154,12 @@ class CoverDetector:
             )
             return None
         try:
-            recordings = self.mb.lookup_by_isrc(
-                isrc, inc="artist-credits+releases+work-rels+recording-rels"
-            )
+            recordings = self._mb_call(
+                lambda: self.mb.lookup_by_isrc(
+                    isrc, inc="artist-credits+releases+work-rels+recording-rels"
+                ),
+                label="lookup_by_isrc",
+            ) or []
             if not recordings:
                 return None
             recordings = [_ngs_relations(r) for r in recordings if isinstance(r, dict)]
@@ -3590,7 +3624,10 @@ class CoverDetector:
                     nonlocal searches
                     searches += 1
                     try:
-                        found = self.mb.search_recordings(query, limit=10) or []
+                        found = self._mb_call(
+                            lambda: self.mb.search_recordings(query, limit=10),
+                            label="search_recordings",
+                        ) or []
                     except Exception as exc:
                         logger.debug("Writer-performer search failed", query=query, error=str(exc))
                         return 0
@@ -3697,11 +3734,14 @@ class CoverDetector:
                 if page == 0:
                     recordings = self._work_recordings(work_id)
                 else:
-                    recordings = self.mb.browse_work_recordings(
-                        work_id,
-                        inc="artist-credits+releases",
-                        limit=100,
-                        offset=page * 100,
+                    recordings = self._mb_call(
+                        lambda: self.mb.browse_work_recordings(
+                            work_id,
+                            inc="artist-credits+releases",
+                            limit=100,
+                            offset=page * 100,
+                        ),
+                        label="browse_work_recordings",
                     ) or []
             except TypeError:
                 break
@@ -3784,11 +3824,14 @@ class CoverDetector:
                     if page == 0:
                         recordings = self._work_recordings(work_id)
                     else:
-                        recordings = self.mb.browse_work_recordings(
-                            work_id,
-                            inc="artist-credits+releases",
-                            limit=100,
-                            offset=page * 100,
+                        recordings = self._mb_call(
+                            lambda: self.mb.browse_work_recordings(
+                                work_id,
+                                inc="artist-credits+releases",
+                                limit=100,
+                                offset=page * 100,
+                            ),
+                            label="browse_work_recordings",
                         ) or []
                 except TypeError:
                     break  # HTTP client predates ``offset``
@@ -3890,11 +3933,14 @@ class CoverDetector:
                 if page == 0:
                     recordings = self._work_recordings(work_mbid)
                 else:
-                    recordings = self.mb.browse_work_recordings(
-                        work_mbid,
-                        inc="artist-credits+releases",
-                        limit=100,
-                        offset=page * 100,
+                    recordings = self._mb_call(
+                        lambda: self.mb.browse_work_recordings(
+                            work_mbid,
+                            inc="artist-credits+releases",
+                            limit=100,
+                            offset=page * 100,
+                        ),
+                        label="browse_work_recordings",
                     ) or []
             except TypeError:
                 break
@@ -4303,8 +4349,11 @@ class CoverDetector:
         release = _cached_release(release_mbid)
         if release is None:
             try:
-                release = self.mb.get_release(
-                    release_mbid, inc="recordings+artist-credits"
+                release = self._mb_call(
+                    lambda: self.mb.get_release(
+                        release_mbid, inc="recordings+artist-credits"
+                    ),
+                    label="get_release",
                 ) or {}
             except Exception:
                 return None
@@ -4816,7 +4865,12 @@ class CoverDetector:
                 work_rels = work.get("artist-relation-list", [])
                 if wid and not work_rels:
                     try:
-                        work_details = _ngs_relations(self.mb.get_work(wid, inc="artist-rels") or {})
+                        work_details = _ngs_relations(
+                            self._mb_call(
+                                lambda: self.mb.get_work(wid, inc="artist-rels") or {},
+                                label="get_work",
+                            ) or {}
+                        )
                         work_rels = work_details.get("artist-relation-list", [])
                     except Exception as exc:
                         logger.debug("Work lookup failed", work_id=wid, error=str(exc))
@@ -4876,7 +4930,10 @@ class CoverDetector:
                 f'artist:"{escape_lucene_special_chars(artist)}" '
                 f'AND release:"{escape_lucene_special_chars(album)}"'
             )
-            releases = self.mb.search_releases(query, limit=5) or []
+            releases = self._mb_call(
+                lambda: self.mb.search_releases(query, limit=5),
+                label="search_releases",
+            ) or []
             for release in releases:
                 rid = str(release.get("id") or "").strip()
                 if rid and _titles_match(album, release.get("title", "")):
@@ -4993,8 +5050,11 @@ class CoverDetector:
             release = _cached_release(release_mbid)
             if release is None:
                 try:
-                    release = self.mb.get_release(
-                        release_mbid, inc="recordings+artist-credits"
+                    release = self._mb_call(
+                        lambda: self.mb.get_release(
+                            release_mbid, inc="recordings+artist-credits"
+                        ),
+                        label="get_release",
                     ) or {}
                 except Exception as exc:
                     logger.debug(
@@ -5041,8 +5101,11 @@ class CoverDetector:
 
         members: list[str] = []
         try:
-            results = self.mb.search_artists(
-                f'artist:"{escape_lucene_special_chars(artist)}"', limit=3
+            results = self._mb_call(
+                lambda: self.mb.search_artists(
+                    f'artist:"{escape_lucene_special_chars(artist)}"', limit=3
+                ),
+                label="search_artists",
             ) or []
             for result in results:
                 if not _same_artist(result.get("name", ""), artist):
@@ -5050,7 +5113,11 @@ class CoverDetector:
                 artist_mbid = result.get("id")
                 if not artist_mbid:
                     continue
-                details = _ngs_relations(self.mb.get_artist(artist_mbid, inc="artist-rels") or {})
+                raw_details = self._mb_call(
+                    lambda: self.mb.get_artist(artist_mbid, inc="artist-rels") or {},
+                    label="get_artist",
+                )
+                details = _ngs_relations(raw_details or {})
                 for rel in details.get("artist-relation-list", []) or []:
                     if str(rel.get("type", "")).lower() in {"member of band", "member", "is person"}:
                         rel_artist = rel.get("artist") or {}

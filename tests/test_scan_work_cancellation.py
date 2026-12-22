@@ -82,3 +82,53 @@ def test_nested_bounded_work_inherits_parent_cancellation(monkeypatch):
     assert parent_report["abandoned"] is True
     assert parent_report["cancel_token"].is_set()
     assert child_finished.wait(2.0), "nested bounded worker did not inherit cancellation"
+
+
+def test_request_cancel_unwinds_a_registered_artist_work_token():
+    import services.popularity.scan_cancellation as sc
+    from services.scan_work_cancel import (
+        CancelToken,
+        ScanWorkCancelled,
+        bind_cancel_token,
+        wait_unless_cancelled,
+    )
+
+    sc.reset()
+    token = CancelToken()
+    sc.register_cancel_token("From Autumn to Ashes", token)
+    outcome: list[str] = []
+
+    def _worker():
+        with bind_cancel_token(token):
+            try:
+                wait_unless_cancelled(10.0)
+            except ScanWorkCancelled:
+                outcome.append("cancelled")
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+    time.sleep(0.05)
+    try:
+        assert sc.request_cancel("from autumn to ashes") is True
+        thread.join(2.0)
+        assert outcome == ["cancelled"], (
+            "cancelling the artist must wake a worker blocked in a provider wait"
+        )
+    finally:
+        sc.unregister_cancel_token("From Autumn to Ashes", token)
+        sc.reset()
+
+
+def test_registering_after_cancel_sets_the_token_immediately():
+    import services.popularity.scan_cancellation as sc
+    from services.scan_work_cancel import CancelToken
+
+    sc.reset()
+    try:
+        assert sc.request_cancel("Some Artist") is True
+        token = CancelToken()
+        sc.register_cancel_token("Some Artist", token)
+        assert token.is_set(), "a late-registered token must observe an existing cancel"
+        sc.unregister_cancel_token("Some Artist", token)
+    finally:
+        sc.reset()

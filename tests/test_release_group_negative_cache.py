@@ -148,6 +148,24 @@ class TestAFailureIsNeverRemembered:
 
         assert counts["queries"] > 0, "a failed search must be retried next time"
 
+    def test_a_dropped_503_is_not_cached(self, svc, monkeypatch) -> None:
+        """A 5xx is swallowed to ``[]`` by the HTTP client — not a confirmed miss."""
+        drops = {"n": 0}
+
+        def dropped(_q, limit=10, **_k):
+            drops["n"] += 1
+            return []
+
+        monkeypatch.setattr(mbs, "circuit_drop_count", lambda: drops["n"])
+        _install(svc, dropped)
+        result = svc.search_releasegroup_matches(ARTIST, ALBUM)
+
+        assert result == []
+        assert not mbs._release_group_miss_is_cached(ARTIST, ALBUM), (
+            "a request dropped by the circuit breaker must never be remembered "
+            "as 'no such album'"
+        )
+
 
 class TestInteractiveCallersBypassIt:
     """⚠️ A user watching a spinner must not get a six-hour-old "no"."""
