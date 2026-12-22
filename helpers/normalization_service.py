@@ -257,31 +257,45 @@ def essential_display_artist_name(name: str) -> str:
 
         "Anix, The", "Cardigans, The", "Pretty Reckless, The"
 
-    ...while the library (and Navidrome) show "The Anix", "The Cardigans", "The
-    Pretty Reckless". The playlist name was being built from the SORT form, so
-    the collection did not match the artist anywhere the user looks for it —
+    ...while the library (and Navidrome) show "The Anix", "The Cardigans",
+    "The Pretty Reckless". The playlist name was being built from the SORT form,
+    so the collection did not match the artist anywhere the user looks for it —
     and the same artist could then appear twice, once under each spelling.
 
     The display name is what the artist is actually called: "The Superjesus"
-    stays "The Superjesus", never "Superjesus, The".
-
-    Also COLLAPSES whitespace and Unicode punctuation differences, because the
-    same act is stored both ways by different providers.
+    stays "The Superjesus", never "Superjesus, The". An inverted sort form that
+    reached a playlist name is restored to the natural "The ..." form, and
+    Unicode hyphens/apostrophes/NBSP are folded to ASCII so one act cannot
+    split into two playlist names.
     """
     text = normalize_unicode_punctuation(str(name or "")).strip()
-    return re.sub(r"\s+", " ", text)
+    text = re.sub(r"\s+", " ", text)
+    inverted = re.fullmatch(r"(.+?),\s*the", text, flags=re.IGNORECASE)
+    if inverted:
+        base = inverted.group(1).strip()
+        if base:
+            text = f"The {base}"
+    return text
 
 
 def essential_artist_key(name: str) -> str:
-    """Identity key for duplicate detection ("The Anix" == "Anix, The")."""
-    text = str(name or "").strip()
-    # Given name first, so the two stored spellings of one act collapse.
-    inverted = re.fullmatch(r"(.+?),\s*the", text, flags=re.IGNORECASE)
-    if inverted:
-        text = f"the {inverted.group(1).strip()}"
-    text = normalize_unicode_punctuation(text).casefold()
+    """Identity key for duplicate detection ("The Anix" == "Anix, The" == "Anix").
+
+    A leading "The " is NOT part of the identity: libraries and providers
+    disagree about whether it belongs in the stored name, and leaving it in the
+    key gave one act two Essential Collections (and a bogus "The - Essential
+    Collection"). Unicode dashes and curly apostrophes are folded before the key
+    is built, so "blink‐182" == "blink-182" and "Leaves’ Eyes" == "Leaves' Eyes".
+    """
+    text = essential_display_artist_name(name)
+    text = text.casefold()
     text = re.sub(r"[^a-z0-9]+", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\s+", " ", text).strip()
+    if text.startswith("the "):
+        remainder = text[4:].strip()
+        if remainder:
+            text = remainder
+    return text
 
 
 # =============================================================================

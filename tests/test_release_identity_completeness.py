@@ -83,13 +83,14 @@ def test_a_stale_release_check_stamp_forces_a_retry():
 
 
 def test_an_album_with_no_release_is_not_forced():
-    """CONTROL: a custom album has no release to supply these ids."""
+    """CONTROL: a confirmed-empty release lookup does not force forever."""
     incomplete, reason = is_album_incomplete([
         _track(
             musicbrainz_album_mbid="",
             musicbrainz_releasegroupid="",
             musicbrainz_releasetrackid="",
             release_identity_checked_at=None,
+            release_group_checked_at=FRESH,
         )
     ])
     assert incomplete is False, reason
@@ -117,6 +118,34 @@ def test_one_unapplied_track_forces_the_whole_album():
     incomplete, reason = is_album_incomplete(tracks)
     assert incomplete is True
     assert "release-track MBID" in reason
+
+
+def test_remaining_missing_musicbrainz_fields_force_and_stamp():
+    missing = _track(
+        musicbrainz_album_mbid="",
+        musicbrainz_releasegroupid="",
+        musicbrainz_albumartistid="",
+        musicbrainz_artistid="",
+        musicbrainz_workid="",
+    )
+    assert is_album_incomplete([missing])[0] is True
+
+    fresh = dict(missing)
+    fresh["album_artist_mbid_checked_at"] = FRESH
+    fresh["artist_mbid_checked_at"] = FRESH
+    fresh["work_mbid_checked_at"] = FRESH
+    fresh["release_mbid_checked_at"] = FRESH
+    fresh["release_group_checked_at"] = FRESH
+    assert is_album_incomplete([fresh])[0] is False
+
+    # Release-group present but release MBID missing: only the release-id
+    # stamp is terminal.
+    missing_release = dict(fresh)
+    missing_release["musicbrainz_album_mbid"] = ""
+    missing_release["musicbrainz_releasegroupid"] = "rg-1"
+    missing_release["release_mbid_checked_at"] = None
+    incomplete, reason = is_album_incomplete([missing_release])
+    assert incomplete is True and "album MBID" in reason
 
 
 # ---------------------------------------------------------------------------

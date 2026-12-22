@@ -60,6 +60,7 @@ def rename_sort_form_essentials(
         "deleted": 0,
         "failed": 0,
         "skipped": 0,
+        "conflicts": 0,
         "changes": [],
         "dry_run": bool(dry_run),
     }
@@ -98,6 +99,25 @@ def rename_sort_form_essentials(
             target = _essential_playlist_name(artist)
             if target.casefold() == current.casefold():
                 stats["skipped"] += 1
+                continue
+            existing_target = next(
+                (
+                    str(other.get("name") or "").strip()
+                    for other in playlists
+                    if str(other.get("name") or "").strip().casefold()
+                    == target.casefold()
+                    and str(other.get("id") or "").strip()
+                    != str(playlist.get("id") or "").strip()
+                ),
+                "",
+            )
+            if existing_target:
+                stats["conflicts"] += 1
+                stats["changes"].append({
+                    "from": current,
+                    "to": target,
+                    "action": "conflict (target exists)",
+                })
                 continue
 
             change = {"from": current, "to": target, "action": "rename"}

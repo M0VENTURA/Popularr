@@ -864,6 +864,41 @@ def is_album_incomplete(
             else:
                 return True, f"track '{title}' missing recording MBID"
 
+        if "musicbrainz_albumartistid" in track and not str(
+            track.get("musicbrainz_albumartistid") or ""
+        ).strip():
+            if not (
+                "album_artist_mbid_checked_at" in track
+                and _metadata_lookup_checked_recently(
+                    track, "album_artist_mbid_checked_at"
+                )
+            ):
+                return True, f"track '{title}' missing album-artist MBID"
+
+        if "musicbrainz_artistid" in track and not str(
+            track.get("musicbrainz_artistid") or ""
+        ).strip():
+            if not (
+                "artist_mbid_checked_at" in track
+                and _metadata_lookup_checked_recently(
+                    track, "artist_mbid_checked_at"
+                )
+            ):
+                return True, f"track '{title}' missing artist MBID"
+
+        if (
+            mbid
+            and "musicbrainz_workid" in track
+            and not str(track.get("musicbrainz_workid") or "").strip()
+        ):
+            if not (
+                "work_mbid_checked_at" in track
+                and _metadata_lookup_checked_recently(
+                    track, "work_mbid_checked_at"
+                )
+            ):
+                return True, f"track '{title}' missing work MBID"
+
         # ── Release-derived identity, only when the album is bound ──────────
         #
         # A MusicBrainz release already carries each track's release-track id
@@ -919,6 +954,22 @@ def is_album_incomplete(
                     pass
                 else:
                     return True, f"track '{title}' missing release-group MBID"
+            elif has_rg and not has_release:
+                if not (
+                    "release_mbid_checked_at" in track
+                    and _metadata_lookup_checked_recently(
+                        track, "release_mbid_checked_at"
+                    )
+                ):
+                    return True, f"track '{title}' missing album MBID"
+            elif not has_release and not has_rg:
+                if not (
+                    "release_group_checked_at" in track
+                    and _metadata_lookup_checked_recently(
+                        track, "release_group_checked_at"
+                    )
+                ):
+                    return True, f"track '{title}' missing MusicBrainz release/release-group"
 
         if "discogs_album_id" in track and "discogs_genres" in track:
             discogs_knows_album = track.get("discogs_genres") not in _EMPTY_GENRE_MARKERS
@@ -935,6 +986,83 @@ def is_album_incomplete(
                     return True, f"track '{title}' missing Discogs album id"
 
     return False, ""
+
+
+def _cleanup_album_genres_in_scan(
+    tracks: list[dict[str, Any]],
+    *,
+    artist: str = "",
+    album: str = "",
+) -> int:
+    """Canonically clean stored Final Genres for every non-manual track row.
+
+    The scan may skip an already-scored album, so cleanup must not depend on a
+    metadata rerun. This runs before the skip gate, normalises casing, drops
+    junk/non-genre tokens and clamps to the configured core/marker limits, and
+    writes only rows whose value actually changed. User-manual genres are left
+    untouched.
+    """
+    try:
+        from helpers.config_helpers import get_genre_track_limit
+        from services.enrichment.genre_aggregation_service import _marker_append_limit
+        from services.enrichment.genre_resync_service import normalize_genre_value
+
+        max_core = max(1, int(get_genre_track_limit()))
+        max_markers = _marker_append_limit()
+    except Exception:
+        return 0
+
+    updates: list[dict[str, Any]] = []
+    for track in tracks or []:
+        if not isinstance(track, dict):
+            continue
+        if str(track.get("genre_source") or "").strip().casefold() == "user_manual":
+            continue
+        before = str(track.get("genres") or "").strip()
+        if not before:
+            continue
+        try:
+            after = normalize_genre_value(before, max_core, max_markers)
+        except Exception:
+            continue
+        if after == before:
+            continue
+        track_id = str(track.get("id") or "").strip()
+        if not track_id:
+            continue
+        track["genres"] = after
+        updates.append({"id": track_id, "genres": after})
+
+    if not updates:
+        return 0
+    try:
+        from sqlalchemy import text as _text
+
+        from db.engine import db_session as _db_session
+
+        with _db_session() as session:
+            session.execute(
+                _text(
+                    "UPDATE tracks SET genres = :genres "
+                    "WHERE CAST(id AS TEXT) = :id"
+                ),
+                updates,
+            )
+            session.commit()
+        logger.debug(
+            "Canonicalised stored genres during scan",
+            artist=artist,
+            album=album,
+            changed=len(updates),
+        )
+    except Exception as exc:
+        logger.debug(
+            "Scan genre cleanup persist failed",
+            artist=artist,
+            album=album,
+            error=str(exc),
+        )
+    return len(updates)
 
 
 def _tracks_without_singles_verdict(
@@ -3786,6 +3914,9 @@ def run_scan(
                     artist=artist, album=album, error=str(_genre_snapshot_exc),
                 )
                 _album_previous_genres = set()
+            _genre_cleanup_changed = _cleanup_album_genres_in_scan(
+                tracks, artist=artist, album=album
+            )
             _album_start = len(results)
             # Report accumulator for this album's closing ALBUM SUMMARY block.
             # Populated as each stage completes; emitted when the album's star
@@ -3941,19 +4072,33 @@ def run_scan(
                             log_scan_detail(f"Popularity Scan - Skipping album \"{str(album or '').strip()}\" (no changes detected)")
 
                 # Completeness override: never skip an album that is still missing
-                # genres/tags, scores, album type, or recording MBIDs.
-                if skip_album:
-                    incomplete, reason = is_album_incomplete(
-                        tracks,
-                        require_all_genre_sources=_mode_genres,
-                        include_metadata_targets=not (
-                            _mode_pop or _mode_singles or _mode_finalise
-                        ),
-                    )
-                    if incomplete:
+                # genres/tags, scores, album type, or MusicBrainz identity fields.
+                # This runs for every album/mode so missing information is always
+                # looked up and filled during the scan; confirmed-miss stamps keep
+                # genuinely unfillable entities from looping.
+                incomplete, reason = is_album_incomplete(
+                    tracks,
+                    require_all_genre_sources=_mode_genres,
+                    include_metadata_targets=True,
+                )
+                if incomplete:
+                    if skip_album:
                         skip_album = False
-                        force_metadata_for_this_album = True
                         log_unified(f"Popularity Scan - Album recently scanned but incomplete — forcing rerun ({reason})")
+                    else:
+                        logger.debug(
+                            "Album has missing metadata — completing during scan",
+                            artist=artist,
+                            album=album,
+                            reason=reason,
+                        )
+                    force_metadata_for_this_album = True
+                if _genre_cleanup_changed and skip_album:
+                    skip_album = False
+                    log_unified(
+                        f"Popularity Scan - Album \"{str(album or '').strip()}\" had non-canonical genres "
+                        "cleaned — refreshing playlists"
+                    )
 
                 # ── Finalise: missing popularity evidence ───────────────
                 # A finalise pass normally reuses stored scores. But a track
@@ -4257,7 +4402,11 @@ def run_scan(
                 if not _provider_refresh_only:
                     record_scan(scan_type, "started", message=f"{scan_type} scan: {artist} - {album}", artist=artist, album=album)
 
-                _full_pass = not (_mode_meta or _mode_pop or _mode_singles or options.get("singles_detection_only"))
+                options["metadata_completion"] = bool(force_metadata_for_this_album)
+                _full_pass = bool(force_metadata_for_this_album) or not (
+                    _mode_meta or _mode_pop or _mode_singles
+                    or options.get("singles_detection_only")
+                )
                 if _full_pass:
                     options["defer_full_enrichment"] = True
 

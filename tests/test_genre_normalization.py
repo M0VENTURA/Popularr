@@ -115,3 +115,56 @@ class TestCanonicalSpelling:
 
     def test_an_unmapped_value_keeps_its_words(self) -> None:
         assert canonical_spelling("  Gothic   Metal ") == "Gothic Metal"
+
+
+class TestCanonicalCasingAndJunk:
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            ("alternative rock", "Alternative Rock"),
+            ("ALTERNATIVE ROCK", "Alternative Rock"),
+            ("rock", "Rock"),
+            ("nu metal", "Nu Metal"),
+            ("instrumental", "Instrumental"),
+            ("cover", "Cover"),
+            ("acoustic", "Acoustic"),
+            ("post-hardcore", "Post-Hardcore"),
+        ],
+    )
+    def test_lowercase_tokens_get_the_canonical_display(self, value, expected):
+        from services.enrichment.genre_normalization import display_genre
+
+        assert display_genre(value) == expected
+
+    @pytest.mark.parametrize(
+        "junk",
+        [
+            "remark", "catchy", "humorous", "club", "ai slop",
+            "female vocalist", "interview", "spoken word", "2024", "11",
+            "indonesia", "music", "tzuyu", "seventeen", "exo", "txt",
+        ],
+    )
+    def test_junk_is_not_a_genre(self, junk):
+        from services.enrichment.genre_normalization import is_noise_genre
+        from services.enrichment.genre_aggregation_service import is_junk_genre
+
+        assert is_noise_genre(junk) or is_junk_genre(junk)
+
+    def test_playlist_pool_normalizes_case_and_drops_junk(self):
+        from services.enrichment.genre_aggregation_service import playlist_pool_genres
+
+        assert playlist_pool_genres(
+            "alternative rock; Alternative Rock; rock; ROCK; "
+            "catchy; club; remark; interview; spoken word; 2024; 11; "
+            "music; ai slop; indonesia; Cover; Live; Instrumental"
+        ) == ["Alternative Rock", "Rock"]
+
+    def test_resync_normalization_drops_junk_and_keeps_markers(self):
+        from services.enrichment.genre_resync_service import normalize_genre_value
+
+        out = normalize_genre_value(
+            "alternative rock; alternative rock; catchy; interview; 2024; "
+            "cover; instrumental",
+            3,
+        )
+        assert out == "Alternative Rock; Cover; Instrumental"

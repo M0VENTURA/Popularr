@@ -3166,6 +3166,34 @@ def _essential_percentile(values: list[float], fraction: float) -> float | None:
     return usable[lower] + (usable[upper] - usable[lower]) * weight
 
 
+def _essential_playlist_name_key(name: str) -> str:
+    """Identity of an Essential (or Vocalist) playlist name.
+
+    Matches the two spellings of an act (leading The / inverted sort form),
+    Unicode hyphen/apostrophe variants, and case differences. Used by the
+    Navidrome sync so an existing playlist under a legacy name is updated and
+    renamed instead of a second one being created.
+    """
+    try:
+        from helpers.normalization_service import (
+            essential_artist_key,
+            normalize_unicode_punctuation,
+        )
+    except Exception:  # pragma: no cover - defensive
+        essential_artist_key = lambda v: str(v or "").strip().casefold()  # noqa: E731
+        normalize_unicode_punctuation = lambda v: str(v or "")  # noqa: E731
+
+    text = re.sub(r"\s+", " ", normalize_unicode_punctuation(str(name or "")).strip())
+    for suffix, family in (
+        (" - Essential Vocalist Collection", "essential_vocalist"),
+        (" - Essential Collection", "essential"),
+    ):
+        if text.casefold().endswith(suffix.casefold()):
+            stem = text[: -len(suffix)].strip()
+            return f"{family}|{essential_artist_key(stem)}"
+    return f"raw|{text.casefold()}"
+
+
 def _essential_playlist_name(artist: str) -> str:
     """The USER-FACING name of an artist's Essential Collection.
 
@@ -3444,8 +3472,17 @@ def _refresh_all_essential_collections() -> int:
         def _is_sort_form(value: str) -> bool:
             return False
 
-    # Display form first, so a sort-form duplicate never wins the slot.
-    ordered = sorted(artists, key=lambda a: (_is_sort_form(a), str(a).casefold()))
+    # Display form first, so a sort-form duplicate never wins the slot. When
+    # both "The Offspring" and "Offspring" appear, prefer the leading-"The"
+    # spelling because it is the one the library/artist pages actually display.
+    ordered = sorted(
+        artists,
+        key=lambda a: (
+            _is_sort_form(a),
+            0 if str(a).casefold().startswith("the ") else 1,
+            str(a).casefold(),
+        ),
+    )
     seen: set[str] = set()
     unique_artists: list[str] = []
     for artist in ordered:
@@ -4339,7 +4376,12 @@ def _sync_essential_playlist(
         return True
 
     try:
-        sync_res = _sync_playlist_to_navidrome(playlist_name, _song_ids, rows=winners)
+        sync_res = _sync_playlist_to_navidrome(
+            playlist_name,
+            _song_ids,
+            rows=winners,
+            name_key=_essential_playlist_name_key,
+        )
         if not _playlist_sync_succeeded(sync_res):
             return False
         if sync_res.get("skipped"):
@@ -4386,9 +4428,9 @@ def _essential_vocalist_playlist_name(vocalist: str) -> str:
         or "{artist} - Essential Vocalist Collection"
     )
     try:
-        from helpers.normalization_service import normalize_the_prefix
+        from helpers.normalization_service import essential_display_artist_name
 
-        display = normalize_the_prefix(vocalist)
+        display = essential_display_artist_name(vocalist)
     except Exception:
         display = vocalist
     return (
@@ -4725,7 +4767,10 @@ def _sync_essential_vocalist_collection(
 
     try:
         sync_res = _sync_playlist_to_navidrome(
-            playlist_name, song_ids, rows=winners
+            playlist_name,
+            song_ids,
+            rows=winners,
+            name_key=_essential_playlist_name_key,
         )
         if not _playlist_sync_succeeded(sync_res):
             return False
@@ -4733,7 +4778,6 @@ def _sync_essential_vocalist_collection(
             return True
         try:
             from services.playlists.playlist_service import attach_playlist_cover
-
             attach_playlist_cover(
                 playlist_name,
                 vocalist,
@@ -4851,8 +4895,8 @@ def _sweep_orphaned_vocalist_playlists(
         )
         return 0
 
-    keep = {
-        str(name).strip().casefold()
+    keep_keys = {
+        _essential_playlist_name_key(name)
         for name in keep_playlist_names
         if str(name).strip()
     }
@@ -4866,7 +4910,7 @@ def _sweep_orphaned_vocalist_playlists(
         for playlist in playlists:
             name = str(playlist.get("name") or "").strip()
             name_cf = name.casefold()
-            if not name_cf or name_cf in keep:
+            if not name_cf or _essential_playlist_name_key(name) in keep_keys:
                 continue
             if index_types.get(name_cf) != ESSENTIAL_VOCALIST:
                 continue
@@ -4887,9 +4931,27 @@ def _vocalist_for_essential_vocalist_playlist(playlist_name: str) -> str:
     wanted = str(playlist_name or "").strip().casefold()
     if not wanted:
         return ""
+    try:
+        from helpers.normalization_service import essential_artist_key
+
+        wanted_identity = essential_artist_key(
+            wanted[: -len(" - Essential Vocalist Collection")]
+            if wanted.endswith(" - essential vocalist collection")
+            else wanted
+        )
+    except Exception:
+        wanted_identity = wanted
     rows = _fetch_essential_vocalist_rows()
     for name in _vocalist_candidates_from_rows(rows).values():
-        if _essential_vocalist_playlist_name(name).casefold() == wanted:
+        if not name:
+            continue
+        try:
+            from helpers.normalization_service import essential_artist_key
+
+            candidate_identity = essential_artist_key(name)
+        except Exception:
+            candidate_identity = str(name).strip().casefold()
+        if candidate_identity == wanted_identity:
             return name
     return ""
 
@@ -5544,6 +5606,7 @@ def _sync_playlist_to_navidrome(
     server_confirmed_exists: bool | None = None,
     create_if_missing: bool = True,
     playlist_listing: dict[int, list[dict[str, Any]]] | None = None,
+    name_key: Any = None,
 ) -> dict[str, Any]:
     """Push one playlist, skipping it when its content is already there.
 
@@ -5647,6 +5710,7 @@ def _sync_playlist_to_navidrome(
                     # A batch pass fetches the listing ONCE; without this every
                     # playlist re-fetched every playlist from every server.
                     all_playlists=(playlist_listing or {}).get(id(client)),
+                    name_key=name_key,
                 )
                 or {}
             )

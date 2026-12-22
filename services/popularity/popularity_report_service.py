@@ -315,10 +315,22 @@ def _genre_output_core_cell(row: Any) -> str:
 
 def _genre_output_markers_cell(row: Any) -> str:
     tokens = parse_genre_value(_row_value(row, "genres"))
-    return "; ".join(
-        token for token in tokens
-        if str(token or "").strip().casefold() in _GENRE_MARKERS
-    )
+    try:
+        from services.enrichment.genre_normalization import display_genre
+    except Exception:
+        display_genre = None  # type: ignore[assignment]
+    out: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        if str(token or "").strip().casefold() not in _GENRE_MARKERS:
+            continue
+        display = (display_genre(token) if display_genre is not None else token) or str(token)
+        key = display.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(display)
+    return "; ".join(out)
 
 
 def _scope(*, artist: str | None, album: str | None) -> tuple[str, dict[str, Any]]:
@@ -380,13 +392,18 @@ def _genre_cell(value: Any) -> str:
     """
     names = parse_genre_value(value)
     try:
-        from services.enrichment.genre_aggregation_service import (
-            _canonical_display_name,
-        )
+        from services.enrichment.genre_normalization import display_genre
 
-        names = [_canonical_display_name(name) or name for name in names]
+        names = [display_genre(name) or name for name in names]
     except Exception:
-        pass
+        try:
+            from services.enrichment.genre_aggregation_service import (
+                _canonical_display_name,
+            )
+
+            names = [_canonical_display_name(name) or name for name in names]
+        except Exception:
+            pass
     return "; ".join(names)
 
 

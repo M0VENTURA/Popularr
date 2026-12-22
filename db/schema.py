@@ -518,6 +518,10 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         "musicbrainz_albumtype_checked_at": "TIMESTAMP",
         "release_group_checked_at": "TIMESTAMP",
         "discogs_album_id_checked_at": "TIMESTAMP",
+        "release_mbid_checked_at": "TIMESTAMP",
+        "album_artist_mbid_checked_at": "TIMESTAMP",
+        "artist_mbid_checked_at": "TIMESTAMP",
+        "work_mbid_checked_at": "TIMESTAMP",
         # Two-phase star rating (2026-10-14). Per ALBUM (read as a group over
         # its tracks), not a per-track fact:
         #   * FALSE — the album's current ``stars`` were posted by the PER-ALBUM

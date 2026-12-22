@@ -277,6 +277,10 @@ NOISE_GENRE_KEYS: frozenset[str] = frozenset(
         "Fixt Music",
         "Eurovision-Song-Contest", "Eurovision 2022 Artists",
         "Eurovision",
+        # Non-genre descriptive/Last.fm junk seen in the collection export.
+        "remark", "catchy", "humorous", "club", "ai slop",
+        "female vocal", "female vocals", "female vocalist", "female vocalists",
+        "male vocalist", "male vocalists", "tzuyu", "seventeen", "exo", "txt",
     )
 )
 
@@ -316,9 +320,12 @@ _DECADE_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 def is_noise_genre(value: Any) -> bool:
-    """Is this a chart position, debug flag, language, country or decade?"""
+    """Is this a chart position, debug flag, language, country, decade or junk?"""
     text = str(value or "").strip()
     if not text:
+        return True
+    # Pure numbers/years can never name a genre (``11``, ``2024``).
+    if re.fullmatch(r"\d+", text):
         return True
     key = normalize_token(text)
     if not key:
@@ -328,6 +335,39 @@ def is_noise_genre(value: Any) -> bool:
     if any(key.startswith(normalize_token(p)) for p in NOISE_GENRE_PREFIXES):
         return True
     return any(p.match(text) for p in _DECADE_PATTERNS)
+
+
+#: Vocabulary kinds that can never be a core musical genre. Attributes are
+#: handled separately because performance markers (Cover/Live/Acoustic/…)
+#: are intentionally appended to the Final Genres marker tail.
+_NON_GENRE_VOCAB_KINDS = frozenset({"mood", "geography", "content", "junk"})
+
+
+def is_non_genre_value(value: Any, *, allow_attributes: bool = False) -> bool:
+    """True when the vocabulary says this is not a musical genre.
+
+    Keeps unknown values (a genuinely niche genre must not be dropped just
+    because the shipped vocabulary lacks it); only values the vocabulary
+    positively classifies as mood/geography/content/junk — or attributes
+    when ``allow_attributes`` is false — are rejected.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return True
+    try:
+        from services.enrichment.genre_vocabulary import (
+            KIND_ATTRIBUTE,
+            get_vocabulary,
+        )
+
+        kind = get_vocabulary().classify(text).kind
+    except Exception:
+        return False
+    if kind in _NON_GENRE_VOCAB_KINDS:
+        return True
+    if not allow_attributes and kind == KIND_ATTRIBUTE:
+        return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -415,13 +455,50 @@ def canonical_spelling(value: Any) -> str:
     return text
 
 
-def display_genre(value: Any) -> str:
-    """Title-cased display form, with the acronym allowlist honoured.
+_VOCAB_DISPLAY_CACHE: dict[str, str] | None = None
+_TITLE_SMALL_WORDS = frozenset({"and", "or", "of", "the", "in", "on", "at", "for", "to", "a", "an"})
 
-    Title-casing is a LAST resort: a value that is already correctly cased is
-    left alone, because ``.title()`` turns "R&B" into "R&B" but "UK Garage"
-    into "Uk Garage" and "J-Pop" into "J-Pop".
-    """
+
+def _vocab_display_map() -> dict[str, str]:
+    """Normalised exact-name -> vocabulary display spelling (built once)."""
+    global _VOCAB_DISPLAY_CACHE
+    if _VOCAB_DISPLAY_CACHE is not None:
+        return _VOCAB_DISPLAY_CACHE
+    mapping: dict[str, str] = {}
+    try:
+        from services.enrichment.genre_vocabulary import get_vocabulary
+
+        for entry in get_vocabulary().genres.values():
+            display = str(entry.display or "").strip()
+            if not display:
+                continue
+            for candidate in (str(entry.id or "").replace("_", " "), display):
+                key = normalize_token(candidate)
+                if key:
+                    mapping.setdefault(key, display)
+    except Exception:
+        pass
+    _VOCAB_DISPLAY_CACHE = mapping
+    return mapping
+
+
+def _title_case_genre(text: str) -> str:
+    """Title-case an all-lower/all-upper genre without mangling apostrophes."""
+    counter = 0
+
+    def _cap(match: re.Match[str]) -> str:
+        nonlocal counter
+        word = match.group(0)
+        counter += 1
+        if counter > 1 and word.casefold() in _TITLE_SMALL_WORDS:
+            return word.casefold()
+        return word[:1].upper() + word[1:].lower()
+
+    return re.sub(r"[A-Za-z]+(?:'[A-Za-z]+)*", _cap, text)
+
+
+def display_genre(value: Any) -> str:
+    """Title-cased display form, with the vocabulary and acronym allowlists."""
     text = canonical_spelling(value)
     if not text:
         return ""
@@ -429,10 +506,18 @@ def display_genre(value: Any) -> str:
     acronym = _ACRONYM_DISPLAY.get(key)
     if acronym:
         return acronym
-    # Already mixed-case? Leave it — the source knew better than we do.
-    if any(ch.isupper() for ch in text[1:]) or any(ch.islower() for ch in text[1:]):
+    # The vocabulary owns the one display spelling for every known genre, so
+    # ``alternative rock`` and ``Alternative Rock`` cannot split a playlist.
+    mapped = _vocab_display_map().get(key)
+    if mapped:
+        return mapped
+    # Already genuinely mixed-case? Leave it — the source knew better than we
+    # do (e.g. an unknown niche genre whose owner capitalised a word).
+    has_lower = any(ch.islower() for ch in text)
+    has_upper_after = any(ch.isupper() for ch in text[1:])
+    if has_lower and has_upper_after:
         return text
-    return text.title()
+    return _title_case_genre(text)
 
 
 def canonicalize_genre(value: Any) -> str:

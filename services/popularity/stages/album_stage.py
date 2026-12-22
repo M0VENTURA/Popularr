@@ -1393,38 +1393,162 @@ def _fetch_discogs_artist_id(artist: str, options: dict[str, Any]) -> None:
         Logger.exception("[ENRICH] Discogs artist ID lookup failed", error=_safe_error(exc), **context)
 
 
-def _fetch_musicbrainz_artist_id(artist: str) -> None:
-    context = {"artist": artist}
-    if artist.casefold().strip() in _COMPILATION_ARTISTS:
+_VA_ALBUM_ARTIST_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
+
+
+def _fetch_musicbrainz_artist_id(
+    artist: str,
+    album_tracks: list[dict[str, Any]] | None = None,
+) -> None:
+    """Resolve and persist the MusicBrainz album-artist identity for *artist*.
+
+    The scan completeness gate now requires `musicbrainz_albumartistid`, so a
+    missing value is filled here even when every track already has track-artist
+    or release IDs. A completed lookup stamps `album_artist_mbid_checked_at`
+    (including a confirmed miss) while a provider outage leaves it unset for the
+    next scan.
+    """
+    artist_name = str(artist or "").strip()
+    if not artist_name:
         return
+    context = {"artist": artist_name}
     try:
+        _drops_before = 0
+        try:
+            from api_clients.musicbrainz_http import (
+                circuit_drop_count as _mb_drops,
+                circuit_remaining_seconds as _mb_remaining,
+            )
+
+            _drops_before = int(_mb_drops() or 0)
+        except Exception:
+            _mb_drops = lambda: 0  # type: ignore[assignment]
+            _mb_remaining = lambda: 0.0  # type: ignore[assignment]
+
         with _log_section("artist_id.musicbrainz.database_read", **context):
             with db_session() as session:
-                row = session.execute(
-                    text(
-                        "SELECT NULLIF(TRIM(musicbrainz_artistid), '') AS mbid "
-                        "FROM tracks "
-                        "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
-                        "AND COALESCE(NULLIF(TRIM(musicbrainz_artistid), ''), '') <> '' "
-                        "LIMIT 1"
-                    ),
-                    {"artist": artist},
-                ).mappings().first()
-        existing_mbid = row_get(row, "mbid") if row else None
-        if existing_mbid:
-            _persist_artist_external_ids(artist, mbid=str(existing_mbid))
+                rows = [
+                    dict(r)
+                    for r in session.execute(
+                        text(
+                            "SELECT CAST(id AS TEXT) AS id, artist, album_artist, "
+                            "musicbrainz_artistid, musicbrainz_albumartistid "
+                            "FROM tracks "
+                            "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) "
+                            "      = LOWER(:artist)"
+                        ),
+                        {"artist": artist_name},
+                    ).mappings().all()
+                ]
+        if not rows:
             return
 
-        from services.enrichment.musicbrainz_persistence_service import lookup_and_save_artist_mbid
-        mbid = _call_with_heartbeat(
-            "artist_id.musicbrainz.lookup_and_persist",
-            lookup_and_save_artist_mbid,
-            artist,
-            None,
-            log_context=context,
+        def _clean_id(value: Any) -> str:
+            result = str(value or "").strip()
+            return result if len(result) >= 8 else ""
+
+        existing_album_artist_id = next(
+            (_clean_id(r.get("musicbrainz_albumartistid")) for r in rows if _clean_id(r.get("musicbrainz_albumartistid"))),
+            "",
         )
+        existing_artist_id = next(
+            (
+                _clean_id(r.get("musicbrainz_artistid"))
+                for r in rows
+                if str(r.get("artist") or "").strip().casefold()
+                == artist_name.casefold()
+                and _clean_id(r.get("musicbrainz_artistid"))
+            ),
+            "",
+        )
+        mbid = existing_album_artist_id or existing_artist_id
+        identifier = artist_name.casefold().strip()
+        provider_outage = False
+        if not mbid:
+            if identifier in {"various artists", "various", "va", "v/a"}:
+                mbid = _VA_ALBUM_ARTIST_MBID
+            elif identifier in _COMPILATION_ARTISTS:
+                # Placeholder compilation names have no canonical MB artist.
+                mbid = ""
+            else:
+                from services.enrichment.musicbrainz_persistence_service import (
+                    lookup_and_save_artist_mbid,
+                )
+
+                mbid = _call_with_heartbeat(
+                    "artist_id.musicbrainz.lookup_and_persist",
+                    lookup_and_save_artist_mbid,
+                    artist_name,
+                    None,
+                    log_context=context,
+                ) or ""
+                try:
+                    provider_outage = bool(
+                        int(_mb_drops() or 0) > _drops_before
+                        or float(_mb_remaining() or 0.0) > 0.0
+                    )
+                except Exception:
+                    provider_outage = False
+
+        checked_now = datetime.now(timezone.utc)
+        if not provider_outage:
+            try:
+                with db_session() as session:
+                    if mbid:
+                        session.execute(
+                            text(
+                                "UPDATE tracks SET musicbrainz_albumartistid = :mbid "
+                                "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) "
+                                "      = LOWER(:artist) "
+                                "  AND (musicbrainz_albumartistid IS NULL "
+                                "       OR TRIM(musicbrainz_albumartistid) = '')"
+                            ),
+                            {"mbid": mbid, "artist": artist_name},
+                        )
+                        session.execute(
+                            text(
+                                "UPDATE tracks SET musicbrainz_artistid = :mbid "
+                                "WHERE LOWER(TRIM(artist)) = LOWER(TRIM(:artist)) "
+                                "  AND (musicbrainz_artistid IS NULL "
+                                "       OR TRIM(musicbrainz_artistid) = '')"
+                            ),
+                            {"mbid": mbid, "artist": artist_name},
+                        )
+                    session.execute(
+                        text(
+                            "UPDATE tracks SET album_artist_mbid_checked_at = :now "
+                            "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) "
+                            "      = LOWER(:artist)"
+                        ),
+                        {"now": checked_now, "artist": artist_name},
+                    )
+                    session.commit()
+            except Exception as exc:
+                logger.debug(
+                    "Album artist MBID persist failed",
+                    artist=artist_name,
+                    error=str(exc),
+                )
+            for track in album_tracks or []:
+                if not isinstance(track, dict):
+                    continue
+                row_artist = str(
+                    track.get("album_artist") or track.get("artist") or ""
+                ).strip()
+                if row_artist.casefold() != artist_name.casefold():
+                    continue
+                if mbid and not str(track.get("musicbrainz_albumartistid") or "").strip():
+                    track["musicbrainz_albumartistid"] = mbid
+                if (
+                    mbid
+                    and str(track.get("artist") or "").strip().casefold()
+                    == artist_name.casefold()
+                    and not str(track.get("musicbrainz_artistid") or "").strip()
+                ):
+                    track["musicbrainz_artistid"] = mbid
+                track["album_artist_mbid_checked_at"] = checked_now
         if mbid:
-            _persist_artist_external_ids(artist, mbid=str(mbid))
+            _persist_artist_external_ids(artist_name, mbid=str(mbid))
     except Exception as exc:
         Logger.exception("[ENRICH] MusicBrainz artist ID lookup failed", error=_safe_error(exc), **context)
 
@@ -2061,25 +2185,47 @@ def _persist_album_type_to_tracks(
 
     if _needs_release_mbid(artist, album):
         release_mbid = ""
+        _drops_before = 0
         try:
-            from services.enrichment.musicbrainz_service import resolve_release_id
-            # ⭐ PASS THE LIBRARY'S TRACK COUNT. Without it this picked the
-            # BIGGEST edition in the group (a deluxe/bonus version), which then
-            # became the album's release id — and every missing-track comparison
-            # measured the library against tracks it was never meant to have.
-            value = resolve_release_id(
-                release_group_mbid, expected_track_count=len(tracks or []) or None
+            from api_clients.musicbrainz_http import (
+                circuit_drop_count as _mb_drops,
+                circuit_remaining_seconds as _mb_remaining,
             )
-            release_mbid = str(value or "").strip()
+
+            _drops_before = int(_mb_drops() or 0)
+        except Exception:
+            _mb_drops = lambda: 0  # type: ignore[assignment]
+            _mb_remaining = lambda: 0.0  # type: ignore[assignment]
+        try:
+            if str(release_group_mbid or "").strip():
+                from services.enrichment.musicbrainz_service import resolve_release_id
+                # ⭐ PASS THE LIBRARY'S TRACK COUNT. Without it this picked the
+                # BIGGEST edition in the group (a deluxe/bonus version), which then
+                # became the album's release id — and every missing-track comparison
+                # measured the library against tracks it was never meant to have.
+                value = resolve_release_id(
+                    release_group_mbid, expected_track_count=len(tracks or []) or None
+                )
+                release_mbid = str(value or "").strip()
         except TypeError:
             # Older/newer signature without the keyword — fall back cleanly.
             try:
                 from services.enrichment.musicbrainz_service import resolve_release_id
-                release_mbid = str(resolve_release_id(release_group_mbid) or "").strip()
+                if str(release_group_mbid or "").strip():
+                    release_mbid = str(resolve_release_id(release_group_mbid) or "").strip()
             except Exception:
                 pass
         except Exception:
             pass
+
+        provider_outage = False
+        try:
+            provider_outage = bool(
+                int(_mb_drops() or 0) > _drops_before
+                or float(_mb_remaining() or 0.0) > 0.0
+            )
+        except Exception:
+            provider_outage = False
 
         if release_mbid and release_mbid != str(release_group_mbid).strip():
             def _fan_out_release_mbid() -> None:
@@ -2110,6 +2256,31 @@ def _persist_album_type_to_tracks(
                         track["musicbrainz_albumid"] = release_mbid
             except Exception:
                 pass
+
+        if str(release_group_mbid or "").strip() and not provider_outage:
+            try:
+                from db.engine import run_with_deadlock_retry as _retry_deadlock
+
+                def _stamp_release_checked() -> None:
+                    with db_session() as session:
+                        session.execute(
+                            text(
+                                "UPDATE tracks SET release_mbid_checked_at = :now "
+                                "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
+                                "  AND LOWER(album) = LOWER(:album)"
+                            ),
+                            {
+                                "now": datetime.now(timezone.utc),
+                                "artist": artist,
+                                "album": album,
+                            },
+                        )
+
+                _retry_deadlock(_stamp_release_checked)
+            except Exception:
+                pass
+            for track in tracks or []:
+                track["release_mbid_checked_at"] = datetime.now(timezone.utc)
 
 
 def _resolve_album_release_mbid(artist: str, album: str) -> str:
@@ -2696,7 +2867,7 @@ def _run_full_enrichment(
         except Exception:
             pass
 
-    _fetch_musicbrainz_artist_id(artist)
+    _fetch_musicbrainz_artist_id(artist, album_tracks)
     _similar_cached = _read_similar_artists(artist)
     similar = {
         "lastfm": _similar_cached["lastfm"] or [],
@@ -3063,7 +3234,8 @@ def enrich_album(
             return _result(detected_type, is_heterogeneous)
 
         try:
-            if popularity_pass or finalise_pass:
+            metadata_completion = bool(options.get("metadata_completion"))
+            if (popularity_pass or finalise_pass) and not metadata_completion:
                 effective_stored = spotify_type or _stored_album_type(album_tracks)
                 detected_type = _detect_album_type(artist, album, album_artist or None, effective_stored or None)
                 is_heterogeneous = any(marker in detected_type.casefold() for marker in _HETEROGENEOUS_MARKERS)
@@ -3101,7 +3273,7 @@ def enrich_album(
                             track["is_compilation"] = 1
 
             discogs_token = _get_discogs_token()
-            if not popularity_pass and not singles_pass and not defer_full:
+            if metadata_completion or (not popularity_pass and not singles_pass and not defer_full):
                 metadata, similar = _run_full_enrichment(
                     artist, album, album_context, album_tracks, detected_type, options, discogs_token,
                     album_artist=album_artist or None, release_group_mbid=release_group_mbid

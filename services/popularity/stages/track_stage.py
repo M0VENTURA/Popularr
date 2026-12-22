@@ -27,7 +27,10 @@ import structlog
 from api_clients.lastfm import LastFmClient
 from api_clients.listenbrainz import ListenBrainzClient
 from api_clients.listenbrainz import get_recording_tags
-from api_clients.musicbrainz_http import circuit_drop_count as _mb_circuit_drops
+from api_clients.musicbrainz_http import (
+    circuit_drop_count as _mb_circuit_drops,
+    circuit_remaining_seconds as _mb_remaining_seconds,
+)
 
 # Enrichment services
 from services.enrichment.musicbrainz_service import (
@@ -1597,6 +1600,15 @@ def _resolve_track_mb_metadata(
         # release-track/artist-ID requirement, exactly like
         # ``recording_mbid_checked_at`` does for a confirmed recording-search miss.
         payload["release_identity_checked_at"] = datetime.now(timezone.utc)
+    _drops_before_resolution = int(_mb_circuit_drops() or 0)
+    _resolution_attempted = False
+    _resolution_outage = False
+    _stored_artist_mbid = _as_str(
+        track.get("musicbrainz_artistid") or track.get("musicbrainz_artist_id")
+    ).strip()
+    _stored_work_mbid = _as_str(
+        track.get("musicbrainz_workid") or track.get("work_mbid")
+    ).strip()
     title = _as_str(track_title or "")
     artist = _as_str(track_artist or "")
 
@@ -1658,13 +1670,21 @@ def _resolve_track_mb_metadata(
             track.get("musicbrainz_releasetrackid")
         ).strip()
         _batch_fills_release_track = bool(_batch_release_track) and not _stored_release_track
+        _batch_fills_artist = bool(
+            _as_str((mb_data or {}).get("artist_mbid")).strip()
+        ) and not _stored_artist_mbid
+        _batch_fills_work = bool(
+            _as_str((mb_data or {}).get("work_mbid")).strip()
+        ) and not _stored_work_mbid
 
-        if frozen_track or (
+        if (frozen_track and not _force_meta) or (
             _has_mbid
             and _has_genres
             and not _force_meta
             and not _batch_corrects
             and not _batch_fills_release_track
+            and not _batch_fills_artist
+            and not _batch_fills_work
         ):
             logger.debug("Skipping MB metadata lookup", track_id=track_id, reason="frozen or fully resolved")
             mb_data = None
@@ -1679,6 +1699,7 @@ def _resolve_track_mb_metadata(
                 )
 
             _from_batch = bool(mb_data)
+            _resolution_attempted = bool(mb_data)
 
             if not mb_data:
                 _track_mbid = _as_str(track.get("recording_mbid") or track.get("mbid") or track.get("musicbrainz_trackid")).strip()
@@ -1723,6 +1744,7 @@ def _resolve_track_mb_metadata(
                     payload["recording_mbid_checked_at"] = datetime.now(timezone.utc)
 
                 if _lookup_artist:
+                    _resolution_attempted = True
                     mb_data = mb_service.lookup_recording_metadata(
                         title,
                         _lookup_artist,
@@ -1734,7 +1756,18 @@ def _resolve_track_mb_metadata(
                         duration_seconds=_safe_duration(track.get("duration")),
                         on_miss=_stamp_recording_mbid_miss,
                     )
+                else:
+                    # Nothing searchable (no performer): mark the check as
+                    # completed so the album is not forced forever.
+                    _resolution_attempted = True
                 _from_batch = False
+                try:
+                    _resolution_outage = bool(
+                        int(_mb_circuit_drops() or 0) > _drops_before_resolution
+                        or float(_mb_remaining_seconds() or 0.0) > 0.0
+                    )
+                except Exception:
+                    _resolution_outage = False
 
         if mb_data:
             recording_mbid = mb_data.get("recording_mbid")
@@ -1755,7 +1788,8 @@ def _resolve_track_mb_metadata(
                 # could never use it — it re-resolved the recording and
                 # re-searched the work on every scan instead.
                 payload["work_mbid"] = mb_data["work_mbid"]
-                payload["musicbrainz_workid"] = mb_data["work_mbid"]
+                if not _stored_work_mbid:
+                    payload["musicbrainz_workid"] = mb_data["work_mbid"]
 
             # ── RELEASE-TRACK ID ─────────────────────────────────────────────
             # The album batch resolved THIS row's position on the release, so
@@ -2150,6 +2184,23 @@ def _resolve_track_mb_metadata(
                         value=_mb_release_year,
                     )
 
+    # A metadata lookup that completed (batch release snapshot or a confirmed
+    # search) stamps fields it could not supply so the completeness gate retries
+    # them after the cache window, not forever. A provider outage deliberately
+    # leaves these unset for the next scan.
+    if _resolution_attempted and not _resolution_outage:
+        _checked_now = datetime.now(timezone.utc)
+        _effective_artist = _as_str(
+            payload.get("musicbrainz_artistid") or _stored_artist_mbid
+        ).strip()
+        _effective_work = _as_str(
+            payload.get("musicbrainz_workid") or _stored_work_mbid
+        ).strip()
+        if not _effective_artist:
+            payload["artist_mbid_checked_at"] = _checked_now
+        if not _effective_work:
+            payload["work_mbid_checked_at"] = _checked_now
+
     return {
         "mb_data": mb_data,
         "payload": payload,
@@ -2411,7 +2462,13 @@ def process_track(
     if _provider_refresh_only:
         _genre_lookup_artist = _as_str(track.get("artist"))
         _genre_lookup_title = _as_str(track.get("title"))
-    if not popularity_only and not singles_detection_only and not _provider_refresh_only:
+    if (
+        not popularity_only
+        and not singles_detection_only
+        and not _provider_refresh_only
+    ) or bool(options.get("force_metadata")) or bool(
+        options.get("metadata_completion")
+    ):
         try:
             _mb_meta = _resolve_track_mb_metadata(
                 track_id=track_id,

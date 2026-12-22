@@ -83,6 +83,77 @@ class TestTheIdentityKeyMergesTheTwoSpellings:
     def test_a_non_the_artist_is_its_own_key(self):
         assert essential_artist_key("Radiohead") == "radiohead"
 
+    def test_leading_the_is_not_part_of_the_identity(self):
+        assert essential_artist_key("The Offspring") == essential_artist_key("Offspring")
+        assert essential_artist_key("The Offspring") == essential_artist_key("Offspring, The")
+
+    def test_unicode_hyphens_and_apostrophes_collapse(self):
+        assert essential_artist_key("blink\u2010182") == essential_artist_key("blink-182")
+        assert essential_artist_key("Leaves\u2019 Eyes") == essential_artist_key("Leaves' Eyes")
+        assert essential_display_artist_name("blink\u2010182") == "blink-182"
+        assert essential_display_artist_name("Leaves\u2019 Eyes") == "Leaves' Eyes"
+
+    def test_a_sort_form_display_name_is_restored(self):
+        assert essential_display_artist_name("Anix, The") == "The Anix"
+
+
+class TestPlaylistIdentityKey:
+    def test_all_spellings_share_one_key(self):
+        from services.popularity.stages.finalise_stage import _essential_playlist_name_key
+
+        names = [
+            "The Offspring - Essential Collection",
+            "Offspring - Essential Collection",
+            "Offspring, The - Essential Collection",
+        ]
+        assert len({_essential_playlist_name_key(n) for n in names}) == 1
+
+    def test_unicode_variant_shares_the_key(self):
+        from services.popularity.stages.finalise_stage import _essential_playlist_name_key
+
+        assert _essential_playlist_name_key(
+            "blink\u2010182 - Essential Collection"
+        ) == _essential_playlist_name_key("blink-182 - Essential Collection")
+
+    def test_vocalist_family_keeps_its_own_key(self):
+        from services.popularity.stages.finalise_stage import _essential_playlist_name_key
+
+        assert _essential_playlist_name_key(
+            "The Offspring - Essential Vocalist Collection"
+        ) != _essential_playlist_name_key("The Offspring - Essential Collection")
+
+    def test_sync_matches_and_renames_a_legacy_name(self):
+        from services.playlists import playlist_navidrome_service as pns
+        from services.popularity.stages.finalise_stage import _essential_playlist_name_key
+
+        class _Client:
+            def __init__(self):
+                self.renamed = []
+
+            def fetch_all_playlists(self):
+                return [{"id": "p1", "name": "Offspring - Essential Collection"}]
+
+            def fetch_playlist(self, playlist_id):
+                return {"tracks": [{"id": "a"}]}
+
+            def rename_playlist(self, playlist_id, new_name):
+                self.renamed.append((playlist_id, new_name))
+                return True
+
+            def update_playlist_songs(self, *a, **k):
+                raise AssertionError("membership was already correct")
+
+        client = _Client()
+        result = pns.sync_playlist_by_name(
+            client,
+            "The Offspring - Essential Collection",
+            ["a"],
+            name_key=_essential_playlist_name_key,
+        )
+        assert client.renamed == [("p1", "The Offspring - Essential Collection")]
+        assert result["unchanged"] is True
+        assert result.get("renamed_from") == "Offspring - Essential Collection"
+
 
 class TestTheDuplicateMergeInTheRefresh:
     def test_it_dedupes_on_identity_not_the_raw_string(self):
@@ -134,3 +205,31 @@ class TestTheReverseLookupAcceptsBothSpellings:
         assert fs._artist_for_essential_playlist(
             "Anix, The - Essential Collection"
         ) == "The Anix"
+
+    def test_leading_the_and_unicode_variants_resolve_to_the_artist(self, monkeypatch):
+        from services.popularity.stages import finalise_stage as fs
+
+        class _Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute(self, *a, **k):
+                class _R:
+                    def fetchall(self):
+                        return [("The Offspring",), ("blink-182",)]
+
+                return _R()
+
+        monkeypatch.setattr(fs, "db_session", lambda: _Session())
+        assert fs._artist_for_essential_playlist(
+            "Offspring - Essential Collection"
+        ) == "The Offspring"
+        assert fs._artist_for_essential_playlist(
+            "Offspring, The - Essential Collection"
+        ) == "The Offspring"
+        assert fs._artist_for_essential_playlist(
+            "blink\u2010182 - Essential Collection"
+        ) == "blink-182"

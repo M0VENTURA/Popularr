@@ -279,18 +279,19 @@ def test_confirmed_release_group_and_discogs_misses_stop_reruns():
     assert discogs_stale is True and "Discogs album id" in reason
 
 
-def test_popularity_only_pass_does_not_force_metadata_lookups():
+def test_missing_metadata_is_forced_even_in_popularity_mode():
     from services.popularity.scan_stage_runner import is_album_incomplete
 
     track = _complete_track(
         musicbrainz_albumtype="",
         recording_mbid="",
         musicbrainz_releasegroupid="",
+        musicbrainz_album_mbid="",
+        release_group_checked_at=None,
     )
-    incomplete, reason = is_album_incomplete(
-        [track], include_metadata_targets=False
-    )
-    assert incomplete is False, reason
+    incomplete, reason = is_album_incomplete([track])
+    assert incomplete is True
+    assert reason
 
 
 def test_album_type_stamp_only_written_when_lookup_completed(monkeypatch):
@@ -403,3 +404,190 @@ def test_freeze_requires_complete_popularity_sources():
 
     assert should_freeze_track(complete) is True
     assert should_freeze_track(never_asked) is False
+
+
+# ---------------------------------------------------------------------------
+# 7. Scan completion: missing IDs are looked up and stored genres cleaned
+# ---------------------------------------------------------------------------
+
+
+class _FakeMappings:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def all(self):
+        return self._rows
+
+
+class _FakeResult:
+    def __init__(self, rows=None):
+        self._rows = rows or []
+        self.rowcount = 1
+
+    def mappings(self):
+        return _FakeMappings(self._rows)
+
+    def fetchall(self):
+        return self._rows
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+
+class _FakeSession:
+    def __init__(self, select_rows):
+        self.select_rows = select_rows
+        self.calls = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, statement, params=None):
+        sql = str(statement).strip()
+        if isinstance(params, list):
+            self.calls.extend((sql, item) for item in params)
+        else:
+            self.calls.append((sql, params))
+        if sql.upper().startswith("SELECT"):
+            return _FakeResult(self.select_rows)
+        return _FakeResult()
+
+    def commit(self):
+        pass
+
+
+def test_album_artist_mbid_lookup_fills_missing_rows_and_stamps(monkeypatch):
+    from services.popularity.stages import album_stage
+
+    rows = [
+        {
+            "id": "t1",
+            "artist": "The Offspring",
+            "album_artist": "The Offspring",
+            "musicbrainz_artistid": "",
+            "musicbrainz_albumartistid": "",
+        },
+        {
+            "id": "t2",
+            "artist": "Guest",
+            "album_artist": "The Offspring",
+            "musicbrainz_artistid": "",
+            "musicbrainz_albumartistid": "existing-album-artist-id",
+        },
+    ]
+    session = _FakeSession(rows)
+    monkeypatch.setattr(album_stage, "db_session", lambda: session)
+    monkeypatch.setattr(
+        album_stage, "_persist_artist_external_ids", lambda *a, **k: None
+    )
+    import api_clients.musicbrainz_http as mbhttp
+
+    monkeypatch.setattr(mbhttp, "circuit_drop_count", lambda: 0)
+    monkeypatch.setattr(mbhttp, "circuit_remaining_seconds", lambda: 0.0)
+
+    tracks = [dict(rows[0]), dict(rows[1])]
+    album_stage._fetch_musicbrainz_artist_id("The Offspring", tracks)
+
+    updates = [(sql, params) for sql, params in session.calls if not sql.upper().startswith("SELECT")]
+    assert any(
+        "musicbrainz_albumartistid = :mbid" in sql
+        and params.get("mbid") == "existing-album-artist-id"
+        for sql, params in updates
+    )
+    assert any(
+        "album_artist_mbid_checked_at = :now" in sql
+        for sql, _params in updates
+    )
+    assert tracks[0]["musicbrainz_albumartistid"] == "existing-album-artist-id"
+    assert tracks[0]["musicbrainz_artistid"] == "existing-album-artist-id"
+    assert tracks[0].get("album_artist_mbid_checked_at")
+    assert tracks[1]["musicbrainz_albumartistid"] == "existing-album-artist-id"
+
+
+def test_resolve_metadata_writes_missing_artist_and_work_and_stamps_misses(monkeypatch):
+    from services.popularity.stages import track_stage
+    import api_clients.musicbrainz_http as mbhttp
+
+    monkeypatch.setattr(mbhttp, "circuit_drop_count", lambda: 0)
+    monkeypatch.setattr(mbhttp, "circuit_remaining_seconds", lambda: 0.0)
+    monkeypatch.setattr(
+        track_stage,
+        "_album_recording_batch_keys",
+        lambda **_k: ["batch-key"],
+    )
+
+    result = track_stage._resolve_track_mb_metadata(
+        track_id="t1",
+        track={
+            "id": "t1",
+            "title": "Song",
+            "artist": "Artist",
+            "recording_mbid": "rec-1",
+            "genres": "Rock",
+        },
+        track_title="Song",
+        track_artist="Artist",
+        frozen_track=True,
+        force_meta=True,
+        options={
+            "mb_batch_metadata": {
+                "batch-key": {
+                    "recording_mbid": "rec-1",
+                    "artist_mbid": "artist-mbid",
+                    "work_mbid": "work-mbid",
+                }
+            }
+        },
+    )
+    payload = result["payload"]
+    assert payload.get("musicbrainz_artistid") == "artist-mbid"
+    assert payload.get("musicbrainz_workid") == "work-mbid"
+
+    # Provider outage: a failed lookup is not stamped as a confirmed miss.
+    class _EmptyMBService:
+        def lookup_recording_metadata(self, *a, **k):
+            return {}
+
+    monkeypatch.setattr(track_stage, "get_shared_mb_service", lambda: _EmptyMBService())
+    monkeypatch.setattr(track_stage, "_mb_remaining_seconds", lambda: 30.0)
+    result2 = track_stage._resolve_track_mb_metadata(
+        track_id="t2",
+        track={
+            "id": "t2",
+            "title": "Song",
+            "artist": "Artist",
+            "recording_mbid": "rec-2",
+            "genres": "Rock",
+        },
+        track_title="Song",
+        track_artist="Artist",
+        frozen_track=True,
+        force_meta=True,
+        options={"mb_batch_metadata": {}},
+    )
+    assert "artist_mbid_checked_at" not in result2["payload"]
+    assert "work_mbid_checked_at" not in result2["payload"]
+
+
+def test_scan_cleans_noncanonical_genres_and_preserves_user_manual(monkeypatch):
+    from services.popularity.scan_stage_runner import _cleanup_album_genres_in_scan
+
+    session = _FakeSession([])
+    import db.engine as db_engine
+
+    monkeypatch.setattr(db_engine, "db_session", lambda: session)
+    tracks = [
+        {"id": "t1", "genres": "alternative rock; catchy; Cover"},
+        {"id": "t2", "genres": "Rock; live", "genre_source": "user_manual"},
+    ]
+    changed = _cleanup_album_genres_in_scan(tracks, artist="Artist", album="Album")
+    assert changed == 1
+    assert tracks[0]["genres"] == "Alternative Rock; Cover"
+    assert tracks[1]["genres"] == "Rock; live"
+    assert any(
+        "UPDATE tracks SET genres" in sql and params["id"] == "t1"
+        for sql, params in session.calls
+    )

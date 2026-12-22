@@ -256,9 +256,10 @@ class TestTheExternalIdsAreGatedOnFillability:
         assert incomplete is False
 
     def test_no_release_mbid_means_the_rule_does_not_apply(self):
-        """We cannot resolve a release-group we are not holding."""
+        """A confirmed no-release lookup is terminal, not an endless rerun."""
         incomplete, _r = _incomplete(_complete_track(
             musicbrainz_album_mbid="", musicbrainz_releasegroupid="",
+            release_group_checked_at=FRESH_CHECKED_AT,
         ))
         assert incomplete is False
 

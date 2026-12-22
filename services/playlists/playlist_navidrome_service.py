@@ -33,7 +33,7 @@ Change-detection contract:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 import structlog
 
@@ -172,6 +172,7 @@ def sync_playlist_by_name(
     existing_playlist_id: str | None = None,
     all_playlists: list[dict[str, Any]] | None = None,
     create_if_missing: bool = True,
+    name_key: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     """Create or update (IN PLACE) a Navidrome playlist by name.
 
@@ -291,10 +292,16 @@ def sync_playlist_by_name(
                 else (client.fetch_all_playlists() or [])
             )
             wanted = str(name or "").strip().lower()
-            matches = [
-                p for p in playlist_list
-                if str(p.get("name") or "").strip().lower() == wanted
-            ]
+            target_identity = name_key(name) if name_key else None
+            matches = []
+            for p in playlist_list:
+                existing_name = str(p.get("name") or "").strip()
+                if name_key:
+                    matched = name_key(existing_name) == target_identity
+                else:
+                    matched = existing_name.lower() == wanted
+                if matched:
+                    matches.append(p)
             # Smart playlists (from .nsp files) carry the same name — leave them
             # alone; only sync the REGULAR (file-imported) playlists.
             matches = [p for p in matches if not _is_smart(p)]
@@ -330,6 +337,34 @@ def sync_playlist_by_name(
 
     if primary:
         result["playlist_id"] = primary_id
+
+        # A playlist matched by IDENTITY under a legacy spelling (inverted
+        # "Anix, The", Unicode hyphen/apostrophe, or missing/redundant leading
+        # "The") is renamed to the canonical display name in place. Renaming is
+        # non-destructive and keeps the playlist id when supported; failure to
+        # rename must not block updating the membership.
+        current_name = str(primary.get("name") or "").strip()
+        if name_key and current_name and current_name != str(name).strip():
+            rename_fn = getattr(client, "rename_playlist", None)
+            if callable(rename_fn):
+                try:
+                    if rename_fn(primary_id, str(name).strip()):
+                        result["renamed_from"] = current_name
+                        primary["name"] = str(name).strip()
+                        logger.info(
+                            "[PLAYLISTS] Renamed playlist to canonical display name",
+                            playlist_id=primary_id,
+                            old=current_name,
+                            new=str(name).strip(),
+                        )
+                except Exception as exc:
+                    logger.debug(
+                        "[PLAYLISTS] playlist rename failed",
+                        playlist_id=primary_id,
+                        old=current_name,
+                        new=str(name).strip(),
+                        error=str(exc),
+                    )
 
         existing = _current_song_ids(client, primary_id)
 

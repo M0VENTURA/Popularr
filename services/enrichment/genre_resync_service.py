@@ -162,13 +162,16 @@ def normalize_genre_value(
     """
     from services.enrichment.genre_aggregation_service import (
         clean_conflicting_genres,
+        is_junk_genre,
         is_track_affiliation_tag,
         normalize_genre,
         strip_track_affiliation_tags,
     )
 
     from services.enrichment.genre_normalization import (
+        canonicalize_genre,
         is_noise_genre,
+        is_non_genre_value,
         split_genre_values,
     )
 
@@ -176,12 +179,31 @@ def normalize_genre_value(
     # Split with the shared guard so slash-joined provider values
     # ("Alternative Rock/Pop Rock/Disco") become separate genres before
     # canonicalisation, while real slash genres (e.g. "death/doom") stay whole.
-    parts = [part.strip() for part in split_genre_values(value) if part.strip()]
-    parts = [part for part in parts if not is_noise_genre(part)]
-    markers = [part for part in parts if is_track_affiliation_tag(part)]
+    raw_parts = [part.strip() for part in split_genre_values(value) if part.strip()]
+    parts: list[str] = []
+    markers: list[str] = []
+    seen_keys: set[str] = set()
+    for part in raw_parts:
+        if is_noise_genre(part):
+            continue
+        canonical = canonicalize_genre(part) or part
+        key = canonical.casefold()
+        if key in seen_keys:
+            continue
+        if is_track_affiliation_tag(canonical):
+            seen_keys.add(key)
+            markers.append(canonical)
+            continue
+        if is_junk_genre(canonical) or is_non_genre_value(canonical):
+            continue
+        seen_keys.add(key)
+        parts.append(canonical)
     if max_markers is not None:
         markers = markers[: max(0, int(max_markers))]
-    core = strip_track_affiliation_tags(parts)
+    core = [
+        part for part in strip_track_affiliation_tags(parts)
+        if not is_non_genre_value(part) and not is_junk_genre(part)
+    ]
     core = [normalize_genre(part) for part in core if normalize_genre(part)]
     core = [part for part in core if part and not is_noise_genre(part)]
     core = clean_conflicting_genres(core)[:limit]

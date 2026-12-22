@@ -131,6 +131,14 @@ def test_genre_lists_are_written_as_one_delimited_cell():
     )
 
 
+def test_genre_output_markers_are_canonically_cased_and_deduped():
+    from services.popularity import popularity_report_service as svc
+
+    assert svc._genre_output_markers_cell(
+        {"genres": "cover; Cover; live; acoustic; instrumental; spoken word"}
+    ) == "Cover; Live; Acoustic; Instrumental"
+
+
 class TestTheMusicBrainzIdDiagnostic:
     def test_an_album_with_multiple_release_ids_is_flagged(self):
         assert svc._mb_id_diagnostic(

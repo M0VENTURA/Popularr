@@ -135,6 +135,10 @@ class Track(Base):
     musicbrainz_albumtype_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
     release_group_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
     discogs_album_id_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    release_mbid_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    album_artist_mbid_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    artist_mbid_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    work_mbid_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
     # ── Local metadata authority / Navidrome reconciliation ───────────────
     # See db/schema.py. A local file-tag correction keeps these fields dirty
     # until a VERIFIED Navidrome import observes the corrected values.

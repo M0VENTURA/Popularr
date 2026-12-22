@@ -414,21 +414,30 @@ def is_playlist_pool_genre(value: Any) -> bool:
     """May ``value`` name a genre PLAYLIST?
 
     False for performance markers (Cover/Live/Acoustic/Remix/Remaster/
-    Instrumental) and for the Christmas/Holiday family — those are appended to
-    a track's genre list as extras, never used as a pooling key of their own.
+    Instrumental), for the Christmas/Holiday family — those are appended to
+    a track's genre list as extras, never used as a pooling key of their own —
+    and for vocabulary-classified moods / geographies / content / junk tags.
     The seasonal playlists are built from ``is_christmas_track`` instead, so a
     Christmas mix still exists without a "Christmas" pool.
     """
-    cleaned = _strip_admin_genre_markers(str(value or "").strip().lower())
+    raw_cleaned = _strip_admin_genre_markers(str(value or "").strip())
+    cleaned = raw_cleaned.lower()
     if not cleaned:
         return False
-    # Chart positions, languages/countries, decade markers and debug flags are
-    # NOT genres — never let one name a playlist. (The canonicalizer already
-    # drops these, but callers can reach this predicate directly.)
+    # Chart positions, languages/countries, decade markers, debug flags and
+    # junk descriptors are NOT genres — never let one name a playlist.
     try:
-        from services.enrichment.genre_normalization import is_noise_genre
+        from services.enrichment.genre_normalization import (
+            is_noise_genre,
+            is_non_genre_value,
+        )
 
-        if is_noise_genre(cleaned):
+        if is_noise_genre(raw_cleaned) or is_non_genre_value(raw_cleaned):
+            return False
+    except Exception:
+        pass
+    try:
+        if is_junk_genre(raw_cleaned):
             return False
     except Exception:
         pass
@@ -498,6 +507,11 @@ def playlist_pool_genres(
         name = str(text or "").strip()
         if not name or not is_playlist_pool_genre(name):
             continue
+        try:
+            if is_junk_genre(name):
+                continue
+        except Exception:
+            pass
         key = name.casefold()
         if key in seen:
             continue
@@ -738,13 +752,18 @@ _JUNK_GENRE_WORDS: frozenset[str] = frozenset({
     "party", "danceable", "melancholy", "mood", "moody", "relaxing",
     "chill", "chillout", "ambient chill", "study", "sleep", "workout",
     "work", "driving", "running", "gym", "morning", "evening", "nighttime",
+    # Report junk: descriptive tags, artist names and non-genre labels.
+    "remark", "catchy", "humorous", "humor", "club", "ai slop",
+    "female vocal", "female vocals", "female vocalist", "female vocalists",
+    "male vocalist", "male vocalists", "delaware",
+    "tzuyu", "seventeen", "exo", "txt",
 })
 _JUNK_GENRE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^\d{3,4}$"),
+    re.compile(r"^\d+$"),
     re.compile(r"^\d+\s*'s$"),
     re.compile(r"^(19|20)\d{2}s?$"),
     re.compile(r"^\d{2}s$"),
-    re.compile(r"^(my|the|a|an)\b", re.IGNORECASE),
+    re.compile(r"^(my|the|a|an)\s+\S", re.IGNORECASE),
 )
 
 
@@ -771,6 +790,13 @@ def is_junk_genre(genre: Any, *, enabled: bool | None = None) -> bool:
         return True
     if any(p.search(value) for p in _JUNK_GENRE_PATTERNS):
         return True
+    try:
+        from services.enrichment.genre_normalization import is_non_genre_value
+
+        if is_non_genre_value(value):
+            return True
+    except Exception:
+        pass
     return False
 
 
