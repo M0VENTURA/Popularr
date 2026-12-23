@@ -92,6 +92,44 @@ def test_the_new_windows_render_in_scan_behaviour():
         assert key in template
 
 
+def test_provider_refresh_due_uses_completed_cover_verdicts(monkeypatch):
+    import helpers.config_helpers as ch
+
+    monkeypatch.setattr(
+        ch,
+        "get_config",
+        lambda: {"api_integrations": {"discogs": {}}},
+    )
+    _set_features(
+        monkeypatch,
+        {
+            "musicbrainz_genre_skip_days": 30,
+            "discogs_genre_skip_days": 30,
+            "cover_detection_enabled": True,
+        },
+    )
+    old = datetime.now(timezone.utc) - timedelta(days=400)
+    base = {"title": "Song", "artist": "Artist"}
+    assert scan_stage_runner._provider_refresh_due(
+        [{**base, "cover_last_checked": old}], {}
+    ) is False, "a completed negative verdict must not stay due forever"
+    assert scan_stage_runner._provider_refresh_due(
+        [
+            {
+                **base,
+                "title": "Song (The Original Cover)",
+                "is_cover": 1,
+                "original_cover_artist": "The Original",
+                "cover_last_checked": old,
+            }
+        ],
+        {},
+    ) is False, "a completed consistent positive verdict must not be due"
+    assert scan_stage_runner._provider_refresh_due([base], {}) is True, (
+        "a track with no completed verdict still needs cover detection"
+    )
+
+
 def test_metadata_skip_still_runs_due_genre_provider(monkeypatch):
     import helpers.config_helpers as ch
 

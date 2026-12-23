@@ -12,7 +12,11 @@ Reduces API calls during repeated scans.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import re
 from typing import Any
+
+
+_COVER_SUFFIX_RE = re.compile(r"\(([^)]+?)\s+cover\)\s*$", re.IGNORECASE)
 
 
 def _get_mature_cutoff_years() -> int:
@@ -274,12 +278,13 @@ def singles_detection_is_fresh(track: dict[str, Any], *, now: datetime | None = 
     return (ref - ts).total_seconds() < ttl_hours * 3600
 
 
-#: A confirmed COVER keeps its verdict; only an unresolved one is re-checked.
+#: A confirmed COVER is reused only when its stored evidence is consistent.
 #:
-#: The deep album pass deliberately re-verifies a positive verdict (a stale
-#: "(X Cover)" attribution must be able to heal), so this gate must never
-#: suppress it. ``cover_detector_impl`` uses the same configurable window for
-#: its own ``_checked_fresh``; sharing the getter keeps the two from disagreeing.
+#: The deep album pass decides that itself: weak or contradictory positives are
+#: re-checked, while a scanner-written verdict whose title suffix matches the
+#: stored original honors the configured window. ``cover_detector_impl`` uses
+#: the same configurable window for its own ``_checked_fresh``; sharing the
+#: getter keeps the two from disagreeing.
 COVER_RECHECK_DAYS = 90
 
 
@@ -339,28 +344,79 @@ def provider_lookup_is_fresh(
     return (ref - ts).total_seconds() < window_days * 86400
 
 
+def _cover_suffix_artist(title: Any) -> str:
+    match = _COVER_SUFFIX_RE.search(str(title or ""))
+    return str(match.group(1)).strip() if match else ""
+
+
+def _same_artist_name(left: str, right: str) -> bool:
+    try:
+        from helpers.normalization_service import (
+            names_match,
+            normalize_string,
+            normalize_unicode_punctuation,
+        )
+
+        if names_match(left, right):
+            return True
+        return (
+            normalize_string(normalize_unicode_punctuation(left))
+            == normalize_string(normalize_unicode_punctuation(right))
+        )
+    except Exception:
+        return str(left or "").strip().casefold() == str(right or "").strip().casefold()
+
+
+def cover_verdict_is_complete(track: dict[str, Any]) -> bool:
+    """True when cover detection has a successfully completed verdict.
+
+    ``cover_last_checked`` is only stamped after a completed assessment (and is
+    deliberately left unset when the pass was incomplete). A positive verdict
+    also needs its stored original and matching ``"(X Cover)"`` title suffix,
+    so a half-written or contradictory flag is not treated as settled.
+    """
+    if not isinstance(track, dict):
+        return False
+    if track.get("cover_manual_override"):
+        return True
+    if not track.get("cover_last_checked"):
+        return False
+
+    raw_flag = track.get("is_cover")
+    if isinstance(raw_flag, str):
+        flagged = raw_flag.strip().lower() not in ("", "0", "false", "no")
+    else:
+        flagged = bool(raw_flag)
+    original = str(track.get("original_cover_artist") or "").strip()
+    if not flagged:
+        return not original
+
+    try:
+        from helpers.normalization_service import is_track_artist_placeholder
+    except Exception:
+        is_track_artist_placeholder = lambda value: not str(value or "").strip()
+
+    if not original or is_track_artist_placeholder(original):
+        return False
+    performer = str(track.get("artist") or "").strip()
+    if (
+        performer
+        and not is_track_artist_placeholder(performer)
+        and _same_artist_name(original, performer)
+    ):
+        return False
+    suffix = _cover_suffix_artist(track.get("title"))
+    return bool(suffix) and _same_artist_name(suffix, original)
+
+
 def cover_verdict_is_fresh(track: dict[str, Any], *, now: datetime | None = None) -> bool:
-    """True when this track's cover verdict is settled and need not be re-derived.
+    """Legacy time-window check for a negative cover verdict.
 
-    ⚠️ THE MISSING HALF OF THE SINGLES FIX. ``singles_detection_is_fresh`` stops
-    a completed "not a single" from being re-detected on every scan; cover
-    detection had no equivalent, so every non-forced scan re-ran
-    ``detect_cover_song`` for EVERY track. For a track carrying a ``work_mbid``
-    that path builds a fresh ``CoverDetector`` and fans out work-relations,
-    recording-relations and Last.fm listener lookups — up to ~50 requests each,
-    with all of the detector's per-instance caches thrown away every time.
-
-    ``cover_last_checked`` is already stamped by the deep pass on NEGATIVE
-    results too (``cover_detector_impl._persist_checked``), which is exactly what
-    makes "this is not a cover" cacheable.
-
-    ⚠️ WHAT THIS MUST NOT SUPPRESS — the caller still needs the block to run for:
-
-    * a POSITIVE verdict, because the deep pass re-verifies positives by design
-      and freezing one would lock in a stale "(X Cover)" attribution;
-    * a title that still carries cover WORDING, since stripping that suffix is
-      the other job the block does and it is not a detection at all;
-    * a manual override, which is handled below as always-settled.
+    Production cover gates use :func:`cover_verdict_is_complete`: non-forced
+    scans only run cover detection on tracks with no successfully completed
+    verdict, regardless of the verdict's age. This helper remains for callers
+    and compatibility tests that still ask whether a negative stamp is inside
+    the configured day window.
     """
     if track.get("cover_manual_override"):
         # A human decided; never spend a request to second-guess it.

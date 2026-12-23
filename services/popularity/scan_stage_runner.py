@@ -1756,16 +1756,17 @@ def _provider_refresh_due(
     """True when a skipped metadata/genre album still has a provider check due.
 
     The Metadata Scan Window skips an album's metadata work, but the MusicBrainz
-    genre, Discogs genre and cover windows are independent per-track clocks. If
-    any of those is due, the runner runs a provider-refresh-only pass instead of
-    skipping the album outright (and suppresses the normal metadata updates).
+    genre, Discogs genre and cover checks are independent per-track gates. If
+    any of those is due (including a track with no completed cover verdict),
+    the runner runs a provider-refresh-only pass instead of skipping the album
+    outright (and suppresses the normal metadata updates).
     """
     if not tracks:
         return False
     try:
         from helpers.config_helpers import get_config, get_feature
         from services.popularity.popularity_cache_policy import (
-            cover_verdict_is_fresh,
+            cover_verdict_is_complete,
             discogs_genre_window_days,
             musicbrainz_genre_window_days,
             provider_lookup_is_fresh,
@@ -1821,12 +1822,7 @@ def _provider_refresh_due(
             return True
 
         if cover_enabled and not skip_covers:
-            if (
-                not track.get("cover_manual_override")
-                and not track.get("is_cover")
-                and not track.get("original_cover_artist")
-                and not cover_verdict_is_fresh(track)
-            ):
+            if not cover_verdict_is_complete(track):
                 return True
     return False
 

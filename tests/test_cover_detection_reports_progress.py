@@ -265,7 +265,7 @@ class TestTheFindingsAndSummary:
         assert summary, f"no summary emitted: {unified}"
         line = summary[-1]
         assert "checked=" in line, f"the summary does not say what was checked: {line}"
-        assert "settled-in-window=" in line, line
+        assert "settled-verdict=" in line, line
         assert "already-confirmed=" in line, line
 
     def test_a_reconfirmed_album_reports_its_covers_not_zero(self, monkeypatch, logged):

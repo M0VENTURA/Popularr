@@ -475,6 +475,7 @@ def clear_track_cover_verdict(
                     "original_cover_artist = NULL, "
                     "is_cover_reason = :reason, "
                     "cover_manual_override = :lock, "
+                    "cover_last_checked = NULL, "
                     "title = :title, "
                     # Drop the stale marker from BOTH genre columns. Without
                     # this the row still DISPLAYS a Cover genre after the verdict

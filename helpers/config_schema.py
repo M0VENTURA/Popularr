@@ -2648,8 +2648,9 @@ _SCAN_BEHAVIOUR_FIELDS: tuple[ConfigField, ...] = (
     _scan_feature(
         "cover_detection_recheck_days", "Cover Detection Window (days)", 90,
         min=0, max=365,
-        help="Tracks checked for cover-status within this many days are skipped "
-             "by that provider pass. Set to <strong>0 to always check</strong>. "
+        help="Legacy cover recheck window. Non-forced scans now skip tracks with "
+             "a successfully completed cover verdict regardless of its age; "
+             "forced cover detection rechecks them. "
              "Independent of the Metadata scan window. Default: <strong>90</strong>",
     ),
     _scan_feature(

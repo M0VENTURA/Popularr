@@ -1718,6 +1718,7 @@ def _resolve_track_mb_metadata(
             _from_batch = bool(mb_data)
             _resolution_attempted = bool(mb_data) or _needs_work_lookup
             _batch_mb_snapshot = mb_data
+            _lookup_returned_metadata = False
 
             if not mb_data or _needs_work_lookup:
                 _track_mbid = _as_str(
@@ -1780,6 +1781,7 @@ def _resolve_track_mb_metadata(
                         on_miss=_stamp_recording_mbid_miss,
                     )
                     if _looked_up_mb_data:
+                        _lookup_returned_metadata = True
                         mb_data = _looked_up_mb_data
                     elif not _batch_mb_snapshot:
                         mb_data = _looked_up_mb_data
@@ -1789,9 +1791,18 @@ def _resolve_track_mb_metadata(
                     _resolution_attempted = True
                 _from_batch = bool(mb_data) and mb_data is _batch_mb_snapshot
                 try:
+                    # A lookup that returned metadata COMPLETED. A concurrent
+                    # MusicBrainz request tripping the shared breaker during
+                    # the same window must not erase this row's completion
+                    # stamp: a recording with no work relation would otherwise
+                    # remain "missing work MBID" and force the album to rerun
+                    # on every scan.
                     _resolution_outage = bool(
-                        int(_mb_circuit_drops() or 0) > _drops_before_resolution
-                        or float(_mb_remaining_seconds() or 0.0) > 0.0
+                        not _lookup_returned_metadata
+                        and (
+                            int(_mb_circuit_drops() or 0) > _drops_before_resolution
+                            or float(_mb_remaining_seconds() or 0.0) > 0.0
+                        )
                     )
                 except Exception:
                     _resolution_outage = False
@@ -3840,20 +3851,29 @@ def process_track(
     # work-rels, recording-rels and Last.fm listener lookups (up to ~50 requests)
     # per track, discarding the detector's per-instance caches each time.
     #
-    # ``cover_last_checked`` already records completion — the deep pass stamps it
-    # on NEGATIVE results too (``_persist_checked``), which is what makes a
-    # "not a cover" cacheable. Positives are deliberately NOT skipped here: the
-    # deep pass re-verifies them by design, and suppressing that would freeze a
-    # stale verdict.
+    # ``cover_last_checked`` records only a successfully completed assessment —
+    # the deep pass stamps it on NEGATIVE results too (``_persist_checked``),
+    # but deliberately leaves it unset when the pass was incomplete. A quick
+    # positive verdict carries no completion stamp and is still confirmed by
+    # the deep pass.
     _cover_settled = False
     if not _force_covers:
         try:
             # Imported locally, exactly as the singles freshness check is.
             from services.popularity.popularity_cache_policy import (
-                cover_verdict_is_fresh,
+                cover_verdict_is_complete,
             )
 
-            _cover_settled = cover_verdict_is_fresh(track)
+            _cover_completion_track = track
+            _snapshots = options.get("_db_snapshots")
+            if isinstance(_snapshots, dict):
+                _snapshot = _snapshots.get(track_id) or _snapshots.get(str(track_id))
+                if isinstance(_snapshot, dict) and _snapshot.get("title"):
+                    _cover_completion_track = {
+                        **track,
+                        "title": _snapshot.get("title"),
+                    }
+            _cover_settled = cover_verdict_is_complete(_cover_completion_track)
         except Exception:
             # A broken policy import must not stop cover detection from running.
             _cover_settled = False
@@ -4051,27 +4071,26 @@ def process_track(
                     )
                 # ── STAMP COMPLETION ON A SETTLED NEGATIVE ──────────────────
                 #
-                # ``cover_verdict_is_fresh`` can only skip the quick check if
-                # something RECORDS that the check ran. The deep pass stamps
-                # negatives via ``_persist_checked``, but the quick path never
-                # did — so on a library whose deep pass has not covered a track,
-                # nothing was ever cacheable.
+                # ``cover_verdict_is_complete`` can only skip the quick check if
+                # something RECORDS that the check completed. The deep pass
+                # stamps negatives via ``_persist_checked``, but the quick path
+                # never did — so on a library whose deep pass has not covered a
+                # track, nothing was ever cacheable.
                 #
                 # ⚠️ NOT when the cover WORDING was stripped: that branch says the
                 # title needs the deep pass to decide, so marking it settled
                 # would freeze an unverified title. And not on a positive
-                # verdict — positives are re-verified by design (see
-                # ``cover_verdict_is_fresh``).
+                # verdict — a quick positive carries no completion stamp.
                 if (
                     not is_cover
                     # ⚠️ ONLY A CONCLUSIVE NEGATIVE IS CACHEABLE. The shallow
                     # quick detector returns ``no_match`` for almost every
                     # track (no work/ISRC evidence is loaded this early). Stamping
                     # that as ``cover_last_checked`` made ``detect_covers_for_album``
-                    # skip the whole album as “settled-in-window” — especially
-                    # devastating on Various Artists compilations, which are full
-                    # of covers. The deep pass (work relations / ISRC / writer
-                    # evidence) owns negative stamps via ``_persist_checked``.
+                    # skip the whole album as “settled” — especially devastating on
+                    # Various Artists compilations, which are full of covers. The
+                    # deep pass (work relations / ISRC / writer evidence) owns
+                    # negative stamps via ``_persist_checked``.
                     and reason == "work_original"
                     and not _cover_wording_removed
                     and not _cover_manual_override

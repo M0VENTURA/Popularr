@@ -10,10 +10,10 @@ written by an older buggy detection could therefore survive every scan.
 
 TWO RULES, pinned here:
 
-1. A POSITIVE verdict is always re-assessed. The freshness window still protects
-   negative verdicts (an unflagged track checked recently is not re-checked),
-   but "this IS a cover" is a claim the detector must stand behind on the
-   current pass — positive verdicts are a small fraction of a library.
+1. A POSITIVE verdict without consistent stored evidence is always re-assessed.
+   The freshness window protects negative verdicts and scanner-written covers
+   whose "(X Cover)" title matches the stored original artist. Weak or
+   contradictory positives are still re-checked so a wrong flag can heal.
 2. Clearing a verdict clears the AUDIO FILE's ``IS_COVER`` /
    ``ORIGINAL_COVER_ARTIST`` tags too. Leaving them on disk let the next
    Navidrome import read them back and restore the flag the scan had cleared.
@@ -21,6 +21,8 @@ TWO RULES, pinned here:
 from __future__ import annotations
 
 from contextlib import contextmanager
+
+import pytest
 
 import services.enrichment.cover_detector_impl as impl
 from services.enrichment.cover_detector_impl import CoverDetector
@@ -164,6 +166,169 @@ class TestPositiveVerdictsAreReassessed:
 # ---------------------------------------------------------------------------
 # 2. A re-confirmed verdict is not rewritten
 # ---------------------------------------------------------------------------
+
+
+class TestCompletedPositiveVerdictsSkipNonForcedScans:
+    @pytest.fixture(autouse=True)
+    def _closed_mb_breaker(self, monkeypatch):
+        import api_clients.musicbrainz_http as mbhttp
+
+        monkeypatch.setattr(mbhttp, "circuit_remaining_seconds", lambda: 0.0)
+        monkeypatch.setattr(mbhttp, "circuit_drop_count", lambda: 0)
+
+    @staticmethod
+    def _track(**extra):
+        return {
+            "id": "t1",
+            "title": "Own Song (The Original Cover)",
+            "artist": "Real Artist",
+            "work_mbid": "work-1",
+            **extra,
+        }
+
+    def test_a_completed_consistent_cover_is_settled_without_network_work(self):
+        state = {
+            "t1": {
+                "cover_last_checked": FUTURE,
+                "is_cover": 1,
+                "original_cover_artist": "The Original",
+                "cover_manual_override": False,
+            }
+        }
+        det = _detector(state)
+        det._detect_via_work_id = lambda **kwargs: (_ for _ in ()).throw(
+            AssertionError("a settled cover must not fan out to MusicBrainz")
+        )
+        captured = _capture_clear(det)
+
+        det.detect_covers_for_album(
+            "Album", "Real Artist",
+            [self._track(_cover_recheck=True)],
+        )
+
+        assert "t1" in captured["fresh_skipped"]
+        assert det.last_pass_counts["cover_total"] == 1
+        assert det.last_pass_counts["new_count"] == 0
+
+    def test_an_old_completed_cover_is_still_settled(self):
+        state = {
+            "t1": {
+                "cover_last_checked": "2000-01-01 00:00:00",
+                "is_cover": 1,
+                "original_cover_artist": "The Original",
+                "cover_manual_override": False,
+            }
+        }
+        det = _detector(state)
+        det._detect_via_work_id = lambda **kwargs: (_ for _ in ()).throw(
+            AssertionError("non-forced scans must reuse a completed verdict")
+        )
+        captured = _capture_clear(det)
+
+        det.detect_covers_for_album("Album", "Real Artist", [self._track()])
+
+        assert "t1" in captured["fresh_skipped"]
+
+    def test_an_old_completed_non_cover_is_still_settled(self):
+        state = {
+            "t1": {
+                "cover_last_checked": "2000-01-01 00:00:00",
+                "is_cover": 0,
+                "original_cover_artist": None,
+                "cover_manual_override": False,
+            }
+        }
+        det = _detector(state)
+        det._detect_via_work_id = lambda **kwargs: (_ for _ in ()).throw(
+            AssertionError("a completed negative verdict must be reused")
+        )
+        captured = _capture_clear(det)
+
+        det.detect_covers_for_album(
+            "Album", "Real Artist",
+            [{"id": "t1", "title": "Own Song", "artist": "Real Artist"}],
+        )
+
+        assert "t1" in captured["fresh_skipped"]
+
+    def test_a_cover_without_completion_stamp_is_still_assessed(self):
+        state = {
+            "t1": {
+                "cover_last_checked": None,
+                "is_cover": 1,
+                "original_cover_artist": "The Original",
+                "cover_manual_override": False,
+            }
+        }
+        det = _detector(state)
+        det._resolve_album_release_mbid = lambda *a, **k: ""
+        det._resolve_recording_mbid = lambda *a, **k: None
+        checked: list[dict] = []
+        det._detect_via_work_id = lambda **kwargs: checked.append(kwargs)
+        captured = _capture_clear(det)
+
+        det.detect_covers_for_album("Album", "Real Artist", [self._track()])
+
+        assert checked, "an uncompleted detection is not a finished verdict"
+        assert "t1" not in captured["fresh_skipped"]
+
+    def test_a_mismatched_title_suffix_is_not_settled(self):
+        state = {
+            "t1": {
+                "cover_last_checked": FUTURE,
+                "is_cover": 1,
+                "original_cover_artist": "The Original",
+                "cover_manual_override": False,
+            }
+        }
+        det = _detector(state)
+        det._resolve_album_release_mbid = lambda *a, **k: ""
+        det._resolve_recording_mbid = lambda *a, **k: None
+        det._detect_via_work_id = lambda **kwargs: None
+        captured = _capture_clear(det)
+
+        det.detect_covers_for_album(
+            "Album", "Real Artist",
+            [self._track(title="Own Song (Wrong Artist Cover)")],
+        )
+
+        assert "t1" not in captured["fresh_skipped"], (
+            "a title suffix naming someone other than the stored original must "
+            "be re-assessed so the contradiction can be repaired"
+        )
+
+    def test_completion_requires_a_successful_timestamp(self):
+        from services.popularity.popularity_cache_policy import (
+            cover_verdict_is_complete,
+        )
+
+        base = {
+            "id": "t1",
+            "title": "Own Song (The Original Cover)",
+            "artist": "Real Artist",
+            "is_cover": 1,
+            "original_cover_artist": "The Original",
+        }
+        assert cover_verdict_is_complete(base) is False
+        assert cover_verdict_is_complete(
+            {**base, "cover_last_checked": FUTURE}
+        ) is True
+        assert cover_verdict_is_complete(
+            {"id": "t1", "is_cover": 0, "cover_last_checked": FUTURE}
+        ) is True
+        assert cover_verdict_is_complete(
+            {
+                "id": "t1",
+                "is_cover": 0,
+                "original_cover_artist": "The Original",
+                "title": "Own Song (The Original Cover)",
+                "artist": "Real Artist",
+                "cover_last_checked": FUTURE,
+            }
+        ) is False
+        assert cover_verdict_is_complete(
+            {"id": "t1", "cover_manual_override": True}
+        ) is True
 
 
 class TestReconfirmedVerdictsAreNotRewritten:

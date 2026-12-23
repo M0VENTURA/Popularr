@@ -44,6 +44,13 @@ class TestTheClearAlsoRemovesTheGenre:
                 "other genres instead of filtering one out"
             )
 
+    def test_the_clear_drops_the_completion_stamp(self) -> None:
+        src = inspect.getsource(cds.clear_track_cover_verdict)
+        assert "cover_last_checked = NULL" in src, (
+            "a manually cleared track must have no completed verdict, or a "
+            "non-forced scan would skip it"
+        )
+
     def test_only_the_cover_marker_is_removed(self) -> None:
         """Live / Acoustic / Remaster are SEPARATE verdicts, not ours to clear."""
         src = inspect.getsource(cds.clear_track_cover_verdict)

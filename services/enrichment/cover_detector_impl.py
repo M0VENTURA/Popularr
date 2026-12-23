@@ -178,8 +178,6 @@ _COMPILATION_ARTIST_NAMES = frozenset({
     "various artists", "various", "v/a", "va", "compilation", "soundtrack",
 })
 
-COVER_RECHECK_DAYS = 90
-
 # Maximum cover-relation hops followed when resolving a cover of a cover.
 _MAX_COVER_CHAIN_DEPTH = 6
 
@@ -260,19 +258,6 @@ def _is_transient_mb_error(exc: BaseException) -> bool:
             "remote", "reset", "http",
         )
     ) or isinstance(exc, (ConnectionError, TimeoutError, OSError))
-
-
-def _checked_fresh(checked_ts: Any) -> bool:
-    """True when the cover-verdict timestamp is within the configured window."""
-    try:
-        from services.popularity.popularity_cache_policy import (
-            cover_recheck_days,
-            provider_lookup_is_fresh,
-        )
-
-        return provider_lookup_is_fresh(checked_ts, cover_recheck_days())
-    except Exception:
-        return False
 
 
 def _extract_track_year(track: dict[str, Any]) -> int | None:
@@ -2182,23 +2167,19 @@ class CoverDetector:
                 # timestamp says "checked recently", but the evidence the
                 # title-hint step needs only exists on THIS pass.
                 #
-                # ⚠️ THE FRESHNESS WINDOW ONLY PROTECTS NEGATIVE VERDICTS.
-                # A track already flagged as a cover is ALWAYS re-verified,
-                # however recently it was checked. Previously a stored verdict
-                # was trusted FOREVER (and re-stamped on every scan), so a
-                # wrong flag — e.g. one written by the compilation bug — could
-                # never be corrected: the deep pass skipped it, and the Great
-                # Covers playlist kept picking it up. Positive verdicts are a
-                # small fraction of a library, so re-checking them is cheap;
-                # leaving a false one is not.
-                if (
-                    not track.get("_cover_recheck")
-                    and not self._is_cover_flagged(track)
-                    and _checked_fresh(
-                        track.get("cover_last_checked")
-                        or (_stored_state.get(tid) or {}).get("cover_last_checked")
+                # On a non-forced scan only tracks WITHOUT a successfully
+                # completed verdict are checked. The completion timestamp is
+                # stamped only after a completed pass; a weak or contradictory
+                # positive (no original, self-referential original, or a title
+                # suffix naming someone else) is not a completed verdict and is
+                # re-assessed. A forced scan bypasses this gate entirely.
+                try:
+                    from services.popularity.popularity_cache_policy import (
+                        cover_verdict_is_complete,
                     )
-                ):
+                except Exception:
+                    cover_verdict_is_complete = lambda _t: False
+                if cover_verdict_is_complete(track):
                     _fresh_skipped.add(tid)
                     seen_track_ids.add(tid)
                     continue
@@ -2948,7 +2929,7 @@ class CoverDetector:
         # failed detection even though the breakdown said already-confirmed=11.
         # ``new`` keeps the distinction visible; the leading number is the total.
         _already_confirmed = len(_verified_existing_ids) + sum(
-            1 for tid in _confirmed_skipped
+            1 for tid in (_confirmed_skipped | _fresh_skipped)
             if self._is_cover_flagged(tracks_by_id.get(tid) or {})
         )
         _cover_total = len(cover_results) + _already_confirmed
@@ -2971,7 +2952,7 @@ class CoverDetector:
         log_unified(
             f"[COVER_DETECT] {artist} - {album}: {_cover_total} cover(s) "
             f"(new={len(cover_results)}) | "
-            f"checked={_checked}, settled-in-window={len(_fresh_skipped)}, "
+            f"checked={_checked}, settled-verdict={len(_fresh_skipped)}, "
             f"already-confirmed={_already_confirmed}"
             + (f", titles-repaired={len(_repaired_titles)}" if _repaired_titles else "")
             + (

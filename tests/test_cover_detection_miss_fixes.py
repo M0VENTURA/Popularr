@@ -364,3 +364,50 @@ class TestMetadataScanFillsMissingWorkMbid:
         }
         _result, calls2 = self._resolve(monkeypatch, recently_checked)
         assert calls2 == []
+
+    def test_a_successful_lookup_stamps_work_absence_despite_an_open_breaker(
+        self, monkeypatch
+    ):
+        """A concurrent 503 must not erase a completed row's check stamp.
+
+        Without the stamp, a recording that genuinely has no MusicBrainz work
+        relation stays "missing work MBID" and forces the whole album to rerun
+        on every scan.
+        """
+        from services.popularity.stages import track_stage
+
+        monkeypatch.setattr(track_stage, "_mb_circuit_drops", lambda: 1)
+        monkeypatch.setattr(track_stage, "_mb_remaining_seconds", lambda: 8.0)
+
+        class _MB:
+            def lookup_recording_metadata(self, *a, **k):
+                return {
+                    "recording_mbid": "rec-1",
+                    "title": "In Cold Blood",
+                    "artist": "Violet Orlandi",
+                    "confidence": 1.0,
+                }
+
+            def get_composers_for_recording(self, *a, **k):
+                return []
+
+        monkeypatch.setattr(track_stage, "get_shared_mb_service", lambda: _MB())
+        result = track_stage._resolve_track_mb_metadata(
+            track_id="t1",
+            track={
+                "id": "t1",
+                "title": "In Cold Blood",
+                "artist": "Violet Orlandi",
+                "recording_mbid": "rec-1",
+                "musicbrainz_genres": ["Rock"],
+                "musicbrainz_workid": "",
+            },
+            track_title="In Cold Blood",
+            track_artist="Violet Orlandi",
+            frozen_track=False,
+            force_meta=False,
+            options={},
+        )
+
+        assert "musicbrainz_workid" not in result["payload"]
+        assert "work_mbid_checked_at" in result["payload"]

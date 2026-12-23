@@ -314,7 +314,7 @@ class TestCoverVerdictFreshness:
 
         stage = importlib.import_module("services.popularity.stages.track_stage")
         src = inspect.getsource(stage.process_track)
-        assert "cover_verdict_is_fresh" in src
+        assert "cover_verdict_is_complete" in src
 
 
 # ---------------------------------------------------------------------------
