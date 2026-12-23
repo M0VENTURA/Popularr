@@ -6,9 +6,10 @@ and the collection-wide export on the Config page: the full popularity row set
 the combined score, the star rating and the single-detection verdict — so the
 numbers can be sorted and filtered in a spreadsheet instead of read off a
 screen. It also carries ``last_scanned`` (the newest Last.fm/ListenBrainz fetch
-for the row) so a reader can tell whether the numbers are current or stale, and
-the per-source genre fields (ListenBrainz, MusicBrainz, Last.fm, Discogs) plus
-the final chosen genre so a reader can see where a track's genre came from.
+for the row) so a reader can tell whether the numbers are current or stale, the
+per-source genre fields (ListenBrainz, MusicBrainz, Last.fm, Discogs) plus the
+final chosen genre so a reader can see where a track's genre came from, and the
+mood/audio/version fields used by playlist similarity matching.
 
 All three scopes share ONE query and ONE ordering rule. The album report is a
 subset of the artist report at the same ordering, and the artist report is a
@@ -135,6 +136,25 @@ POPULARITY_REPORT_COLUMNS: tuple[str, ...] = (
     "last_scanned",
     "lastfm_last_updated",
     "listenbrainz_last_updated",
+    # Playlist/matching inputs: identity/version flags, mood, audio features,
+    # and audio-derived genres. These let a generated playlist be built from
+    # the exported file instead of requiring the live database.
+    "recording_mbid",
+    "canonical_song_id",
+    "musicbrainz_workid",
+    "version_class",
+    "is_cover",
+    "is_remix",
+    "alternate_take",
+    "rating_manual",
+    "mood",
+    "mood_confidence",
+    "mood_source",
+    "mood_last_updated",
+    "bpm",
+    "danceability",
+    "essentia_genres",
+    "essentia_last_updated",
 )
 
 #: Explicit CSV -> SQL -> authoritative-source map (SPEC Phase 5 C).
@@ -234,6 +254,10 @@ _POPULARITY_REPORT_SELECT = """
            single_sources, single_sources_used,
            is_live, popularity_frozen,
            lastfm_last_updated, listenbrainz_last_updated,
+           recording_mbid, canonical_song_id, musicbrainz_workid,
+           version_class, is_cover, is_remix, alternate_take, rating_manual,
+           mood, mood_confidence, mood_source, mood_last_updated,
+           bpm, danceability, essentia_genres, essentia_last_updated,
            id
     FROM tracks
     WHERE {where}
@@ -263,6 +287,7 @@ _GENRE_COLUMNS: frozenset[str] = frozenset(
         "discogs_genres",
         "wikidata_genres",
         "audiodb_genres",
+        "essentia_genres",
         "genres",
     }
 )

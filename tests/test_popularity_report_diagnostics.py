@@ -94,6 +94,78 @@ def test_every_new_report_column_is_actually_selected():
     assert (selected - non_report_keys) <= set(svc.POPULARITY_REPORT_COLUMNS)
 
 
+def test_matching_features_are_written_and_formatted():
+    import csv
+    import io
+
+    matching_columns = {
+        "recording_mbid",
+        "canonical_song_id",
+        "musicbrainz_workid",
+        "version_class",
+        "is_cover",
+        "is_remix",
+        "alternate_take",
+        "rating_manual",
+        "mood",
+        "mood_confidence",
+        "mood_source",
+        "mood_last_updated",
+        "bpm",
+        "danceability",
+        "essentia_genres",
+        "essentia_last_updated",
+    }
+    assert matching_columns <= set(svc.POPULARITY_REPORT_COLUMNS)
+    select_block = svc._POPULARITY_REPORT_SELECT.split("FROM tracks")[0]
+    selected = {
+        name.strip()
+        for name in select_block.replace("SELECT", "").split(",")
+        if name.strip()
+    }
+    assert matching_columns <= selected
+
+    from sqlalchemy import text
+    from db.engine import db_session as _db_session
+
+    with _db_session() as session:
+        session.execute(text("DELETE FROM tracks"))
+        session.execute(
+            text(
+                "INSERT INTO tracks (id, title, artist, album, album_artist, stars, "
+                "recording_mbid, canonical_song_id, musicbrainz_workid, version_class, "
+                "is_cover, is_remix, alternate_take, rating_manual, "
+                "mood, mood_confidence, mood_source, bpm, danceability, "
+                "essentia_genres) VALUES "
+                "('match-1', 'Song', 'Artist', 'Album', 'Artist', 5, "
+                "'rec-1', 'canon-1', 'work-1', 'studio', "
+                "1, 0, 0, 1, 'Dark; Melancholic', 0.82, 'essentia', 92.5, 0.44, "
+                "'[\"Gothic Metal\", \"Darkwave\"]')"
+            )
+        )
+        session.commit()
+
+    try:
+        rows = list(csv.DictReader(io.StringIO(svc.build_popularity_report())))
+    finally:
+        with _db_session() as session:
+            session.execute(text("DELETE FROM tracks"))
+            session.commit()
+
+    row = rows[0]
+    assert row["recording_mbid"] == "rec-1"
+    assert row["canonical_song_id"] == "canon-1"
+    assert row["musicbrainz_workid"] == "work-1"
+    assert row["version_class"] == "studio"
+    assert row["is_cover"] == "1"
+    assert row["mood"] == "Dark; Melancholic"
+    assert row["mood_confidence"] == "0.82"
+    assert row["mood_source"] == "essentia"
+    assert row["bpm"] == "92.5"
+    assert row["danceability"] == "0.44"
+    assert row["essentia_genres"] == "Gothic Metal; Darkwave"
+
+
 def test_report_lists_every_genre_source_and_the_final_genre():
     """The config-page export must show where a track's genre came from."""
     columns = set(svc.POPULARITY_REPORT_COLUMNS)
