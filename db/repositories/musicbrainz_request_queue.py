@@ -15,6 +15,61 @@ from db.engine import db_session
 #: future is a legacy/bad timestamp and must not block the global slot.
 _FUTURE_SKEW = timedelta(seconds=60)
 _PENDING_TTL = timedelta(hours=2)
+#: A claimed request is executing, not waiting; the slowest legitimate
+#: MusicBrainz call is ~2 x 30s timeouts plus retry waits. Two minutes is
+#: comfortably above that and recovers a dead/stuck worker ten times faster
+#: than the old 10-minute lease (which blocked the entire global queue).
+_DEFAULT_RUNNING_LEASE_SECONDS = 120.0
+
+
+def running_lease_seconds() -> float:
+    try:
+        value = float(
+            os.getenv(
+                "MUSICBRAINZ_REQUEST_QUEUE_LEASE_SECONDS",
+                str(_DEFAULT_RUNNING_LEASE_SECONDS),
+            )
+            or _DEFAULT_RUNNING_LEASE_SECONDS
+        )
+    except (TypeError, ValueError):
+        value = _DEFAULT_RUNNING_LEASE_SECONDS
+    return max(30.0, min(value, 3600.0))
+
+
+def _parse_utc_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None)
+    if isinstance(value, str):
+        text_value = value.strip().replace("Z", "")
+        for fmt in (
+            "%Y-%m-%d %H:%M:%S.%f",
+            "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%dT%H:%M:%S.%f",
+            "%Y-%m-%dT%H:%M:%S",
+        ):
+            try:
+                return datetime.strptime(text_value, fmt)
+            except ValueError:
+                continue
+    return None
+
+
+def running_row_is_stale(
+    row: dict[str, Any] | None,
+    *,
+    lease_seconds: float | None = None,
+) -> bool:
+    """True when a ``running`` row's claim has outlived the execution lease."""
+    if not isinstance(row, dict):
+        return True
+    if str(row.get("status") or "").lower() != "running":
+        return False
+    started = _parse_utc_timestamp(row.get("started_at"))
+    if started is None:
+        return True
+    now = _utcnow()
+    lease = running_lease_seconds() if lease_seconds is None else float(lease_seconds)
+    return started < now - timedelta(seconds=lease) or started > now + _FUTURE_SKEW
 
 
 def _pending_ttl() -> timedelta:
@@ -75,6 +130,100 @@ def enqueue(
         return False
 
 
+def find_inflight_duplicate(
+    endpoint: str,
+    params: str,
+    *,
+    exclude_request_id: str | None = None,
+    lease_seconds: float | None = None,
+) -> dict[str, Any] | None:
+    """Find a live pending/running row for the same endpoint and params.
+
+    Used to coalesce identical concurrent callers onto one queue execution
+    instead of filling the single global MusicBrainz slot with duplicate rows.
+    Stale/future-dated ``running`` rows are ignored so a crashed worker cannot
+    capture every new caller.
+    """
+    now = _utcnow()
+    pending_cutoff = now - _pending_ttl()
+    lease = running_lease_seconds() if lease_seconds is None else float(lease_seconds)
+    stale_before = now - timedelta(seconds=lease)
+    future_limit = now + _FUTURE_SKEW
+    try:
+        with db_session() as session:
+            row = session.execute(
+                text(
+                    "SELECT request_id, priority, status, timeout "
+                    "FROM musicbrainz_request_queue "
+                    "WHERE endpoint = :endpoint "
+                    "  AND COALESCE(params, '') = COALESCE(:params, '') "
+                    "  AND ("
+                    "      (status = 'pending' "
+                    "       AND created_at IS NOT NULL "
+                    "       AND created_at >= :pending_cutoff "
+                    "       AND created_at <= :future_limit) "
+                    "   OR (status = 'running' "
+                    "       AND started_at IS NOT NULL "
+                    "       AND started_at >= :stale_before "
+                    "       AND started_at <= :future_limit)"
+                    "  ) "
+                    "  AND (:exclude = '' OR request_id <> :exclude) "
+                    "ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END, "
+                    "         priority ASC, created_at ASC, request_id ASC "
+                    "LIMIT 1"
+                ),
+                {
+                    "endpoint": endpoint,
+                    "params": params,
+                    "exclude": exclude_request_id or "",
+                    "pending_cutoff": pending_cutoff,
+                    "stale_before": stale_before,
+                    "future_limit": future_limit,
+                },
+            ).mappings().first()
+        return dict(row) if row else None
+    except Exception:
+        return None
+
+
+def promote_request_priority(request_id: str, priority: int) -> bool:
+    """Raise a pending row's priority if the joining caller is more urgent."""
+    try:
+        with db_session() as session:
+            result = session.execute(
+                text(
+                    "UPDATE musicbrainz_request_queue "
+                    "SET priority = :priority "
+                    "WHERE request_id = :request_id AND status = 'pending' "
+                    "  AND priority > :priority"
+                ),
+                {"request_id": request_id, "priority": int(priority)},
+            )
+            session.commit()
+            return int(result.rowcount or 0) > 0
+    except Exception:
+        return False
+
+
+def requeue_request(request_id: str) -> bool:
+    """Return a claimed-but-not-executed row to pending without losing it."""
+    try:
+        with db_session() as session:
+            result = session.execute(
+                text(
+                    "UPDATE musicbrainz_request_queue "
+                    "SET status = 'pending', started_at = NULL, completed_at = NULL, "
+                    "    result = NULL, error = NULL "
+                    "WHERE request_id = :request_id AND status = 'running'"
+                ),
+                {"request_id": request_id},
+            )
+            session.commit()
+            return int(result.rowcount or 0) > 0
+    except Exception:
+        return False
+
+
 def peek_next_pending() -> dict[str, Any] | None:
     try:
         with db_session() as session:
@@ -92,7 +241,7 @@ def peek_next_pending() -> dict[str, Any] | None:
         return None
 
 
-def running_request(*, lease_seconds: float = 600.0) -> dict[str, Any] | None:
+def running_request(*, lease_seconds: float | None = None) -> dict[str, Any] | None:
     """Return the live claimed request, if any.
 
     Used so (a) a foreground WebUI call can bypass a slow background row, and
@@ -101,7 +250,8 @@ def running_request(*, lease_seconds: float = 600.0) -> dict[str, Any] | None:
     ignored so a crashed worker cannot block the queue.
     """
     now = _utcnow()
-    stale_before = now - timedelta(seconds=float(lease_seconds or 600.0))
+    lease = running_lease_seconds() if lease_seconds is None else float(lease_seconds)
+    stale_before = now - timedelta(seconds=lease)
     future_limit = now + _FUTURE_SKEW
     try:
         with db_session() as session:
@@ -122,14 +272,15 @@ def running_request(*, lease_seconds: float = 600.0) -> dict[str, Any] | None:
         return None
 
 
-def running_request_exists(*, lease_seconds: float = 600.0) -> bool:
+def running_request_exists(*, lease_seconds: float | None = None) -> bool:
     """True while another process/worker has a live claimed request."""
     return running_request(lease_seconds=lease_seconds) is not None
 
 
-def claim_request(request_id: str, *, lease_seconds: float = 600.0) -> bool:
+def claim_request(request_id: str, *, lease_seconds: float | None = None) -> bool:
     now = _utcnow()
-    stale_before = now - timedelta(seconds=float(lease_seconds or 600.0))
+    lease = running_lease_seconds() if lease_seconds is None else float(lease_seconds)
+    stale_before = now - timedelta(seconds=lease)
     future_limit = now + _FUTURE_SKEW
     try:
         with db_session() as session:

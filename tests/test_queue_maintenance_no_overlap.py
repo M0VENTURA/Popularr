@@ -48,3 +48,27 @@ def test_a_timed_out_hook_is_not_restarted_while_it_is_running(monkeypatch):
     finally:
         orch._RUNNING_MAINTENANCE_HOOKS.clear()
         orch._STUCK_MAINTENANCE_HOOKS.clear()
+
+
+def test_maintenance_hooks_run_at_download_queue_priority(monkeypatch):
+    from services.foreground_priority import PRIORITY_DOWNLOAD_QUEUE, current_priority
+
+    seen: list[int] = []
+
+    def _hook():
+        seen.append(current_priority())
+        return {"success": True}
+
+    monkeypatch.setattr(orch, "_iter_maintenance_hooks", lambda: iter([_hook]))
+    orch._RUNNING_MAINTENANCE_HOOKS.clear()
+    orch._STUCK_MAINTENANCE_HOOKS.clear()
+    try:
+        payload, _ = orch.run_maintenance()
+        assert payload["success"] is True
+    finally:
+        orch._RUNNING_MAINTENANCE_HOOKS.clear()
+        orch._STUCK_MAINTENANCE_HOOKS.clear()
+    assert seen == [PRIORITY_DOWNLOAD_QUEUE], (
+        "download-queue maintenance hooks must keep tier-2 MusicBrainz priority "
+        f"on the executor thread, got {seen}"
+    )

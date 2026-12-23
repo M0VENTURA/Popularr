@@ -46,6 +46,15 @@ from services.infrastructure.api_rate_limiter import get_rate_limiter
 logger = structlog.get_logger(__name__)
 
 
+class MusicBrainzQueueDeferred(Exception):
+    """A claimed queue request was not executed because the breaker opened.
+
+    The dispatcher catches this and returns the row to ``pending`` instead of
+    completing it as an empty answer, so waiters keep waiting and the lookup
+    runs once the breaker closes.
+    """
+
+
 def get_version() -> str:
     try:
         version_file = os.path.join(os.path.dirname(os.path.dirname(__file__)), "VERSION")
@@ -1105,12 +1114,20 @@ class MusicBrainzHttpClient:
             # uses; the caller's retry/breaker handling owns the outage, and
             # ``process_next_request`` will not claim background rows again
             # until the breaker is closed.
-            _record_circuit_drop()
             logger.debug(
-                "MusicBrainz request dropped after queue claim — breaker open",
+                "MusicBrainz request deferred after queue claim — breaker open",
                 endpoint=endpoint,
                 priority=priority,
             )
+            if lookup_id and lookup_id != "-":
+                # The dispatcher puts this row back to pending; it WILL be
+                # answered once the breaker closes, so it is not a dropped
+                # provider answer and must not trip the drop-counter contract.
+                _finish({}, "queue_deferred_breaker")
+                raise MusicBrainzQueueDeferred(
+                    "circuit breaker opened before the queued request ran"
+                )
+            _record_circuit_drop()
             return _finish({}, "dropped_breaker")
 
         # Conditional-GET (audit G7): revalidate an identical request with

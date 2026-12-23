@@ -102,6 +102,35 @@ def test_future_dated_running_row_does_not_block_the_queue():
     assert active is not None and active["request_id"] == "next"
 
 
+def test_running_row_past_lease_does_not_block_the_queue():
+    from datetime import datetime, timedelta, timezone
+
+    repo.enqueue("stuck", priority=3, endpoint="recording/", params="{}", timeout=1.0)
+    repo.enqueue("next", priority=3, endpoint="release/next", params="{}", timeout=1.0)
+    assert repo.claim_request("stuck") is True
+    old = (
+        datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=5)
+    ).strftime("%Y-%m-%d %H:%M:%S")
+    with db_session() as session:
+        session.execute(
+            text(
+                "UPDATE musicbrainz_request_queue SET started_at = :old "
+                "WHERE request_id = 'stuck'"
+            ),
+            {"old": old},
+        )
+        session.commit()
+
+    row = repo.get_request("stuck")
+    assert repo.running_row_is_stale(row) is True
+    assert repo.running_request_exists() is False
+    assert repo.claim_request("next") is True, (
+        "a crashed/stuck worker must not block the queue for the old 10-minute lease"
+    )
+    active = repo.running_request()
+    assert active is not None and active["request_id"] == "next"
+
+
 def test_cleanup_removes_future_running_and_expired_pending_rows():
     from datetime import datetime, timedelta, timezone
 
@@ -271,6 +300,20 @@ def test_queue_dispatched_background_request_drops_instead_of_waiting_for_breake
         "the drop must be counted so callers can tell an outage from a confirmed miss"
     )
 
+    # Inside a real dispatcher lookup scope the same condition must DEFER so
+    # the dispatcher can requeue the row instead of completing it as empty.
+    drops_before = mb.circuit_drop_count()
+    with mq._queue_dispatched_scope(), mb.musicbrainz_lookup_id_scope("queued-1"), priority_mode(3):
+        try:
+            client._get_direct("release-group/", params={"query": "x", "fmt": "json"})
+        except mb.MusicBrainzQueueDeferred:
+            pass
+        else:
+            raise AssertionError("a queued request must defer when the breaker opens")
+    assert mb.circuit_drop_count() == drops_before, (
+        "a requeued request is not a dropped provider answer"
+    )
+
 
 def test_queue_dispatched_request_skips_the_shared_turn_gate(monkeypatch):
     import httpx
@@ -307,6 +350,105 @@ def test_queue_dispatched_request_skips_the_shared_turn_gate(monkeypatch):
         result = client._get_direct("release-group/", params={"query": "x", "fmt": "json"})
     assert result == {"release-groups": []}
     assert session.calls == 1
+
+
+def test_identical_inflight_requests_coalesce_onto_one_row(monkeypatch):
+    import threading
+    import time
+
+    params_json = json.dumps({"query": "same"}, sort_keys=True)
+    repo.enqueue(
+        "existing", priority=3, endpoint="release-group/",
+        params=params_json, timeout=1.0,
+    )
+    monkeypatch.setattr(mq, "_ensure_worker", lambda: None)
+
+    def _complete():
+        time.sleep(0.05)
+        assert repo.claim_request("existing")
+        repo.complete_request("existing", json.dumps({"shared": True}))
+
+    worker = threading.Thread(target=_complete, daemon=True)
+    worker.start()
+    result = mq.submit_and_wait(
+        object(), "release-group/", params={"query": "same"}, timeout=1.0
+    )
+    worker.join(timeout=2.0)
+
+    assert result == {"shared": True}
+    with db_session() as session:
+        count = session.execute(
+            text("SELECT COUNT(*) FROM musicbrainz_request_queue")
+        ).scalar()
+    assert count == 1, "an identical in-flight lookup must not enqueue a second row"
+
+
+def test_joining_a_pending_duplicate_promotes_its_priority(monkeypatch):
+    import threading
+    import time
+
+    repo.enqueue("existing", priority=3, endpoint="release/x", params="{}", timeout=1.0)
+    monkeypatch.setattr(mq, "_ensure_worker", lambda: None)
+
+    def _complete():
+        time.sleep(0.05)
+        repo.claim_request("existing")
+        repo.complete_request("existing", json.dumps({}))
+
+    worker = threading.Thread(target=_complete, daemon=True)
+    worker.start()
+    with foreground_mode(True):
+        mq.submit_and_wait(object(), "release/x", params={}, timeout=1.0)
+    worker.join(timeout=2.0)
+
+    assert repo.get_request("existing")["priority"] == 1, (
+        "a WebUI caller joining a background duplicate must promote it"
+    )
+
+
+def test_joined_waiter_timeout_does_not_cancel_the_shared_request(monkeypatch):
+    repo.enqueue("existing", priority=3, endpoint="release/x", params="{}", timeout=1.0)
+    monkeypatch.setattr(mq, "_ensure_worker", lambda: None)
+    monkeypatch.setattr(mq, "_max_wait_seconds", lambda _timeout: 0.05)
+
+    result = mq.submit_and_wait(object(), "release/x", params={}, timeout=1.0)
+
+    assert result == {}
+    assert repo.get_request("existing")["status"] == "pending", (
+        "one joined caller timing out must leave the shared row alive"
+    )
+
+
+def test_waiter_abandons_a_stale_running_row_as_a_provider_drop(monkeypatch):
+    import api_clients.musicbrainz_http as mb
+
+    repo.enqueue("stale", priority=3, endpoint="release/x", params="{}", timeout=1.0)
+    assert repo.claim_request("stale") is True
+    monkeypatch.setattr(mq, "_ensure_worker", lambda: None)
+    monkeypatch.setattr(repo, "running_row_is_stale", lambda _row: True)
+    drops_before = mb.circuit_drop_count()
+
+    result = mq.submit_and_wait(object(), "release/x", params={}, timeout=1.0)
+
+    assert result == {}
+    assert mb.circuit_drop_count() > drops_before, (
+        "a stale running row must be reported as a dropped provider answer"
+    )
+
+
+def test_dispatcher_requeues_when_breaker_defers_a_claimed_request():
+    from api_clients.musicbrainz_http import MusicBrainzQueueDeferred
+
+    class _DeferredClient:
+        def _get_direct(self, endpoint, *, params=None, timeout=None):
+            raise MusicBrainzQueueDeferred("breaker opened after claim")
+
+    repo.enqueue("defer", priority=3, endpoint="release/x", params="{}", timeout=1.0)
+    assert mq.process_next_request(_DeferredClient()) is True
+
+    row = repo.get_request("defer")
+    assert row["status"] == "pending", "a breaker-race must not complete as empty"
+    assert row["started_at"] is None
 
 
 def test_foreground_request_bypasses_queue_while_another_request_runs():

@@ -252,6 +252,21 @@ def _iter_maintenance_hooks() -> Iterable[MaintenanceFunc]:
             yield func
 
 
+def _run_maintenance_hook(hook: MaintenanceFunc) -> Any:
+    """Run a download-queue maintenance hook at the download-queue priority tier.
+
+    These run on the maintenance executor's worker threads, where ContextVars
+    are NOT inherited from the submitting thread. Without setting the tier here,
+    every MusicBrainz lookup made by check_completed_downloads / metadata
+    completion logged and queued as background priority 3 instead of the
+    download-queue tier 2.
+    """
+    from services.foreground_priority import PRIORITY_DOWNLOAD_QUEUE, priority_mode
+
+    with priority_mode(PRIORITY_DOWNLOAD_QUEUE):
+        return hook()
+
+
 # =============================================================================
 # ITEM NORMALISATION
 # =============================================================================
@@ -810,7 +825,7 @@ def run_maintenance() -> tuple[dict[str, Any], int]:
                 ),
             })
             continue
-        future = _maintenance_executor().submit(hook)
+        future = _maintenance_executor().submit(_run_maintenance_hook, hook)
         _RUNNING_MAINTENANCE_HOOKS[hook_name] = future
         try:
             result = future.result(timeout=_MAINTENANCE_HOOK_TIMEOUT_SECONDS)

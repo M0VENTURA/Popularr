@@ -520,7 +520,9 @@ def fetch_missing_release_tracklist(
 
     try:
         client = get_shared_mb_client()
-        release, _resolved = _resolve_mb_release(client, release_id)
+        release, _resolved = _resolve_mb_release(
+            client, release_id, prefer_release_group=True
+        )
         titles = _tracklist_titles_from_release(release or {})
         if titles:
             _cache_missing_release_tracklist(artist, release_id, titles)
@@ -1117,7 +1119,9 @@ def import_release(artist: str, release_id: str, title: str) -> tuple[dict[str, 
         if not _musicbrainz_available():
             return {"error": "MusicBrainz is currently unavailable; try again shortly"}, 503
         client = get_shared_mb_client()
-        data, _resolved = _resolve_mb_release(client, release_id)
+        data, _resolved = _resolve_mb_release(
+            client, release_id, prefer_release_group=True
+        )
         if not data:
             return {"error": "Release not found on MusicBrainz"}, 404
         release_year = str(data.get("date") or "")[:4]
@@ -1196,34 +1200,57 @@ def import_release(artist: str, release_id: str, title: str) -> tuple[dict[str, 
     return {"success": True, "tracks_imported": count, "message": f"Imported {count} tracks from '{title}'"}, 200
 
 
-def _resolve_mb_release(client: Any, mb_id: str) -> tuple[dict[str, Any] | None, str]:
-    """Resolve a MusicBrainz release OR release-group MBID to a release payload."""
-    try:
-        data = client.get_release(mb_id, inc="recordings")
-        if data and data.get("id"):
-            return data, str(data["id"])
-    except Exception:
-        pass
+def _resolve_mb_release(
+    client: Any,
+    mb_id: str,
+    *,
+    prefer_release_group: bool = False,
+) -> tuple[dict[str, Any] | None, str]:
+    """Resolve a MusicBrainz release OR release-group MBID to a release payload.
 
-    try:
-        release_search = client.get(
-            "release",
-            params={"release-group": mb_id, "limit": 1, "fmt": "json"},
-            timeout=15.0,
-        )
-        releases = (release_search or {}).get("releases") or []
-        if not releases:
-            return None, ""
+    ``missing_releases.release_id`` holds a release-GROUP id, so callers
+    resolving one pass ``prefer_release_group=True``: trying
+    ``get_release(<group-id>)`` first always 404s and wastes a request.
+    Generic callers keep trying the direct release id first.
+    """
 
-        release_mbid = str(releases[0].get("id") or "")
-        if not release_mbid:
-            return None, ""
-
-        data = client.get_release(release_mbid, inc="recordings")
-        return (data, release_mbid) if data else (None, "")
-    except Exception as exc:
-        logger.debug("Release-group resolution failed", mb_id=mb_id, error=str(exc))
+    def _from_release() -> tuple[dict[str, Any] | None, str]:
+        try:
+            data = client.get_release(mb_id, inc="recordings")
+            if data and data.get("id"):
+                return data, str(data["id"])
+        except Exception:
+            pass
         return None, ""
+
+    def _from_release_group() -> tuple[dict[str, Any] | None, str]:
+        try:
+            release_search = client.get(
+                "release",
+                params={"release-group": mb_id, "limit": 1, "fmt": "json"},
+                timeout=15.0,
+            )
+            releases = (release_search or {}).get("releases") or []
+            if not releases:
+                return None, ""
+            release_mbid = str(releases[0].get("id") or "")
+            if not release_mbid:
+                return None, ""
+            data = client.get_release(release_mbid, inc="recordings")
+            return (data, release_mbid) if data else (None, "")
+        except Exception as exc:
+            logger.debug("Release-group resolution failed", mb_id=mb_id, error=str(exc))
+            return None, ""
+
+    data, resolved = (
+        _from_release_group() if prefer_release_group else _from_release()
+    )
+    if data:
+        return data, resolved
+    data, resolved = (
+        _from_release() if prefer_release_group else _from_release_group()
+    )
+    return (data, resolved) if data else (None, "")
 
 
 def scan_all_missing_releases(force: bool = False) -> tuple[dict[str, Any], int]:

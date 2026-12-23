@@ -1022,7 +1022,7 @@ class CoverDetector:
         drops_before = _mb_circuit_drops()
         raw = self._mb_call(
             lambda: self.mb.browse_work_recordings(
-                work_mbid, inc="artist-credits+releases+work-rels", limit=limit
+                work_mbid, inc="artist-credits+work-rels", limit=limit
             ),
             label="browse_work_recordings",
         )
@@ -3737,7 +3737,7 @@ class CoverDetector:
                     recordings = self._mb_call(
                         lambda: self.mb.browse_work_recordings(
                             work_id,
-                            inc="artist-credits+releases",
+                            inc="artist-credits+work-rels",
                             limit=100,
                             offset=page * 100,
                         ),
@@ -3827,7 +3827,7 @@ class CoverDetector:
                         recordings = self._mb_call(
                             lambda: self.mb.browse_work_recordings(
                                 work_id,
-                                inc="artist-credits+releases",
+                                inc="artist-credits+work-rels",
                                 limit=100,
                                 offset=page * 100,
                             ),
@@ -3936,7 +3936,7 @@ class CoverDetector:
                     recordings = self._mb_call(
                         lambda: self.mb.browse_work_recordings(
                             work_mbid,
-                            inc="artist-credits+releases",
+                            inc="artist-credits+work-rels",
                             limit=100,
                             offset=page * 100,
                         ),

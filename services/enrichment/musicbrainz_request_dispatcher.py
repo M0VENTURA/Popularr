@@ -229,7 +229,18 @@ def process_next_request(client=None) -> bool:
         )
     except BaseException as exc:
         try:
-            repo.complete_request(request_id, "{}", error=f"{type(exc).__name__}: {exc}")
+            from api_clients.musicbrainz_http import MusicBrainzQueueDeferred
+
+            deferred = isinstance(exc, MusicBrainzQueueDeferred)
+        except Exception:
+            deferred = False
+        try:
+            if deferred:
+                repo.requeue_request(request_id)
+            else:
+                repo.complete_request(
+                    request_id, "{}", error=f"{type(exc).__name__}: {exc}"
+                )
         except Exception:
             pass
     finally:
@@ -304,30 +315,57 @@ def submit_and_wait(
         with musicbrainz_lookup_id_scope(request_id or ""):
             return client._get_direct(endpoint, params=params, timeout=timeout)
 
-    if priority == PRIORITY_WEBUI and repo.running_request_exists():
-        # A foreground page/search action must not sit behind the single
-        # claimed background request (e.g. a slow release.fetch_metadata
-        # waiting on a provider timeout). Run it directly instead: the shared
-        # rate limiter and foreground turn gate still apply, and the queued
-        # background row keeps its claim.
-        logger.debug(
-            "Foreground MusicBrainz request bypassing queue while a request runs"
-        )
-        return _direct_with_id()
     request_id = request_id or uuid.uuid4().hex
     params_json = json.dumps(params or {}, default=str, sort_keys=True)
-    event = _register_waiter(request_id)
-    _ensure_worker()
-    inserted = repo.enqueue(
-        request_id,
-        priority=priority,
-        endpoint=str(endpoint or ""),
-        params=params_json,
-        timeout=float(timeout) if timeout is not None else None,
+    endpoint_text = str(endpoint or "")
+
+    # ⭐ COALESCE identical in-flight lookups onto ONE queue execution.
+    #
+    # Concurrent callers (several track workers, an artist page + scan, etc.)
+    # otherwise enqueue the same endpoint/params several times and queue behind
+    # the single MusicBrainz slot, multiplying outage delays. Join a live row
+    # when one exists; promote it if this caller is more urgent. A joined
+    # waiter must NOT cancel the shared row on its own timeout/cancellation.
+    existing = repo.find_inflight_duplicate(endpoint_text, params_json)
+    owns_request = True
+    joined_existing = bool(
+        existing and existing.get("request_id") and existing.get("request_id") != request_id
     )
-    if not inserted:
-        _unregister_waiter(request_id)
-        return _direct_with_id()
+    if joined_existing:
+        request_id = str(existing["request_id"])
+        owns_request = False
+        try:
+            if priority < int(existing.get("priority") or 3):
+                repo.promote_request_priority(request_id, priority)
+        except Exception:
+            pass
+        # Polling wakes every 0.25s regardless; don't overwrite another
+        # waiter's event registration for the shared request id.
+        event = threading.Event()
+        _ensure_worker()
+    else:
+        if priority == PRIORITY_WEBUI and repo.running_request_exists():
+            # A foreground page/search action must not sit behind the single
+            # claimed background request (e.g. a slow release.fetch_metadata
+            # waiting on a provider timeout). Run it directly instead: the
+            # shared rate limiter and foreground turn gate still apply, and
+            # the queued background row keeps its claim.
+            logger.debug(
+                "Foreground MusicBrainz request bypassing queue while a request runs"
+            )
+            return _direct_with_id()
+        event = _register_waiter(request_id)
+        _ensure_worker()
+        inserted = repo.enqueue(
+            request_id,
+            priority=priority,
+            endpoint=endpoint_text,
+            params=params_json,
+            timeout=float(timeout) if timeout is not None else None,
+        )
+        if not inserted:
+            _unregister_waiter(request_id)
+            return _direct_with_id()
     deadline = time.monotonic() + _max_wait_seconds(timeout)
     wait_logged_at = wait_started
     try:
@@ -350,9 +388,22 @@ def submit_and_wait(
                         error=str(row.get("error") or "") or None,
                     )
                     return {}
+                if status == "running" and repo.running_row_is_stale(row):
+                    try:
+                        from api_clients.musicbrainz_http import _record_circuit_drop
+
+                        _record_circuit_drop()
+                    except Exception:
+                        pass
+                    _log_wait_outcome(
+                        "queue_stale_running",
+                        error="running request outlived its execution lease",
+                    )
+                    return {}
             now = time.monotonic()
             if now >= deadline:
-                repo.cancel_request(request_id)
+                if owns_request:
+                    repo.cancel_request(request_id)
                 _log_wait_outcome("queue_timeout")
                 return {}
             if now - wait_logged_at >= 30.0:
@@ -370,7 +421,7 @@ def submit_and_wait(
                     log_musicbrainz(
                         "[MB] lookup waiting in queue",
                         id=request_id,
-                        endpoint=str(endpoint or ""),
+                        endpoint=endpoint_text,
                         priority=priority,
                         elapsed_s=round(now - wait_started, 1),
                         status=status or "missing",
@@ -385,7 +436,9 @@ def submit_and_wait(
                     pass
             event.wait(0.25)
     except ScanWorkCancelled:
-        repo.cancel_request(request_id)
+        if owns_request:
+            repo.cancel_request(request_id)
         raise
     finally:
-        _unregister_waiter(request_id)
+        if owns_request:
+            _unregister_waiter(request_id)

@@ -178,7 +178,7 @@ class TestWorkFirstPositive:
         # evidence, not the deep fan-out.
         browses = [c for c in fake.calls if c[0] == "browse_work_recordings"]
         assert browses == [
-            ("browse_work_recordings", "work-1", "artist-credits+releases+work-rels")
+            ("browse_work_recordings", "work-1", "artist-credits+work-rels")
         ], f"the work must be browsed exactly once: {fake.calls}"
 
         detail_fetches = [c for c in fake.calls if c[0] == "get_recording"]

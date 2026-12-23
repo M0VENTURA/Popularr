@@ -158,8 +158,8 @@ class TestImportReleaseRouting:
 
         assert code == 200
         assert result["tracks_imported"] == 2
-        # The release-group MBID 404'd, then the fallback resolved a release.
-        assert ("get_release", rg_mbid) in calls
+        # The release-group id is resolved first; no 404 on get_release.
+        assert ("get_release", rg_mbid) not in calls
         assert ("get_release", release_mbid) in calls
 
     def test_discogs_integer_id_imports_tracks(self, monkeypatch):

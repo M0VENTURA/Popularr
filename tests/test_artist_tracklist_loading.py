@@ -517,11 +517,12 @@ class TestMissingReleaseTracklistCache:
         titles = ass.fetch_missing_release_tracklist(RELEASE_GROUP_MBID, "dArtagnan")
 
         assert titles == ["Herzblut", "Koenigin"]
-        assert calls[0] == f"get_release:{RELEASE_GROUP_MBID}"
-        assert calls[1] == "get:release", (
-            "the group id must be resolved via the release-group browse, not "
-            "treated as a release id"
+        assert calls[0] == "get:release", (
+            "a missing-release id is a release-GROUP id, so resolve the group "
+            "first instead of paying a guaranteed 404 on get_release"
         )
+        assert calls[1] == "get_release:rel-1"
+        assert f"get_release:{RELEASE_GROUP_MBID}" not in calls
 
     def test_a_resolved_tracklist_is_written_to_the_cache(self, monkeypatch) -> None:
         import services.metadata.artist_scan_service as ass
