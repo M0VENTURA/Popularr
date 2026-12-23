@@ -20,6 +20,7 @@ from db.engine import async_db_session, db_session
 from helpers.config_helpers import get_config
 from helpers.normalization_service import (
     album_name_key,
+    normalize_artist,
     normalize_title_for_compare,
 )
 from services.downloads.download_pipeline_service import start_release_download
@@ -455,6 +456,10 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
     year_to = str(payload.get("year_to", "")).strip()
     genre = str(payload.get("genre", "")).strip()
     query = str(payload.get("query", "")).strip()
+    artist_mbid = str(payload.get("artist_mbid") or "").strip()
+    artist_name = str(payload.get("artist_name") or "").strip()
+    if artist_mbid and not MUSICBRAINZ_UUID_RE.match(artist_mbid):
+        artist_mbid = ""
     try:
         _requested_limit = int(payload.get("limit") or 0)
     except (TypeError, ValueError):
@@ -721,6 +726,190 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
         _drops_before = circuit_drop_count()
         _provider_answered = False
         _provider_failed = False
+
+        if artist_mbid:
+            _seen_artist_groups: set[str] = set()
+            _offset = 0
+            _pages = 0
+            _total_groups = 1
+            while _pages < 5 and _offset < min(max(_total_groups, 1), 500):
+                _raw_groups = client.get("release-group/", params={
+                    "artist": artist_mbid,
+                    "fmt": "json",
+                    "inc": "artist-credits",
+                    "limit": 100,
+                    "offset": _offset,
+                })
+                if isinstance(_raw_groups, dict) and "release-groups" in _raw_groups:
+                    _provider_answered = True
+                else:
+                    _provider_failed = True
+                    break
+                _page_groups = _raw_groups.get("release-groups") or []
+                _total_groups = int(_raw_groups.get("release-group-count") or len(_page_groups))
+                if not _page_groups:
+                    break
+                for _rg in _page_groups:
+                    if not isinstance(_rg, dict):
+                        continue
+                    _rgid = str(_rg.get("id") or "").strip()
+                    if not _rgid or _rgid in _seen_artist_groups:
+                        continue
+                    _seen_artist_groups.add(_rgid)
+                    releases.append(_enrich_release_group_with_releases(_rg, "musicbrainz"))
+                _offset += len(_page_groups)
+                _pages += 1
+                if len(_page_groups) < 100:
+                    break
+
+            _rec_offset = 0
+            _rec_pages = 0
+            _rec_total = 1
+            while _rec_pages < 5 and _rec_offset < min(max(_rec_total, 1), 500):
+                _raw_recordings = client.get("recording/", params={
+                    "query": f"arid:{artist_mbid}",
+                    "fmt": "json",
+                    "inc": "releases+release-groups",
+                    "limit": 100,
+                    "offset": _rec_offset,
+                })
+                if not (isinstance(_raw_recordings, dict) and "recordings" in _raw_recordings):
+                    _provider_failed = True
+                    break
+                _provider_answered = True
+                _page_recordings = _raw_recordings.get("recordings") or []
+                _rec_total = int(
+                    _raw_recordings.get("recording-count") or len(_page_recordings)
+                )
+                if not _page_recordings:
+                    break
+                for _rec in _page_recordings:
+                    if not isinstance(_rec, dict):
+                        continue
+                    for _rel in _rec.get("releases") or []:
+                        if not isinstance(_rel, dict):
+                            continue
+                        _rg = _rel.get("release-group") or {}
+                        if not isinstance(_rg, dict):
+                            continue
+                        _rgid = str(_rg.get("id") or "").strip()
+                        if not _rgid or _rgid in _seen_artist_groups:
+                            continue
+                        _seen_artist_groups.add(_rgid)
+                        _rg = dict(_rg)
+                        if not _rg.get("title"):
+                            _rg["title"] = _rel.get("title") or _rec.get("title") or ""
+                        if not _rg.get("first-release-date"):
+                            _rg["first-release-date"] = _rel.get("date") or ""
+                        if not _rg.get("artist-credit"):
+                            _rg["artist-credit"] = _rel.get("artist-credit") or []
+                        _enriched = _enrich_release_group_with_releases(_rg, "musicbrainz")
+                        _enriched["featured"] = True
+                        _enriched["featured_recording"] = str(_rec.get("title") or "")
+                        releases.append(_enriched)
+                _rec_offset += len(_page_recordings)
+                _rec_pages += 1
+                if len(_page_recordings) < 100:
+                    break
+
+            if release_type and release_type not in ("", "all"):
+                releases = [
+                    r for r in releases
+                    if str(r.get("category") or r.get("primary_type") or "").lower() == release_type
+                ]
+            _popularity_by_group: dict[str, dict[str, Any]] = {}
+            _release_group_ids = list(dict.fromkeys(
+                str(r.get("id") or "") for r in releases if str(r.get("id") or "").strip()
+            ))
+            if _release_group_ids:
+                try:
+                    from services.enrichment.listenbrainz_service import (
+                        get_shared_lb_client,
+                    )
+
+                    _lb_client = get_shared_lb_client()
+                    for _start in range(0, len(_release_group_ids), 100):
+                        _chunk = _release_group_ids[_start:_start + 100]
+                        try:
+                            _batch = _lb_client.get_release_group_popularity_batch(_chunk) or {}
+                            if isinstance(_batch, dict):
+                                _popularity_by_group.update(_batch)
+                        except Exception as _lb_exc:
+                            logger.debug(
+                                "ListenBrainz release-group popularity batch failed",
+                                error=str(_lb_exc),
+                            )
+                except Exception as _lb_exc:
+                    logger.debug(
+                        "ListenBrainz client unavailable for search ranking",
+                        error=str(_lb_exc),
+                    )
+            _lb_ranked = False
+            for _release in releases:
+                _rid = str(_release.get("id") or "").strip()
+                _pop = _popularity_by_group.get(_rid) or {}
+                _listens = int(_pop.get("total_listen_count") or 0)
+                _listeners = int(_pop.get("total_user_count") or 0)
+                if _listens or _listeners:
+                    _release["listen_count"] = _listens
+                    _release["listener_count"] = _listeners
+                    _lb_ranked = True
+            if _lb_ranked:
+                releases.sort(
+                    key=lambda r: (
+                        int(r.get("listen_count") or 0),
+                        int(r.get("listener_count") or 0),
+                        str(r.get("first_release_date") or ""),
+                        str(r.get("title") or ""),
+                    ),
+                    reverse=True,
+                )
+            else:
+                releases.sort(
+                    key=lambda r: (
+                        str(r.get("first_release_date") or ""),
+                        str(r.get("title") or ""),
+                    ),
+                    reverse=True,
+                )
+            _client_available = True
+            try:
+                _client_available = bool(client.is_available())
+            except Exception:
+                _client_available = True
+            if not _degraded_reason and not _provider_answered and (
+                circuit_drop_count() > _drops_before or not _client_available
+            ):
+                _degraded_reason = (
+                    "Search is slowed because MusicBrainz is temporarily "
+                    "unavailable (circuit breaker open). Showing cached results "
+                    "only; the list may be incomplete."
+                )
+            if not _degraded_reason and _provider_failed:
+                _degraded_reason = (
+                    "Some MusicBrainz lookups failed or timed out; showing "
+                    "available and cached results. The list may be incomplete."
+                )
+            _response: dict[str, Any] = {
+                "success": True,
+                "releases": releases,
+                "artists": [],
+                "artist": {"id": artist_mbid, "name": artist_name},
+                "popularity_source": "listenbrainz" if _lb_ranked else "recent",
+            }
+            if _degraded_reason:
+                _response["degraded"] = True
+                _response["warning"] = _degraded_reason
+                try:
+                    from api_clients.musicbrainz_http import circuit_remaining_seconds
+
+                    _remaining = float(circuit_remaining_seconds() or 0.0)
+                except Exception:
+                    _remaining = 0.0
+                _response["retry_after_seconds"] = (
+                    max(5, min(60, int(_remaining) + 1)) if _remaining > 0 else 60
+                )
+            return jsonify(_response)
 
         try:
             with db_session() as session:
@@ -1034,6 +1223,81 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                 seen_ids.add(result_id)
                 releases.append(_enrich_release_group_with_releases(rg, "musicbrainz"))
 
+        _artists: list[dict[str, Any]] = []
+        _artist_term = ""
+        if query and not artist and not album and not track:
+            _artist_term = query
+        elif artist and not album and not track:
+            _artist_term = artist
+        if _artist_term:
+            _search_artists = getattr(client, "search_artists", None)
+            if callable(_search_artists):
+                try:
+                    _raw_artists = _search_artists(
+                        escape_lucene_special_chars(_artist_term),
+                        limit=8,
+                    )
+                except Exception as exc:
+                    _provider_failed = True
+                    logger.debug("MusicBrainz artist suggestion search failed", error=str(exc))
+                    _raw_artists = []
+                if not isinstance(_raw_artists, list):
+                    _provider_failed = True
+                    _raw_artists = []
+                _term_key = normalize_artist(_artist_term)
+                for _raw_artist in _raw_artists:
+                    if not isinstance(_raw_artist, dict):
+                        continue
+                    _name = str(_raw_artist.get("name") or "").strip()
+                    if not _name:
+                        continue
+                    _aliases = [
+                        str(_alias.get("name") or "")
+                        for _alias in (_raw_artist.get("aliases") or [])
+                        if isinstance(_alias, dict) and _alias.get("name")
+                    ]
+                    _name_keys = {
+                        normalize_artist(_name),
+                        normalize_artist(str(_raw_artist.get("sort-name") or "")),
+                    }
+                    _name_keys.update(normalize_artist(_alias) for _alias in _aliases)
+                    _exact = bool(_term_key and _term_key in _name_keys)
+                    _area = _raw_artist.get("area")
+                    _artists.append({
+                        "id": str(_raw_artist.get("id") or ""),
+                        "name": _name,
+                        "sort_name": str(_raw_artist.get("sort-name") or ""),
+                        "disambiguation": str(_raw_artist.get("disambiguation") or ""),
+                        "type": str(_raw_artist.get("type") or ""),
+                        "country": str(_raw_artist.get("country") or ""),
+                        "area": (
+                            str(_area.get("name") or "")
+                            if isinstance(_area, dict)
+                            else ""
+                        ),
+                        "score": float(_raw_artist.get("score") or 0) / 100.0,
+                        "exact": _exact,
+                        "match": "exact" if _exact else "similar",
+                        "source": "musicbrainz",
+                    })
+                _artists.sort(
+                    key=lambda a: (
+                        1 if a.get("exact") else 0,
+                        float(a.get("score") or 0.0),
+                        str(a.get("name") or "").lower(),
+                    ),
+                    reverse=True,
+                )
+                _exact_artist_keys = {
+                    normalize_artist(a["name"]) for a in _artists if a.get("exact")
+                }
+                if _exact_artist_keys and not album and not track:
+                    releases = [
+                        r for r in releases
+                        if normalize_artist(str(r.get("artist") or ""))
+                        in _exact_artist_keys
+                    ]
+
         if release_type and release_type not in ("", "all"):
             releases = [
                 r for r in releases
@@ -1104,7 +1368,11 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                 "available and cached results. The list may be incomplete."
             )
 
-        response: dict[str, Any] = {"success": True, "releases": releases}
+        response: dict[str, Any] = {
+            "success": True,
+            "releases": releases,
+            "artists": _artists,
+        }
         if _degraded_reason:
             response["degraded"] = True
             response["warning"] = _degraded_reason

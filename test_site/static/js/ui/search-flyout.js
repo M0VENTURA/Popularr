@@ -75,6 +75,8 @@
   let _lastScope = null;
   let _mbDone = false;
   let _mbResults = [];
+  let _mbArtists = [];
+  let _selectedArtist = null;
   let _mbState = { degraded: false, warning: '', error: '', retryAfter: 0 };
   let _mbRetryTimer = null;
   // Index into the currently rendered `.us-row` list, or -1 for "nothing
@@ -439,23 +441,27 @@
 
   function normalizeMbResult(data) {
     if (Array.isArray(data)) {
-      return { releases: data, degraded: false, warning: '', error: '', retryAfter: 0 };
+      return {
+        releases: data, artists: [], degraded: false,
+        warning: '', error: '', retryAfter: 0,
+      };
     }
     if (!data || typeof data !== 'object') {
       return {
-        releases: [], degraded: false, warning: '',
+        releases: [], artists: [], degraded: false, warning: '',
         error: 'MusicBrainz returned an invalid response.', retryAfter: 0,
       };
     }
     if (data.error) {
       return {
-        releases: [], degraded: false, warning: '',
+        releases: [], artists: [], degraded: false, warning: '',
         error: String(data.error),
         retryAfter: Number(data.retry_after_seconds) || 0,
       };
     }
     return {
       releases: Array.isArray(data.releases) ? data.releases : [],
+      artists: Array.isArray(data.artists) ? data.artists : [],
       degraded: !!data.degraded,
       warning: String(data.warning || ''),
       error: '',
@@ -467,7 +473,10 @@
     const message = (error && error.message)
       ? String(error.message)
       : 'MusicBrainz search failed.';
-    return { releases: [], degraded: false, warning: '', error: message, retryAfter: 0 };
+    return {
+      releases: [], artists: [], degraded: false,
+      warning: '', error: message, retryAfter: 0,
+    };
   }
 
   /**
@@ -478,6 +487,19 @@
     const options = opts || {};
     // One source of truth â€” see bug 4.
     const hasAdvanced = hasAnyAdvancedFilter(options);
+
+    if (_scope === SCOPE_MB && _selectedArtist && _selectedArtist.id) {
+      const selectedPayload = {
+        artist_mbid: _selectedArtist.id,
+        artist_name: _selectedArtist.name || '',
+        include_owned: true,
+        limit: 100,
+      };
+      if (options.type) selectedPayload.type = options.type;
+      return global.api.postJson('/api/musicbrainz/search', selectedPayload)
+        .then(normalizeMbResult)
+        .catch(failedMbResult);
+    }
 
     if (!hasAdvanced && !options.type
         && typeof global.searchMusicBrainzReleases === 'function') {
@@ -637,6 +659,27 @@
     }).join('');
   }
 
+  function mbArtistRows(artists) {
+    return artists.map((a) => {
+      const exact = !!(a.exact || a.match === 'exact');
+      const meta = [a.type, a.country || a.area, a.disambiguation]
+        .filter((v) => !!v && String(v).trim()) .slice(0, 2).join(' · ');
+      return `<button type="button" class="us-row us-mb-artist-row` +
+        `${exact ? ' us-mb-artist-exact' : ''}"` +
+        ` data-mb-artist-id="${esc(a.id || '')}"` +
+        ` data-mb-artist-name="${esc(a.name || '')}"` +
+        ` title="Show albums and compilations for ${esc(a.name || '')}">` +
+        '<span class="us-row-icon"><i class="bi bi-person-fill"></i></span>' +
+        '<span class="us-row-main">' +
+          `<span class="us-row-title d-block">${esc(a.name || '')}</span>` +
+          (meta ? `<span class="us-row-sub d-block">${esc(meta)}</span>` : '') +
+        '</span>' +
+        `<span class="us-row-meta badge ${exact ? 'bg-success' : 'bg-secondary-subtle text-secondary-emphasis'}">` +
+          `${exact ? 'Exact artist' : 'Similar artist'}</span>` +
+      '</button>';
+    }).join('');
+  }
+
   function trackRows(tracks) {
     return tracks.map((t) =>
       `<a class="us-row" href="/track/${encodeURIComponent(t.id)}">` +
@@ -698,6 +741,9 @@
         ? `<span class="us-row-sub d-block">${it.track_count} track${it.track_count === 1 ? '' : 's'}` +
           `${it.duration_total ? ' - ' + fmtDuration(it.duration_total) : ''}</span>`
         : '';
+      const listenLine = it.popularity
+        ? `<span class="us-row-sub d-block">${Number(it.popularity).toLocaleString()} ListenBrainz listens</span>`
+        : '';
 
       if (it.local || it.owned) {
         const yearPath = it.year ? '/' + it.year : '';
@@ -726,15 +772,19 @@
       const mbUrl = id
         ? `https://musicbrainz.org/release-group/${encodeURIComponent(id)}`
         : '#';
+      const featuredBadge = (it.featured || rel.featured)
+        ? '<span class="badge bg-info text-dark ms-1" title="Artist appears on a track">Featured</span>'
+        : '';
 
       return `<a class="us-row" href="${mbUrl}" target="_blank" rel="noopener noreferrer">` +
         thumbWithBadge(thumbHtml(cover, 'rounded border border-secondary', it.title),
           '<i class="bi bi-hexagon-fill"></i>', 'accent-mb-bg') +
         '<span class="us-row-main">' +
-          `<span class="us-row-title d-block">${esc(it.title)}${yearSuffix}</span>` +
+          `<span class="us-row-title d-block">${esc(it.title)}${yearSuffix}${featuredBadge}</span>` +
           `<span class="us-row-sub d-block"><span class="us-artist">By ${esc(it.artist)}</span> Â· ` +
           `<span class="us-type">${esc(it.typeLabel || 'Release')}</span></span>` +
           trackLine +
+          listenLine +
         '</span>' +
         (withQueue
           ? (queued
@@ -788,11 +838,16 @@
         typeLabel: bucketTypeLabel(bucket), local: false, id: r.id || '', release: r,
         track_count: r.track_count || null,
         owned: !!owned[ownedKey(artist, r.title)],
+        featured: !!r.featured,
+        popularity: Number(r.listen_count) || 0,
       });
     });
 
     Object.keys(buckets).forEach((k) => {
       buckets[k].sort((a, b) => {
+        const ap = Number(a.popularity) || 0;
+        const bp = Number(b.popularity) || 0;
+        if (ap !== bp) return bp - ap;
         const ay = (a.year === '?' || a.year == null) ? 0 : Number(a.year) || 0;
         const by = (b.year === '?' || b.year == null) ? 0 : Number(b.year) || 0;
         if ((ay > 0) !== (by > 0)) return ay > 0 ? -1 : 1;
@@ -805,10 +860,42 @@
     return buckets;
   }
 
-  function renderReleaseSections(buckets, withQueue) {
+  function renderCompilationSections(items, withQueue, selectedArtistName) {
+    const groups = new Map();
+    items.forEach((it) => {
+      const artist = String(it.artist || 'Unknown Artist').trim() || 'Unknown Artist';
+      const key = artist.toLowerCase();
+      if (!groups.has(key)) groups.set(key, { artist: artist, items: [] });
+      groups.get(key).items.push(it);
+    });
+
+    const isVA = (name) => /^(various artists|various|va|v\/a)$/i.test(String(name || '').trim());
+    const selectedKey = String(selectedArtistName || '').trim().toLowerCase();
+    const ordered = Array.from(groups.values()).sort((a, b) => {
+      const aSelected = !!selectedKey && a.artist.toLowerCase() === selectedKey;
+      const bSelected = !!selectedKey && b.artist.toLowerCase() === selectedKey;
+      if (aSelected !== bSelected) return aSelected ? -1 : 1;
+      const aVA = isVA(a.artist);
+      const bVA = isVA(b.artist);
+      if (aVA !== bVA) return aVA ? 1 : -1;
+      return a.artist.localeCompare(b.artist, undefined, { sensitivity: 'base' });
+    });
+
+    return ordered.map((group) => buildSection(
+      `Compilations — ${esc(group.artist)} ` +
+        `<span class="badge bg-secondary ms-1">${group.items.length}</span>`,
+      group.items,
+      (list) => releaseRows(list, withQueue)
+    )).join('');
+  }
+
+  function renderReleaseSections(buckets, withQueue, selectedArtistName) {
     return SECTION_DEFS.map((def) => {
       const items = buckets[def.key] || [];
       if (!items.length) return '';
+      if (def.key === 'compilations') {
+        return renderCompilationSections(items, withQueue, selectedArtistName);
+      }
       return buildSection(
         `${def.label} <span class="badge bg-secondary ms-1">${items.length}</span>`,
         items,
@@ -844,14 +931,39 @@
     return html;
   }
 
-  function renderMbTab(local, releases, query, noticeHtml) {
+  function renderMbTab(local, releases, query, noticeHtml, artists, selectedArtist) {
     const notice = noticeHtml || '';
+    if (selectedArtist && selectedArtist.id) {
+      const selectedBar =
+        '<div class="d-flex align-items-center gap-2 mb-2 flex-wrap">' +
+          '<span class="badge bg-success">Artist</span>' +
+          `<strong>${esc(selectedArtist.name || '')}</strong>` +
+          '<button type="button" class="btn btn-sm btn-link p-0 us-clear-artist">' +
+            'Change artist</button>' +
+        '</div>';
+      if (!releases.length) {
+        return notice + selectedBar +
+          '<div class="text-center text-muted py-4 small">' +
+            `No albums or compilations found for ${esc(selectedArtist.name || query)}.</div>`;
+      }
+      return notice + selectedBar +
+        renderReleaseSections(
+          buildBuckets(local || {}, releases), true, selectedArtist.name || ''
+        );
+    }
+
+    const artistSection = (artists && artists.length)
+      ? buildSection('Artists', artists, mbArtistRows)
+      : '';
+
     if (!releases.length) {
-      if (notice) return notice;
+      if (notice) return notice + artistSection;
+      if (artistSection) return artistSection;
       return '<div class="text-center text-muted py-4"><i class="bi bi-hexagon" style="font-size:2rem;"></i>' +
         `<p class="mt-2 mb-0 small">No MusicBrainz releases found for "${esc(query)}"</p></div>`;
     }
-    return notice + renderReleaseSections(buildBuckets(local || {}, releases), true);
+    return notice + artistSection +
+      renderReleaseSections(buildBuckets(local || {}, releases), true, '');
   }
 
   // â”€â”€ Search â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -867,6 +979,12 @@
     }
 
     const query = input.value.trim();
+    if (_selectedArtist && _selectedArtist.query !== query) {
+      _selectedArtist = null;
+    }
+    if (!_selectedArtist && query !== _lastQuery) {
+      _mbArtists = [];
+    }
     const adv = getAdvancedFilters();
     const hasAdvanced = hasAnyAdvancedFilter(adv);
     const seq = ++_runSeq;
@@ -970,6 +1088,9 @@
       if (seq !== _runSeq) return;
       const result = mbResult || {};
       _mbResults = result.releases || [];
+      if (!_selectedArtist) {
+        _mbArtists = result.artists || [];
+      }
       _mbState = {
         degraded: !!result.degraded,
         warning: result.warning || '',
@@ -1029,7 +1150,8 @@
           `${_mbResults.length} musicbrainz result${_mbResults.length === 1 ? '' : 's'}`;
       }
       resultsEl.innerHTML = renderMbTab(
-        localResult, _mbResults, localQuery || query, mbNoticeHtml()
+        localResult, _mbResults, localQuery || query, mbNoticeHtml(),
+        _mbArtists, _selectedArtist
       );
       markRendered(query);
     }
@@ -1578,6 +1700,7 @@
     document.querySelectorAll('#unifiedScopeTabs .nav-link').forEach((tab) => {
       tab.addEventListener('click', function () {
         selectScope(this.getAttribute('data-scope'));
+        if (_scope !== SCOPE_MB) _selectedArtist = null;
         runSearch();
       });
     });
@@ -1635,6 +1758,25 @@
         e.preventDefault();
         const rel = _mbIndex[queueBtn.getAttribute('data-mbid')];
         if (rel) queueRelease(rel, queueBtn);
+        return;
+      }
+
+      const artistBtn = e.target.closest('.us-mb-artist-row');
+      if (artistBtn) {
+        e.preventDefault();
+        const id = artistBtn.getAttribute('data-mb-artist-id') || '';
+        const name = artistBtn.getAttribute('data-mb-artist-name') || '';
+        if (!id) return;
+        _selectedArtist = { id: id, name: name, query: (getInputEl() ? getInputEl().value.trim() : '') };
+        runSearch();
+        return;
+      }
+
+      const clearArtist = e.target.closest('.us-clear-artist');
+      if (clearArtist) {
+        e.preventDefault();
+        _selectedArtist = null;
+        runSearch();
         return;
       }
 

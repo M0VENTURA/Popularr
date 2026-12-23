@@ -1477,6 +1477,11 @@ form .form-check-input[name="force"] + .form-check-label {
    interactive — they are plain divs rather than anchors and carry no pointer
    cursor of their own. */
 .us-recent-row { cursor: pointer; }
+.us-mb-artist-row {
+    width: 100%; text-align: left; background: transparent; border: 0;
+    color: var(--text-primary); cursor: pointer;
+}
+.us-mb-artist-row:hover { background: var(--tertiary-bg); }
 .us-recents-clear { font-size: 0.75rem; text-transform: none; letter-spacing: 0; }
 .us-recent-row [data-us-recent-remove] { opacity: 0; transition: opacity 0.12s ease; }
 .us-recent-row:hover [data-us-recent-remove],
