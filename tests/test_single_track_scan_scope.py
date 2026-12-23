@@ -46,14 +46,25 @@ def test_track_id_scope_finds_a_va_track(db_session):
     assert [c["artist"] for c in candidates] == ["Various Artists"]
 
 
-def test_artist_scope_still_matches_either_credit(db_session):
+def test_artist_scope_matches_album_artist_not_track_artist(db_session):
     db_session.execute(text("DELETE FROM tracks"))
     _seed(db_session, "own", "Band", "Band", "Album")
     _seed(db_session, "guest", "Guest", "Other", "Other Album")
+    _seed(db_session, "va-guest", "Guest", "Various Artists", "Now 50")
+    _seed(db_session, "fallback", "Band", "", "Blank Album Artist")
     db_session.commit()
 
-    assert [str(r["id"]) for r in get_scan_tracks(artist="Band")] == ["own"]
-    assert [str(r["id"]) for r in get_scan_tracks(artist="Guest")] == ["guest"]
+    assert sorted(str(r["id"]) for r in get_scan_tracks(artist="Band")) == [
+        "fallback",
+        "own",
+    ]
+    assert get_scan_tracks(artist="Guest") == [], (
+        "a track where the artist is only the performer must not pull its "
+        "album into the artist's scan"
+    )
+    assert [
+        c["artist"] for c in load_candidates({"artist_filter": "Guest"})
+    ] == []
 
 
 def test_unknown_track_id_yields_no_candidates(db_session):
