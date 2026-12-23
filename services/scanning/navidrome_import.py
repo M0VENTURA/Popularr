@@ -269,7 +269,7 @@ def _normalise_va_album_artist(
 _PREFETCH_BASE_COLUMNS: tuple[str, ...] = (
     "id", "album", "album_artist", "duration", "track_number", "year",
     "file_path", "title", "artist", "disc_number", "musicbrainz_trackid",
-    "recording_mbid", "mbid", "navidrome_genres",
+    "album_lookup_skip", "recording_mbid", "mbid", "navidrome_genres",
 )
 _PREFETCH_AUTHORITY_COLUMNS: tuple[str, ...] = tuple(
     field
@@ -281,7 +281,11 @@ _PREFETCH_TRACK_COLUMNS: tuple[str, ...] = (
 )
 
 
-def _artist_identity_clause(param: str, like_param: str) -> str:
+def _artist_identity_clause(
+    param: str,
+    like_param: str,
+    extra_like_params: tuple[str, ...] | list[str] = (),
+) -> str:
     """SQL matching an existing row by ANY artist credit, not one exact column.
 
     ⭐⭐ THE PREFETCH USED TO MATCH ONLY ONE ARTIST IDENTITY
@@ -299,13 +303,11 @@ def _artist_identity_clause(param: str, like_param: str) -> str:
 
     Matching is now:
       * the stored album_artist OR artist equals the view, OR
-      * either stored credit CONTAINS the view as a name inside a joined
-        credit (``album_artist LIKE '%Babymetal%'``).
+      * either stored credit CONTAINS the view or one of its joined names as
+        a name inside a joined credit (``album_artist LIKE '%Babymetal%'``).
 
-    The LIKE part only decides which rows to LOAD; the authoritative membership
-    tests downstream stay exact, so a broad load cannot corrupt a row. The
-    caller supplies the pre-escaped pattern (``:artist_like``) because `%` and
-    `_` inside an artist name must not act as wildcards.
+    The LIKE parts only decide which rows to LOAD; the authoritative membership
+    tests downstream stay exact, so a broad load cannot corrupt a row.
 
     ⚠️ UNICODE PUNCTUATION IS FOLDED IN SQL. A MusicBrainz-tagged file may hold
     ``blink‐182`` (U+2010) while the view is ``blink-182`` (ASCII), which no
@@ -321,36 +323,77 @@ def _artist_identity_clause(param: str, like_param: str) -> str:
     # returns are re-checked by ``_credit_contains_name`` in Python — which
     # demands a whole-name, separator-bounded match. Over-loading here is
     # harmless; under-loading is the bug being fixed.
-    return (
-        "("
-        f"  {folded} = {param}"
-        f"  OR {folded_a} = {param}"
-        f"  OR {folded_al} LIKE {like_param}"
-        f"  OR {folded_a} LIKE {like_param}"
-        ")"
-    )
+    clauses = [
+        f"{folded} = {param}",
+        f"{folded_a} = {param}",
+        f"{folded_al} LIKE {like_param}",
+        f"{folded_a} LIKE {like_param}",
+    ]
+    for extra in extra_like_params:
+        clauses.append(f"{folded_al} LIKE {extra}")
+        clauses.append(f"{folded_a} LIKE {extra}")
+    return "(" + " OR ".join(clauses) + ")"
 
 
-def _album_artist_identity_clause(param: str, like_param: str) -> str:
-    """SQL matching albums this artist OWNS, not albums it contributes to.
+def _artist_identity_predicate(
+    artist: str, *, prefix: str = "artist",
+) -> tuple[str, dict[str, Any]]:
+    """Return the candidate SQL clause AND its parameters for one artist view.
 
-    ``compute_artist_album_diff`` decides which local albums Navidrome no longer
-    has. Using the broad ``_artist_identity_clause`` there counted every
-    compilation that merely contains a track by the artist as one of the
-    artist's albums; the artist view does not list "Various Artists"
-    compilations, so they were reported removed and their tracks deleted.
-
-    Ownership is the album-artist key (the same
-    ``COALESCE(NULLIF(album_artist, ''), artist)`` used everywhere else). A
-    guest track on another artist's album, or on a VA compilation, is not
-    owned by the scanned artist and must never be pruned by its scan.
+    A joined view (``"BABYMETAL/Electric Callboy"``) must load a row stored
+    under a different separator (``"BABYMETAL & Electric Callboy"``). The full
+    view never appears as a substring of the other spelling, so each component
+    name gets its own LIKE candidate; Python then enforces identity.
     """
-    folded = _fold_sql("LOWER(COALESCE(NULLIF(album_artist, ''), artist))")
-    return f"({folded} = {param} OR {folded} LIKE {like_param})"
+    folded = _folded_artist_param(artist)
+    params: dict[str, Any] = {
+        prefix: folded,
+        f"{prefix}_like": _artist_like_pattern(artist),
+    }
+    extra_placeholders: list[str] = []
+    for index, part in enumerate(_credit_parts(artist)):
+        if not part or part == folded:
+            continue
+        key = f"{prefix}_part_{index}"
+        params[key] = f"%{part}%"
+        extra_placeholders.append(f":{key}")
+    return (
+        _artist_identity_clause(
+            f":{prefix}", f":{prefix}_like", extra_placeholders,
+        ),
+        params,
+    )
 
 
 #: Characters that separate names inside one artist credit.
 _CREDIT_SEPARATORS = "&;•·,/|+\n\t"
+_CREDIT_SPLIT_RE = (
+    r"\s*(?:[&;•·,/|+]|\bfeat\.?\b|\bft\.?\b|\band\b|\bwith\b)\s*"
+)
+
+
+def _credit_parts(value: Any) -> tuple[str, ...]:
+    """Normalised component names of an artist credit.
+
+    Equivalent joined credits collapse to one identity regardless of separator
+    or order: ``"BABYMETAL & Electric Callboy"`` and
+    ``"BABYMETAL/Electric Callboy"`` are the same act. A Various-Artists-style
+    multi-artist view (``"Various Artists • HIM"``) is the VA identity.
+    """
+    folded = _folded_artist_param(value)
+    if not folded:
+        return ()
+    if _has_various_artist_part(value):
+        return ("various artists",)
+    parts = re.split(_CREDIT_SPLIT_RE, folded, flags=re.IGNORECASE)
+    return tuple(sorted({part.strip() for part in parts if part.strip()}))
+
+
+def _credit_same_identity(left: Any, right: Any) -> bool:
+    """True when two credits name the SAME act — ownership, not contribution."""
+    left_parts = _credit_parts(left)
+    right_parts = _credit_parts(right)
+    return bool(left_parts) and left_parts == right_parts
 
 
 def _credit_contains_name(credit: Any, name: Any) -> bool:
@@ -360,7 +403,7 @@ def _credit_contains_name(credit: Any, name: Any) -> bool:
     does NOT contain ``"VA"``; ``"Bad Omens"`` does NOT contain ``"Bad"``. The
     credit is split on the separators Navidrome uses to join names, and the
     comparison is folded + case-insensitive so a Unicode hyphen cannot split
-    one name into two.
+    one name into two. Equivalent joined credits match as one identity too.
     """
     wanted = _folded_artist_param(name)
     if not wanted:
@@ -368,13 +411,9 @@ def _credit_contains_name(credit: Any, name: Any) -> bool:
     text = _folded_artist_param(credit)
     if not text:
         return False
-    if text == wanted:
+    if text == wanted or _credit_same_identity(credit, name):
         return True
-    parts = re.split(
-        r"\s*(?:[&;•·,/|+]|\bfeat\.?\b|\bft\.?\b|\band\b|\bwith\b)\s*",
-        text,
-        flags=re.IGNORECASE,
-    )
+    parts = re.split(_CREDIT_SPLIT_RE, text, flags=re.IGNORECASE)
     return any(part.strip() == wanted for part in parts if part.strip())
 
 
@@ -519,28 +558,39 @@ def compute_artist_album_diff(
     db_raw_names: set[str] = set()
 
     try:
+        identity_clause, identity_params = _artist_identity_predicate(artist_name)
         with db_session() as session:
             result = session.execute(
                 text(f"""
-                    SELECT album, COUNT(*) as track_count
+                    SELECT album, album_artist, artist, COUNT(*) as track_count
                     FROM tracks
-                    WHERE {_album_artist_identity_clause(":artist", ":artist_like")}
+                    WHERE {identity_clause}
                       AND album IS NOT NULL AND TRIM(album) <> ''
-                    GROUP BY album
+                    GROUP BY album, album_artist, artist
                 """),
-                {
-                    "artist": _folded_artist_param(artist_name),
-                    "artist_like": _artist_like_pattern(artist_name),
-                },
+                identity_params,
             )
             for row in result.fetchall() or []:
                 album_name = str(row[0])
-                count = int(row[1] or 0)
-                if album_name:
-                    db_raw_names.add(album_name)
-                    stripped_db = strip_album_edition_marker(album_name)
-                    db_names.add(stripped_db)
-                    db_counts[stripped_db] = db_counts.get(stripped_db, 0) + count
+                owner_credit = str(row[1] or "").strip() or str(row[2] or "").strip()
+                count = int(row[3] or 0)
+                if not album_name:
+                    continue
+                stripped_db = strip_album_edition_marker(album_name)
+                # Owned rows always count. A non-owned row (guest contribution,
+                # VA compilation, joined-credit collaboration) counts ONLY when
+                # Navidrome lists that album for this same artist view — then it
+                # is a match, not a change. When Navidrome does not list it, the
+                # row is not this artist's album at all: reporting it removed
+                # deleted collaboration and compilation tracks on every scan.
+                if not (
+                    _credit_same_identity(owner_credit, artist_name)
+                    or stripped_db in nav_names
+                ):
+                    continue
+                db_raw_names.add(album_name)
+                db_names.add(stripped_db)
+                db_counts[stripped_db] = db_counts.get(stripped_db, 0) + count
     except Exception as exc:
         logger.debug(
             "[NAVIDROME_SCAN] Could not query DB albums",
@@ -787,11 +837,16 @@ def prefetch_artist_state(*, canonical_artist_name: str) -> dict[str, Any]:
     skipped EVERY album: the missing-fields mode silently imported nothing.
     """
     existing_track_ids: set[str] = set()
+    existing_owned_track_ids: set[str] = set()
     existing_album_tracks: dict[str, set[str]] = {}
+    existing_owned_album_tracks: dict[str, set[str]] = {}
     existing_album_rows: dict[str, list[dict[str, Any]]] = {}
+    existing_album_lookup_skip: dict[str, bool] = {}
     existing_album_artists: dict[str, str] = {}
     albums_needing_reimport: set[str] = set()
     all_rows: list[dict[str, Any]] = []
+
+    from services.metadata.album_lookup_skip_service import album_lookup_skip_value
 
     def _missing(value: Any) -> bool:
         """NULL / empty / non-positive numeric = the field never landed."""
@@ -806,18 +861,18 @@ def prefetch_artist_state(*, canonical_artist_name: str) -> dict[str, Any]:
             return False
 
     with db_session() as session:
+        identity_clause, identity_params = _artist_identity_predicate(
+            canonical_artist_name
+        )
         result = session.execute(
             text(
                 "SELECT "
                 + ", ".join(_PREFETCH_TRACK_COLUMNS)
                 + ", local_tags_written_at, metadata_dirty_for_navidrome,"
                 + " navidrome_imported_at FROM tracks"
-                + " WHERE " + _artist_identity_clause(":artist", ":artist_like")
+                + " WHERE " + identity_clause
             ),
-            {
-                "artist": _folded_artist_param(canonical_artist_name),
-                "artist_like": _artist_like_pattern(canonical_artist_name),
-            },
+            identity_params,
         )
 
         for row in result.fetchall() or []:
@@ -838,6 +893,10 @@ def prefetch_artist_state(*, canonical_artist_name: str) -> dict[str, Any]:
             track_id = mapping.get("id")
             album = mapping.get("album")
             album_artist = mapping.get("album_artist")
+            owner_credit = str(album_artist or "").strip() or str(
+                mapping.get("artist") or ""
+            ).strip()
+            is_owned = _credit_same_identity(owner_credit, canonical_artist_name)
             row_dict = {
                 "id": str(track_id) if track_id else "",
                 "album": str(album or ""),
@@ -853,6 +912,7 @@ def prefetch_artist_state(*, canonical_artist_name: str) -> dict[str, Any]:
                 "recording_mbid": mapping.get("recording_mbid") or "",
                 "mbid": mapping.get("mbid") or "",
                 "navidrome_genres": mapping.get("navidrome_genres") or "",
+                "album_lookup_skip": mapping.get("album_lookup_skip") or "",
                 "local_tags_written_at": mapping.get("local_tags_written_at"),
                 "metadata_dirty_for_navidrome": bool(
                     mapping.get("metadata_dirty_for_navidrome")
@@ -867,10 +927,18 @@ def prefetch_artist_state(*, canonical_artist_name: str) -> dict[str, Any]:
 
             if track_id:
                 existing_track_ids.add(str(track_id))
+                if is_owned:
+                    existing_owned_track_ids.add(str(track_id))
             if album and track_id:
                 album_key = strip_album_edition_marker(str(album))
                 existing_album_tracks.setdefault(album_key, set()).add(str(track_id))
+                if is_owned:
+                    existing_owned_album_tracks.setdefault(album_key, set()).add(
+                        str(track_id)
+                    )
                 existing_album_rows.setdefault(album_key, []).append(row_dict)
+                if album_lookup_skip_value(row_dict):
+                    existing_album_lookup_skip[album_key] = True
             if album and album_artist:
                 # ⚠️⚠️ KEYED BY (ARTIST, ALBUM) — NOT BY ARTIST ALONE.
                 #
@@ -911,9 +979,12 @@ def prefetch_artist_state(*, canonical_artist_name: str) -> dict[str, Any]:
 
     return {
         "existing_track_ids": existing_track_ids,
+        "existing_owned_track_ids": existing_owned_track_ids,
         "navidrome_track_ids": set(),
         "existing_album_tracks": existing_album_tracks,
+        "existing_owned_album_tracks": existing_owned_album_tracks,
         "existing_album_rows": existing_album_rows,
+        "existing_album_lookup_skip": existing_album_lookup_skip,
         "existing_album_artists": existing_album_artists,
         "existing_album_fingerprints": existing_album_fingerprints,
         "existing_album_dirty": existing_album_dirty,
@@ -991,9 +1062,16 @@ def scan_artist_to_db(
         state = prefetch_artist_state(canonical_artist_name=canonical_artist_name)
 
         existing_track_ids = state["existing_track_ids"]
+        existing_owned_track_ids = state.get(
+            "existing_owned_track_ids", existing_track_ids
+        )
         navidrome_track_ids = state["navidrome_track_ids"]
         existing_album_tracks = state["existing_album_tracks"]
+        existing_owned_album_tracks = state.get(
+            "existing_owned_album_tracks", existing_album_tracks
+        )
         existing_album_rows = state["existing_album_rows"]
+        existing_album_lookup_skip = state.get("existing_album_lookup_skip", {})
         existing_album_artists = state["existing_album_artists"]
         albums_needing_reimport = state["albums_needing_reimport"]
         existing_album_fingerprints = state["existing_album_fingerprints"]
@@ -1595,17 +1673,18 @@ def scan_artist_to_db(
             # release. Navidrome may still expose a stale MusicBrainzId from an
             # old file tag; copying it back here is how a deleted release ID
             # reappeared after the next import/refresh.
-            _skip_album_release = False
-            try:
-                from services.metadata.album_lookup_skip_service import (
-                    album_lookup_skip,
-                )
+            _skip_album_release = bool(existing_album_lookup_skip.get(album_name))
+            if not _skip_album_release:
+                try:
+                    from services.metadata.album_lookup_skip_service import (
+                        album_lookup_skip,
+                    )
 
-                _skip_album_release = album_lookup_skip(
-                    album_artist_value or artist_name, album_name
-                )
-            except Exception:
-                pass
+                    _skip_album_release = album_lookup_skip(
+                        album_artist_value or artist_name, album_name
+                    )
+                except Exception:
+                    pass
 
             for track in tracks:
                 if not track.get("id"):
@@ -1647,6 +1726,10 @@ def scan_artist_to_db(
                         "musicbrainz_releasegroupid",
                     ):
                         payload[_id_field] = ""
+                    # The flag is album-wide on the tracks table. Carry it on
+                    # every written row so a re-added or newly inserted track
+                    # keeps the user's "Do not search album release" setting.
+                    payload["album_lookup_skip"] = "1"
 
                 album_mbid = str(payload.get("musicbrainz_album_mbid") or "").strip()
                 if album_mbid:
@@ -1914,7 +1997,12 @@ def scan_artist_to_db(
             if navidrome_track_ids:
                 cleanup_stale_artist_tracks_if_needed(
                     artist_name=artist_name,
-                    existing_track_ids=existing_track_ids,
+                    # Only rows this artist OWNS may be pruned. The prefetch also
+                    # loads rows where the artist is merely a guest contributor on
+                    # a compilation or collaboration; passing those as "existing"
+                    # deleted them whenever the artist's own view lacked them, and
+                    # the compilation re-imported them on the next pass.
+                    existing_track_ids=existing_owned_track_ids,
                     navidrome_track_ids=navidrome_track_ids | _ambiguous_old_ids,
                     allow_cleanup=allow_cleanup,
                 )
@@ -1931,7 +2019,9 @@ def scan_artist_to_db(
 
         if diff_mode and _album_loop_completed:
             for removed_album in removed_album_names:
-                removed_cached_ids = existing_album_tracks.get(removed_album, set())
+                removed_cached_ids = existing_owned_album_tracks.get(
+                    removed_album, set()
+                )
                 if removed_cached_ids:
                     cleanup_stale_album_tracks_if_needed(
                         artist_name=artist_name,

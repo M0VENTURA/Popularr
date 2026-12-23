@@ -119,7 +119,11 @@ class TestCleanNavidromeAlbumName:
 
 
 class _FakeDiffSession:
-    """Minimal ``db_session`` stand-in returning a fixed (album, count) list."""
+    """Minimal ``db_session`` stand-in returning fixed DB album rows.
+
+    Rows are ``(album, album_artist, artist, count)`` — the columns the diff
+    query now selects so album ownership can be checked.
+    """
 
     def __init__(self, rows):
         self._rows = rows
@@ -153,7 +157,13 @@ class TestDiffSelfHealsLegacyVersionSuffix:
     def _run(self, monkeypatch, db_rows, nav_albums):
         import services.scanning.navidrome_import as ndi
 
-        monkeypatch.setattr(ndi, "db_session", lambda: _FakeDiffSession(db_rows))
+        rows = [
+            (row[0], "Ricky Martin", "Ricky Martin", row[1])
+            if len(row) == 2
+            else row
+            for row in db_rows
+        ]
+        monkeypatch.setattr(ndi, "db_session", lambda: _FakeDiffSession(rows))
         return compute_artist_album_diff("Ricky Martin", nav_albums)
 
     def test_legacy_row_is_changed_not_skipped(self, monkeypatch):

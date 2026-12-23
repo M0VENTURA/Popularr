@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timezone as _timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
@@ -156,6 +156,40 @@ def now_local_iso() -> str:
         return datetime.now(ZoneInfo(LOCAL_TZ)).isoformat()
     except Exception:
         return datetime.now().isoformat()
+
+
+def _navidrome_added_at_value(value: Any) -> str | None:
+    """Normalise Navidrome's ``created`` into a TIMESTAMP-friendly value.
+
+    The value is stored so the "Recently Added" feeds key off when Navidrome
+    actually added the file, not ``updated_at`` (which a re-import moves).
+    Accepts RFC3339 strings (with or without ``Z``), datetimes, and epoch
+    numbers; anything unparseable is omitted so an existing stored value is
+    never blanked.
+    """
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        raw = str(value).strip()
+        if not raw:
+            return None
+        try:
+            # Navidrome serialises Go's RFC3339Nano (up to 9 fractional
+            # digits); Python's datetime parses at most microseconds.
+            iso_text = re.sub(
+                r"(\.\d{6})\d+", r"\1", raw.replace("Z", "+00:00")
+            )
+            parsed = datetime.fromisoformat(iso_text)
+        except (TypeError, ValueError):
+            try:
+                parsed = datetime.fromtimestamp(float(raw), tz=_timezone.utc)
+            except (TypeError, ValueError, OverflowError, OSError):
+                return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(_timezone.utc).replace(tzinfo=None)
+    return parsed.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _ensure_json_string(value: Any) -> str:
@@ -306,6 +340,12 @@ def build_track_payload(
 
     for field in EXTRACTED_DIRECT_FIELDS:
         payload[field] = extracted.get(field)
+
+    _navidrome_added_at = _navidrome_added_at_value(
+        extracted.get("navidrome_added_at")
+    )
+    if _navidrome_added_at:
+        payload["navidrome_added_at"] = _navidrome_added_at
 
     # ⚠️ A RATING THAT MERELY EXISTS IS NOT PROVENANCE. Navidrome's
     # ``userRating`` here is the value read from the file/its DB, not proof a

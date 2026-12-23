@@ -157,6 +157,7 @@ def _recreate_test_schema():
                       "cover_retry_queue",
                       "musicbrainz_retry_queue",
                       "album_art", "missing_releases", "artist_aliases",
+                      "navidrome_album_state",
                       # The playlist index (migration 025). In this list rather
                       # than the ORM because the tables are declared in
                       # TABLES_TO_ENSURE only. Their absence is SILENT: the

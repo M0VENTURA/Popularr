@@ -1793,6 +1793,19 @@ _ALBUM_IDENTITY_COLUMNS: frozenset[str] = frozenset({
     "musicbrainz_releasetrackid",
 })
 
+#: Tag-writer keys that describe the RELEASE/ALBUM rather than the recording.
+#: They are withheld from a file's tags when the resolved row belongs to a
+#: different album, matching the DB guard below: otherwise the retag would
+#: rewrite the file's album and the next Navidrome import would re-home it into
+#: the wrong compilation.
+_ALBUM_TAG_FIELDS: frozenset[str] = _ALBUM_IDENTITY_COLUMNS | frozenset({
+    "album",
+    "album_artist",
+    "albumartist",
+    "release_mbid",
+    "year",
+})
+
 
 def _apply_stored_metadata(
     item: dict[str, Any], file_path: str, *, allow_insert: bool = False
@@ -2045,6 +2058,59 @@ def _apply_stored_metadata(
     if not meta:
         return False
 
+    # Resolve the library row BEFORE writing file tags: the same album-identity
+    # guard the DB payload uses must also protect the file's album tags.
+    _resolved_track_id: str | None = None
+    _existing_album = ""
+    _album_identity_mismatch = False
+    _meta_album = str(meta.get("album") or "").strip()
+    if recording_mbid or release_mbid or file_path:
+        try:
+            _resolved = _resolve_track_id_for_import(
+                file_path=file_path,
+                recording_mbid=recording_mbid,
+                release_mbid=release_mbid,
+                artist=meta.get("artist"),
+                title=meta.get("title"),
+                album=meta.get("album"),
+                replace_track_id=(
+                    str(item.get("replace_track_id") or "").strip() or None
+                ),
+                with_album=True,
+            )
+        except Exception as exc:
+            logger.debug(
+                "Could not resolve import track row", queue_id=item.get("id"),
+                error=str(exc),
+            )
+            _resolved = None
+        # Tolerate a bare id from older/patched callers.
+        if isinstance(_resolved, tuple):
+            _resolved_track_id = _resolved[0]
+            _existing_album = str(_resolved[1] or "")
+        elif _resolved:
+            _resolved_track_id = str(_resolved)
+        _row_album = str(_existing_album or "").strip().casefold()
+        _meta_album_key = _meta_album.strip().casefold()
+        _album_identity_mismatch = bool(
+            _row_album and _meta_album_key and _row_album != _meta_album_key
+        )
+        if _album_identity_mismatch:
+            _withheld_tags = [
+                _c for _c in _ALBUM_TAG_FIELDS if _c in meta
+            ]
+            for _c in _withheld_tags:
+                meta.pop(_c, None)
+            if _withheld_tags:
+                logger.info(
+                    "Import kept the row's own album tags — this release "
+                    "belongs to a different album",
+                    queue_id=item.get("id"),
+                    row_album=_existing_album,
+                    import_album=_meta_album,
+                    withheld=_withheld_tags[:6],
+                )
+
     _tags_written = False
     try:
         from services.metadata.tag_file_service import update_file_metadata
@@ -2061,7 +2127,9 @@ def _apply_stored_metadata(
         )
 
     try:
-        _art = _fetch_import_art(item) if os.path.isfile(file_path) else None
+        _art = None
+        if not _album_identity_mismatch and os.path.isfile(file_path):
+            _art = _fetch_import_art(item)
         if _art:
             from services.metadata.tag_file_service import embed_album_art
             _art_bytes, _art_mime = _art
@@ -2152,43 +2220,8 @@ def _apply_stored_metadata(
             _db_payload["musicbrainz_album_mbid"] = release_mbid
 
         if recording_mbid or release_mbid or file_path:
-            #: The adopted row's OWN album (empty when a new row is created).
-            _existing_album = ""
-            # ⚠️ The PATH is enough to identify the row the import is about to
-            # create/adopt. Requiring an MBID here meant a queue row that had
-            # neither one dropped the stored credits/ISRC/album fields onto the
-            # FILE but never persisted them, so the track page showed empty
-            # until a later scan happened to re-resolve it.
-            #
-            # ``with_album`` also returns the adopted row's OWN album, which the
-            # release-identity guard below needs: a row that names a different
-            # album must not be stamped with this import's Release ID / Group ID
-            # / Release Name.
-            _resolved = _resolve_track_id_for_import(
-                file_path=file_path,
-                recording_mbid=recording_mbid,
-                release_mbid=release_mbid,
-                artist=meta.get("artist"),
-                title=meta.get("title"),
-                album=meta.get("album"),
-                replace_track_id=(
-                    str(item.get("replace_track_id") or "").strip() or None
-                ),
-                with_album=True,
-            )
-            # ⚠️ TOLERATE A BARE ID. ``_resolve_track_id_for_import`` is a seam
-            # every import test replaces with ``lambda **kw: "t1"``, and a
-            # patched seam returns whatever it likes. Unpacking blindly turned
-            # that into "too many values to unpack" and swallowed the whole
-            # metadata write — a test-only concern, but the production path must
-            # also survive a caller that passes the older one-value form.
-            if isinstance(_resolved, tuple):
-                _track_id, _existing_album = (
-                    _resolved[0],
-                    str(_resolved[1] or ""),
-                )
-            else:
-                _track_id, _existing_album = _resolved, ""
+            # The row was resolved above so the file-tag guard could run first.
+            _track_id = _resolved_track_id
             if _track_id:
                 _db_payload["id"] = _track_id
             elif allow_insert:
@@ -2227,23 +2260,11 @@ def _apply_stored_metadata(
                 # Withheld: the album-level identity columns. Kept: track-level
                 # facts (recording_mbid, isrc, credits, genres) — those describe
                 # the PERFORMANCE, which is the same on any album.
-                _row_album = str(_existing_album or "").strip().casefold()
-                _meta_album = str(meta.get("album") or "").strip().casefold()
-                if _row_album and _meta_album and _row_album != _meta_album:
-                    _withheld = [
-                        _c for _c in _ALBUM_IDENTITY_COLUMNS if _c in _db_payload
-                    ]
-                    for _c in _withheld:
-                        _db_payload.pop(_c, None)
-                    if _withheld:
-                        logger.info(
-                            "Import kept the row's own album identity — this "
-                            "release belongs to a different album",
-                            queue_id=item.get("id"),
-                            row_album=_existing_album,
-                            import_album=meta.get("album"),
-                            withheld=_withheld[:6],
-                        )
+                if _album_identity_mismatch:
+                    withheld_cols = _ALBUM_IDENTITY_COLUMNS | {"release_mbid"}
+                    for _c in list(_db_payload):
+                        if _c in withheld_cols:
+                            _db_payload.pop(_c, None)
                 from db.repositories.tracks import insert_or_update_track
                 insert_or_update_track(_track_id, _db_payload)
     except Exception as exc:

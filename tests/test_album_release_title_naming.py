@@ -82,9 +82,9 @@ class TestArtistAlbumNameDiffEditionStripping:
 
         class _FakeSession:
             def execute(self, sql, params=None):
-                rows = [("Slipknot (Clean)", 12)]
+                rows = [("Slipknot (Clean)", "Slipknot", "Slipknot", 12)]
                 if "album_artist" in str(sql) and "COUNT" in str(sql):
-                    rows = [("Slipknot (Clean)", 12)]
+                    rows = [("Slipknot (Clean)", "Slipknot", "Slipknot", 12)]
                 return _FakeResult(rows)
 
             def __enter__(self):
@@ -125,7 +125,7 @@ class TestArtistAlbumNameDiffEditionStripping:
 
         class _FakeSession:
             def execute(self, sql, params=None):
-                return _FakeResult([("Gone Album", 5)])
+                return _FakeResult([("Gone Album", "Some Artist", "Some Artist", 5)])
 
             def __enter__(self):
                 return self
@@ -163,7 +163,8 @@ class TestArtistAlbumNameDiffEditionStripping:
 
         class _FakeSession:
             def execute(self, sql, params=None):
-                return _FakeResult([("Nine Destinies and a Downfall (repress)", 10)])
+                return _FakeResult([("Nine Destinies and a Downfall (repress)",
+                                     "Sirenia", "Sirenia", 10)])
 
             def __enter__(self):
                 return self
