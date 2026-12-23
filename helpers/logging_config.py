@@ -236,6 +236,22 @@ def log_navidrome_import(message: str, **kwargs: Any) -> None:
         pass
 
 
+def log_musicbrainz(message: str, *, level: str = "info", **kwargs: Any) -> None:
+    """Write a MusicBrainz lookup line to ``musicbrainz.log`` only.
+
+    The lookup tracer uses this so every request, its caller and its outcome
+    land in one dedicated stream without flooding the scan or application logs.
+    """
+    try:
+        if kwargs:
+            message = message + " " + " ".join(f"{k}={v!r}" for k, v in kwargs.items())
+        _lg = logging.getLogger("popularr.musicbrainz")
+        _lg.propagate = False
+        getattr(_lg, str(level or "info").lower(), _lg.info)(message)
+    except Exception:
+        pass
+
+
 class SafePrefixFormatter(logging.Formatter):
     """Appends a service prefix safely without mutating the shared LogRecord."""
     
@@ -618,6 +634,15 @@ def _build_logging_config(service_name: str, log_dir: str, use_structlog: bool =
                 "formatter": "unified",
                 "level": "INFO",
             },
+            "musicbrainz_file": {
+                "class": "helpers.logging_config.SharedRotatingFileHandler",
+                "filename": os.path.join(log_dir, "musicbrainz.log"),
+                "maxBytes": _LOG_MAX_BYTES,
+                "backupCount": _LOG_BACKUP_COUNT,
+                "encoding": "utf-8",
+                "formatter": "unified",
+                "level": "INFO",
+            },
         },
         "loggers": {
             "": {
@@ -646,6 +671,11 @@ def _build_logging_config(service_name: str, log_dir: str, use_structlog: bool =
             },
             "popularr.navidrome_import": {
                 "handlers": ["navidrome_import_file", "error_file"],
+                "level": "INFO",
+                "propagate": False,
+            },
+            "popularr.musicbrainz": {
+                "handlers": ["musicbrainz_file", "error_file"],
                 "level": "INFO",
                 "propagate": False,
             },

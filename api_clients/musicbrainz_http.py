@@ -9,20 +9,24 @@ Strictly adheres to MusicBrainz API Rules:
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import random
 import re
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from typing import Any, Iterator
 
 import httpx
 import structlog
 
 from api_clients import timeout_safe_session as _default_http_session
+from helpers.logging_config import log_musicbrainz
 from services.foreground_priority import (
     PRIORITY_WEBUI,
     current_foreground_request_token,
@@ -52,6 +56,202 @@ def get_version() -> str:
 
 
 USER_AGENT = f"Popularr/{get_version()} ( https://github.com/M0VENTURA/Popularr )"
+
+
+_LOOKUP_CONTEXT: ContextVar[dict[str, Any]] = ContextVar(
+    "musicbrainz_lookup_context", default={}
+)
+_ACTIVE_LOOKUP_ID: ContextVar[str] = ContextVar(
+    "musicbrainz_lookup_id", default=""
+)
+_LOOKUP_CONTEXT_SKIP_MODULES = frozenset({
+    "api_clients.musicbrainz_http",
+    "services.enrichment.musicbrainz_request_dispatcher",
+    "services.enrichment.musicbrainz_service",
+})
+_LOOKUP_WARNING_OUTCOMES = frozenset({
+    "dropped_breaker",
+    "error",
+    "failed",
+    "http_5xx",
+    "http_client_error",
+    "http_error",
+    "queue_failed",
+    "queue_timeout",
+    "transport_error",
+})
+
+
+@contextmanager
+def bind_musicbrainz_lookup_context(
+    section: str, context: dict[str, Any] | None = None
+) -> Iterator[None]:
+    """Attach the calling section/context to every MusicBrainz lookup it makes."""
+    data = {"section": section}
+    for key, value in (context or {}).items():
+        if value is not None and value != "":
+            data[str(key)] = value
+    token = _LOOKUP_CONTEXT.set(data)
+    try:
+        yield
+    finally:
+        _LOOKUP_CONTEXT.reset(token)
+
+
+def current_musicbrainz_lookup_context() -> dict[str, Any]:
+    try:
+        return dict(_LOOKUP_CONTEXT.get() or {})
+    except Exception:
+        return {}
+
+
+@contextmanager
+def musicbrainz_lookup_id_scope(request_id: str) -> Iterator[None]:
+    token = _ACTIVE_LOOKUP_ID.set(str(request_id or ""))
+    try:
+        yield
+    finally:
+        _ACTIVE_LOOKUP_ID.reset(token)
+
+
+def _current_musicbrainz_lookup_id() -> str:
+    try:
+        return str(_ACTIVE_LOOKUP_ID.get() or "")
+    except Exception:
+        return ""
+
+
+def _lookup_caller() -> str:
+    """The nearest non-MusicBrainz stack frame, e.g. album_import:1506."""
+    try:
+        frame = inspect.currentframe()
+        if frame is not None:
+            frame = frame.f_back
+        fallback = ""
+        while frame is not None:
+            module = str(frame.f_globals.get("__name__") or "")
+            function = str(frame.f_code.co_name or "")
+            location = f"{module}.{function}:{frame.f_lineno}"
+            if not fallback and module != __name__:
+                fallback = location
+            if module not in _LOOKUP_CONTEXT_SKIP_MODULES:
+                return location
+            frame = frame.f_back
+        return fallback
+    except Exception:
+        return ""
+
+
+def _lookup_context_fields() -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    for key, value in current_musicbrainz_lookup_context().items():
+        if value is None or value == "":
+            continue
+        fields[str(key)] = value
+    return fields
+
+
+def _compact_params(params: dict[str, Any] | None) -> dict[str, Any]:
+    return {
+        str(key): value
+        for key, value in (params or {}).items()
+        if key != "fmt" and value is not None
+    }
+
+
+def _lookup_result_count(payload: Any) -> int:
+    if not isinstance(payload, dict) or not payload:
+        return 0
+    for key in (
+        "releases", "release-groups", "recordings", "artists", "works",
+        "labels", "places", "events", "series", "areas", "genres",
+        "instruments",
+    ):
+        value = payload.get(key)
+        if isinstance(value, list):
+            return len(value)
+    media = payload.get("media")
+    if isinstance(media, list):
+        return sum(
+            len(medium.get("tracks") or [])
+            for medium in media
+            if isinstance(medium, dict)
+        )
+    if payload.get("id"):
+        return 1
+    return len(payload)
+
+
+def _lookup_queue_dispatched() -> bool:
+    try:
+        from services.enrichment.musicbrainz_request_dispatcher import (
+            is_queue_dispatched,
+        )
+
+        return bool(is_queue_dispatched())
+    except Exception:
+        return False
+
+
+def _log_lookup_requested(
+    *,
+    request_id: str,
+    mode: str,
+    endpoint: str,
+    params: dict[str, Any] | None,
+    priority: int,
+    caller: str = "",
+) -> None:
+    fields: dict[str, Any] = {
+        "id": request_id,
+        "mode": mode,
+        "priority": priority,
+        "endpoint": endpoint,
+        "params": _compact_params(params),
+    }
+    if caller:
+        fields["caller"] = caller
+    for key, value in _lookup_context_fields().items():
+        fields.setdefault(key, value)
+    log_musicbrainz("[MB] lookup requested", **fields)
+
+
+def log_musicbrainz_lookup_outcome(
+    *,
+    request_id: str,
+    outcome: str,
+    endpoint: str,
+    params: dict[str, Any] | None,
+    priority: int,
+    started: float,
+    status_code: int | None = None,
+    result_count: int | None = None,
+    error: str | None = None,
+    caller: str | None = None,
+) -> None:
+    fields: dict[str, Any] = {
+        "id": request_id or "-",
+        "outcome": outcome,
+        "priority": priority,
+        "endpoint": endpoint,
+        "params": _compact_params(params),
+        "elapsed_s": round(max(0.0, time.monotonic() - started), 3),
+    }
+    if status_code is not None:
+        fields["status"] = int(status_code)
+    if result_count is not None:
+        fields["results"] = int(result_count)
+    if error:
+        fields["error"] = str(error)[:300]
+    if caller is None and not _lookup_queue_dispatched():
+        caller = _lookup_caller()
+    if caller:
+        fields["caller"] = caller
+    for key, value in _lookup_context_fields().items():
+        fields.setdefault(key, value)
+    level = "warning" if outcome in _LOOKUP_WARNING_OUTCOMES else "info"
+    log_musicbrainz("[MB] lookup result", level=level, **fields)
+
 
 MUSICBRAINZ_UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -690,22 +890,64 @@ class MusicBrainzHttpClient:
 
         Falls back to a direct request when the queue table has not been
         migrated or queueing is disabled (``MUSICBRAINZ_REQUEST_QUEUE=0``).
+        Every logical lookup is traced in ``musicbrainz.log`` with its caller,
+        section context and outcome.
         """
+        lookup_id = uuid.uuid4().hex
+        lookup_started = time.monotonic()
+        priority = int(current_priority())
+        queue_module = None
         if self.enabled:
             try:
                 from services.enrichment import musicbrainz_request_dispatcher as _mq
 
                 if _mq.queue_available():
-                    return _mq.submit_and_wait(
-                        self, endpoint, params=params, timeout=timeout
-                    )
+                    queue_module = _mq
             except Exception as exc:
                 logger.debug(
                     "MusicBrainz request queue unavailable; using direct call",
                     endpoint=endpoint,
                     error=str(exc),
                 )
-        return self._get_direct(endpoint, params=params, timeout=timeout)
+        _log_lookup_requested(
+            request_id=lookup_id,
+            mode="queue" if queue_module is not None else "direct",
+            endpoint=endpoint,
+            params=params,
+            priority=priority,
+            caller=_lookup_caller(),
+        )
+        if queue_module is not None:
+            try:
+                return queue_module.submit_and_wait(
+                    self, endpoint, params=params, timeout=timeout,
+                    request_id=lookup_id,
+                )
+            except Exception as exc:
+                logger.debug(
+                    "MusicBrainz request queue unavailable; using direct call",
+                    endpoint=endpoint,
+                    error=str(exc),
+                )
+        try:
+            with musicbrainz_lookup_id_scope(lookup_id):
+                return self._get_direct(endpoint, params=params, timeout=timeout)
+        except BaseException as exc:
+            outcome = (
+                "cancelled"
+                if "cancel" in type(exc).__name__.lower()
+                else "failed"
+            )
+            log_musicbrainz_lookup_outcome(
+                request_id=lookup_id,
+                outcome=outcome,
+                endpoint=endpoint,
+                params=params,
+                priority=priority,
+                started=lookup_started,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            raise
 
     def _get_direct(self, endpoint: str, *, params: dict[str, Any] | None = None,
                     timeout: float | None = None) -> dict[str, Any]:
@@ -714,8 +956,33 @@ class MusicBrainzHttpClient:
         from services.scan_work_cancel import check_cancelled, wait_unless_cancelled
 
         check_cancelled()
+        lookup_started = time.monotonic()
+        lookup_id = _current_musicbrainz_lookup_id() or "-"
+        lookup_caller = "" if _lookup_queue_dispatched() else _lookup_caller()
+
+        def _finish(
+            payload: dict[str, Any],
+            outcome: str,
+            *,
+            status_code: int | None = None,
+            error: str | None = None,
+        ) -> dict[str, Any]:
+            log_musicbrainz_lookup_outcome(
+                request_id=lookup_id,
+                outcome=outcome,
+                endpoint=endpoint,
+                params=params,
+                priority=int(current_priority()),
+                started=lookup_started,
+                status_code=status_code,
+                result_count=_lookup_result_count(payload),
+                error=error,
+                caller=lookup_caller,
+            )
+            return payload
+
         if not self.enabled:
-            return {}
+            return _finish({}, "disabled")
 
         # ⚠️ SIZE THE TIMEOUT TO THE REQUEST. ``params`` is not available as a
         # keyword here, so the caller-supplied ``timeout`` still wins — but when
@@ -746,7 +1013,10 @@ class MusicBrainzHttpClient:
                         endpoint=endpoint,
                     )
                     _cached_payload = _cache_entry[1]
-                    return _cached_payload if isinstance(_cached_payload, dict) else {}
+                    return _finish(
+                        _cached_payload if isinstance(_cached_payload, dict) else {},
+                        "cache_breaker",
+                    )
             if foreground:
                 # Foreground page work probes through a breaker opened by
                 # background traffic; a success closes it, and background tasks
@@ -793,7 +1063,10 @@ class MusicBrainzHttpClient:
                 )
                 _reset_transport_failures()
                 _fresh_payload = _cached_entry[1]
-                return _fresh_payload if isinstance(_fresh_payload, dict) else {}
+                return _finish(
+                    _fresh_payload if isinstance(_fresh_payload, dict) else {},
+                    "cache",
+                )
 
         _queue_dispatched = False
         try:
@@ -824,7 +1097,7 @@ class MusicBrainzHttpClient:
                 endpoint=endpoint,
                 priority=priority,
             )
-            return {}
+            return _finish({}, "dropped_breaker")
 
         # Conditional-GET (audit G7): revalidate an identical request with
         # If-None-Match instead of re-downloading the body. The cache entry is a
@@ -891,7 +1164,11 @@ class MusicBrainzHttpClient:
                                     time.monotonic(),
                                 ],
                             )
-                        return _fresh_payload if isinstance(_fresh_payload, dict) else {}
+                        return _finish(
+                            _fresh_payload if isinstance(_fresh_payload, dict) else {},
+                            "cache_304",
+                            status_code=304,
+                        )
                     # A 304 with no cached body is unusable and cannot be
                     # recovered by retrying; return before raise_for_status()
                     # so the log stays honest (a 304 is not a failure).
@@ -901,7 +1178,7 @@ class MusicBrainzHttpClient:
                         "MusicBrainz 304 with no cached body; treating as miss",
                         endpoint=endpoint,
                     )
-                    return {}
+                    return _finish({}, "empty_304", status_code=304)
 
                 response.raise_for_status()
                 if str(response.url.path) != str(httpx.URL(url).path):
@@ -921,7 +1198,11 @@ class MusicBrainzHttpClient:
                     # The third element is WHEN this was confirmed, so the
                     # fresh-serve check above can skip the next revalidation.
                     _ETAG_CACHE.set(_etag_key, [_etag, payload, time.monotonic()])
-                return payload if isinstance(payload, dict) else {}
+                return _finish(
+                    payload if isinstance(payload, dict) else {},
+                    "ok",
+                    status_code=response.status_code,
+                )
                 
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code in (500, 502, 503, 504):
@@ -994,7 +1275,9 @@ class MusicBrainzHttpClient:
                             cooldown_seconds=_cooldown,
                             open_count=_open_count,
                         )
-                    return {}
+                    return _finish(
+                        {}, "http_5xx", status_code=exc.response.status_code,
+                    )
                     
                 if exc.response.status_code in (400, 404):
                     _reset_transport_failures()
@@ -1004,6 +1287,11 @@ class MusicBrainzHttpClient:
                         status_code=exc.response.status_code,
                         error=str(exc),
                     )
+                    outcome = (
+                        "not_found"
+                        if exc.response.status_code == 404
+                        else "http_client_error"
+                    )
                 else:
                     logger.warning(
                         "MusicBrainz request failed permanently",
@@ -1011,7 +1299,13 @@ class MusicBrainzHttpClient:
                         status_code=exc.response.status_code,
                         error=str(exc),
                     )
-                return {}
+                    outcome = "http_error"
+                return _finish(
+                    {},
+                    outcome,
+                    status_code=exc.response.status_code,
+                    error=str(exc),
+                )
             except Exception as exc:
                 # ⚠️ THE TRANSPORT ALREADY RETRIED THIS.
                 #
@@ -1037,7 +1331,7 @@ class MusicBrainzHttpClient:
                             endpoint=endpoint,
                             error=str(exc),
                         )
-                        return {}
+                        return _finish({}, "transport_error", error=str(exc))
                     # ⚠️ REPEATED TIMEOUTS, NOT ONE. A single heavy release
                     # fetch timing out is normal; opening on it blocked every
                     # search/match for 60s. A run of transport failures is the
@@ -1050,13 +1344,13 @@ class MusicBrainzHttpClient:
                             threshold=_TRANSPORT_FAILURE_THRESHOLD,
                             error=str(exc),
                         )
-                    return {}
+                    return _finish({}, "transport_error", error=str(exc))
                 if attempt < max_retries - 1:
                     wait_unless_cancelled(2 ** (attempt + 1))
                     continue
                 logger.warning("MusicBrainz request failed permanently after retries", endpoint=endpoint, error=str(exc))
-                return {}
-        return {}
+                return _finish({}, "error", error=str(exc))
+        return _finish({}, "empty")
 
     def search_release_groups(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
         payload = self.get("release-group/", params={"query": query, "fmt": "json", "limit": max(1, min(limit, 100))})

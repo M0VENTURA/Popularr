@@ -206,6 +206,7 @@ _LOG_SOURCE_FILES = {
     "soulseek": "activity.log",
     "navidrome": "navidrome_import.log",
     "navidrome_import": "navidrome_import.log",
+    "musicbrainz": "musicbrainz.log",
     "system": "error.log",
 }
 
@@ -228,6 +229,7 @@ LOG_FILE_ALLOWLIST: tuple[str, ...] = (
     "activity.log",
     "navidrome_import.log",
     "queue.log",
+    "musicbrainz.log",
     "search.log",
     "info.log",
     "error.log",
@@ -248,6 +250,7 @@ LOG_VIEW_LABELS: dict[str, str] = {
     "unified_scan.log": "Scanner",
     "activity.log": "Activity (Queue + Search + UI)",
     "navidrome_import.log": "Navidrome Import",
+    "musicbrainz.log": "MusicBrainz",
     "queue.log": "Queue",
     "search.log": "Soulseek",
     "info.log": "Application (info)",
@@ -281,6 +284,7 @@ _LOG_VIEW_ORDER: tuple[str, ...] = (
     "search.log",
     "activity.log",
     "navidrome_import.log",
+    "musicbrainz.log",
     "info.log",
     "error.log",
 )
@@ -392,6 +396,7 @@ def _resolve_log_path(log_type: str) -> str | None:
         "unified": "unified_scan.log",
         "activity": "activity.log",
         "navidrome_import": "navidrome_import.log",
+        "musicbrainz": "musicbrainz.log",
         "info": "info.log",
         "debug": "debug.log",
     }

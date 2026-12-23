@@ -11063,13 +11063,21 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                     _apply_cfg.get("sync_navidrome", _sr_cfg.get("sync_navidrome"))
                 ),
             )
-            log_unified(
-                "[FINALISE_STAGE] Rating V2: synced committed VA stars to files/Nav "
-                f"once — files={_va_result.get('files', 0)}, "
-                f"navidrome={_va_result.get('navidrome', 0)}, "
-                f"queued={_va_result.get('navidrome_queued', 0)}, "
-                f"backlog={_va_result.get('navidrome_backlog', 0)}"
-            )
+            if not isinstance(_va_result, dict):
+                _va_result = {}
+            if _va_result.get("ok") is False:
+                log_unified(
+                    "[FINALISE_STAGE] Rating V2 skipped syncing committed VA stars: "
+                    f"{_va_result.get('error') or 'unknown error'}"
+                )
+            else:
+                log_unified(
+                    "[FINALISE_STAGE] Rating V2: synced committed VA stars to files/Nav "
+                    f"once — files={_va_result.get('files', 0)}, "
+                    f"navidrome={_va_result.get('navidrome', 0)}, "
+                    f"queued={_va_result.get('navidrome_queued', 0)}, "
+                    f"backlog={_va_result.get('navidrome_backlog', 0)}"
+                )
         if _v2_active and not options.get("metadata_only") and not _va_scope:
             from services.popularity.rating_v2.service import run_rating_v2
 
@@ -11125,16 +11133,24 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                     _apply_cfg.get("persist_diagnostics", True)
                 ),
             )
+            if not isinstance(_v2_result, dict):
+                _v2_result = {"ok": False, "error": "Rating V2 returned no result"}
             _v2_files = _v2_result.get("file_tags") or {}
-            log_unified(
-                "[FINALISE_STAGE] Rating V2: "
-                f"{_v2_result.get('changed', 0)} rating(s) changed across "
-                f"{_v2_result.get('tracks', 0)} track(s); "
-                f"files={_v2_files.get('files', 0)}, "
-                f"navidrome={_v2_files.get('navidrome', 0)}, "
-                f"queued={_v2_files.get('navidrome_queued', 0)}, "
-                f"backlog={_v2_files.get('navidrome_backlog', 0)}"
-            )
+            if _v2_result.get("ok") is False:
+                log_unified(
+                    "[FINALISE_STAGE] Rating V2 skipped: "
+                    f"{_v2_result.get('error') or 'unknown error'}"
+                )
+            else:
+                log_unified(
+                    "[FINALISE_STAGE] Rating V2: "
+                    f"{_v2_result.get('changed', 0)} rating(s) changed across "
+                    f"{_v2_result.get('tracks', 0)} track(s); "
+                    f"files={_v2_files.get('files', 0)}, "
+                    f"navidrome={_v2_files.get('navidrome', 0)}, "
+                    f"queued={_v2_files.get('navidrome_queued', 0)}, "
+                    f"backlog={_v2_files.get('navidrome_backlog', 0)}"
+                )
     except Exception as _v2_exc:
         # ⚠️ DO NOT fall back to V1 when V2 is enabled. Falling back made a V2
         # failure invisible: V1 re-rated the album and the scan table looked

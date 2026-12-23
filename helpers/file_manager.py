@@ -22,6 +22,7 @@ def ensure_default_log_files(config_path, log_path):
             "search.log",
             "activity.log",
             "navidrome_import.log",
+            "musicbrainz.log",
         ):
             path = os.path.join(log_dir, name)
             if not os.path.exists(path):

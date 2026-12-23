@@ -92,6 +92,38 @@ def test_apply_writes_stars_and_keeps_diagnostics(db_session):
     assert row[0] == row[1] == 5
 
 
+def test_apply_skips_gracefully_when_mutation_lock_is_unavailable(db_session, monkeypatch):
+    from services.popularity.rating_v2 import service as v2_service
+
+    _seed(db_session)
+    monkeypatch.setattr(v2_service, "apply_v2_stars", lambda *a, **k: None)
+
+    result = run_rating_v2(
+        apply=True, write_file_tags=False, sync_navidrome=False, config=_cfg(),
+    )
+
+    assert result["ok"] is False
+    assert "catalogue mutation" in result["error"].lower()
+    assert "file_tags" not in result
+
+
+def test_sync_reports_structured_error_when_mutation_lock_is_unavailable(
+    db_session, monkeypatch,
+):
+    from services.popularity.rating_v2 import service as v2_service
+
+    _seed(db_session)
+    monkeypatch.setattr(v2_service, "apply_v2_stars", lambda *a, **k: None)
+
+    result = v2_service.sync_v2_stars_to_files_and_navidrome(
+        write_file_tags=False, sync_navidrome=False,
+    )
+
+    assert result["ok"] is False
+    assert result["stars"] == 0
+    assert "catalogue mutation" in result["error"].lower()
+
+
 def test_artist_scope_writes_only_that_artist(db_session):
     _seed(db_session)
     db_session.execute(text("""

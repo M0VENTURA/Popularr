@@ -31,6 +31,7 @@ except ImportError:
 
 from api_clients.musicbrainz_http import (
     MusicBrainzHttpClient,
+    bind_musicbrainz_lookup_context,
     circuit_drop_count,
     escape_lucene_special_chars as Escape_lucene_special_chars,
 )
@@ -326,7 +327,8 @@ def _call_with_heartbeat(
 
     Logger.debug("[MB] call started", section=section, **context)
     try:
-        result = func(*args, **kwargs)
+        with bind_musicbrainz_lookup_context(section, context):
+            result = func(*args, **kwargs)
         check_cancelled()
     except Exception as exc:
         Logger.exception(

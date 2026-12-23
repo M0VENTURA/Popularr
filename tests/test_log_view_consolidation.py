@@ -63,6 +63,7 @@ CURATED_VIEWS = {
     "unified_scan.log": "Scanner",
     "activity.log": "Activity (Queue + Search + UI)",
     "navidrome_import.log": "Navidrome Import",
+    "musicbrainz.log": "MusicBrainz",
     "queue.log": "Queue",
     "search.log": "Soulseek",
     "info.log": "Application (info)",

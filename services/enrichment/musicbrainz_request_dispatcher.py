@@ -218,7 +218,10 @@ def process_next_request(client=None) -> bool:
         from services.foreground_priority import priority_mode
 
         with bind_cancel_token(token), priority_mode(priority), _queue_dispatched_scope():
-            result = client._get_direct(endpoint, params=params, timeout=timeout)
+            from api_clients.musicbrainz_http import musicbrainz_lookup_id_scope
+
+            with musicbrainz_lookup_id_scope(request_id):
+                result = client._get_direct(endpoint, params=params, timeout=timeout)
         payload = result if isinstance(result, dict) else {}
         repo.complete_request(
             request_id,
@@ -267,12 +270,39 @@ def submit_and_wait(
     *,
     params: dict | None = None,
     timeout: float | None = None,
+    request_id: str | None = None,
 ) -> dict:
     from services.foreground_priority import PRIORITY_WEBUI, current_priority
     from services.scan_work_cancel import ScanWorkCancelled, check_cancelled
 
     check_cancelled()
+    wait_started = time.monotonic()
     priority = int(current_priority())
+
+    def _log_wait_outcome(outcome: str, *, error: str | None = None) -> None:
+        try:
+            from api_clients.musicbrainz_http import (
+                log_musicbrainz_lookup_outcome,
+            )
+
+            log_musicbrainz_lookup_outcome(
+                request_id=request_id or "-",
+                outcome=outcome,
+                endpoint=str(endpoint or ""),
+                params=params,
+                priority=priority,
+                started=wait_started,
+                error=error,
+            )
+        except Exception:
+            pass
+
+    def _direct_with_id() -> dict:
+        from api_clients.musicbrainz_http import musicbrainz_lookup_id_scope
+
+        with musicbrainz_lookup_id_scope(request_id or ""):
+            return client._get_direct(endpoint, params=params, timeout=timeout)
+
     if priority == PRIORITY_WEBUI and repo.running_request_exists():
         # A foreground page/search action must not sit behind the single
         # claimed background request (e.g. a slow release.fetch_metadata
@@ -282,8 +312,8 @@ def submit_and_wait(
         logger.debug(
             "Foreground MusicBrainz request bypassing queue while a request runs"
         )
-        return client._get_direct(endpoint, params=params, timeout=timeout)
-    request_id = uuid.uuid4().hex
+        return _direct_with_id()
+    request_id = request_id or uuid.uuid4().hex
     params_json = json.dumps(params or {}, default=str, sort_keys=True)
     event = _register_waiter(request_id)
     _ensure_worker()
@@ -296,7 +326,7 @@ def submit_and_wait(
     )
     if not inserted:
         _unregister_waiter(request_id)
-        return client._get_direct(endpoint, params=params, timeout=timeout)
+        return _direct_with_id()
     deadline = time.monotonic() + _max_wait_seconds(timeout)
     try:
         while True:
@@ -312,9 +342,14 @@ def submit_and_wait(
                         decoded = {}
                     return decoded if isinstance(decoded, dict) else {}
                 if status in ("failed", "cancelled"):
+                    _log_wait_outcome(
+                        f"queue_{status}",
+                        error=str(row.get("error") or "") or None,
+                    )
                     return {}
             if time.monotonic() >= deadline:
                 repo.cancel_request(request_id)
+                _log_wait_outcome("queue_timeout")
                 return {}
             event.wait(0.25)
     except ScanWorkCancelled:

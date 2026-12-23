@@ -119,15 +119,31 @@ class TestNavidromeImportSplit:
         cfg = lc._build_logging_config("test", str(tmp_path))
         assert "activity_file" in cfg["handlers"]
         assert "navidrome_import_file" in cfg["handlers"]
+        assert "musicbrainz_file" in cfg["handlers"]
         assert cfg["handlers"]["activity_file"]["filename"].endswith("activity.log")
         assert cfg["handlers"]["navidrome_import_file"]["filename"].endswith(
             "navidrome_import.log"
         )
+        assert cfg["handlers"]["musicbrainz_file"]["filename"].endswith(
+            "musicbrainz.log"
+        )
         importer = cfg["loggers"]["services.scanning.navidrome_import"]
         assert importer["propagate"] is False
         assert importer["handlers"] == ["navidrome_import_file", "error_file"]
+        mb_logger = cfg["loggers"]["popularr.musicbrainz"]
+        assert mb_logger["propagate"] is False
+        assert mb_logger["handlers"] == ["musicbrainz_file", "error_file"]
         pipeline = cfg["loggers"]["services.scanning.pipelines.navidrome_pipeline"]
         assert pipeline["propagate"] is False
+
+    def test_musicbrainz_helper_writes_only_the_musicbrainz_logger(self, fake_loggers):
+        lc.log_musicbrainz('[MB] lookup requested', endpoint="release/abc")
+        lines = fake_loggers["popularr.musicbrainz"].lines
+        assert lines
+        assert "[MB] lookup requested" in lines[0]
+        assert "endpoint='release/abc'" in lines[0]
+        assert "popularr.unified" not in fake_loggers
+        assert "popularr.navidrome_import" not in fake_loggers
 
 
 class TestViewerMerge:
@@ -136,6 +152,7 @@ class TestViewerMerge:
             "unified_scan.log",
             "activity.log",
             "navidrome_import.log",
+            "musicbrainz.log",
             "queue.log",
             "search.log",
             "error.log",
@@ -144,22 +161,25 @@ class TestViewerMerge:
         monkeypatch.setattr(log_service, "resolve_log_dir", lambda: str(tmp_path))
 
         listed = {entry["name"] for entry in log_service.list_log_files()}
-        assert {"activity.log", "navidrome_import.log"} <= listed
+        assert {"activity.log", "navidrome_import.log", "musicbrainz.log"} <= listed
         viewer = {entry["name"] for entry in log_service.viewer_log_files()}
         assert "activity.log" in viewer
         assert "navidrome_import.log" in viewer
+        assert "musicbrainz.log" in viewer
         assert "queue.log" not in viewer
         assert "search.log" not in viewer
 
     def test_allowlist_and_export_sources_include_the_new_files(self):
         assert "activity.log" in log_service.LOG_FILE_ALLOWLIST
         assert "navidrome_import.log" in log_service.LOG_FILE_ALLOWLIST
+        assert "musicbrainz.log" in log_service.LOG_FILE_ALLOWLIST
         assert log_service._LOG_SOURCE_FILES["queue"] == "activity.log"
         assert log_service._LOG_SOURCE_FILES["soulseek"] == "activity.log"
         assert (
             log_service._LOG_SOURCE_FILES["navidrome_import"]
             == "navidrome_import.log"
         )
+        assert log_service._LOG_SOURCE_FILES["musicbrainz"] == "musicbrainz.log"
 
     def test_redundant_and_empty_logs_are_hidden_from_the_viewer(
         self, tmp_path, monkeypatch
@@ -169,6 +189,7 @@ class TestViewerMerge:
             "unified_scan.log",
             "activity.log",
             "navidrome_import.log",
+            "musicbrainz.log",
             "error.log",
             "debug.log",
             "info.log",              # INFO is a subset of debug.log
@@ -184,6 +205,7 @@ class TestViewerMerge:
             "unified_scan.log",
             "activity.log",
             "navidrome_import.log",
+            "musicbrainz.log",
             "error.log",
             "debug.log",
         }
@@ -229,6 +251,72 @@ class TestViewerMerge:
         ).read_text(encoding="utf-8")
         assert "activityCategoryFilter" in modal
         assert "Retries/failures" in modal
+
+
+class TestMusicBrainzLookupLog:
+    def test_lookup_is_logged_with_context_caller_and_outcome(
+        self, monkeypatch, fake_loggers
+    ):
+        import httpx
+        import api_clients.musicbrainz_http as mb
+        from contextlib import nullcontext
+
+        class _Session:
+            def get(self, url, **_kwargs):
+                return httpx.Response(
+                    200,
+                    request=httpx.Request("GET", url),
+                    json={"release-groups": [{"id": "rg-1"}]},
+                )
+
+        monkeypatch.setattr(mb, "_breaker_open", lambda: False)
+        monkeypatch.setattr(mb, "_close_breaker", lambda: None)
+        monkeypatch.setattr(mb, "_strict_throttle", lambda: None)
+        monkeypatch.setattr(mb, "_scheduled_turn", lambda *_a, **_k: nullcontext())
+        from services.enrichment import musicbrainz_request_dispatcher as mq
+
+        monkeypatch.setattr(mq, "queue_available", lambda: False)
+
+        client = mb.MusicBrainzHttpClient(http_session=_Session())
+        client.clear_caches()
+        with mb.bind_musicbrainz_lookup_context(
+            "release-group.search", {"artist": "Greta Van Fleet"},
+        ):
+            result = client.get("release-group/", params={"query": "greta", "fmt": "json"})
+
+        assert result == {"release-groups": [{"id": "rg-1"}]}
+        lines = fake_loggers["popularr.musicbrainz"].lines
+        requested = [line for line in lines if "[MB] lookup requested" in line]
+        outcomes = [line for line in lines if "[MB] lookup result" in line]
+        assert requested, "every lookup must log where it started"
+        assert "endpoint='release-group/'" in requested[0]
+        assert "section='release-group.search'" in requested[0]
+        assert "artist='Greta Van Fleet'" in requested[0]
+        assert "caller=" in requested[0]
+        assert "priority=3" in requested[0]
+        assert outcomes, "the lookup outcome must be logged"
+        assert "outcome='ok'" in outcomes[0]
+        assert "status=200" in outcomes[0]
+        assert "results=1" in outcomes[0]
+        assert requested[0].split("id=")[1].split()[0] == (
+            outcomes[0].split("id=")[1].split()[0]
+        ), "requested and result lines must share a lookup id"
+
+    def test_heartbeat_binds_lookup_context_and_resets_it(self, monkeypatch):
+        from services.enrichment import musicbrainz_service as mbs
+        import api_clients.musicbrainz_http as mb
+
+        seen: list[dict] = []
+
+        def _probe():
+            seen.append(mb.current_musicbrainz_lookup_context())
+            return "ok"
+
+        assert mbs._call_with_heartbeat(
+            "release.fetch_metadata", _probe, log_context={"release_id": "rel-1"},
+        ) == "ok"
+        assert seen == [{"section": "release.fetch_metadata", "release_id": "rel-1"}]
+        assert mb.current_musicbrainz_lookup_context() == {}
 
 
 class TestMatchingGuards:

@@ -876,7 +876,7 @@ def sync_v2_stars_to_files_and_navidrome(
         )
         for row in rated
     }
-    return apply_v2_stars(
+    result = apply_v2_stars(
         rows,
         results,
         write_file_tags=write_file_tags,
@@ -884,6 +884,19 @@ def sync_v2_stars_to_files_and_navidrome(
         reconciled=True,
         force_existing=True,
     )
+    if not isinstance(result, dict):
+        return {
+            "ok": False,
+            "stars": 0,
+            "files": 0,
+            "file_failures": 0,
+            "navidrome": 0,
+            "navidrome_queued": 0,
+            "navidrome_backlog": 0,
+            "migration_id": "",
+            "error": "Another catalogue mutation is active; V2 sync was skipped.",
+        }
+    return result
 
 
 def run_rating_v2(
@@ -1147,6 +1160,7 @@ def run_rating_v2(
 
         with rating_write_lock() as _write_lock:
             if not _write_lock:
+                _clear_progress(diagnostics_state_key)
                 return {
                     "ok": False,
                     "engine": "v2",
@@ -1162,6 +1176,19 @@ def run_rating_v2(
                 on_stars_progress=_stars_progress_cb,
                 reconciled=bool(reconciled),
             )
+        if not isinstance(stats, dict):
+            logger.warning(
+                "Rating V2 apply skipped — catalogue mutation lock unavailable",
+                artist=artist,
+                album=album,
+            )
+            _clear_progress(diagnostics_state_key)
+            return {
+                "ok": False,
+                "engine": "v2",
+                "apply": True,
+                "error": "Another catalogue mutation is active; V2 apply was skipped.",
+            }
         _stage(
             95.0,
             f"Applied {stats.get('stars', 0):,} star change(s), "
