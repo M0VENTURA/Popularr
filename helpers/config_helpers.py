@@ -3682,7 +3682,7 @@ def get_navidrome_first_user() -> dict[str, str]:
 # MusicBrainz User-Agent
 # =============================================================================
 
-_DEFAULT_MUSICBRAINZ_USER_AGENT = "Popularr/1.0 +https://github.com/M0VENTURA/Popularr"
+_DEFAULT_MUSICBRAINZ_USER_AGENT = "Popularr/1.0 ( https://github.com/M0VENTURA/Popularr )"
 
 
 def get_musicbrainz_user_agent() -> str:
@@ -3693,13 +3693,15 @@ def get_musicbrainz_user_agent() -> str:
         MusicBrainz requires a unique UA for API access.
 
     Default:
-        "Popularr/1.0 +https://github.com/M0VENTURA/Popularr"
+        "Popularr/1.0 ( https://github.com/M0VENTURA/Popularr )"
     """
     cfg = get_config()
-    return str(
+    configured = str(
         cfg.get("musicbrainz", {})
         .get("user_agent", _DEFAULT_MUSICBRAINZ_USER_AGENT)
-    )
+        or ""
+    ).strip()
+    return configured or _DEFAULT_MUSICBRAINZ_USER_AGENT
 
 
 # =============================================================================

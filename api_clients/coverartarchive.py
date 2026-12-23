@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import httpx
 
-from api_clients.musicbrainz_http import USER_AGENT
+from api_clients.musicbrainz_http import get_user_agent
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ def _get_front_image(url_template: str, mbid: str) -> str:
         response = _caa_client.get(
             url_template.format(mbid=mbid),
             params={"type": "front"},
-            headers={"User-Agent": USER_AGENT},
+            headers={"User-Agent": get_user_agent()},
         )
         return str(response.url) if response.status_code == 200 else ""
     except Exception as exc:
@@ -52,7 +52,7 @@ def get_release_group_front_image_bytes(release_group_mbid: str, size: str = "50
         return None
     try:
         url = CAA_RELEASE_GROUP_URL.format(mbid=release_group_mbid, size=size)
-        response = _caa_client.get(url, headers={"User-Agent": USER_AGENT})
+        response = _caa_client.get(url, headers={"User-Agent": get_user_agent()})
         return response.content if response.status_code == 200 else None
     except Exception as exc:
         logger.debug("CAA release-group binary image fetch failed for %s: %s", release_group_mbid, exc)
@@ -65,7 +65,7 @@ def get_release_front_image_bytes(release_mbid: str, size: str = "500") -> bytes
         return None
     try:
         url = CAA_RELEASE_FRONT_URL.format(mbid=release_mbid, size=size)
-        response = _caa_client.get(url, headers={"User-Agent": USER_AGENT})
+        response = _caa_client.get(url, headers={"User-Agent": get_user_agent()})
         return response.content if response.status_code == 200 else None
     except Exception as exc:
         logger.debug("CAA release binary image fetch failed for %s: %s", release_mbid, exc)

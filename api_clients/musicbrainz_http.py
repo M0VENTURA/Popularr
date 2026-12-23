@@ -67,6 +67,19 @@ def get_version() -> str:
 USER_AGENT = f"Popularr/{get_version()} ( https://github.com/M0VENTURA/Popularr )"
 
 
+def get_user_agent() -> str:
+    """Configured MusicBrainz User-Agent, falling back to the app default."""
+    try:
+        from helpers.config_helpers import get_musicbrainz_user_agent
+
+        configured = str(get_musicbrainz_user_agent() or "").strip()
+        if configured:
+            return configured
+    except Exception:
+        pass
+    return USER_AGENT
+
+
 _LOOKUP_CONTEXT: ContextVar[dict[str, Any]] = ContextVar(
     "musicbrainz_lookup_context", default={}
 )
@@ -809,7 +822,8 @@ class MusicBrainzHttpClient:
         self.session = http_session or _default_http_session
         self.enabled = enabled
         self.base_url = "https://musicbrainz.org/ws/2/"
-        self.headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+        self.user_agent = get_user_agent()
+        self.headers = {"User-Agent": self.user_agent, "Accept": "application/json"}
 
     def clear_caches(self) -> None:
         _RECORDING_DETAIL_CACHE.clear()
@@ -919,6 +933,8 @@ class MusicBrainzHttpClient:
         lookup_id = uuid.uuid4().hex
         lookup_started = time.monotonic()
         priority = int(current_priority())
+        params = dict(params or {})
+        params.setdefault("fmt", "json")
         queue_module = None
         if self.enabled:
             try:
@@ -1056,7 +1072,8 @@ class MusicBrainzHttpClient:
                 )
 
         url = f"{self.base_url}{endpoint.lstrip('/')}"
-        query_params = params or {}
+        query_params = dict(params or {})
+        query_params.setdefault("fmt", "json")
 
         # ⭐ SERVE A RECENTLY-CONFIRMED PAYLOAD WITHOUT A REQUEST.
         #
