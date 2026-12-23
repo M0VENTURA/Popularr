@@ -732,6 +732,10 @@ class TestAStoredWorkMustNameTheSameSong:
         assert _titles_match_exact(
             "Smooth Criminal", "Smooth Criminal (Radio Edit)"
         ) is True
+        assert _titles_match_exact("Sleep Talk", "Sleeptalk") is True, (
+            "spacing-only title spellings identify the same song on MusicBrainz"
+        )
+        assert _titles_match_exact("Smooth Criminal", "Smooth Criminalish") is False
 
     def test_a_work_for_a_different_song_is_rejected(self):
         det = _detector(_StubMB(work={"title": "Smooth"}))

@@ -175,12 +175,16 @@ class TestOpenCircuitAndPartialPass:
         assert mb.browses == 0, "an open breaker must not be hammered inline"
         assert crq.backlog_count() >= 1
 
-    def test_a_dropped_lookup_defers_the_rest_of_the_pass(self, monkeypatch):
-        """A 5xx becomes an EMPTY payload, not an exception.
+    def test_transient_dropped_response_is_retried_and_pass_completes(
+        self, monkeypatch
+    ):
+        """One 5xx must not abort the whole album.
 
-        With a short breaker window the loop-top breaker check can miss the
-        outage entirely and walk every track/technique while MusicBrainz is
-        down. The drop counter must mark the pass deferred on the first drop.
+        The HTTP client increments the drop counter on a 5xx even before the
+        breaker threshold is reached (MusicBrainz commonly overloads one request
+        and answers the next). The cover pass retries the lookup inline while
+        the breaker is closed, and a recovered pass must not be reported
+        incomplete or suppress tag writes.
         """
         import api_clients.musicbrainz_http as mbhttp
 
@@ -188,6 +192,70 @@ class TestOpenCircuitAndPartialPass:
         monkeypatch.setattr(mbhttp, "circuit_drop_count", lambda: drops["n"])
         monkeypatch.setattr(mbhttp, "circuit_remaining_seconds", lambda: 0.0)
         monkeypatch.setattr(mbhttp, "circuit_reset_at", lambda: 0.0)
+        monkeypatch.setattr(impl, "_inline_retry_delay", lambda attempt: 0.0)
+
+        class _FlakyWorkMB:
+            def __init__(self):
+                self.browse_calls = 0
+
+            def browse_work_recordings(self, work_id, inc=None, limit=100, offset=0):
+                self.browse_calls += 1
+                if self.browse_calls == 1:
+                    drops["n"] += 1
+                    return []
+                return [_recording("rec-orig", "The Original", "1980-01-01")]
+
+            def get_work(self, work_id, inc=None):
+                return {"id": work_id, "title": "Song", "relations": []}
+
+            def get_recording(self, mbid, inc=None):
+                return _recording(
+                    "rec-orig", "The Original", "1980-01-01", title="Song"
+                )
+
+        mb = _FlakyWorkMB()
+        det = impl.CoverDetector(db_connection=None)
+        det.mb = mb
+        det._load_cover_checked_map = lambda ids: {}
+        det._clear_unconfirmed_verdicts = lambda *a, **k: None
+        det._persist_checked = lambda *a, **k: None
+        applied: list[dict] = []
+        monkeypatch.setattr(
+            impl,
+            "apply_cover_metadata_batch",
+            lambda conn, ups: applied.extend(ups)
+            or [u["track_id"] for u in ups],
+        )
+
+        results = det.detect_covers_for_album(
+            "Album", "Covers Band",
+            [{"id": "t1", "title": "Song", "artist": "Covers Band",
+              "work_mbid": "work-1", "file_path": "/music/a.mp3"}],
+        )
+
+        assert mb.browse_calls >= 2, "the dropped response was not retried"
+        assert results and results[0]["original_artist"] == "The Original"
+        assert det.last_pass_counts["incomplete"] is False
+        assert det.last_pass_counts.get("dropped_requests", 0) == 0
+        assert applied, "a recovered pass must apply the confirmed cover"
+        assert crq.backlog_count() == 0
+
+    def test_a_persistently_dropped_lookup_defers_the_rest_of_the_pass(
+        self, monkeypatch
+    ):
+        """A 5xx becomes an EMPTY payload, not an exception.
+
+        A persistent run of drops must retry a bounded number of times, then
+        stop the rest of the pass and queue the durable retry instead of
+        grinding through every track/technique while MusicBrainz is down.
+        """
+        import api_clients.musicbrainz_http as mbhttp
+
+        drops = {"n": 0}
+        monkeypatch.setattr(mbhttp, "circuit_drop_count", lambda: drops["n"])
+        monkeypatch.setattr(mbhttp, "circuit_remaining_seconds", lambda: 0.0)
+        monkeypatch.setattr(mbhttp, "circuit_reset_at", lambda: 0.0)
+        monkeypatch.setattr(impl, "_inline_retry_delay", lambda attempt: 0.0)
 
         class _DroppingMB:
             def __init__(self):
@@ -227,8 +295,9 @@ class TestOpenCircuitAndPartialPass:
 
         det.detect_covers_for_album("Album", "Covers Band", tracks)
 
-        assert mb.calls == 1, (
-            f"the pass kept querying MusicBrainz after a drop ({mb.calls} calls)"
+        assert mb.calls == 3, (
+            "the lookup must be retried inline before the pass is deferred; "
+            f"got {mb.calls} calls"
         )
         assert det.last_pass_counts["incomplete"] is True
         assert det.last_pass_counts["deferred"] is True

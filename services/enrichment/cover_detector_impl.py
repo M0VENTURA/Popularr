@@ -195,14 +195,23 @@ _MISS = object()
 _WRITER_RELATION_TYPES = frozenset({"composer", "writer", "lyricist"})
 
 
-def _mb_circuit_drops() -> int:
+def _mb_circuit_drops_raw() -> int:
     """The MusicBrainz circuit breaker's running drop counter."""
     try:
         from api_clients.musicbrainz_http import circuit_drop_count
 
-        return int(circuit_drop_count() or 0)
+        return max(0, int(circuit_drop_count() or 0))
     except Exception:
         return 0
+
+
+#: Raw circuit drop count, used by ``_mb_call`` to detect that its own request
+#: received a 5xx (the HTTP client returns an empty payload). Other callers
+#: read ``CoverDetector._drops_seen`` so a recovered transient 5xx does not
+#: look like an incomplete provider outage.
+_raw_mb_circuit_drops = _mb_circuit_drops_raw
+#: Backwards-compatible alias used by existing callers/tests.
+_mb_circuit_drops = _mb_circuit_drops_raw
 
 
 def _mb_circuit_remaining() -> float:
@@ -494,7 +503,20 @@ def _titles_match_exact(left: str, right: str) -> bool:
     """
     lt = canonical_track_title(left)
     rt = canonical_track_title(right)
-    return bool(lt) and lt == rt
+    if not lt or not rt:
+        return False
+    if lt == rt:
+        return True
+    # Punctuation/spacing-only spelling differences are the same title:
+    # Halocene's "Sleep Talk" is MusicBrainz's "Sleeptalk". A prefix is still
+    # rejected, so "Smooth" != "Smooth Criminal".
+    def _compact(value: str) -> str:
+        folded = normalize_unicode_punctuation(value).casefold()
+        return re.sub(r"[^a-z0-9]+", "", folded)
+
+    lc = _compact(lt)
+    rc = _compact(rt)
+    return bool(lc) and lc == rc
 
 
 def _same_artist(left: str, right: str) -> bool:
@@ -633,6 +655,11 @@ class CoverDetector:
         self.db_conn = db_connection
         self._band_members_cache: dict[str, list[str]] = {}
         self._artist_band_cache: dict[str, list[dict[str, str]]] = {}
+        #: Per-pass negative caches. A failed artist lookup must not be
+        #: re-attempted for every writer/track on the same album (that turned
+        #: one flaky artist endpoint into minutes of repeated timeouts).
+        self._pass_failed_artist_ids: set[str] = set()
+        self._pass_band_member_attempted: set[str] = set()
         self._work_recording_cache: "OrderedDict[str, list[dict[str, Any]]]" = OrderedDict()
         #: work MBID -> (title, writers). The same work is consulted by the
         #: work-first step, the writer check and the original selection; without
@@ -669,6 +696,11 @@ class CoverDetector:
         #: callers that want the album's cover total (not just the new ones) read
         #: it here — see ``detect_covers_for_album_name``.
         self.last_pass_counts: dict[str, int] = {}
+
+    def _drops_seen(self) -> int:
+        """Circuit drops not already recovered by an inline retry."""
+        recovered = int(getattr(self, "_pass_recovered_drops", 0) or 0)
+        return max(0, _raw_mb_circuit_drops() - recovered)
 
     @staticmethod
     def _track_has_logged_identity(track: dict[str, Any]) -> bool:
@@ -831,18 +863,19 @@ class CoverDetector:
     def _mb_call(self, fn: Any, *, label: str = "") -> Any:
         """Call one MusicBrainz operation with a bounded inline retry.
 
-        Retries are only attempted while the shared circuit breaker is CLOSED
-        (2 extra attempts with exponential backoff + jitter). When the breaker
-        is open we return ``None`` immediately so the caller falls through and
-        the durable cover-retry queue handles it later — no hammering, no long
-        sleeps inside a scan.
+        Retries are attempted while the shared circuit breaker is CLOSED
+        (2 extra attempts with exponential backoff + jitter). A single 5xx is
+        frequently transient — MusicBrainz reports overloaded requests even
+        before its breaker threshold is reached — so a dropped response is
+        retried inline like a transient exception instead of aborting every
+        remaining track in the album. When the breaker is actually open we
+        return ``None`` immediately and let the durable cover-retry queue handle
+        the album later.
 
         ⚠️ A 5xx is converted to an EMPTY payload by the HTTP client (it does
-        not raise), so an empty dict is indistinguishable from a confirmed miss
-        unless the breaker's drop counter is consulted. Snapshot it around the
-        call: a drop means the provider was overloaded, so the pass is marked
-        deferred and the remaining tracks/techniques stop making requests
-        instead of grinding through the whole album while MusicBrainz is down.
+        not raise), so the drop counter is snapshotted around the call to tell a
+        dropped response from a confirmed miss. Only a still-unresolved drop
+        after retries (or an open breaker) marks the pass incomplete.
         """
         if getattr(self, "_pass_breaker_deferred", False):
             logger.debug(
@@ -851,38 +884,54 @@ class CoverDetector:
             )
             return None
         attempts = max(0, int(_INLINE_COVER_RETRY_ATTEMPTS))
+        recovered_drops = 0
+
+        def _record_recovered(drops_before: int) -> None:
+            nonlocal recovered_drops
+            recovered_drops += max(0, _raw_mb_circuit_drops() - drops_before)
+
+        def _retry_inline(attempt: int, *, error: str = "", dropped: bool = False) -> bool:
+            if (
+                attempt >= attempts
+                or int(getattr(self, "_pass_inline_retries", 0) or 0)
+                >= _INLINE_COVER_RETRY_PASS_BUDGET
+            ):
+                return False
+            self._pass_inline_retries = int(
+                getattr(self, "_pass_inline_retries", 0) or 0
+            ) + 1
+            delay = _inline_retry_delay(attempt)
+            logger.debug(
+                "Retrying MusicBrainz cover lookup inline",
+                lookup=label or "",
+                attempt=attempt + 1,
+                delay_s=round(delay, 3),
+                dropped=dropped,
+                error=error or None,
+            )
+            time.sleep(delay)
+            return True
+
         for attempt in range(attempts + 1):
             if _mb_circuit_remaining() > 0:
                 self._pass_breaker_deferred = True
+                self._pass_deferred_lookups = int(
+                    getattr(self, "_pass_deferred_lookups", 0) or 0
+                ) + 1
                 logger.debug(
                     "MusicBrainz breaker open — deferring cover lookup",
                     lookup=label or "",
                 )
                 return None
-            drops_before = _mb_circuit_drops()
+            drops_before = _raw_mb_circuit_drops()
             try:
                 result = fn()
             except Exception as exc:
-                _dropped = _mb_circuit_drops() > drops_before
-                if _is_transient_mb_error(exc):
-                    if _dropped or _mb_circuit_remaining() > 0:
-                        self._pass_breaker_deferred = True
-                    elif (
-                        attempt >= attempts
-                        or int(getattr(self, "_pass_inline_retries", 0) or 0)
-                        >= _INLINE_COVER_RETRY_PASS_BUDGET
-                    ):
-                        self._pass_failed_lookups = int(
-                            getattr(self, "_pass_failed_lookups", 0) or 0
-                        ) + 1
-                if (
-                    not _is_transient_mb_error(exc)
-                    or _dropped
-                    or _mb_circuit_remaining() > 0
-                    or attempt >= attempts
-                    or int(getattr(self, "_pass_inline_retries", 0) or 0)
-                    >= _INLINE_COVER_RETRY_PASS_BUDGET
-                ):
+                transient = _is_transient_mb_error(exc)
+                dropped = _raw_mb_circuit_drops() > drops_before
+                if dropped:
+                    _record_recovered(drops_before)
+                if not transient:
                     logger.debug(
                         "MusicBrainz cover lookup failed",
                         lookup=label or "",
@@ -890,30 +939,60 @@ class CoverDetector:
                         error=str(exc),
                     )
                     return None
-                self._pass_inline_retries = int(
-                    getattr(self, "_pass_inline_retries", 0) or 0
-                ) + 1
-                delay = _inline_retry_delay(attempt)
-                logger.debug(
-                    "Retrying MusicBrainz cover lookup inline",
-                    lookup=label or "",
-                    attempt=attempt + 1,
-                    delay_s=round(delay, 3),
-                    error=str(exc),
-                )
-                time.sleep(delay)
-            else:
-                if _mb_circuit_drops() > drops_before:
+                if _mb_circuit_remaining() > 0:
                     self._pass_breaker_deferred = True
+                    self._pass_deferred_lookups = int(
+                        getattr(self, "_pass_deferred_lookups", 0) or 0
+                    ) + 1
+                    logger.debug(
+                        "MusicBrainz breaker open — deferring cover lookup",
+                        lookup=label or "",
+                        error=str(exc),
+                    )
+                    return None
+                if not _retry_inline(attempt, error=str(exc), dropped=dropped):
+                    if dropped:
+                        self._pass_breaker_deferred = True
                     self._pass_failed_lookups = int(
                         getattr(self, "_pass_failed_lookups", 0) or 0
+                    ) + 1
+                    logger.debug(
+                        "MusicBrainz cover lookup failed",
+                        lookup=label or "",
+                        attempt=attempt + 1,
+                        error=str(exc),
+                    )
+                    return None
+            else:
+                dropped = _raw_mb_circuit_drops() > drops_before
+                if dropped:
+                    _record_recovered(drops_before)
+                if not dropped:
+                    if recovered_drops:
+                        self._pass_recovered_drops = int(
+                            getattr(self, "_pass_recovered_drops", 0) or 0
+                        ) + recovered_drops
+                    return result
+                if _mb_circuit_remaining() > 0:
+                    self._pass_breaker_deferred = True
+                    self._pass_deferred_lookups = int(
+                        getattr(self, "_pass_deferred_lookups", 0) or 0
                     ) + 1
                     logger.debug(
                         "MusicBrainz cover lookup dropped during a provider outage",
                         lookup=label or "",
                     )
                     return None
-                return result
+                if not _retry_inline(attempt, dropped=True):
+                    self._pass_breaker_deferred = True
+                    self._pass_failed_lookups = int(
+                        getattr(self, "_pass_failed_lookups", 0) or 0
+                    ) + 1
+                    logger.debug(
+                        "MusicBrainz cover lookup dropped after inline retries",
+                        lookup=label or "",
+                    )
+                    return None
         return None
 
     def _search_recordings_by_title(
@@ -974,6 +1053,26 @@ class CoverDetector:
     def _get_recording(self, mbid: str, inc: str) -> dict[str, Any]:
         raw = self._mb_call(
             lambda: self.mb.get_recording(mbid, inc=inc),
+            label="get_recording",
+        )
+        if not raw:
+            return {}
+        return _ngs_relations(raw or {})
+
+    def _get_recording_light(self, mbid: str, inc: str) -> dict[str, Any]:
+        """Fetch one recording without folding onto the heavy superset.
+
+        Uses the narrow-include client method when available (real client);
+        test/fake clients without it still go through ``_get_recording`` so
+        existing monkeypatches keep working.
+        """
+        if "_get_recording" in self.__dict__:
+            return self._get_recording(mbid, inc)
+        exact = getattr(self.mb, "get_recording_exact", None)
+        if not callable(exact):
+            return self._get_recording(mbid, inc)
+        raw = self._mb_call(
+            lambda: exact(mbid, inc=inc),
             label="get_recording",
         )
         if not raw:
@@ -1042,7 +1141,7 @@ class CoverDetector:
             cached = self._work_recording_cache.get(work_mbid, _MISS)
         if cached is not _MISS:
             return cached
-        drops_before = _mb_circuit_drops()
+        drops_before = self._drops_seen()
         raw = self._mb_call(
             lambda: self.mb.browse_work_recordings(
                 work_mbid, inc="artist-credits+work-rels", limit=limit
@@ -1053,7 +1152,7 @@ class CoverDetector:
             return []
         recordings = [_ngs_relations(r) for r in raw if isinstance(r, dict)]
         clean_answer = (
-            _mb_circuit_drops() == drops_before
+            self._drops_seen() == drops_before
             and _mb_circuit_remaining() <= 0
         )
         if recordings or clean_answer:
@@ -1276,12 +1375,18 @@ class CoverDetector:
         )
 
     #: Earliest recordings inspected per work, in date order.
-    _WORK_CANDIDATE_INSPECTIONS = 8
+    _WORK_CANDIDATE_INSPECTIONS = 2
     #: Writer-linked performances always inspected, even if later.
-    _WORK_WRITER_INSPECTIONS = 6
+    _WORK_WRITER_INSPECTIONS = 1
     #: One representative recording per distinct performer, to catch UNDATED
     #: canonical recordings (Céline Dion's "My Heart Will Go On").
-    _WORK_DISTINCT_ARTISTS = 12
+    _WORK_DISTINCT_ARTISTS = 2
+    #: Hard ceiling on per-work recording-detail requests. A popular work can
+    #: carry 300+ recordings; inspecting dozens per track (19 tracks on one
+    #: album) turned cover detection into a multi-minute MusicBrainz grind.
+    _WORK_MAX_INSPECTIONS = 4
+    #: Writer artists whose band/alias memberships are resolved per work.
+    _WORK_WRITER_ARTIST_LOOKUPS = 2
     #: Pages of a work's recordings browsed (100 each).
     _WORK_MAX_PAGES = 2
     #: Distinct performers considered for the popularity tie-break.
@@ -1308,7 +1413,7 @@ class CoverDetector:
         if not work_mbid or not performer or is_track_artist_placeholder(performer):
             return None
 
-        drops_before = _mb_circuit_drops()
+        drops_before = self._drops_seen()
 
         work_title, writers = self._work_writers(work_mbid)
 
@@ -1339,7 +1444,7 @@ class CoverDetector:
         recordings = self._collect_work_recordings(work_mbid)
         if not recordings:
             return None
-        if _mb_circuit_drops() != drops_before:
+        if self._drops_seen() != drops_before:
             # MusicBrainz dropped requests during the lookup: this is an
             # incomplete candidate set, not a verdict.
             return None
@@ -1403,7 +1508,7 @@ class CoverDetector:
             )
 
         if not candidates:
-            if _mb_circuit_drops() != drops_before:
+            if self._drops_seen() != drops_before:
                 return None
             # Only the performer's own recordings (or nothing usable) are on
             # the work: a conclusive negative if the performer is present.
@@ -1413,8 +1518,10 @@ class CoverDetector:
         # must not get the "they came first" protection from its (often
         # misdated) date: Kidz Bop's misdated 2000 "Hey Ya!" is a cover.
         performer_is_cover_act = False
-        for prec_id in performer_records[:3]:
-            detail = self._get_recording(prec_id, "work-rels+artist-credits")
+        for prec_id in performer_records[:2]:
+            detail = self._get_recording_light(
+                prec_id, "work-rels+artist-credits"
+            )
             if detail and _all_cover_work_ids(detail) & {work_mbid}:
                 performer_is_cover_act = True
                 break
@@ -1424,7 +1531,7 @@ class CoverDetector:
         unflagged: list[dict[str, Any]] = []
         detail_available = False
         for cand in inspect:
-            detail = self._get_recording(
+            detail = self._get_recording_light(
                 cand["id"],
                 "work-rels+artist-credits+releases+release-groups",
             )
@@ -1463,7 +1570,7 @@ class CoverDetector:
                 }
             )
 
-        if _mb_circuit_drops() != drops_before:
+        if self._drops_seen() != drops_before:
             return None
 
         # Is the performer's own recording able to prove they came first?
@@ -1524,7 +1631,7 @@ class CoverDetector:
         if not best_artist or _same_artist(best_artist, performer):
             return {}
 
-        if _mb_circuit_drops() != drops_before:
+        if self._drops_seen() != drops_before:
             return None
 
         return {
@@ -1591,8 +1698,11 @@ class CoverDetector:
         """
         inspect: list[dict[str, Any]] = []
         inspect_ids: set[str] = set()
+        max_total = int(self._WORK_MAX_INSPECTIONS)
 
         def _add(cand: dict[str, Any]) -> None:
+            if len(inspect) >= max_total:
+                return
             if cand["id"] not in inspect_ids:
                 inspect_ids.add(cand["id"])
                 inspect.append(cand)
@@ -1606,14 +1716,30 @@ class CoverDetector:
             _add(cand)
             writer_count += 1
 
+        earliest_added = 0
         for cand in sorted(candidates, key=lambda c: (c["key"], c["artist"])):
-            if len(inspect) >= self._WORK_CANDIDATE_INSPECTIONS:
+            if (
+                earliest_added >= self._WORK_CANDIDATE_INSPECTIONS
+                or len(inspect) >= max_total
+            ):
                 break
+            before = len(inspect)
             _add(cand)
+            if len(inspect) > before:
+                earliest_added += 1
 
         distinct: set[str] = set()
-        for cand in candidates:
-            if len(distinct) >= self._WORK_DISTINCT_ARTISTS:
+        # Undated performers first: they are the reason this group exists
+        # (Céline Dion's undated recording on a huge work).
+        for cand in sorted(
+            candidates,
+            key=lambda c: (
+                0 if _undated(str(c.get("key") or "9999-99-99")) else 1,
+                c["key"],
+                c["artist"],
+            ),
+        ):
+            if len(distinct) >= self._WORK_DISTINCT_ARTISTS or len(inspect) >= max_total:
                 break
             artist = cand["artist"]
             if artist in distinct:
@@ -1858,7 +1984,10 @@ class CoverDetector:
         self._pass_deferred_lookups = 0
         self._pass_inline_retries = 0
         self._pass_failed_lookups = 0
+        self._pass_recovered_drops = 0
         self._pass_breaker_deferred = False
+        self._pass_failed_artist_ids.clear()
+        self._pass_band_member_attempted.clear()
 
         # ⚡ ALBUM-LEVEL FAST FAIL. Walking every track's six techniques while
         # the shared breaker is already open only manufactured hundreds of
@@ -2697,18 +2826,12 @@ class CoverDetector:
 
         _step_done("work fallback", 6)
 
-        # Compute the provider drop delta BEFORE any write/clear side effect.
-        # A partial pass records confirmed hits to the DB, but MUST NOT clear
-        # unconfirmed verdicts, rewrite audio-file tags or trigger rescans.
-        _mb_dropped = 0
-        try:
-            from api_clients.musicbrainz_http import circuit_drop_count
-
-            _mb_dropped = max(0, circuit_drop_count() - _mb_drops_before)
-        except Exception:
-            pass
+        # Count only the lookups that are still UNRESOLVED due to the provider.
+        # The raw circuit counter also increments for a transient 5xx that was
+        # retried successfully — treating that as an outage wrongly suppressed
+        # tag writes, cleared verdicts and durable retries for an album that
+        # actually completed its cover pass.
         _mb_dropped = max(
-            _mb_dropped,
             int(self._pass_deferred_lookups or 0),
             int(self._pass_failed_lookups or 0),
         )
@@ -3291,7 +3414,7 @@ class CoverDetector:
         if cache_key in self._cover_chain_cache:
             cached = self._cover_chain_cache[cache_key]
             return copy.deepcopy(cached) if cached is not None else None
-        drops_before = _mb_circuit_drops()
+        drops_before = self._drops_seen()
         visited: set[str] = {recording_mbid}
         current_id = recording_mbid
         best: dict[str, Any] | None = None
@@ -3316,7 +3439,7 @@ class CoverDetector:
             best = core
             current_id = next_id
 
-        if _mb_circuit_drops() == drops_before and _mb_circuit_remaining() <= 0:
+        if self._drops_seen() == drops_before and _mb_circuit_remaining() <= 0:
             self._cover_chain_cache[cache_key] = copy.deepcopy(best)
         if best:
             logger.debug(
@@ -3365,8 +3488,10 @@ class CoverDetector:
             cached = self._artist_band_cache.get(artist_id)
         if cached is not None:
             return cached
+        if artist_id in getattr(self, "_pass_failed_artist_ids", set()):
+            return []
         bands: list[dict[str, str]] = []
-        drops_before = _mb_circuit_drops()
+        drops_before = self._drops_seen()
         raw = self._mb_call(
             lambda: self.mb.get_artist(artist_id, inc="artist-rels") or {},
             label="get_artist",
@@ -3391,12 +3516,14 @@ class CoverDetector:
                     })
         clean_answer = (
             raw is not None
-            and _mb_circuit_drops() == drops_before
+            and self._drops_seen() == drops_before
             and _mb_circuit_remaining() <= 0
         )
         if bands or clean_answer:
             with self._mem_lock:
                 self._artist_band_cache[artist_id] = bands
+        else:
+            self._pass_failed_artist_ids.add(artist_id)
         return bands
 
     def _work_base_ids(self, work_id: str) -> list[dict[str, str]]:
@@ -3410,7 +3537,7 @@ class CoverDetector:
         if work_id in self._work_base_cache:
             return self._work_base_cache[work_id]
         bases: list[dict[str, str]] = []
-        drops_before = _mb_circuit_drops()
+        drops_before = self._drops_seen()
         raw = self._mb_call(
             lambda: self.mb.get_work(work_id, inc="work-rels") or {},
             label="get_work(work-rels)",
@@ -3440,7 +3567,7 @@ class CoverDetector:
                     bases.append({"id": target_id, "title": target_title})
         clean_answer = (
             raw is not None
-            and _mb_circuit_drops() == drops_before
+            and self._drops_seen() == drops_before
             and _mb_circuit_remaining() <= 0
         )
         if clean_answer:
@@ -3453,7 +3580,7 @@ class CoverDetector:
             cached = self._work_writer_cache.get(work_id)
         if cached is not None:
             return cached[0], [dict(w) for w in cached[1]]
-        drops_before = _mb_circuit_drops()
+        drops_before = self._drops_seen()
         raw = self._mb_call(
             lambda: self.mb.get_work(work_id, inc="artist-rels") or {},
             label="get_work(artist-rels)",
@@ -3474,7 +3601,7 @@ class CoverDetector:
         # not re-fetched once per track on a compilation album. A dropped or
         # breaker-tripped lookup is NEVER cached as a negative miss.
         clean_answer = (
-            _mb_circuit_drops() == drops_before
+            self._drops_seen() == drops_before
             and _mb_circuit_remaining() <= 0
         )
         if writers or clean_answer:
@@ -3492,7 +3619,8 @@ class CoverDetector:
         band_lists: list[list[tuple[str, str]]] = []
         band_count: dict[str, int] = {}
         band_name: dict[str, str] = {}
-        for writer in writers[:4]:
+        writer_limit = int(getattr(self, "_WORK_WRITER_ARTIST_LOOKUPS", 2))
+        for writer in writers[:writer_limit]:
             own: list[tuple[str, str]] = []
             linked_names = self._artist_bands(writer["id"])
             for linked in linked_names:
@@ -3536,7 +3664,7 @@ class CoverDetector:
             key=lambda b: (-band_count[b], band_name[b]),
         ):
             _add(aid, band_name[aid])
-        for writer in writers[:4]:
+        for writer in writers[:writer_limit]:
             _add(writer["id"], writer["name"])
         depth = max((len(lst) for lst in band_lists), default=0)
         for i in range(depth):
@@ -3560,7 +3688,7 @@ class CoverDetector:
         writer-linked candidate and no other writer-linked candidate recorded
         it earlier.
         """
-        drops_before = _mb_circuit_drops()
+        drops_before = self._drops_seen()
         for work_id in sorted(work_ids or ()):
             work_title, writers = self._work_writers(work_id)
             if not writers:
@@ -3685,7 +3813,7 @@ class CoverDetector:
                             if best is not None:
                                 break
 
-            if _mb_circuit_drops() != drops_before:
+            if self._drops_seen() != drops_before:
                 return None
 
             if performer_is_writer_candidate:
@@ -3838,7 +3966,7 @@ class CoverDetector:
         if cache_key in self._earliest_across_pages_cache:
             cached = self._earliest_across_pages_cache[cache_key]
             return copy.deepcopy(cached) if cached is not None else None
-        drops_before = _mb_circuit_drops()
+        drops_before = self._drops_seen()
         for work_id in sorted(work_ids or ()):
             best: dict[str, Any] | None = None
             best_key = "9999-99-99"
@@ -3912,10 +4040,10 @@ class CoverDetector:
                 + (f"{best['artist']} via {how}" if best else "none")
             )
             if best:
-                if _mb_circuit_drops() == drops_before and _mb_circuit_remaining() <= 0:
+                if self._drops_seen() == drops_before and _mb_circuit_remaining() <= 0:
                     self._earliest_across_pages_cache[cache_key] = copy.deepcopy(best)
                 return best
-        if _mb_circuit_drops() == drops_before and _mb_circuit_remaining() <= 0:
+        if self._drops_seen() == drops_before and _mb_circuit_remaining() <= 0:
             self._earliest_across_pages_cache[cache_key] = None
         return None
 
@@ -3948,7 +4076,7 @@ class CoverDetector:
         if cache_key in self._earliest_performed_cache:
             cached = self._earliest_performed_cache[cache_key]
             return copy.deepcopy(cached) if cached is not None else None
-        drops_before = _mb_circuit_drops()
+        drops_before = self._drops_seen()
         best: dict[str, Any] | None = None
         best_key = "9999-99-99"
         #: Prefer a SINGLE release, then the artist's own release, then the
@@ -4013,7 +4141,7 @@ class CoverDetector:
                     }
             if len(recordings) < 100:
                 break
-        if _mb_circuit_drops() == drops_before and _mb_circuit_remaining() <= 0:
+        if self._drops_seen() == drops_before and _mb_circuit_remaining() <= 0:
             self._earliest_performed_cache[cache_key] = copy.deepcopy(best)
         return best
 
@@ -4045,7 +4173,7 @@ class CoverDetector:
         if cache_key in self._writer_fallback_cache:
             cached = self._writer_fallback_cache[cache_key]
             return copy.deepcopy(cached) if cached is not None else None
-        drops_before = _mb_circuit_drops()
+        drops_before = self._drops_seen()
         for work_id in sorted(work_ids or ()):
             raw_work = self._mb_call(
                 lambda: self.mb.get_work(work_id, inc="artist-rels") or {},
@@ -4073,7 +4201,7 @@ class CoverDetector:
                 work_id, performer, written,
             )
             if performed:
-                if _mb_circuit_drops() != drops_before:
+                if self._drops_seen() != drops_before:
                     return None
                 result = {**performed, "confidence": "medium"}
                 self._writer_fallback_cache[cache_key] = copy.deepcopy(result)
@@ -4091,7 +4219,7 @@ class CoverDetector:
                     ):
                         continue
                     if kind == "band":
-                        if _mb_circuit_drops() != drops_before:
+                        if self._drops_seen() != drops_before:
                             return None
                         result = {
                             "artist": linked_name,
@@ -4102,7 +4230,7 @@ class CoverDetector:
                         return result
                     aliases.append(linked_name)
             if aliases:
-                if _mb_circuit_drops() != drops_before:
+                if self._drops_seen() != drops_before:
                     return None
                 result = {
                     "artist": aliases[0],
@@ -4111,7 +4239,7 @@ class CoverDetector:
                 }
                 self._writer_fallback_cache[cache_key] = copy.deepcopy(result)
                 return result
-        if _mb_circuit_drops() == drops_before and _mb_circuit_remaining() <= 0:
+        if self._drops_seen() == drops_before and _mb_circuit_remaining() <= 0:
             self._writer_fallback_cache[cache_key] = None
         return None
 
@@ -4303,10 +4431,10 @@ class CoverDetector:
         if cache_key in self._earliest_work_recording_cache:
             cached = self._earliest_work_recording_cache[cache_key]
             return copy.deepcopy(cached) if cached is not None else None
-        drops_before = _mb_circuit_drops()
+        drops_before = self._drops_seen()
         recordings = self._search_recordings_by_title(search_title, limit=15)
         if not recordings:
-            if _mb_circuit_drops() == drops_before and _mb_circuit_remaining() <= 0:
+            if self._drops_seen() == drops_before and _mb_circuit_remaining() <= 0:
                 self._earliest_work_recording_cache[cache_key] = None
             return None
 
@@ -4368,7 +4496,7 @@ class CoverDetector:
         if earliest and not _undated(performer_earliest_key):
             if performer_earliest_key <= earliest_key or performer_earliest_key[:4] <= earliest_key[:4]:
                 earliest = None
-        if _mb_circuit_drops() == drops_before and _mb_circuit_remaining() <= 0:
+        if self._drops_seen() == drops_before and _mb_circuit_remaining() <= 0:
             self._earliest_work_recording_cache[cache_key] = copy.deepcopy(earliest)
         return earliest
 
@@ -4471,12 +4599,12 @@ class CoverDetector:
         if cache_key in self._find_original_cache:
             cached = self._find_original_cache[cache_key]
             return copy.deepcopy(cached) if cached is not None else None
-        drops_before = _mb_circuit_drops()
+        drops_before = self._drops_seen()
         try:
             search_title = canonical_track_title(title) or title
             recordings = self._search_recordings_by_title(search_title, limit=10)
             if not recordings:
-                if _mb_circuit_drops() == drops_before and _mb_circuit_remaining() <= 0:
+                if self._drops_seen() == drops_before and _mb_circuit_remaining() <= 0:
                     self._find_original_cache[cache_key] = None
                 return None
 
@@ -4526,7 +4654,7 @@ class CoverDetector:
                     continue
                 inspected += 1
 
-                details = self._get_recording(
+                details = self._get_recording_light(
                     rid, "artist-credits+releases+work-rels+artist-rels"
                 )
                 if not details:
@@ -4703,10 +4831,10 @@ class CoverDetector:
                     f"| result={(best or {}).get('artist') or '-'}"
                 )
             if best and best.get("year") and performer_earliest_year <= best["year"]:
-                if _mb_circuit_drops() == drops_before and _mb_circuit_remaining() <= 0:
+                if self._drops_seen() == drops_before and _mb_circuit_remaining() <= 0:
                     self._find_original_cache[cache_key] = None
                 return None
-            if _mb_circuit_drops() == drops_before and _mb_circuit_remaining() <= 0:
+            if self._drops_seen() == drops_before and _mb_circuit_remaining() <= 0:
                 self._find_original_cache[cache_key] = copy.deepcopy(best)
             return best
         except Exception as exc:
@@ -5157,6 +5285,8 @@ class CoverDetector:
             cached = self._band_members_cache.get(artist)
         if cached is not None:
             return cached
+        if artist in getattr(self, "_pass_band_member_attempted", set()):
+            return []
 
         members: list[str] = []
         try:
@@ -5192,10 +5322,14 @@ class CoverDetector:
             logger.debug("Failed to fetch band members", artist=artist, error=str(exc))
 
         # Only cache non-empty lists so a rate-limited request doesn't poison
-        # writer-vs-band checks for the rest of the scan.
+        # writer-vs-band checks for the rest of the scan. Empty/failed answers
+        # are still remembered for THIS pass, so a flaky artist endpoint is not
+        # hammered once per writer/track on the album.
         if members:
             with self._mem_lock:
                 self._band_members_cache[artist] = members
+        else:
+            self._pass_band_member_attempted.add(artist)
         return members
 
     def _is_writer_same_as_artist(self, writer: str, artist: str) -> bool:

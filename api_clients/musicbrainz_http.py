@@ -1532,6 +1532,36 @@ class MusicBrainzHttpClient:
             _RECORDING_DETAIL_CACHE.set(cache_key, data)
         return data
 
+    def get_recording_exact(
+        self,
+        recording_mbid: str,
+        inc: str = "",
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """One recording with ONLY the requested includes (no superset fold).
+
+        The cover detector checks many candidate recordings of one work and
+        only needs ``artist-credits+releases+work-rels`` for them. Folding that
+        onto the full superset (genres, tags, isrcs, artist-rels, ...) made
+        every candidate fetch a heavy MusicBrainz request, which dominated the
+        album pass and frequently timed out. This path keeps the same cache but
+        sends the narrow include set.
+        """
+        if not _is_valid_mbid(recording_mbid):
+            return {}
+        actual_inc = str(inc or "")
+        cache_key = f"{recording_mbid}::{actual_inc}::exact"
+        cached = _RECORDING_DETAIL_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        params = {"fmt": "json"}
+        if actual_inc:
+            params["inc"] = actual_inc
+        data = self.get(f"recording/{recording_mbid}", params=params, timeout=timeout)
+        if data:
+            _RECORDING_DETAIL_CACHE.set(cache_key, data)
+        return data
+
     def get_work(self, work_mbid: str, inc: str = _WORK_INC_DEFAULT, timeout: float | None = None) -> dict[str, Any]:
         """One work (song), cached. Used for writer credits.
 

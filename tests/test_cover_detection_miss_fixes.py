@@ -118,6 +118,70 @@ class TestNoWorkRelationDoesNotSettleBeforeWriterStep:
         assert results[0]["original_artist"] == "Dolly Parton"
 
 
+class TestWorkCandidateFanOutIsBounded:
+    def test_large_work_inspects_at_most_the_hard_cap_and_uses_light_fetches(self):
+        from services.enrichment.cover_detector_impl import CoverDetector
+
+        class _ManyRecordingsMB:
+            def __init__(self):
+                self.exact_calls = 0
+                self.heavy_calls = 0
+
+            def browse_work_recordings(self, work_id, inc="", limit=100, offset=0):
+                if offset:
+                    return []
+                return [
+                    {
+                        "id": f"rec-{i:03d}",
+                        "title": "Song",
+                        "artist-credit": [{"artist": {"name": f"Artist {i}"}}],
+                        "first-release-date": (
+                            "2000-01-01" if i == 17 else f"2010-{1 + i % 9:02d}-01"
+                        ),
+                    }
+                    for i in range(100)
+                ]
+
+            def get_work(self, work_id, inc=None):
+                return {"id": work_id, "title": "Song", "relations": []}
+
+            def get_recording(self, mbid, inc=""):
+                self.heavy_calls += 1
+                return {}
+
+            def get_recording_exact(self, mbid, inc=""):
+                self.exact_calls += 1
+                artist = "The Original" if mbid == "rec-017" else mbid
+                return {
+                    "id": mbid,
+                    "title": "Song",
+                    "artist-credit": [{"artist": {"name": artist}}],
+                    "first-release-date": "2000-01-01",
+                    "work-relation-list": [
+                        {"type": "performance", "work": {"id": "work-1"}}
+                    ],
+                }
+
+            def get_artist(self, artist_id, inc=None):
+                return {"id": artist_id, "relations": []}
+
+        mb = _ManyRecordingsMB()
+        det = CoverDetector(db_connection=None)
+        det.mb = mb
+
+        result = det._resolve_original_for_work(
+            "work-1", performer="Covers Band", exclude_mbid="rec-self"
+        )
+
+        assert result is not None
+        assert result["artist"] == "The Original"
+        assert 0 < mb.exact_calls <= det._WORK_MAX_INSPECTIONS, (
+            f"expected at most {det._WORK_MAX_INSPECTIONS} candidate details, "
+            f"got {mb.exact_calls}"
+        )
+        assert mb.heavy_calls == 0, "candidate checks must use narrow recording includes"
+
+
 class TestFailedStoredRecordingIdIsReResolved:
     def test_album_pass_searches_by_title_when_stored_id_fetch_fails(
         self, monkeypatch
