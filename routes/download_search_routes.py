@@ -166,6 +166,15 @@ async def slskd_search() -> Any:
                 "slskd_disconnected": True,
             }), 503
 
+        # Tell the queue worker a human is waiting BEFORE the busy check. If the
+        # slot is busy, this request returns slotBusy immediately and the queue
+        # worker is otherwise never told to yield — the exact reason a manual
+        # search waited out the full 3-minute client timeout.
+        try:
+            await asyncio.to_thread(manual_search_priority.claim_priority, query)
+        except Exception:
+            pass
+
         try:
             await asyncio.to_thread(slskd_service.maybe_clear_stale_searches, budget_seconds=6)
         except Exception:
@@ -188,18 +197,6 @@ async def slskd_search() -> Any:
             pass
 
         started = time.time()
-        # ⚠️ TELL THE QUEUE WORKER A HUMAN IS WAITING.
-        #
-        # slskd serves ONE search at a time and the worker holds it almost
-        # continuously (one search per track, 35-145 s, next cycle immediately).
-        # Without this the interactive search races a job that never pauses —
-        # the reported "search slot did not free up", which used to wait. The
-        # worker checks this flag before each search and stands aside.
-        try:
-            await asyncio.to_thread(manual_search_priority.claim_priority, query)
-        except Exception:
-            pass
-
         search_id = await asyncio.to_thread(slskd_service.start_search, query, 20)
 
         if search_id:
@@ -295,6 +292,10 @@ def slskd_search_slot() -> Any:
         active = [s for s in (searches or []) if (s.get("state") or s.get("State") or "") in active_states]
 
         if active:
+            try:
+                manual_search_priority.refresh_priority()
+            except Exception:
+                pass
             a = active[0]
             return jsonify({
                 "slotFree": False,
@@ -337,7 +338,13 @@ def slskd_search_results(search_id: str) -> Any:
         responses, state, is_complete = slskd_service.get_search_results(search_id, timeout=8)
 
         with _manual_search_lock:
+            _tracked_search = search_id in _manual_search_state
             _query = str((_manual_search_state.get(search_id) or {}).get("query") or "")
+        if _tracked_search:
+            try:
+                manual_search_priority.refresh_priority()
+            except Exception:
+                pass
 
         _quality_cfg = get_search_quality_config()
         _min_bitrate = int(_quality_cfg.get("min_bitrate") or 0)

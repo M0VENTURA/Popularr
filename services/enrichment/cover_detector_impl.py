@@ -2087,6 +2087,10 @@ class CoverDetector:
                 _detail = recording_details.get(_rid) if _rid else None
                 if isinstance(_detail, dict):
                     track["_mb_recording_detail"] = _detail
+        for track in tracks:
+            _detail = track.get("_mb_recording_detail")
+            if isinstance(_detail, dict):
+                self.seed_work_metadata_from_recording_detail(_detail)
 
         seen_track_ids: set[str] = set()
         cover_results: list[dict[str, Any]] = []
@@ -3610,6 +3614,98 @@ class CoverDetector:
                 while len(self._work_writer_cache) > _WORK_RECORDING_CACHE_MAX:
                     self._work_writer_cache.popitem(last=False)
         return title, writers
+
+    def seed_work_metadata_from_recording_detail(self, recording: Any) -> None:
+        """Reuse work writers/base-work relations already present on a recording.
+
+        The album release lookup asks for ``work-rels+work-level-rels``, so each
+        recording object it returns can carry the work's writer relations and
+        derivative-work links. Seeding the per-work caches from that object
+        avoids two ``get_work`` requests per work in the work-first cover pass.
+        """
+        if not isinstance(recording, dict):
+            return
+        rec = _ngs_relations(recording)
+        for rel in rec.get("work-relation-list") or []:
+            if not isinstance(rel, dict):
+                continue
+            if str(rel.get("type") or "").strip().casefold() not in {
+                "performance",
+                "recording of",
+            }:
+                continue
+            work = rel.get("work") or {}
+            if not isinstance(work, dict):
+                continue
+            work = _ngs_relations(work)
+            work_id = str(work.get("id") or "").strip()
+            if not work_id:
+                continue
+            work_title = str(work.get("title") or "").strip()
+            has_artist_rels = isinstance(work.get("artist-relation-list"), list)
+            has_work_rels = isinstance(work.get("work-relation-list"), list)
+            has_relations = isinstance(work.get("relations"), list)
+            if not (has_artist_rels or has_work_rels or has_relations):
+                continue
+
+            writers: list[dict[str, str]] = []
+            for wrel in work.get("artist-relation-list") or []:
+                if not isinstance(wrel, dict):
+                    continue
+                if str(wrel.get("type") or "").lower() not in _WRITER_RELATION_TYPES:
+                    continue
+                artist = wrel.get("artist") or {}
+                if not isinstance(artist, dict):
+                    continue
+                wid = str(artist.get("id") or "").strip()
+                if wid and all(w["id"] != wid for w in writers):
+                    writers.append(
+                        {
+                            "id": wid,
+                            "name": str(
+                                artist.get("name")
+                                or wrel.get("target-credit")
+                                or ""
+                            ).strip(),
+                        }
+                    )
+
+            bases: list[dict[str, str]] = []
+            title_key = canonical_track_title(work_title)
+            for wrel in work.get("work-relation-list") or []:
+                if not isinstance(wrel, dict):
+                    continue
+                if str(wrel.get("type") or "").strip().lower() not in {
+                    "based on",
+                    "version of",
+                }:
+                    continue
+                target = wrel.get("work") or {}
+                if not isinstance(target, dict):
+                    continue
+                target_id = str(target.get("id") or "").strip()
+                target_title = str(target.get("title") or "").strip()
+                if not target_id:
+                    continue
+                if (
+                    title_key
+                    and target_title
+                    and canonical_track_title(target_title) != title_key
+                ):
+                    continue
+                if all(existing["id"] != target_id for existing in bases):
+                    bases.append({"id": target_id, "title": target_title})
+
+            with self._mem_lock:
+                if work_id not in self._work_writer_cache:
+                    self._work_writer_cache[work_id] = (
+                        work_title,
+                        [dict(w) for w in writers],
+                    )
+                    while len(self._work_writer_cache) > _WORK_RECORDING_CACHE_MAX:
+                        self._work_writer_cache.popitem(last=False)
+                if work_id not in self._work_base_cache:
+                    self._work_base_cache[work_id] = [dict(b) for b in bases]
 
     def _ranked_writer_candidates(
         self, writers: list[dict[str, str]]

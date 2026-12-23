@@ -215,6 +215,40 @@ class TestTheManualSearchGetsTheSlot:
     def test_the_search_route_claims_it(self):
         body = _func(_src(SEARCH_ROUTES), "slskd_search")
         assert "claim_priority" in body
+        assert body.index("claim_priority") < body.index('"slotBusy": True'), (
+            "a busy-slot response must already have recorded that a human is "
+            "waiting, otherwise the queue worker never yields"
+        )
+
+    def test_refresh_extends_an_active_claim(self, tmp_path, monkeypatch):
+        target = tmp_path / "priority.json"
+        monkeypatch.setenv("MANUAL_SEARCH_PRIORITY_FILE", str(target))
+        from services.downloads import manual_search_priority as msp
+        import json
+
+        msp.claim_priority("Muse - Hysteria")
+        payload = json.loads(target.read_text(encoding="utf-8"))
+        payload["expires_at"] = time.time() + 5
+        target.write_text(json.dumps(payload), encoding="utf-8")
+
+        assert msp.refresh_priority() is True
+        refreshed = json.loads(target.read_text(encoding="utf-8"))
+        assert refreshed["query"] == "Muse - Hysteria"
+        assert refreshed["expires_at"] > payload["expires_at"] + 30
+
+    def test_refresh_does_not_revive_an_expired_claim(self, tmp_path, monkeypatch):
+        target = tmp_path / "priority.json"
+        monkeypatch.setenv("MANUAL_SEARCH_PRIORITY_FILE", str(target))
+        from services.downloads import manual_search_priority as msp
+        import json
+
+        msp.claim_priority("Muse - Hysteria")
+        payload = json.loads(target.read_text(encoding="utf-8"))
+        payload["expires_at"] = time.time() - 1
+        target.write_text(json.dumps(payload), encoding="utf-8")
+
+        assert msp.refresh_priority() is False
+        assert msp.is_priority_claimed() is False
 
     def test_the_worker_yields_before_searching(self):
         src = _src(PIPELINE)

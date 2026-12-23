@@ -102,6 +102,28 @@ def release_priority() -> None:
         logger.debug("Manual-search priority not cleared", error=str(exc))
 
 
+def refresh_priority() -> bool:
+    """Extend an active claim while the browser is still waiting/using the slot."""
+    path = state_file_path()
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except Exception:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    now = time.time()
+    try:
+        expires_at = float(payload.get("expires_at") or 0)
+    except (TypeError, ValueError):
+        return False
+    if expires_at <= now:
+        return False
+    payload["expires_at"] = now + PRIORITY_WINDOW_SECONDS
+    _write(payload)
+    return True
+
+
 def priority_remaining_seconds() -> float:
     """Seconds left on an active claim, or 0.0 when nobody is waiting."""
     path = state_file_path()

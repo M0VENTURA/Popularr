@@ -552,6 +552,34 @@ def _expand_release_tracks(
                 except (TypeError, ValueError):
                     track_duration = None
 
+            _track_metadata: dict[str, Any] = {}
+            for _key in (
+                "writer",
+                "composer",
+                "lyricist",
+                "work_mbid",
+                "work_title",
+                "work_artist",
+                "is_cover",
+                "original_cover_artist",
+                "isrc",
+                "tracktotal",
+                "release_track_mbid",
+                "musicbrainz_genres",
+                "artist_mbid",
+            ):
+                _val = track.get(_key)
+                if _val not in (None, "", [], {}):
+                    _track_metadata[_key] = _val
+            if not _track_metadata.get("musicbrainz_genres") and track.get("mb_genres"):
+                _genres = ", ".join(
+                    str(g) for g in track["mb_genres"] if str(g).strip()
+                )
+                if _genres:
+                    _track_metadata["musicbrainz_genres"] = _genres
+            if _track_metadata.get("artist_mbid"):
+                _track_metadata["musicbrainz_artistid"] = _track_metadata["artist_mbid"]
+
             result = add_to_queue(
                 artist=track_artist,
                 title=track_title,
@@ -566,6 +594,7 @@ def _expand_release_tracks(
                 recording_mbid=track.get("recording_mbid") or track.get("id"),
                 year=inferred_year,
                 duration=track_duration,
+                metadata=_track_metadata or None,
             )
 
             if result.get("success"):

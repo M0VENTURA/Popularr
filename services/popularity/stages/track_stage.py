@@ -3928,6 +3928,17 @@ def process_track(
                         or (mb_data or {}).get("work_mbid")
                     ),
                 }
+                _album_recording_details = options.get("album_recording_details") or {}
+                _cover_recording_id = str(
+                    cover_data.get("recording_mbid") or ""
+                ).strip()
+                _cover_recording_detail = (
+                    _album_recording_details.get(_cover_recording_id)
+                    if _cover_recording_id and isinstance(_album_recording_details, dict)
+                    else None
+                )
+                if isinstance(_cover_recording_detail, dict):
+                    cover_data["_mb_recording_detail"] = _cover_recording_detail
                 force_cover = _force_covers
 
                 _cover_wording_removed = bool(track.get("title_had_cover_wording"))

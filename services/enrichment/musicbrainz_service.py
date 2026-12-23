@@ -2970,11 +2970,15 @@ def _flatten_release(release: dict[str, Any], release_id: str) -> dict[str, Any]
                         for a in (relation.get("attributes") or [])
                         if str(a).strip()
                     }
-                    if "cover" in _rel_attrs and work.get("id"):
-                        entry["is_cover"] = True
-                        entry["is_cover_relation"] = True
                     if work.get("id"):
-                        entry["work_mbid"] = str(work["id"])
+                        _work_id = str(work["id"])
+                        if "cover" in _rel_attrs:
+                            entry["is_cover"] = True
+                            entry["is_cover_relation"] = True
+                            entry["cover_work_mbid"] = _work_id
+                            entry["work_mbid"] = _work_id
+                        elif not entry.get("work_mbid"):
+                            entry["work_mbid"] = _work_id
                     if work.get("title"):
                         entry["work_title"] = str(work["title"])
                     iswc = str(work.get("iswc") or "").strip()

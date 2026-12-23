@@ -728,9 +728,8 @@ def detect_cover_song(
             logger.debug("Cover check skipped: manual override", track=title)
             return existing_cover, "manual_override"
 
-        existing_orig = str(track_data.get("original_cover_artist") or "").strip()
-        if existing_cover and existing_orig:
-            logger.debug("Cover check skipped: already confirmed", track=title)
+        if existing_cover:
+            logger.debug("Cover check skipped: already flagged", track=title)
             return True, "already_confirmed"
 
     is_cover, _normalized = detect_cover_and_normalize_title(title)
@@ -757,7 +756,12 @@ def detect_cover_song(
             from helpers.normalization_service import is_track_artist_placeholder
 
             if not is_track_artist_placeholder(artist):
-                original = _quick_detector()._detect_via_work_id(
+                detector = _quick_detector()
+                if track_data:
+                    _detail = track_data.get("_mb_recording_detail")
+                    if isinstance(_detail, dict):
+                        detector.seed_work_metadata_from_recording_detail(_detail)
+                original = detector._detect_via_work_id(
                     work_mbid=work_mbid,
                     performer=artist,
                     exclude_mbid=str(

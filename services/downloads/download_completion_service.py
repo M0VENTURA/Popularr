@@ -1900,6 +1900,10 @@ def _apply_stored_metadata(
                 meta["musicbrainz_releasetrackid"] = str(
                     _stored["musicbrainz_releasetrackid"]
                 )
+            if _stored.get("release_track_mbid"):
+                meta["musicbrainz_releasetrackid"] = str(
+                    _stored["release_track_mbid"]
+                )
     except Exception as _stored_exc:
         logger.debug("Stored MB metadata parse failed", queue_id=item.get("id"), error=str(_stored_exc))
 
@@ -1967,6 +1971,8 @@ def _apply_stored_metadata(
                 for _k in _track_missing:
                     if _fills.get(_k) not in (None, ""):
                         meta[_k] = str(_fills[_k])
+                if _match.get("is_cover") and not meta.get("is_cover"):
+                    meta["is_cover"] = 1
                 # The tag writer's key is ``work_mbid``; the DB column is
                 # ``musicbrainz_workid``. Keep both in step.
                 if meta.get("musicbrainz_workid"):

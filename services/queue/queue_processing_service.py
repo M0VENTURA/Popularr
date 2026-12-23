@@ -520,6 +520,13 @@ def add_release_tracks_to_queue_detailed(
                     _mb_meta["tracktotal"] = str(track["tracktotal"])
                 if track.get("artist_mbid"):
                     _mb_meta["musicbrainz_artistid"] = str(track["artist_mbid"])
+                _release_track_mbid = (
+                    track.get("release_track_mbid")
+                    or track.get("musicbrainz_releasetrackid")
+                    or ""
+                )
+                if _release_track_mbid:
+                    _mb_meta["release_track_mbid"] = str(_release_track_mbid)
 
                 # Album-scoped release metadata, persisted so the import can
                 # apply the full release identity without re-querying MB.
