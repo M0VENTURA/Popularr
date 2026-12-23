@@ -32,7 +32,7 @@ logger = structlog.get_logger(__name__)
 from api_clients.navidrome import NavidromeClient
 from db.repositories.tracks import upsert_track_payload, upsert_tracks_bulk
 from sqlalchemy import bindparam, text
-from db.engine import db_session
+from db.engine import DatabaseUnavailable, db_session
 from helpers.logging_config import log_navidrome_import
 from helpers.normalization_service import (
     strip_album_edition_marker,
@@ -1756,7 +1756,7 @@ def scan_artist_to_db(
 
             for _tid, _fields, _payload in _dirty_conflicts[:5]:
                 _row = known_rows_by_id.get(_tid) or {}
-                logger.warning(
+                logger.debug(
                     "[NAVIDROME_IMPORT] metadata conflict — local correction preserved",
                     artist=album_artist_value,
                     view_artist=(
@@ -1829,6 +1829,8 @@ def scan_artist_to_db(
                             _row = known_rows_by_id.get(_tid)
                             if _row is not None:
                                 _row["metadata_dirty_for_navidrome"] = False
+                except DatabaseUnavailable:
+                    raise
                 except Exception as exc:
                     logger.warning(
                         "[NAVIDROME_SCAN] Bulk track persist failed",
@@ -2091,6 +2093,12 @@ def scan_artist_to_db(
             "albums_reimported": _albums_reimported,
         }
 
+    except DatabaseUnavailable:
+        logger.debug(
+            "scan_artist_to_db paused for database recovery",
+            artist=artist_name,
+        )
+        raise
     except Exception:
         logger.exception("scan_artist_to_db failed", artist=artist_name)
         raise

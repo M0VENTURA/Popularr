@@ -97,6 +97,10 @@ def _import_artist_with_db_wait(
             # Returns when the breaker closes or the sleep elapses. A still-open
             # breaker makes the retry raise again and the loop waits once more.
             wait_for_db_available(timeout_seconds=wait, poll_seconds=1.0)
+            if (stop_flag and stop_flag[0]) or (
+                progress_file and is_stop_requested(progress_file)
+            ):
+                raise
 
 
 def _epoch(value: Any) -> float | None:
@@ -671,7 +675,7 @@ def run_navidrome_import_scan(
 
         def _process_one(artist_name: str, info: dict[str, Any]) -> bool:
             """Import one artist. Returns True on success."""
-            if _stop_requested[0]:
+            if _stop_requested[0] or _db_deferred[0]:
                 return False
 
             artist_id = info.get("id") if isinstance(info, dict) else None
@@ -697,10 +701,16 @@ def run_navidrome_import_scan(
                     stop_flag=_stop_requested,
                 )
             except DatabaseUnavailable:
+                if _cancelled[0] or is_stop_requested(progress_file):
+                    return False
+                if _db_deferred[0]:
+                    return False
                 # The outage outlasted the pause cap. This is not the artist's
-                # failure: record the RUN as deferred so the dashboard does not
-                # show a red "Failed" for an infrastructure problem.
+                # failure: record the RUN as deferred and stop queueing more
+                # artists into the unavailable database.
                 _db_deferred[0] = True
+                _import_success[0] = False
+                _stop_requested[0] = True
                 logger.warning(
                     "Artist import deferred — database unavailable beyond the "
                     "wait cap",
@@ -797,8 +807,14 @@ def run_navidrome_import_scan(
                         for f in futures:
                             f.cancel()
                         break
+                    if _db_deferred[0]:
+                        for f in futures:
+                            if not f.running():
+                                f.cancel()
                     try:
                         future.result()
+                    except concurrent.futures.CancelledError:
+                        continue
                     except Exception as exc:
                         _import_success[0] = False
                         logger.error("Artist import failed", error=str(exc))
@@ -822,6 +838,8 @@ def run_navidrome_import_scan(
                         artist=artist_name,
                         error=str(exc),
                     )
+                if _db_deferred[0]:
+                    break
 
         # Read-only delta summary. A large "considered" count is NOT the same as
         # a large amount of work: most albums are skipped unchanged once the
