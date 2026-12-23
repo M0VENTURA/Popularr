@@ -75,6 +75,8 @@
   let _lastScope = null;
   let _mbDone = false;
   let _mbResults = [];
+  let _mbState = { degraded: false, warning: '', error: '', retryAfter: 0 };
+  let _mbRetryTimer = null;
   // Index into the currently rendered `.us-row` list, or -1 for "nothing
   // highlighted". Kept as an INDEX rather than an element reference because
   // every render replaces the rows wholesale via innerHTML, which would leave
@@ -435,9 +437,42 @@
     return global.api.postJson('/api/search', { query });
   }
 
+  function normalizeMbResult(data) {
+    if (Array.isArray(data)) {
+      return { releases: data, degraded: false, warning: '', error: '', retryAfter: 0 };
+    }
+    if (!data || typeof data !== 'object') {
+      return {
+        releases: [], degraded: false, warning: '',
+        error: 'MusicBrainz returned an invalid response.', retryAfter: 0,
+      };
+    }
+    if (data.error) {
+      return {
+        releases: [], degraded: false, warning: '',
+        error: String(data.error),
+        retryAfter: Number(data.retry_after_seconds) || 0,
+      };
+    }
+    return {
+      releases: Array.isArray(data.releases) ? data.releases : [],
+      degraded: !!data.degraded,
+      warning: String(data.warning || ''),
+      error: '',
+      retryAfter: Number(data.retry_after_seconds) || 0,
+    };
+  }
+
+  function failedMbResult(error) {
+    const message = (error && error.message)
+      ? String(error.message)
+      : 'MusicBrainz search failed.';
+    return { releases: [], degraded: false, warning: '', error: message, retryAfter: 0 };
+  }
+
   /**
    * Search MusicBrainz.
-   * @returns {Promise<Array>} releases, capped at `limit`. Never rejects.
+   * @returns {Promise<Object>} normalized result with releases and status flags.
    */
   function fetchMb(query, limit, opts) {
     const options = opts || {};
@@ -447,8 +482,8 @@
     if (!hasAdvanced && !options.type
         && typeof global.searchMusicBrainzReleases === 'function') {
       return global.searchMusicBrainzReleases(query, '', limit)
-        .then((data) => data.releases || [])
-        .catch(() => []);
+        .then(normalizeMbResult)
+        .catch(failedMbResult);
     }
 
     const payload = {};
@@ -462,10 +497,34 @@
       payload.query = query;
     }
     if (options.type) payload.type = options.type;
+    payload.limit = Math.max(limit, 20);
+    // The External tab must show MusicBrainz's own matches including albums
+    // already in the library; the All tab keeps the server-side dedupe so a
+    // local release and its MB twin do not appear twice.
+    if (_scope === SCOPE_MB) payload.include_owned = true;
 
     return global.api.postJson('/api/musicbrainz/search', payload)
-      .then((data) => (data.releases || []).slice(0, limit))
-      .catch(() => []);
+      .then((data) => {
+        const result = normalizeMbResult(data);
+        result.releases = result.releases.slice(0, limit);
+        return result;
+      })
+      .catch(failedMbResult);
+  }
+
+  function mbNoticeHtml() {
+    if (_scope === SCOPE_LIBRARY || !_mbState) return '';
+    let message = '';
+    if (_mbState.error) {
+      message = `MusicBrainz search failed: ${esc(_mbState.error)}`;
+    } else if (_mbState.warning) {
+      message = esc(_mbState.warning);
+    } else if (_mbState.degraded) {
+      message = 'MusicBrainz is temporarily unavailable; results may be incomplete.';
+    }
+    if (!message) return '';
+    return '<div class="alert alert-warning py-2 small mb-2" role="alert">' +
+      `<i class="bi bi-exclamation-triangle-fill me-1"></i>${message}</div>`;
   }
 
   // â”€â”€ Row builders â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -785,12 +844,14 @@
     return html;
   }
 
-  function renderMbTab(local, releases, query) {
+  function renderMbTab(local, releases, query, noticeHtml) {
+    const notice = noticeHtml || '';
     if (!releases.length) {
+      if (notice) return notice;
       return '<div class="text-center text-muted py-4"><i class="bi bi-hexagon" style="font-size:2rem;"></i>' +
         `<p class="mt-2 mb-0 small">No MusicBrainz releases found for "${esc(query)}"</p></div>`;
     }
-    return renderReleaseSections(buildBuckets(local || {}, releases), true);
+    return notice + renderReleaseSections(buildBuckets(local || {}, releases), true);
   }
 
   // â”€â”€ Search â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -799,6 +860,11 @@
     const input = getInputEl();
     const resultsEl = getResultsEl();
     if (!input || !resultsEl) return;
+
+    if (_mbRetryTimer) {
+      clearTimeout(_mbRetryTimer);
+      _mbRetryTimer = null;
+    }
 
     const query = input.value.trim();
     const adv = getAdvancedFilters();
@@ -841,6 +907,7 @@
     _mbIndex = Object.create(null);
     _mbDone = false;
     _mbResults = [];
+    _mbState = { degraded: false, warning: '', error: '', retryAfter: 0 };
 
     // Tracks whether the library response has arrived yet, so the two
     // promises below can settle in either order without rendering a
@@ -860,7 +927,10 @@
       if (seq !== _runSeq) return;
 
       const typeFilter = getTypeFilter();
-      const filtered = typeFilter ? filterLocalByType(local, typeFilter) : local;
+      let filtered = typeFilter ? filterLocalByType(local, typeFilter) : local;
+      if (local && local.error) {
+        filtered = Object.assign({}, filtered, { error: local.error });
+      }
 
       _counts.library = countLibrary(filtered);
       _counts.all = _counts.library + (_counts.mb || 0);
@@ -888,7 +958,7 @@
       // rendered into the list.
       const mbForRender = _scope === SCOPE_LIBRARY ? [] : (_mbResults || []);
 
-      resultsEl.innerHTML = warnHtml + renderBucketedResults(filtered, mbForRender, displayQuery, {
+      resultsEl.innerHTML = warnHtml + mbNoticeHtml() + renderBucketedResults(filtered, mbForRender, displayQuery, {
         withQueue: true,
         allMbButton: _scope === SCOPE_ALL,
         mbPending: _scope === SCOPE_ALL && !_mbDone,
@@ -896,13 +966,32 @@
       markRendered(query);
     }
 
-    mbPromise.then((mbReleases) => {
+    mbPromise.then((mbResult) => {
       if (seq !== _runSeq) return;
-      _mbResults = mbReleases || [];
+      const result = mbResult || {};
+      _mbResults = result.releases || [];
+      _mbState = {
+        degraded: !!result.degraded,
+        warning: result.warning || '',
+        error: result.error || '',
+        retryAfter: Number(result.retryAfter) || 0,
+      };
       _mbDone = true;
       _counts.mb = _mbResults.length;
       _counts.all = _counts.library + _counts.mb;
       updateScopeCounts();
+
+      if ((_mbState.degraded || _mbState.warning) && _mbState.retryAfter > 0
+          && _scope !== SCOPE_LIBRARY) {
+        const delay = Math.max(5, Math.min(_mbState.retryAfter, 60)) * 1000;
+        _mbRetryTimer = setTimeout(function () {
+          _mbRetryTimer = null;
+          if (seq !== _runSeq || !isSearchOpen()) return;
+          const currentInput = getInputEl();
+          if (!currentInput || currentInput.value.trim() !== query) return;
+          runSearch();
+        }, delay);
+      }
 
       if (_scope === SCOPE_MB) {
         renderMbScope();
@@ -939,7 +1028,9 @@
         getMetaEl().textContent =
           `${_mbResults.length} musicbrainz result${_mbResults.length === 1 ? '' : 's'}`;
       }
-      resultsEl.innerHTML = renderMbTab(localResult, _mbResults, localQuery || query);
+      resultsEl.innerHTML = renderMbTab(
+        localResult, _mbResults, localQuery || query, mbNoticeHtml()
+      );
       markRendered(query);
     }
   }
@@ -1144,8 +1235,12 @@
   function closeUnifiedSearch() {
     const modalEl = getModalEl();
     if (!modalEl) return;
+    if (_mbRetryTimer) {
+      clearTimeout(_mbRetryTimer);
+      _mbRetryTimer = null;
+    }
     modalEl.classList.add('d-none');
-    // Drop the highlight with the list it belonged to.
+    // Drop the highlight from the list it belonged to.
     resetActiveRow();
     const backdrop = document.getElementById('searchBackdrop');
     if (backdrop) backdrop.classList.add('d-none');

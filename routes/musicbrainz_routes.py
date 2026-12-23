@@ -14,6 +14,7 @@ from api_clients.musicbrainz_http import (
     MUSICBRAINZ_UUID_RE,
     MusicBrainzHttpClient,
     circuit_drop_count,
+    escape_lucene_special_chars,
 )
 from db.engine import async_db_session, db_session
 from helpers.config_helpers import get_config
@@ -455,6 +456,11 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
     genre = str(payload.get("genre", "")).strip()
     query = str(payload.get("query", "")).strip()
     try:
+        _requested_limit = int(payload.get("limit") or 0)
+    except (TypeError, ValueError):
+        _requested_limit = 0
+    _search_limit = max(5, min(50, _requested_limit or (50 if bool(payload.get("artist_only", False)) else 20)))
+    try:
         from helpers.normalization_service import strip_ep_marker
 
         if album:
@@ -484,7 +490,9 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
     _degraded_reason = ""
 
     def _esc(value: str) -> str:
-        return value.replace('"', "")
+        return escape_lucene_special_chars(
+            str(value or "").replace('"', "")
+        )
 
     def _type_query_term(rt: str) -> str | None:
         if not rt or rt in ("", "all"):
@@ -712,6 +720,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
         # reported as an outage, not as a smaller result set.
         _drops_before = circuit_drop_count()
         _provider_answered = False
+        _provider_failed = False
 
         try:
             with db_session() as session:
@@ -882,6 +891,8 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
             })
             if isinstance(raw, dict) and "releases" in raw:
                 _provider_answered = True
+            else:
+                _provider_failed = True
             raw_releases = raw.get("releases", []) if isinstance(raw.get("releases"), list) else []
 
             seen: set[str] = set()
@@ -927,7 +938,9 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                 if not query:
                     return jsonify({"error": "query required"}), 400
                 parts.append(
-                    f'artist:"{_esc(query)}"' if artist_only else query
+                    f'artist:"{_esc(query)}"'
+                    if artist_only
+                    else escape_lucene_special_chars(query)
                 )
 
             mb_query = " AND ".join(parts)
@@ -937,10 +950,12 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
             raw = client.get("release-group/", params={
                 "query": mb_query,
                 "fmt": "json",
-                "limit": 50 if artist_only else 20,
+                "limit": _search_limit,
             })
             if isinstance(raw, dict) and "release-groups" in raw:
                 _provider_answered = True
+            else:
+                _provider_failed = True
             raw_groups = raw.get("release-groups", []) if isinstance(raw.get("release-groups"), list) else []
 
             if not raw_groups and album and not artist_only:
@@ -951,16 +966,19 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                         _rg_fallback = client.get("release-group/", params={
                             "query": f'artist:"{_esc(artist)}" AND releasegroup:{_rg_terms}',
                             "fmt": "json",
-                            "limit": 20,
+                            "limit": _search_limit,
                         })
                         if isinstance(_rg_fallback, dict) and "release-groups" in _rg_fallback:
                             _provider_answered = True
+                        else:
+                            _provider_failed = True
                         raw_groups = (
                             _rg_fallback.get("release-groups", [])
                             if isinstance(_rg_fallback.get("release-groups"), list)
                             else []
                         )
                 except Exception as exc:
+                    _provider_failed = True
                     logger.debug("Unquoted releasegroup fallback failed", error=str(exc))
 
             if not raw_groups and artist and not artist_only:
@@ -976,10 +994,12 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                     raw_fallback = client.get("release-group/", params={
                         "query": artist_only_query,
                         "fmt": "json",
-                        "limit": 20,
+                        "limit": _search_limit,
                     })
                     if isinstance(raw_fallback, dict) and "release-groups" in raw_fallback:
                         _provider_answered = True
+                    else:
+                        _provider_failed = True
                     raw_groups = (
                         raw_fallback.get("release-groups", [])
                         if isinstance(raw_fallback.get("release-groups"), list)
@@ -997,6 +1017,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                             ) >= _ARTIST_FALLBACK_MIN_RELEVANCE
                         ]
                 except Exception as exc:
+                    _provider_failed = True
                     logger.debug("Artist-only fallback failed", error=str(exc))
 
             for rg in raw_groups:
@@ -1073,6 +1094,14 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                 "Search is slowed because MusicBrainz is temporarily "
                 "unavailable (circuit breaker open). Showing cached results "
                 "only; the list may be incomplete."
+            )
+        if not _degraded_reason and _provider_failed:
+            # A queue timeout / transport failure returns ``{}`` without opening
+            # the breaker or bumping its drop counter. Treat that as a partial
+            # answer too instead of presenting an empty list as a genuine miss.
+            _degraded_reason = (
+                "Some MusicBrainz lookups failed or timed out; showing "
+                "available and cached results. The list may be incomplete."
             )
 
         response: dict[str, Any] = {"success": True, "releases": releases}
