@@ -295,6 +295,36 @@ class TestResyncMatchesTheScanFinalValue:
         assert result["changed_tracks"][0]["after"] == "Punk"
 
 
+class TestResyncUsesOnlyStoredEvidence:
+    def test_va_resync_skips_live_provider_fallback(self, monkeypatch) -> None:
+        from services.enrichment import genre_aggregation_service as gas
+
+        called: list = []
+        monkeypatch.setattr(
+            gas,
+            "fallback_genres_for_artist",
+            lambda *a, **k: called.append(a) or ["Rock"],
+        )
+
+        out = gas.various_artists_final_genres(
+            [{"id": "1", "artist": "Sparse Artist"}],
+            "Compilation",
+            allow_external_fallback=False,
+        )
+
+        assert out == {}
+        assert called == [], (
+            "the resync must not make MusicBrainz/Discogs/Last.fm calls while "
+            "comparing stored evidence"
+        )
+
+    def test_resync_disables_the_external_fallback(self) -> None:
+        import inspect
+
+        src = inspect.getsource(svc.resync_genres)
+        assert "allow_external_fallback=False" in src
+
+
 class TestApplyProgressAndSpeed:
     """The apply must not look hung between the walk and the file writes.
 

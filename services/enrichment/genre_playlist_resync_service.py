@@ -45,6 +45,7 @@ silent spinner.
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 import time
 import unicodedata
 from typing import Any
@@ -233,6 +234,14 @@ def _release_apply() -> None:
 # Step 1: the genre comparison
 # ---------------------------------------------------------------------------
 
+#: Preview progress sink for the genre walk. ``_genre_changes`` keeps its
+#: original signature so existing callers/tests stay compatible, while the
+#: background preview still receives the per-500-track updates.
+_PREVIEW_GENRE_PROGRESS: ContextVar[Any] = ContextVar(
+    "genre_playlist_preview_progress", default=None
+)
+
+
 def _genre_changes(dry_run: bool, on_progress=None):
     """Genre changes from stored evidence. Thin wrapper over the resync service.
 
@@ -241,6 +250,8 @@ def _genre_changes(dry_run: bool, on_progress=None):
     """
     from services.enrichment.genre_resync_service import resync_genres
 
+    if on_progress is None:
+        on_progress = _PREVIEW_GENRE_PROGRESS.get()
     kwargs = {"dry_run": dry_run}
     if on_progress is not None:
         kwargs["on_progress"] = on_progress
@@ -487,8 +498,15 @@ def preview_genre_playlist_resync(
     """
     started = time.monotonic()
 
-    def _frame(percent: float, phase: str, detail: str = "",
-               status: str = "running") -> None:
+    def _frame(
+        percent: float,
+        phase: str,
+        detail: str = "",
+        status: str = "running",
+        *,
+        processed: int = 0,
+        total: int = 0,
+    ) -> None:
         if not report_progress:
             return
         _write_progress(
@@ -496,6 +514,8 @@ def preview_genre_playlist_resync(
             percent=percent,
             phase=phase,
             detail=detail,
+            processed=processed,
+            total=total,
             status=status,
             scan_type=PREVIEW_SCAN_TYPE,
             progress_file=PREVIEW_PROGRESS_FILE,
@@ -503,12 +523,29 @@ def preview_genre_playlist_resync(
 
     _frame(2.0, PHASE_GENRES, "Comparing stored genre evidence…")
 
+    def _genre_progress(
+        done: int, total: int, files_written: int = 0, stage: str = "aggregate"
+    ) -> None:
+        if stage != "aggregate":
+            return
+        ratio = (float(done) / float(total)) if total else 0.0
+        _frame(
+            2.0 + 48.0 * max(0.0, min(1.0, ratio)),
+            PHASE_GENRES,
+            f"Comparing stored genre evidence… {done:,}/{total:,} track(s)",
+            processed=done,
+            total=total,
+        )
+
+    progress_token = _PREVIEW_GENRE_PROGRESS.set(_genre_progress)
     try:
         genre_result = _genre_changes(dry_run=True)
     except Exception as exc:
         logger.error("Genre/playlist resync preview failed at the genre step", error=str(exc))
         _frame(0.0, "Failed", str(exc), status="failed")
         return {"ok": False, "error": f"genre step failed: {exc}"}
+    finally:
+        _PREVIEW_GENRE_PROGRESS.reset(progress_token)
 
     changed_tracks = list(genre_result.get("changed_tracks") or [])
     if limit_tracks:

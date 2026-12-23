@@ -1131,6 +1131,8 @@ def compute_final_genres_for_album(
     artist: str,
     album: str,
     tracks: list[dict[str, Any]],
+    *,
+    allow_external_fallback: bool = True,
 ) -> dict[str, str]:
     """The EXACT ``genres`` value ``sync_album_file_tags`` would store.
 
@@ -1153,7 +1155,11 @@ def compute_final_genres_for_album(
 
     out: dict[str, str] = {}
     if is_various_artists_album(tracks, artist, album):
-        per_track = various_artists_final_genres(tracks, album)
+        per_track = various_artists_final_genres(
+            tracks,
+            album,
+            allow_external_fallback=allow_external_fallback,
+        )
         for track in tracks or []:
             track_id = str(track.get("id") or "")
             own = per_track.get(track_id) or []
@@ -1231,11 +1237,19 @@ def _select_track_own_genres(
 
     try:
         from services.enrichment.genre_selection import (
+            _settings_from_config,
             select_album_or_track_genres,
         )
+        from services.enrichment.genre_vocabulary import get_vocabulary
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("Per-track genre selector unavailable", error=str(exc))
         return out
+
+    # Build once per album, not once per track: constructing SelectionSettings
+    # re-reads the config blocks and is the dominant per-track overhead on a
+    # 70k-track resync.
+    selector_settings = _settings_from_config(None)
+    selector_vocab = get_vocabulary()
 
     for track in tracks or []:
         track_id = str(track.get("id") or "")
@@ -1265,6 +1279,8 @@ def _select_track_own_genres(
             result = select_album_or_track_genres(
                 source_map,
                 max_genres=max_genres,
+                settings=selector_settings,
+                vocab=selector_vocab,
             )
         except Exception as exc:
             # ⚠️ WARNING, NOT DEBUG. A swallowed DEBUG here is exactly how the

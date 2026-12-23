@@ -1414,6 +1414,18 @@ def _fetch_musicbrainz_artist_id(
     if not artist_name:
         return
     context = {"artist": artist_name}
+
+    def _clean_id(value: Any) -> str:
+        result = str(value or "").strip()
+        return result if len(result) >= 8 else ""
+
+    if album_tracks and all(
+        isinstance(track, dict)
+        and _clean_id(track.get("musicbrainz_albumartistid"))
+        and str(track.get("album_artist_mbid_checked_at") or "").strip()
+        for track in album_tracks
+    ):
+        return
     try:
         _drops_before = 0
         try:
@@ -1434,7 +1446,8 @@ def _fetch_musicbrainz_artist_id(
                     for r in session.execute(
                         text(
                             "SELECT CAST(id AS TEXT) AS id, artist, album_artist, "
-                            "musicbrainz_artistid, musicbrainz_albumartistid "
+                            "musicbrainz_artistid, musicbrainz_albumartistid, "
+                            "album_artist_mbid_checked_at "
                             "FROM tracks "
                             "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) "
                             "      = LOWER(:artist)"
@@ -1444,10 +1457,6 @@ def _fetch_musicbrainz_artist_id(
                 ]
         if not rows:
             return
-
-        def _clean_id(value: Any) -> str:
-            result = str(value or "").strip()
-            return result if len(result) >= 8 else ""
 
         existing_album_artist_id = next(
             (_clean_id(r.get("musicbrainz_albumartistid")) for r in rows if _clean_id(r.get("musicbrainz_albumartistid"))),
@@ -1495,38 +1504,64 @@ def _fetch_musicbrainz_artist_id(
         checked_now = datetime.now(timezone.utc)
         if not provider_outage:
             try:
+                def _id_chunks(targets: list[dict[str, Any]], size: int = 1000):
+                    for start in range(0, len(targets), size):
+                        yield targets[start:start + size]
+
+                album_mbid_targets = [
+                    {"mbid": mbid, "id": str(r.get("id") or "")}
+                    for r in rows
+                    if mbid
+                    and str(r.get("id") or "").strip()
+                    and not _clean_id(r.get("musicbrainz_albumartistid"))
+                ]
+                artist_mbid_targets = [
+                    {"mbid": mbid, "id": str(r.get("id") or "")}
+                    for r in rows
+                    if mbid
+                    and str(r.get("id") or "").strip()
+                    and str(r.get("artist") or "").strip().casefold()
+                    == artist_name.casefold()
+                    and not _clean_id(r.get("musicbrainz_artistid"))
+                ]
+                stamp_targets = [
+                    {"now": checked_now, "id": str(r.get("id") or "")}
+                    for r in rows
+                    if str(r.get("id") or "").strip()
+                    and not str(r.get("album_artist_mbid_checked_at") or "").strip()
+                ]
                 with db_session() as session:
-                    if mbid:
+                    for chunk in _id_chunks(album_mbid_targets):
                         session.execute(
                             text(
                                 "UPDATE tracks SET musicbrainz_albumartistid = :mbid "
-                                "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) "
-                                "      = LOWER(:artist) "
+                                "WHERE CAST(id AS TEXT) = :id "
                                 "  AND (musicbrainz_albumartistid IS NULL "
                                 "       OR TRIM(musicbrainz_albumartistid) = '')"
                             ),
-                            {"mbid": mbid, "artist": artist_name},
+                            chunk,
                         )
+                    for chunk in _id_chunks(artist_mbid_targets):
                         session.execute(
                             text(
                                 "UPDATE tracks SET musicbrainz_artistid = :mbid "
-                                "WHERE LOWER(TRIM(artist)) = LOWER(TRIM(:artist)) "
+                                "WHERE CAST(id AS TEXT) = :id "
                                 "  AND (musicbrainz_artistid IS NULL "
                                 "       OR TRIM(musicbrainz_artistid) = '')"
                             ),
-                            {"mbid": mbid, "artist": artist_name},
+                            chunk,
                         )
-                    session.execute(
-                        text(
-                            "UPDATE tracks SET album_artist_mbid_checked_at = :now "
-                            "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) "
-                            "      = LOWER(:artist)"
-                        ),
-                        {"now": checked_now, "artist": artist_name},
-                    )
+                    for chunk in _id_chunks(stamp_targets):
+                        session.execute(
+                            text(
+                                "UPDATE tracks SET album_artist_mbid_checked_at = :now "
+                                "WHERE CAST(id AS TEXT) = :id"
+                            ),
+                            chunk,
+                        )
                     session.commit()
             except Exception as exc:
-                logger.debug(
+                Logger.debug(
                     "Album artist MBID persist failed",
                     artist=artist_name,
                     error=str(exc),

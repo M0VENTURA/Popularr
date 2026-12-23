@@ -793,10 +793,14 @@ def resync_genres(
         if group_artist and group_album:
             groups.setdefault((group_artist, group_album), []).append(row)
 
+    _report(0)
     index = 0
     for (group_artist, group_album), group_rows in groups.items():
         final_by_id = compute_final_genres_for_album(
-            group_artist, group_album, group_rows
+            group_artist,
+            group_album,
+            group_rows,
+            allow_external_fallback=False,
         )
         for row in group_rows:
             index += 1

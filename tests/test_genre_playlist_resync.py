@@ -158,6 +158,39 @@ class TestPreviewWritesNothing:
 # 2. The plan mode on the builder
 # ---------------------------------------------------------------------------
 
+class TestPreviewGenreProgress:
+    def test_the_genre_walk_updates_the_preview_row(self, monkeypatch) -> None:
+        from services.popularity.stages import finalise_stage as fs
+
+        frames: list[dict] = []
+        monkeypatch.setattr(svc, "_write_progress", lambda **kw: frames.append(kw))
+        monkeypatch.setattr(
+            fs, "_create_genre_top_track_playlists", lambda **kw: 0, raising=False
+        )
+        monkeypatch.setattr(svc, "_server_playlists", lambda only=None: ({}, {}))
+
+        def _genre_changes(dry_run):
+            callback = svc._PREVIEW_GENRE_PROGRESS.get()
+            assert callback is not None, "the preview did not install a progress sink"
+            callback(0, 4, 0, "aggregate")
+            callback(4, 4, 0, "aggregate")
+            return {
+                "ok": True,
+                "changed": 0,
+                "tracks": 4,
+                "with_evidence": 4,
+                "changed_tracks": [],
+            }
+
+        monkeypatch.setattr(svc, "_genre_changes", _genre_changes)
+        svc.preview_genre_playlist_resync(report_progress=True)
+
+        genre_frames = [f for f in frames if f.get("phase") == svc.PHASE_GENRES]
+        assert any(f.get("processed") == 4 and f.get("total") == 4 for f in genre_frames), (
+            "the preview stayed at 0/0 while the genre walk ran"
+        )
+
+
 class TestTheBuilderCanPlan:
     def test_plan_only_is_a_supported_mode(self) -> None:
         sig = inspect.signature(

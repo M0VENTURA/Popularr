@@ -2178,12 +2178,20 @@ def _same_genre_value(existing: Any, proposed: str) -> bool:
 
 
 def various_artists_final_genres(
-    tracks: list[dict[str, Any]], album: str = ""
+    tracks: list[dict[str, Any]],
+    album: str = "",
+    *,
+    allow_external_fallback: bool = True,
 ) -> dict[str, list[str]]:
     """Each VA track's genres from its OWN sources (no DB writes).
 
     The pure half of ``sync_various_artists_track_genres`` so the genre RESYNC
     can ask the same question without writing, and cannot drift from it.
+
+    ``allow_external_fallback=False`` makes the resync's "stored evidence only"
+    promise true: a track with no provider evidence is left alone instead of
+    triggering live MusicBrainz/Discogs/Last.fm artist lookups during a
+    70k-track walk.
     """
     out: dict[str, list[str]] = {}
     for track in tracks or []:
@@ -2202,12 +2210,14 @@ def various_artists_final_genres(
                 nav_genres=None,
                 row=track,
             )
-        else:
+        elif allow_external_fallback:
             top_genres = fallback_genres_for_artist(
                 str(track.get("artist") or ""),
                 exclude_track_id=str(track_id),
                 exclude_album=str(album or ""),
             )
+        else:
+            top_genres = []
         if top_genres:
             # A family change needs exact recording identity + two independent
             # source groups; a compilation blend alone is not enough.
