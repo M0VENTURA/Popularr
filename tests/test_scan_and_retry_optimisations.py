@@ -10,6 +10,45 @@ from helpers import scan_log
 from services.downloads import download_pipeline_service as pipeline
 
 
+class TestListenBrainzTagBatchFailure:
+    def test_failed_batch_still_marks_every_requested_mbid_answered(self):
+        from services.popularity.scan_stage_runner import (
+            _complete_lb_tag_batch_results,
+        )
+
+        mbids = ["mb-1", "mb-2", "mb-3"]
+        completed = _complete_lb_tag_batch_results(mbids, {})
+
+        assert completed == {"mb-1": [], "mb-2": [], "mb-3": []}, (
+            "missing keys make track_stage issue one ListenBrainz request per "
+            "track after the album batch already failed"
+        )
+
+    def test_partial_batch_results_keep_tags_and_fill_missing_mbids(self):
+        from services.popularity.scan_stage_runner import (
+            _complete_lb_tag_batch_results,
+        )
+
+        completed = _complete_lb_tag_batch_results(
+            ["mb-1", "mb-2"],
+            {"mb-1": [{"tag": "metal", "count": 3}]},
+        )
+
+        assert completed["mb-1"] == [{"tag": "metal", "count": 3}]
+        assert completed["mb-2"] == []
+
+    def test_batch_failure_paths_use_the_completer(self):
+        import inspect
+
+        from services.popularity import scan_stage_runner
+
+        source = inspect.getsource(scan_stage_runner.run_scan)
+        assert "get_recording_tags_batch(_lb_tag_mbids)" in source
+        assert source.count("_complete_lb_tag_batch_results(") >= 2, (
+            "both the normal and failure paths must mark requested MBIDs answered"
+        )
+
+
 class TestCircuitBreakerLadder:
     def test_cooldown_grows_and_repeats_are_not_logged_as_new_openings(
         self, monkeypatch

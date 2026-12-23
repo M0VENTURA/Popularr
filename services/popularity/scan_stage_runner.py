@@ -1871,6 +1871,31 @@ def _singles_popularity_due(
     return not scored_recently
 
 
+def _complete_lb_tag_batch_results(
+    recording_mbids: list[str],
+    results: dict[str, list[dict[str, Any]]] | None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Mark every requested MBID as answered for this pass.
+
+    When the album-level ListenBrainz batch fails (or omits an MBID with no
+    tags), leaving that key absent makes ``track_stage`` treat it as never
+    fetched and issue a separate one-MBID request for every track. A down
+    ListenBrainz host then gets one request per track, reopening the host
+    cooldown after each window. An empty list means "attempted, no tags" and
+    suppresses that redundant per-track fan-out.
+    """
+    complete: dict[str, list[dict[str, Any]]] = {}
+    for key, value in (results or {}).items():
+        key = str(key or "").strip()
+        if key:
+            complete[key] = value if isinstance(value, list) else []
+    for mbid in recording_mbids or []:
+        key = str(mbid or "").strip()
+        if key:
+            complete.setdefault(key, [])
+    return complete
+
+
 def _album_release_is_old(tracks: list[dict[str, Any]] | None, now=None) -> bool:
     try:
         age_months = int(get_feature("old_album_age_months", 48) or 48)
@@ -5153,10 +5178,17 @@ def run_scan(
 
                         if _lb_tag_mbids:
                             try:
-                                options["lb_recording_tags_batch"] = get_recording_tags_batch(_lb_tag_mbids) or {}
+                                _lb_tag_results = get_recording_tags_batch(_lb_tag_mbids) or {}
+                                options["lb_recording_tags_batch"] = (
+                                    _complete_lb_tag_batch_results(
+                                        _lb_tag_mbids, _lb_tag_results
+                                    )
+                                )
                             except Exception as e:
                                 logger.error(f"LB tag batch failed for '{artist} - {album}': {e}")
-                                options["lb_recording_tags_batch"] = {}
+                                options["lb_recording_tags_batch"] = (
+                                    _complete_lb_tag_batch_results(_lb_tag_mbids, {})
+                                )
                     except Exception as exc:
                         logger.debug("LB tag batch failed", artist=artist, album=album, error=str(exc))
 

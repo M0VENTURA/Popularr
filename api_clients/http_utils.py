@@ -406,8 +406,14 @@ class _RetryTransport(httpx.BaseTransport):
             #
             # In-process only: the shared limiter's own flock spans the whole
             # deployment, so this is not a second budget.
-            if attempt_no > 1 and (host or "").lower() == "musicbrainz.org":
-                _throttle_shared("musicbrainz")
+            if attempt_no > 1:
+                retry_provider = {
+                    "musicbrainz.org": "musicbrainz",
+                    "api.listenbrainz.org": "listenbrainz",
+                    "labs.api.listenbrainz.org": "listenbrainz",
+                }.get((host or "").lower())
+                if retry_provider:
+                    _throttle_shared(retry_provider)
 
             if not is_internal:
                 with _GLOBAL_LOCK:
