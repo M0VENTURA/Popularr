@@ -149,12 +149,47 @@ def _artist_credit_keys(value: str) -> list[str]:
     return keys
 
 
+def _strip_leading_artist_prefix(title: str, *artist_values: str) -> str:
+    """Remove a duplicated ``Artist - `` prefix from a file's title tag.
+
+    Some rippers write ``"Rockwell - Somebody's watching me (Original 12 inch)"``
+    into the TITLE frame as well as the artist frame. Only strip the prefix when
+    it actually matches one of the credited artists, so a genuine title such as
+    ``"Song - Part 2"`` is left alone.
+    """
+    text = str(title or "").strip()
+    if not text:
+        return text
+    match = re.match(r"^(.+?)\s+[-\u2010-\u2015]\s+(.+)$", text)
+    if not match:
+        return text
+    prefix_key = normalize_artist(match.group(1))
+    if not prefix_key:
+        return text
+    artist_keys: set[str] = set()
+    for value in artist_values:
+        artist_keys.update(_artist_credit_keys(str(value or "")))
+    if prefix_key in artist_keys:
+        remainder = match.group(2).strip()
+        if remainder:
+            return remainder
+    return text
+
+
 def _title_similarity_variants(
     file_title: str, queue_title: str, *, file_norm: str = "", queue_norm: str = ""
 ) -> float:
     """Best title similarity across medley sides and bracketed aliases."""
     file_norms = [file_norm] if file_norm else []
     queue_norms = [queue_norm] if queue_norm else []
+
+    def _add_full(raw: str, target: list[str]) -> None:
+        full = normalize_string(raw)
+        if full and full not in target:
+            target.append(full)
+
+    _add_full(file_title, file_norms)
+    _add_full(queue_title, queue_norms)
     for variant in title_matching_variants(file_title):
         norm = normalize_core_title(variant)
         if norm and norm not in file_norms:
@@ -294,6 +329,10 @@ def _metadata_matches_queue_item(
     queue_album_artist = (queue_item.get("album_artist") or "").strip()
     queue_title = (queue_item.get("title") or "").strip()
     queue_duration = queue_duration_seconds(queue_item.get("duration"))
+    raw_file_title = file_title
+    file_title = _strip_leading_artist_prefix(
+        file_title, file_artist, file_album_artist, queue_artist, queue_album_artist
+    )
 
     # ⚠️ IS THE FILE'S TITLE TAG JUST ITS ALBUM NAME?
     #
@@ -384,7 +423,7 @@ def _metadata_matches_queue_item(
             {
                 "found_artist": file_artist or file_album_artist,
                 "found_album_artist": file_album_artist,
-                "found_title": file_title,
+                "found_title": raw_file_title,
                 "found_length_seconds": round(file_duration, 1) if file_duration else None,
                 "expected_length_seconds": round(queue_duration, 1) if queue_duration else None,
                 "expected_artist": queue_artist or queue_album_artist,

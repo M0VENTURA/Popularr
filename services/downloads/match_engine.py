@@ -46,6 +46,7 @@ from helpers.normalization_service import (
     edition_annotations_compatible, 
     normalize_match_text,
     normalize_core_filename,
+    normalize_string,
     split_artist_credit,
     strip_brackets,
     title_matching_variants,
@@ -225,25 +226,48 @@ def _filename_title_norms(title: str) -> list[str]:
 
     Includes medley sides (``A / B``), bracketed aliases (``멋 (The Real)`` ->
     ``The Real``), and treats dots as word separators so ``F.O.A.D.`` matches
-    the filename token sequence ``f o a d``.
+    the filename token sequence ``f o a d``. Also keeps the full normalized
+    title and the ``normalize_core_filename`` form so ``&`` vs ``and`` and
+    parenthetical subtitles compare consistently with filename paths.
     """
     out: list[str] = []
-    direct_norm = normalize_match_text(strip_brackets(title))
-    direct_norm = re.sub(r"\.", " ", direct_norm)
-    direct_norm = " ".join(direct_norm.split())
-    if direct_norm:
-        out.append(direct_norm)
-    for raw in title_matching_variants(title):
-        normalized = normalize_match_text(strip_brackets(raw))
-        normalized = re.sub(r"\.", " ", normalized)
+
+    def _add_parts(value: str) -> None:
+        normalized = re.sub(r"\.", " ", value)
         normalized = " ".join(normalized.split())
         if normalized and normalized not in out:
             out.append(normalized)
-    if not out:
-        fallback = normalize_match_text(strip_brackets(title or ""))
-        fallback = " ".join(re.sub(r"\.", " ", fallback).split())
-        if fallback:
-            out.append(fallback)
+
+    direct_norm = normalize_match_text(strip_brackets(title))
+    _add_parts(direct_norm)
+    _add_parts(normalize_core_filename(title))
+    _add_parts(normalize_string(title))
+    for raw in title_matching_variants(title):
+        _add_parts(normalize_match_text(strip_brackets(raw)))
+        _add_parts(normalize_core_filename(raw))
+        _add_parts(normalize_string(raw))
+    return out
+
+
+def _filename_path_norms(file_path: str) -> list[str]:
+    """Normalized forms of the candidate basename for filename matching.
+
+    ``normalize_core_filename`` strips bracketed text, which is right for
+    edition annotations but wrong when the brackets are part of the song title
+    (``Watercolor Eyes (From ...)``). Keep all three views so a bracketed
+    subtitle and ``&``/``and`` differences can both match.
+    """
+    base = os.path.basename(str(file_path or ""))
+    stem = os.path.splitext(base)[0]
+    out: list[str] = []
+    for value in (
+        normalize_core_filename(base),
+        normalize_string(stem),
+        normalize_match_text(stem),
+    ):
+        normalized = " ".join(str(value or "").split())
+        if normalized and normalized not in out:
+            out.append(normalized)
     return out
 
 
@@ -295,28 +319,29 @@ def filename_evidence(
         return True, False
 
     title_norms = _filename_title_norms(title)
-    path_norm = normalize_core_filename(os.path.basename(file_path))
-    if not title_norms or not path_norm:
+    path_norms = _filename_path_norms(file_path)
+    if not title_norms or not path_norms:
         return True, False
 
     _contraction_re = re.compile(r"\b([a-z]+)\s+(s|t|m|re|ve|ll|d)\b")
-    path_norm_col = _contraction_re.sub(r"\1\2", path_norm)
-    for title_norm in title_norms:
-        if _title_token_confirmed(title_norm, path_norm):
-            return True, True
-        title_norm_col = _contraction_re.sub(r"\1\2", title_norm)
-        if title_norm_col != title_norm and _title_token_confirmed(
-            title_norm_col, path_norm_col
-        ):
-            return True, True
-        score = max(
-            _seq_ratio(title_norm, path_norm),
-            _token_overlap_score(title_norm, path_norm),
-            _seq_ratio(title_norm_col, path_norm_col),
-            _token_overlap_score(title_norm_col, path_norm_col),
-        )
-        if score >= 0.85:
-            return True, True
+    for path_norm in path_norms:
+        path_norm_col = _contraction_re.sub(r"\1\2", path_norm)
+        for title_norm in title_norms:
+            if _title_token_confirmed(title_norm, path_norm):
+                return True, True
+            title_norm_col = _contraction_re.sub(r"\1\2", title_norm)
+            if title_norm_col != title_norm and _title_token_confirmed(
+                title_norm_col, path_norm_col
+            ):
+                return True, True
+            score = max(
+                _seq_ratio(title_norm, path_norm),
+                _token_overlap_score(title_norm, path_norm),
+                _seq_ratio(title_norm_col, path_norm_col),
+                _token_overlap_score(title_norm_col, path_norm_col),
+            )
+            if score >= 0.85:
+                return True, True
     return True, False
 
 
@@ -373,13 +398,12 @@ def filename_matches_queue_item(
     # compared "valhalla epic edition" against "feuerschwanz valhalla" and an
     # edition download could never match its OWN queue item.
     title_norms = _filename_title_norms(title)
-    path_norm = normalize_core_filename(os.path.basename(file_path))
+    path_norms = _filename_path_norms(file_path)
 
-    if not title_norms or not path_norm:
+    if not title_norms or not path_norms:
         return False
 
     _contraction_re = re.compile(r"\b([a-z]+)\s+(s|t|m|re|ve|ll|d)\b")
-    path_norm_col = _contraction_re.sub(r"\1\2", path_norm)
 
     artist_candidates = _filename_artist_candidates(artist, album_artist)
 
@@ -387,31 +411,38 @@ def filename_matches_queue_item(
     title_score = 0.0
     for title_norm in title_norms:
         title_norm_col = _contraction_re.sub(r"\1\2", title_norm)
-        confirmed = (
-            _title_token_confirmed(title_norm, path_norm)
-            or _title_token_confirmed(title_norm_col, path_norm_col)
-        )
-        if confirmed:
-            title_in_path = True
-        title_score = max(
-            title_score,
-            _seq_ratio(title_norm, path_norm),
-            _seq_ratio(title_norm_col, path_norm_col),
-            _token_overlap_score(title_norm, path_norm),
-            _token_overlap_score(title_norm_col, path_norm_col),
-            1.0 if confirmed else 0.0,
-        )
+        for path_norm in path_norms:
+            path_norm_col = _contraction_re.sub(r"\1\2", path_norm)
+            confirmed = (
+                _title_token_confirmed(title_norm, path_norm)
+                or _title_token_confirmed(title_norm_col, path_norm_col)
+            )
+            if confirmed:
+                title_in_path = True
+            title_score = max(
+                title_score,
+                _seq_ratio(title_norm, path_norm),
+                _seq_ratio(title_norm_col, path_norm_col),
+                _token_overlap_score(title_norm, path_norm),
+                _token_overlap_score(title_norm_col, path_norm_col),
+                1.0 if confirmed else 0.0,
+            )
 
     artist_score = 0.0
     for candidate in artist_candidates:
-        candidate_score = max(
-            _seq_ratio(candidate, path_norm),
-            _token_overlap_score(candidate, path_norm),
-            1.0 if candidate in path_norm else 0.0,
-        )
-        artist_score = max(artist_score, candidate_score)
+        for path_norm in path_norms:
+            candidate_score = max(
+                _seq_ratio(candidate, path_norm),
+                _token_overlap_score(candidate, path_norm),
+                1.0 if candidate in path_norm else 0.0,
+            )
+            artist_score = max(artist_score, candidate_score)
 
-    if title_in_path and any(candidate in path_norm for candidate in artist_candidates):
+    if title_in_path and any(
+        candidate in path_norm
+        for candidate in artist_candidates
+        for path_norm in path_norms
+    ):
         return True
 
     if title_score >= 0.80 and artist_score >= 0.35:

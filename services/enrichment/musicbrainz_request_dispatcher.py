@@ -358,9 +358,15 @@ def submit_and_wait(
             if now - wait_logged_at >= 30.0:
                 wait_logged_at = now
                 try:
+                    from api_clients.musicbrainz_http import circuit_remaining_seconds
                     from helpers.logging_config import log_musicbrainz
 
                     _active = repo.running_request() or {}
+                    _breaker_s = 0.0
+                    try:
+                        _breaker_s = round(float(circuit_remaining_seconds() or 0.0), 1)
+                    except Exception:
+                        _breaker_s = 0.0
                     log_musicbrainz(
                         "[MB] lookup waiting in queue",
                         id=request_id,
@@ -369,6 +375,7 @@ def submit_and_wait(
                         elapsed_s=round(now - wait_started, 1),
                         status=status or "missing",
                         running=bool(_active),
+                        breaker_remaining_s=_breaker_s,
                         running_id=_active.get("request_id") or "",
                         running_endpoint=_active.get("endpoint") or "",
                         running_priority=_active.get("priority"),

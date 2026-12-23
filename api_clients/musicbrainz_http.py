@@ -285,6 +285,11 @@ _CIRCUIT_OPEN_UNTIL = 0.0
 #: overload usually shows up as repeated read timeouts; require that pattern.
 _TRANSPORT_FAILURE_THRESHOLD = 3
 _TRANSPORT_FAILURES = 0
+#: A single 503/500 is usually a transient overloaded request; the provider
+#: frequently answers the next request normally. Trip the global breaker only
+#: after a consecutive run of 5xx responses.
+_HTTP_FAILURE_THRESHOLD = 3
+_HTTP_FAILURES = 0
 #: Cooldown ladder for provider failures. Bounded by MusicBrainz's rate-limit
 #: guidance: the shared limiter already enforces 1 req/s, and a rate-limit
 #: block is seconds, not minutes. A server ``Retry-After`` header longer than
@@ -531,11 +536,13 @@ def _open_circuit_locked(
 
 def _close_breaker() -> None:
     global _CIRCUIT_OPEN_UNTIL, _CIRCUIT_LEVEL, _CIRCUIT_LAST_WARNING_AT
+    global _HTTP_FAILURES
     global _SHARED_BREAKER_CACHE_EPOCH, _SHARED_BREAKER_CACHE_AT
     with _CIRCUIT_LOCK:
         _CIRCUIT_OPEN_UNTIL = 0.0
         _CIRCUIT_LEVEL = 0
         _CIRCUIT_LAST_WARNING_AT = 0.0
+        _HTTP_FAILURES = 0
         # Drop any cached shared deadline immediately: the request that just
         # succeeded proves the provider is reachable, and a stale local cache
         # would otherwise keep is_available() false for up to the cache TTL.
@@ -570,6 +577,13 @@ def _reset_transport_failures() -> None:
     global _TRANSPORT_FAILURES
     with _CIRCUIT_LOCK:
         _TRANSPORT_FAILURES = 0
+
+
+def _reset_http_failures() -> None:
+    """A non-5xx response breaks the consecutive-5xx run."""
+    global _HTTP_FAILURES
+    with _CIRCUIT_LOCK:
+        _HTTP_FAILURES = 0
 
 
 def _record_transport_failure(
@@ -951,7 +965,7 @@ class MusicBrainzHttpClient:
 
     def _get_direct(self, endpoint: str, *, params: dict[str, Any] | None = None,
                     timeout: float | None = None) -> dict[str, Any]:
-        global _CIRCUIT_OPEN_UNTIL
+        global _CIRCUIT_OPEN_UNTIL, _HTTP_FAILURES
 
         from services.scan_work_cancel import check_cancelled, wait_unless_cancelled
 
@@ -1224,6 +1238,10 @@ class MusicBrainzHttpClient:
                     _cooldown = 0.0
                     _should_warn = False
                     _open_count = 0
+                    _http_failure_count = 0
+                    _http_threshold = max(1, int(_HTTP_FAILURE_THRESHOLD))
+                    _triggers_breaker = False
+                    _circuit_until = _CIRCUIT_OPEN_UNTIL
                     _retry_after_value = None
                     try:
                         from api_clients.http_utils import parse_retry_after
@@ -1233,16 +1251,30 @@ class MusicBrainzHttpClient:
                         )
                     except Exception:
                         _retry_after_value = None
-                    if not (_breaker_was_open and foreground):
-                        with _CIRCUIT_LOCK:
-                            _circuit_until, _cooldown, _should_warn, _open_count = (
-                                _open_circuit_locked(
-                                    escalate=not foreground,
-                                    retry_after=_retry_after_value,
+                    with _CIRCUIT_LOCK:
+                        _HTTP_FAILURES += 1
+                        _http_failure_count = _HTTP_FAILURES
+                        if _http_failure_count >= _http_threshold:
+                            _HTTP_FAILURES = 0
+                            _triggers_breaker = True
+                            if not (_breaker_was_open and foreground):
+                                _circuit_until, _cooldown, _should_warn, _open_count = (
+                                    _open_circuit_locked(
+                                        escalate=not foreground,
+                                        retry_after=_retry_after_value,
+                                    )
                                 )
-                            )
-                            _circuit_until = _CIRCUIT_OPEN_UNTIL
+                                _circuit_until = _CIRCUIT_OPEN_UNTIL
+                    if _triggers_breaker and not (_breaker_was_open and foreground):
                         _publish_local_breaker_open(_circuit_until)
+                    elif not (_breaker_was_open and foreground):
+                        logger.debug(
+                            "MusicBrainz 5xx; circuit breaker not opened yet",
+                            endpoint=endpoint,
+                            status_code=exc.response.status_code,
+                            consecutive=_http_failure_count,
+                            threshold=_http_threshold,
+                        )
                     else:
                         # A WebUI probe failing while the breaker is ALREADY
                         # open must not extend/escalate the shared cooldown: a
@@ -1254,10 +1286,9 @@ class MusicBrainzHttpClient:
                             endpoint=endpoint,
                             status_code=exc.response.status_code,
                         )
-                    # The request that trips the breaker did not get an answer.
-                    # Callers read the drop counter to avoid stamping a
-                    # confirmed miss / cover check for a request the provider
-                    # never answered, so count this breaker event too.
+                    # The request that got a 5xx did not get an answer. Callers
+                    # read the drop counter to avoid stamping a confirmed miss /
+                    # cover check for a request the provider never answered.
                     _record_circuit_drop()
                     if _should_warn:
                         logger.warning(
@@ -1267,7 +1298,7 @@ class MusicBrainzHttpClient:
                             cooldown_seconds=_cooldown,
                             open_count=_open_count,
                         )
-                    else:
+                    elif _triggers_breaker:
                         logger.debug(
                             "MusicBrainz still overloaded; breaker already open",
                             endpoint=endpoint,
@@ -1281,6 +1312,7 @@ class MusicBrainzHttpClient:
                     
                 if exc.response.status_code in (400, 404):
                     _reset_transport_failures()
+                    _reset_http_failures()
                     logger.debug(
                         "MusicBrainz request not found (permanent)",
                         endpoint=endpoint,
@@ -1293,6 +1325,7 @@ class MusicBrainzHttpClient:
                         else "http_client_error"
                     )
                 else:
+                    _reset_http_failures()
                     logger.warning(
                         "MusicBrainz request failed permanently",
                         endpoint=endpoint,

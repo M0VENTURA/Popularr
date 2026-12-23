@@ -37,6 +37,7 @@ def _client(handler, monkeypatch):
     # retries leave it open, which would short-circuit the next test's
     # request before it ever reaches the transport.
     mbhttp._CIRCUIT_OPEN_UNTIL = 0.0
+    mbhttp._HTTP_FAILURES = 0
 
     http = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
     return MusicBrainzHttpClient(http_session=http)
@@ -225,8 +226,8 @@ def test_different_params_do_not_share_a_cache_entry(monkeypatch) -> None:
     assert "a" in seen[0] and "b" in seen[1]
 
 
-def test_a_5xx_still_retries_and_opens_circuit(monkeypatch) -> None:
-    """The 304 fix must not disturb the genuine 5xx path."""
+def test_a_5xx_opens_the_circuit_after_consecutive_failures(monkeypatch) -> None:
+    """One 5xx is transient; a consecutive run opens the breaker."""
     from api_clients import musicbrainz_http as mbhttp
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -234,22 +235,19 @@ def test_a_5xx_still_retries_and_opens_circuit(monkeypatch) -> None:
 
     client = _client(handler, monkeypatch)
     mbhttp._CIRCUIT_OPEN_UNTIL = 0.0
+    mbhttp._HTTP_FAILURES = 0
 
-    result = client.get("artist/", params={"query": "x", "fmt": "json"})
+    threshold = int(mbhttp._HTTP_FAILURE_THRESHOLD)
+    for _ in range(threshold - 1):
+        assert client.get("artist/", params={"query": "x", "fmt": "json"}) == {}
+        assert mbhttp._CIRCUIT_OPEN_UNTIL == 0.0
 
-    assert result == {}
-    # After the retries exhaust, the circuit opens for 60s.
+    assert client.get("artist/", params={"query": "x", "fmt": "json"}) == {}
     assert mbhttp._CIRCUIT_OPEN_UNTIL > 0.0
 
 
 def test_a_500_also_opens_the_circuit(monkeypatch) -> None:
-    """A 500 is a server-side failure, not "no results".
-
-    Reported in the release modal: MusicBrainz returned 500s for a release and
-    release-group query, the client returned ``{}``, the breaker stayed CLOSED,
-    and the search quietly returned a smaller list — so a refresh produced a
-    different result set. A 500 must stop the asking just like a 503.
-    """
+    """A consecutive run of 500s must stop the asking just like 503s."""
     from api_clients import musicbrainz_http as mbhttp
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -257,10 +255,12 @@ def test_a_500_also_opens_the_circuit(monkeypatch) -> None:
 
     client = _client(handler, monkeypatch)
     mbhttp._CIRCUIT_OPEN_UNTIL = 0.0
+    mbhttp._HTTP_FAILURES = 0
 
-    result = client.get("release/abc", params={"fmt": "json"})
+    for _ in range(max(1, int(mbhttp._HTTP_FAILURE_THRESHOLD))):
+        result = client.get("release/abc", params={"fmt": "json"})
+        assert result == {}
 
-    assert result == {}
     assert mbhttp._CIRCUIT_OPEN_UNTIL > 0.0
 
 
