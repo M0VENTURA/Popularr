@@ -137,27 +137,37 @@ class TestResolveRecordingMbidUsesStoredId:
         assert mb.search_calls, "the fallback search must still exist"
 
 
-class TestStep3SkipsTracksWithNoLoggedIdentity:
-    """The 'skip ones that don't have it logged' half, at the album level."""
+class TestStep3IdentityGate:
+    """Skip only confirmed metadata-search misses, not every unlogged row."""
 
     def _run_album(self, track):
         det = _detector()
         det._resolve_recording_mbid = lambda *a, **k: "rec-1"  # already resolved
         calls = {"n": 0}
-        original = det._detect_via_recording_relation
 
         def _spy(*a, **k):
             calls["n"] += 1
             return None
 
         det._detect_via_recording_relation = _spy
-        det._is_cover_flagged = lambda t: True
         det.detect_covers_for_album("Album", "Artist", [track])
         return calls["n"]
 
-    def test_unresolved_track_never_reaches_recording_relation(self):
+    def test_confirmed_miss_never_reaches_recording_relation(self):
+        from datetime import datetime, timezone
+
+        n = self._run_album({
+            "id": "t1", "title": "Song", "artist": "A",
+            "recording_mbid_checked_at": datetime.now(timezone.utc).isoformat(),
+        })
+        assert n == 0, "a confirmed metadata miss must not be re-searched"
+
+    def test_unresolved_track_without_a_confirmed_miss_is_searched(self):
         n = self._run_album({"id": "t1", "title": "Song", "artist": "A"})
-        assert n == 0, "a track with no logged identity must not be searched"
+        assert n >= 1, (
+            "an unlogged row the metadata pass never confirmed as a miss must "
+            "still be resolved by the cover pass"
+        )
 
     def test_resolved_track_still_reaches_recording_relation(self):
         n = self._run_album({"id": "t1", "title": "Song", "artist": "A",
@@ -180,10 +190,9 @@ class TestChainSkipsSeedRefetch:
         got = det._detect_via_recording_relation(
             "rec-1", "Song", "Artist"
         )
-        # A recording with no work relationship is a conclusive NEGATIVE: the
-        # work-based flow must not fall through to title/writer heuristics (the
-        # reported "Swerve" -> Dub Sex false positive).
-        assert got == {}
+        # Missing work data is inconclusive rather than a negative: later
+        # writer/title steps still get a chance to find the cover.
+        assert got is None
         # seed fetched once by _detect_via_recording_relation; the chain walk
         # reuses it instead of fetching again.
         assert mb.get_recording_calls.count("rec-1") == 1

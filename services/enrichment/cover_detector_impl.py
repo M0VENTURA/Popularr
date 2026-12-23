@@ -678,9 +678,7 @@ class CoverDetector:
         and (since the persist fix) ``musicbrainz_workid``; the Navidrome import
         writes ``recording_mbid``/``musicbrainz_trackid`` from the file tags. A
         track with NONE of these has NOT been resolved by MusicBrainz — no
-        recording, no work — so every cover-detection step that would need to
-        Search for it would just duplicate a lookup the metadata pass already
-        tried and failed. The deep pass skips such tracks instead of re-searching.
+        recording, no work.
         """
         return bool(
             str(
@@ -693,6 +691,31 @@ class CoverDetector:
                 or ""
             ).strip()
         )
+
+    @staticmethod
+    def _metadata_search_miss_is_fresh(track: dict[str, Any]) -> bool:
+        """True when the metadata pass already confirmed no MB recording match.
+
+        Only a fresh confirmed miss should suppress the cover pass's own
+        title/artist resolution. An unresolved row with no stamp was never
+        searched (or its lookup was interrupted), so skipping it hid covers on
+        albums MusicBrainz had not indexed during the metadata pass.
+        """
+        raw = track.get("recording_mbid_checked_at")
+        if not raw:
+            return False
+        if isinstance(raw, datetime):
+            checked = raw
+        else:
+            try:
+                checked = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                return False
+        if checked.tzinfo is None:
+            checked = checked.replace(tzinfo=timezone.utc)
+        return (
+            datetime.now(timezone.utc) - checked
+        ).total_seconds() < 7 * 24 * 3600
 
     @staticmethod
     def _is_va_compilation(album_artist: str) -> bool:
@@ -2071,12 +2094,12 @@ class CoverDetector:
         ]
         _settled = len(seen_track_ids)
         if _to_check:
-            log_scan_detail(
+            log_unified(
                 f"[COVER_DETECT] Checking {len(_to_check)} track(s) for "
                 f"'{artist} - {album}' ({_settled} already settled)"
             )
         else:
-            log_scan_detail(
+            log_unified(
                 f"[COVER_DETECT] All {len(tracks)} track(s) already settled for "
                 f"'{artist} - {album}' — nothing to check"
             )
@@ -2360,26 +2383,27 @@ class CoverDetector:
             if self._pass_breaker_deferred or _mb_circuit_remaining() > 0:
                 self._pass_breaker_deferred = True
                 break
-            # Skip tracks without any logged MusicBrainz identity: resolving
-            # the recording here would search MusicBrainz for a track the
-            # metadata pass already failed to resolve — the exact duplicate
-            # network work this pass is meant to avoid.
-            #
-            # ⚠️ EXCEPT when a release tracklist IS available — a VA
-            # compilation (a playlist-derived folder that is not an official
-            # release) or an album whose release was just resolved above. There
-            # may have been no release for the metadata pass to resolve THIS row
-            # against, so it logged no identity and there is no duplicate search
-            # to avoid. The release tracklist (or, on a VA compilation, the
-            # row's own ARTIST + TITLE) is the only route those rows have.
+            # An unresolved row is skipped only when the metadata pass already
+            # confirmed a recording-search miss. Otherwise let the cover pass
+            # resolve it by title + artist (or the album release tracklist) —
+            # skipping every unlogged row hid covers whose metadata lookup was
+            # interrupted or whose recording MusicBrainz only indexes under a
+            # title variant.
             if not self._track_has_logged_identity(track):
-                if not _va_album and not _album_release_mbid:
+                if self._metadata_search_miss_is_fresh(track):
+                    continue
+                if (
+                    self._is_cover_flagged(track)
+                    and not _va_album
+                    and not _album_release_mbid
+                ):
                     continue
                 if not comparison_artist(track, artist):
                     # No real performer to search with or compare against.
                     continue
             mbid = self._resolve_recording_mbid(
                 track, artist, album, default_release_mbid=_album_release_mbid,
+                search_failed_stored=True,
             )
             if not mbid:
                 continue
@@ -2640,18 +2664,20 @@ class CoverDetector:
                     track_year=_extract_track_year(track),
                 )
             else:
-                # Same per-row identity gate as Step 3: without any logged
-                # identity the recording needs an online search. A VA
-                # compilation's unresolved row, or a row whose album release
-                # was resolved, is allowed to make it; one tagged sibling does
-                # not silence the row.
+                # Same per-row identity gate as Step 3: an unresolved row may
+                # search unless the metadata pass confirmed it has no match.
+                # A flagged row without an album release needs a logged
+                # identity; it is only re-checked through the stored-work path.
                 if not self._track_has_logged_identity(track):
+                    if self._metadata_search_miss_is_fresh(track):
+                        continue
                     if not _va_album and not _album_release_mbid:
                         continue
                     if not _performer:
                         continue
                 mbid = self._resolve_recording_mbid(
                     track, artist, album, default_release_mbid=_album_release_mbid,
+                    search_failed_stored=True,
                 )
                 if not mbid:
                     continue
@@ -4172,10 +4198,19 @@ class CoverDetector:
                         if verdict is not None:
                             return verdict
                     return None
-                # No work relationship at all: there is no evidence this
-                # recording performs someone else's composition. Do not let the
-                # writer/title heuristics override a resolved recording.
-                return {}
+                # No work relationship at all: MusicBrainz is missing the
+                # composition link, not proving the recording is an original.
+                # Leave the verdict inconclusive so the writer/title steps can
+                # still find evidence. The title-only path is guarded by writer
+                # verification and explicit annotations, so returning None here
+                # does not resurrect the same-title false positive.
+                logger.debug(
+                    "Recording has no work relationship — leaving cover verdict "
+                    "inconclusive",
+                    mbid=recording_mbid,
+                    track=title,
+                )
+                return None
 
             # ⭐ Route the COVER WORK through the RANKED work path first.
             #
@@ -4998,6 +5033,8 @@ class CoverDetector:
         album_artist: str | None = None,
         album_title: str | None = None,
         default_release_mbid: str = "",
+        *,
+        search_failed_stored: bool = False,
     ) -> str | None:
         del album_title  # retained for signature compatibility
 
@@ -5020,19 +5057,41 @@ class CoverDetector:
         search_artist = comparison_artist(track, album_artist or "")
 
         if existing:
-            if self._recording_matches_track(existing, title, search_artist):
-                return existing
-            # A STORED MBID is not automatically THIS track's recording.
-            # Reported: Papa Roach's "Swerve" carried a Rise Against recording
-            # id; trusting it followed the wrong work and the leftover writer/
-            # title heuristics attributed the track to a same-titled Dub Sex
-            # song. A fetch FAILURE is not evidence the id is wrong; only a
-            # successful fetch whose title or first credit disagrees is.
-            logger.debug(
-                "Stored recording MBID does not match the track — resolving again",
-                track=title,
-                stored_mbid=existing,
-            )
+            seed = self._get_recording(existing, "artist-credits")
+            if seed:
+                seed_title = str(seed.get("title") or "").strip()
+                title_matches = (
+                    not seed_title or _titles_match_exact(title, seed_title)
+                )
+                first_credit = artist_from_credit(seed.get("artist-credit") or [])
+                artist_matches = (
+                    not search_artist
+                    or not first_credit
+                    or _same_artist(first_credit, search_artist)
+                )
+                if title_matches and artist_matches:
+                    return existing
+                logger.debug(
+                    "Stored recording MBID does not match the track — "
+                    "resolving again",
+                    track=title,
+                    stored_mbid=existing,
+                )
+            else:
+                if not search_failed_stored:
+                    return existing
+                # A stored id MusicBrainz will not return (merged/removed or a
+                # bad import tag) used to be accepted as-is and then failed every
+                # detail lookup, leaving the cover undecided. The album pass
+                # opts into a title+artist resolution; if it finds nothing, the
+                # stored id stays as the fallback below instead of being
+                # discarded on a transient outage.
+                logger.debug(
+                    "Stored recording MBID could not be fetched — resolving by "
+                    "title/artist",
+                    track=title,
+                    stored_mbid=existing,
+                )
 
         release_mbid = str(
             track.get("musicbrainz_album_mbid")
@@ -5087,7 +5146,7 @@ class CoverDetector:
             resolved = str(rec.get("id") or "").strip()
             if resolved:
                 return resolved
-        return None
+        return existing or None
 
     # -- band members -----------------------------------------------------
 

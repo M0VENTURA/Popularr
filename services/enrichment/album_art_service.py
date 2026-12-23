@@ -452,9 +452,17 @@ def fetch_album_art_from_navidrome(artist_name: str, album_name: str) -> bytes |
 
 def fetch_album_art_from_audiodb(artist_name: str, album_name: str) -> bytes | None:
     """Fetch album art from TheAudioDB as an additional fallback source."""
+    try:
+        from helpers.config_helpers import get_audiodb_config
+
+        cfg = get_audiodb_config()
+        if not cfg.get("enabled") or not cfg.get("api_key"):
+            return None
+    except Exception:
+        return None
     clean_album = _sanitize_release_name(album_name)
     try:
-        url = "https://theaudiodb.com/api/v1/json/2/searchalbum.php"
+        url = f"https://theaudiodb.com/api/v1/json/{cfg['api_key']}/searchalbum.php"
         resp = _art_client.get(url, params={"s": artist_name, "a": clean_album})
         if resp.status_code != 200:
             return None
@@ -884,8 +892,16 @@ def _itunes_art_candidates(artist: str, album: str) -> list[dict[str, str]]:
 def _audiodb_art_candidates(artist: str, album: str) -> list[dict[str, str]]:
     candidates: list[dict[str, str]] = []
     try:
+        from helpers.config_helpers import get_audiodb_config
+
+        cfg = get_audiodb_config()
+        if not cfg.get("enabled") or not cfg.get("api_key"):
+            return []
+    except Exception:
+        return []
+    try:
         response = _art_client.get(
-            "https://theaudiodb.com/api/v1/json/2/searchalbum.php",
+            f"https://theaudiodb.com/api/v1/json/{cfg['api_key']}/searchalbum.php",
             params={"s": artist, "a": _sanitize_release_name(album)},
         )
         if response.status_code != 200:

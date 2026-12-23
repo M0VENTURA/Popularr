@@ -108,6 +108,7 @@ from helpers.normalization_service import (
 from services.popularity.popularity_cache_policy import (
     get_cache_duration_hours,
     popularity_sources_are_complete,
+    provider_lookup_is_fresh,
     should_use_cached_score,
 )
 
@@ -1676,11 +1677,27 @@ def _resolve_track_mb_metadata(
         _batch_fills_work = bool(
             _as_str((mb_data or {}).get("work_mbid")).strip()
         ) and not _stored_work_mbid
+        # A resolved recording + genres is not a complete metadata row: the
+        # album completeness gate also requires the work MBID, and cover
+        # detection uses it. Without this condition the scan kept forcing the
+        # album as "missing work MBID" while this gate skipped the very lookup
+        # that could fill it. A fresh work_mbid_checked_at stamp is terminal so
+        # a recording genuinely without a work is not re-fetched forever.
+        _needs_work_lookup = (
+            bool(_stored_mbid)
+            and not _stored_work_mbid
+            and not _batch_fills_work
+            and not bool(options.get("metadata_only"))
+            and not provider_lookup_is_fresh(
+                track.get("work_mbid_checked_at"), 7
+            )
+        )
 
         if (frozen_track and not _force_meta) or (
             _has_mbid
             and _has_genres
             and not _force_meta
+            and not _needs_work_lookup
             and not _batch_corrects
             and not _batch_fills_release_track
             and not _batch_fills_artist
@@ -1699,10 +1716,16 @@ def _resolve_track_mb_metadata(
                 )
 
             _from_batch = bool(mb_data)
-            _resolution_attempted = bool(mb_data)
+            _resolution_attempted = bool(mb_data) or _needs_work_lookup
+            _batch_mb_snapshot = mb_data
 
-            if not mb_data:
-                _track_mbid = _as_str(track.get("recording_mbid") or track.get("mbid") or track.get("musicbrainz_trackid")).strip()
+            if not mb_data or _needs_work_lookup:
+                _track_mbid = _as_str(
+                    track.get("recording_mbid")
+                    or track.get("mbid")
+                    or track.get("musicbrainz_trackid")
+                    or _batch_mbid
+                ).strip()
                 mb_service = get_shared_mb_service()
                 _album_anchor = _as_str(
                     album_context.get("album") if isinstance(album_context, dict) else ""
@@ -1745,7 +1768,7 @@ def _resolve_track_mb_metadata(
 
                 if _lookup_artist:
                     _resolution_attempted = True
-                    mb_data = mb_service.lookup_recording_metadata(
+                    _looked_up_mb_data = mb_service.lookup_recording_metadata(
                         title,
                         _lookup_artist,
                         album=_album_anchor or None,
@@ -1756,11 +1779,15 @@ def _resolve_track_mb_metadata(
                         duration_seconds=_safe_duration(track.get("duration")),
                         on_miss=_stamp_recording_mbid_miss,
                     )
+                    if _looked_up_mb_data:
+                        mb_data = _looked_up_mb_data
+                    elif not _batch_mb_snapshot:
+                        mb_data = _looked_up_mb_data
                 else:
                     # Nothing searchable (no performer): mark the check as
                     # completed so the album is not forced forever.
                     _resolution_attempted = True
-                _from_batch = False
+                _from_batch = bool(mb_data) and mb_data is _batch_mb_snapshot
                 try:
                     _resolution_outage = bool(
                         int(_mb_circuit_drops() or 0) > _drops_before_resolution
@@ -2621,8 +2648,6 @@ def process_track(
 
             if isrc:
                 _isrc_found = isrc
-
-            from datetime import datetime, timezone
 
             def _as_utc(value: Any) -> datetime | None:
                 if isinstance(value, datetime):

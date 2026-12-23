@@ -162,8 +162,14 @@ class TestAStoredMbidIsValidatedBeforeItIsTrusted:
         assert got == "rec-stored"
 
 
-class TestNoWorkMeansNotACover:
-    def test_a_recording_without_a_work_relationship_is_a_negative(self) -> None:
+class TestNoWorkRelationIsInconclusive:
+    def test_a_recording_without_a_work_relationship_does_not_settle(self) -> None:
+        """Missing work data is an absence of evidence, not proof of an original.
+
+        MusicBrainz often lacks the composition link on cover recordings (new
+        releases, holiday songs, imported singles). Treating that absence as a
+        conclusive negative skipped the writer/title steps and hid the covers.
+        """
         mb = _StubMB(
             recordings={
                 "rec-swerve": {
@@ -175,11 +181,9 @@ class TestNoWorkMeansNotACover:
         )
         det = _detector(mb)
 
-        # Title-only/writer heuristics must not get a chance to turn the
-        # same-title Dub Sex song into the original.
         assert det._detect_via_recording_relation(
             "rec-swerve", "Swerve (Rockzilla remix)", "Papa Roach"
-        ) == {}
+        ) is None
 
 
 MY_HEART_WORK = "work-my-heart"

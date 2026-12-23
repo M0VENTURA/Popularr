@@ -3706,6 +3706,12 @@ def get_musicbrainz_user_agent() -> str:
 # AudioDB Configuration
 # =============================================================================
 
+_AUDIODB_PLACEHOLDER_KEYS = frozenset({
+    "", "123", "2", "your_audiodb_api_key", "your_api_key",
+    "<your_api_key>", "placeholder",
+})
+
+
 def get_audiodb_config() -> dict[str, Any]:
     """Get AudioDB API configuration.
 
@@ -3714,15 +3720,18 @@ def get_audiodb_config() -> dict[str, Any]:
     Returns:
         Dict with keys ``api_key`` (str) and ``enabled`` (bool).
 
-    Default API Key:
-        "195003" (AudioDB demo/public key)
+    AudioDB is disabled until an API key is configured. It previously defaulted
+    to enabled with a demo key, so scans kept calling the provider even when
+    the integration was switched off in config.
     """
     cfg = get_config()
-    audiodb = cfg.get("api_integrations", {}).get("audiodb", {})
-    return {
-        "api_key": str(audiodb.get("api_key", "195003") or ""),
-        "enabled": bool(audiodb.get("enabled", True)),
-    }
+    audiodb = cfg.get("api_integrations", {}).get("audiodb", {}) or {}
+    api_key = str(audiodb.get("api_key") or "").strip()
+    enabled = (
+        bool(audiodb.get("enabled", False))
+        and api_key.casefold() not in _AUDIODB_PLACEHOLDER_KEYS
+    )
+    return {"api_key": api_key, "enabled": enabled}
 
 
 # =============================================================================

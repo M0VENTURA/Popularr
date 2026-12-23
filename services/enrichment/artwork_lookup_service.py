@@ -26,11 +26,15 @@ def get_best_album_artwork(
     release_mbid: str = "",
     audiodb_key: str | None = None,
     apple_enabled: bool = True,
-    audiodb_enabled: bool = True,
+    audiodb_enabled: bool | None = None,
 ) -> str:
     """Return best album artwork URL using ordered fallback."""
-    if audiodb_key is None:
-        audiodb_key = get_audiodb_config().get("api_key", "195003")
+    if audiodb_key is None or audiodb_enabled is None:
+        _audiodb_cfg = get_audiodb_config()
+        if audiodb_key is None:
+            audiodb_key = str(_audiodb_cfg.get("api_key") or "")
+        if audiodb_enabled is None:
+            audiodb_enabled = bool(_audiodb_cfg.get("enabled", False))
 
     # 1. MusicBrainz Cover Art Archive (best source if we have MBID)
     if release_mbid:
@@ -56,11 +60,15 @@ def get_best_artist_artwork(
     artist: str,
     audiodb_key: str | None = None,
     apple_enabled: bool = True,
-    audiodb_enabled: bool = True,
+    audiodb_enabled: bool | None = None,
 ) -> str:
     """Return best artist artwork URL using ordered fallback."""
-    if audiodb_key is None:
-        audiodb_key = get_audiodb_config().get("api_key", "195003")
+    if audiodb_key is None or audiodb_enabled is None:
+        _audiodb_cfg = get_audiodb_config()
+        if audiodb_key is None:
+            audiodb_key = str(_audiodb_cfg.get("api_key") or "")
+        if audiodb_enabled is None:
+            audiodb_enabled = bool(_audiodb_cfg.get("enabled", False))
 
     apple = AppleMusicClient(enabled=apple_enabled)
     apple_url = apple.get_artist_artwork(artist)

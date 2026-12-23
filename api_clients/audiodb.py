@@ -8,24 +8,60 @@ import logging
 from typing import Any
 
 from api_clients import session
+from helpers.config_helpers import get_audiodb_config
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_API_KEY = "123"
+DEFAULT_API_KEY = ""
+
+_PLACEHOLDER_API_KEYS = frozenset({
+    "", "123", "2", "your_audiodb_api_key", "your_api_key",
+    "<your_api_key>", "placeholder",
+})
+
+
+def _valid_api_key(api_key: Any) -> bool:
+    return str(api_key or "").strip().casefold() not in _PLACEHOLDER_API_KEYS
+
+
+def _resolve_config(
+    api_key: str | None,
+    enabled: bool | None,
+) -> tuple[str, bool]:
+    cfg = get_audiodb_config()
+    cfg_key = str(cfg.get("api_key") or "").strip()
+    cfg_enabled = bool(cfg.get("enabled", False))
+    if api_key is None:
+        api_key = cfg_key
+        if not cfg_enabled:
+            effective_enabled = False
+        elif enabled is None:
+            effective_enabled = True
+        else:
+            effective_enabled = bool(enabled)
+    else:
+        effective_enabled = cfg_enabled if enabled is None else bool(enabled)
+    return str(api_key or "").strip(), effective_enabled and _valid_api_key(api_key)
 
 
 class AudioDbClient:
     """TheAudioDB wrapper for artist/album artwork, biography and genres."""
 
-    def __init__(self, api_key: str = DEFAULT_API_KEY, http_session=None, enabled: bool = True):
-        self.api_key = api_key or DEFAULT_API_KEY
+    def __init__(
+        self,
+        api_key: str | None = None,
+        http_session=None,
+        enabled: bool | None = None,
+    ):
+        api_key, enabled = _resolve_config(api_key, enabled)
+        self.api_key = api_key
         self.session = http_session or session
         self.enabled = enabled
         self.base_url = "https://www.theaudiodb.com/api/v1/json"
 
     def _get(self, endpoint: str, params: dict[str, Any], timeout: float = 10.0) -> dict[str, Any]:
         """GET an AudioDB endpoint and return a JSON dict."""
-        if not self.enabled or not self.api_key:
+        if not self.enabled or not _valid_api_key(self.api_key):
             return {}
         url = f"{self.base_url}/{self.api_key}/{endpoint}"
         response = self.session.get(url, params=params, timeout=timeout)
@@ -91,44 +127,69 @@ class AudioDbClient:
         artist = self.search_artist(artist_name, timeout=timeout)
         if not artist:
             return []
-            
+
         genres = []
-        
+
         # Grab the broad genre (e.g., "Metal")
         primary_genre = artist.get("strGenre")
         if primary_genre and primary_genre.strip():
             genres.append(primary_genre.strip())
-            
+
         # Grab the granular style (e.g., "Metalcore")
         style = artist.get("strStyle")
         if style and style.strip():
             genres.append(style.strip())
-            
-        return list(dict.fromkeys(genres)) # Deduplicate just in case
+
+        return list(dict.fromkeys(genres))  # Deduplicate just in case
 
 
 _audiodb_client: AudioDbClient | None = None
 
 
-def _get_audiodb_client(api_key: str = DEFAULT_API_KEY, enabled: bool = True) -> AudioDbClient:
+def _get_audiodb_client(
+    api_key: str | None = None,
+    enabled: bool | None = None,
+) -> AudioDbClient:
     """Return process-local default AudioDB client for compatibility wrappers."""
     global _audiodb_client
-    if _audiodb_client is None or _audiodb_client.api_key != (api_key or DEFAULT_API_KEY):
-        _audiodb_client = AudioDbClient(api_key=api_key or DEFAULT_API_KEY, enabled=enabled)
+    api_key, enabled = _resolve_config(api_key, enabled)
+    if (
+        _audiodb_client is None
+        or _audiodb_client.api_key != api_key
+        or _audiodb_client.enabled != enabled
+    ):
+        _audiodb_client = AudioDbClient(api_key=api_key, enabled=enabled)
     return _audiodb_client
 
 
-def get_artist_fanart(artist_name: str, api_key: str = DEFAULT_API_KEY, enabled: bool = True) -> str | None:
+def get_artist_fanart(
+    artist_name: str,
+    api_key: str | None = None,
+    enabled: bool | None = None,
+) -> str | None:
     return _get_audiodb_client(api_key, enabled).get_artist_fanart(artist_name)
 
 
-def get_artist_biography(artist_name: str, api_key: str = DEFAULT_API_KEY, enabled: bool = True) -> str | None:
+def get_artist_biography(
+    artist_name: str,
+    api_key: str | None = None,
+    enabled: bool | None = None,
+) -> str | None:
     return _get_audiodb_client(api_key, enabled).get_artist_biography(artist_name)
 
 
-def get_album_artwork(artist_name: str, album_name: str, api_key: str = DEFAULT_API_KEY, enabled: bool = True) -> str | None:
+def get_album_artwork(
+    artist_name: str,
+    album_name: str,
+    api_key: str | None = None,
+    enabled: bool | None = None,
+) -> str | None:
     return _get_audiodb_client(api_key, enabled).get_album_artwork(artist_name, album_name)
 
 
-def get_audiodb_genres(artist: str, api_key: str = DEFAULT_API_KEY, enabled: bool = True) -> list[str]:
+def get_audiodb_genres(
+    artist: str,
+    api_key: str | None = None,
+    enabled: bool | None = None,
+) -> list[str]:
     return _get_audiodb_client(api_key, enabled).get_artist_genres(artist)

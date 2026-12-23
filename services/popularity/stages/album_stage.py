@@ -872,7 +872,6 @@ def _fetch_album_art_with_fallback(
             get_album_artwork,
             artist,
             clean_album,
-            enabled=True,
             log_context=context,
         )
         if art_url:
@@ -995,7 +994,6 @@ def _fetch_artist_metadata(artist: str) -> dict[str, Any]:
                 "artist_metadata.image",
                 get_artist_fanart,
                 artist,
-                enabled=True,
                 log_context=context,
             )
             result["image_url"] = str(image) if image else None
