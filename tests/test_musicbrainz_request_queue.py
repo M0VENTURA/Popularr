@@ -53,6 +53,22 @@ def test_pending_requests_are_claimed_in_priority_order():
     assert repo.get_request("bg")["status"] == "pending"
 
 
+def test_discovery_priority_4_waits_behind_scan_priority_3():
+    from services.foreground_priority import PRIORITY_BACKGROUND_RELEASE_DISCOVERY
+
+    repo.enqueue(
+        "discovery", priority=PRIORITY_BACKGROUND_RELEASE_DISCOVERY,
+        endpoint="release-group/", params="{}", timeout=1.0,
+    )
+    repo.enqueue("scan", priority=3, endpoint="recording/x", params="{}", timeout=1.0)
+
+    next_row = repo.peek_next_pending()
+    assert next_row is not None
+    assert next_row["request_id"] == "scan", (
+        "ordinary background scan work must be claimed before optional discovery"
+    )
+
+
 def test_only_one_request_is_claimed_globally_at_a_time():
     repo.enqueue("one", priority=3, endpoint="release/one", params="{}", timeout=1.0)
     repo.enqueue("two", priority=1, endpoint="release/two", params="{}", timeout=1.0)

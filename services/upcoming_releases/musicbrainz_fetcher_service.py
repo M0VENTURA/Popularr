@@ -736,10 +736,13 @@ def _fetch_artist_release_groups(
         ),
     )
 
-    raw_release_groups = client.search_release_groups(
-        query,
-        limit=search_limit,
-    )
+    from services.foreground_priority import lowest_priority_if_background
+
+    with lowest_priority_if_background():
+        raw_release_groups = client.search_release_groups(
+            query,
+            limit=search_limit,
+        )
 
     requested_artist = _normalize_artist(artist)
 
@@ -879,10 +882,13 @@ def _fetch_global_upcoming_release_groups(
             f"AND firstreleasedate:{query_range}"
         )
 
-        raw_release_groups = client.search_release_groups(
-            query,
-            limit=max(take, _GLOBAL_POOL_PER_TYPE),
-        )
+        from services.foreground_priority import lowest_priority_if_background
+
+        with lowest_priority_if_background():
+            raw_release_groups = client.search_release_groups(
+                query,
+                limit=max(take, _GLOBAL_POOL_PER_TYPE),
+            )
 
         type_items: list[dict[str, Any]] = []
         seen_in_type: set[str] = set()

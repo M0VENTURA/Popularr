@@ -1,7 +1,8 @@
 """DB-backed priority dispatcher for MusicBrainz HTTP requests.
 
 Every MusicBrainz request is inserted into ``musicbrainz_request_queue`` with a
-priority tier (1 = WebUI, 2 = download queue, 3 = background scan).  A daemon
+priority tier (1 = WebUI, 2 = download queue, 3 = background scan, 4 = lowest
+optional background release discovery).  A daemon
 dispatcher per process claims the highest-priority pending row and executes it
 through the shared MusicBrainz client, which enforces the cross-process 1 req/s
 rate limiter and circuit breaker.  Callers block on the request row result.

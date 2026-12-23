@@ -231,7 +231,10 @@ def _artist_mbid_from_library(artist: str) -> str | None:
 
 def _search_release_groups(query: str, limit: int) -> list[dict[str, Any]]:
     try:
-        return _get_mb_client().search_release_groups(query, limit=limit)
+        from services.foreground_priority import lowest_priority_if_background
+
+        with lowest_priority_if_background():
+            return _get_mb_client().search_release_groups(query, limit=limit)
     except Exception as exc:
         logger.warning("MusicBrainz search failed", query=query[:120], error=str(exc))
         return []

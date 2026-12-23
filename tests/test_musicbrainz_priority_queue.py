@@ -170,3 +170,64 @@ def test_compare_does_not_fail_fast_on_a_background_opened_breaker(monkeypatch):
     error = str(result.get("error") or "").lower()
     assert "temporarily unavailable" not in error
     assert "timed out; try again shortly" not in error
+
+
+class TestBackgroundReleaseDiscoveryPriority:
+    def test_discovery_drops_to_the_lowest_tier_only_in_background(self):
+        from services.foreground_priority import (
+            PRIORITY_BACKGROUND_RELEASE_DISCOVERY,
+            lowest_priority_if_background,
+        )
+
+        # Default / popularity-scan worker context: tier 3 drops to tier 4.
+        assert current_priority() == PRIORITY_BACKGROUND_SCAN
+        with lowest_priority_if_background():
+            assert current_priority() == PRIORITY_BACKGROUND_RELEASE_DISCOVERY
+        assert current_priority() == PRIORITY_BACKGROUND_SCAN
+
+        # A user action and a download-queue worker keep their own tier.
+        with foreground_mode(True):
+            with lowest_priority_if_background():
+                assert current_priority() == PRIORITY_WEBUI
+        with priority_mode(PRIORITY_DOWNLOAD_QUEUE):
+            with lowest_priority_if_background():
+                assert current_priority() == PRIORITY_DOWNLOAD_QUEUE
+
+    def test_upcoming_matching_search_uses_the_lowest_tier(self, monkeypatch):
+        from services.foreground_priority import PRIORITY_BACKGROUND_RELEASE_DISCOVERY
+        from services.upcoming_releases import matching_service as ms
+
+        seen: list[int] = []
+
+        class _Client:
+            def search_release_groups(self, query, limit=10):
+                seen.append(current_priority())
+                return []
+
+        monkeypatch.setattr(ms, "_get_mb_client", lambda: _Client())
+
+        ms._search_release_groups("artist album", 5)
+        assert seen == [PRIORITY_BACKGROUND_RELEASE_DISCOVERY]
+
+        seen.clear()
+        with foreground_mode(True):
+            ms._search_release_groups("artist album", 5)
+        assert seen == [PRIORITY_WEBUI]
+
+    def test_upcoming_fetcher_search_uses_the_lowest_tier(self, monkeypatch):
+        from datetime import date
+
+        from services.foreground_priority import PRIORITY_BACKGROUND_RELEASE_DISCOVERY
+        from services.upcoming_releases import musicbrainz_fetcher_service as mf
+
+        seen: list[int] = []
+
+        class _Client:
+            def search_release_groups(self, query, limit=10):
+                seen.append(current_priority())
+                return []
+
+        mf._fetch_artist_release_groups(
+            _Client(), "Artist", 5, date(2020, 1, 1), date(2020, 12, 31),
+        )
+        assert seen == [PRIORITY_BACKGROUND_RELEASE_DISCOVERY]

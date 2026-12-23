@@ -8,6 +8,7 @@ in the runtime-state directory and hands out MusicBrainz request turns by tier:
     1 = WebUI (interactive page/search/metadata review)
     2 = Download Queue worker tasks
     3 = Background scanning / maintenance
+    4 = Background release discovery (lowest — optional new-release finder)
 
 Higher tiers take precedence.  A request in a higher tier waits for the current
 lower-tier request(s) to finish, then runs before any more lower-tier work can
