@@ -79,6 +79,76 @@ def test_only_one_request_is_claimed_globally_at_a_time():
     assert repo.get_request("two")["status"] == "pending"
 
 
+def test_future_dated_running_row_does_not_block_the_queue():
+    from datetime import datetime, timedelta
+
+    repo.enqueue("legacy", priority=3, endpoint="release/legacy", params="{}", timeout=1.0)
+    repo.enqueue("next", priority=3, endpoint="release/next", params="{}", timeout=1.0)
+    future = (datetime.now() + timedelta(hours=11)).strftime("%Y-%m-%d %H:%M:%S")
+    with db_session() as session:
+        session.execute(
+            text(
+                "UPDATE musicbrainz_request_queue SET status = 'running', "
+                "started_at = :future WHERE request_id = 'legacy'"
+            ),
+            {"future": future},
+        )
+        session.commit()
+
+    assert repo.claim_request("next") is True, (
+        "a legacy local-time/future started_at must not hold the global slot"
+    )
+    active = repo.running_request()
+    assert active is not None and active["request_id"] == "next"
+
+
+def test_cleanup_removes_future_running_and_expired_pending_rows():
+    from datetime import datetime, timedelta, timezone
+
+    repo.enqueue("legacy", priority=3, endpoint="release/legacy", params="{}", timeout=1.0)
+    repo.enqueue("legacy_pending", priority=3, endpoint="release/legacy_pending", params="{}", timeout=1.0)
+    repo.enqueue("orphan", priority=3, endpoint="release/orphan", params="{}", timeout=1.0)
+    repo.enqueue("fresh", priority=3, endpoint="release/fresh", params="{}", timeout=1.0)
+    future = (datetime.now() + timedelta(hours=11)).strftime("%Y-%m-%d %H:%M:%S")
+    old = (
+        datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=3)
+    ).strftime("%Y-%m-%d %H:%M:%S")
+    with db_session() as session:
+        session.execute(
+            text(
+                "UPDATE musicbrainz_request_queue SET status = 'running', "
+                "started_at = :future WHERE request_id = 'legacy'"
+            ),
+            {"future": future},
+        )
+        session.execute(
+            text(
+                "UPDATE musicbrainz_request_queue SET created_at = :future "
+                "WHERE request_id = 'legacy_pending'"
+            ),
+            {"future": future},
+        )
+        session.execute(
+            text(
+                "UPDATE musicbrainz_request_queue SET created_at = :old "
+                "WHERE request_id = 'orphan'"
+            ),
+            {"old": old},
+        )
+        session.commit()
+
+    cutoff = (
+        datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1)
+    ).strftime("%Y-%m-%d %H:%M:%S")
+    deleted = repo.cleanup_old_rows(cutoff)
+
+    assert deleted >= 3
+    assert repo.get_request("legacy") is None
+    assert repo.get_request("legacy_pending") is None
+    assert repo.get_request("orphan") is None
+    assert repo.get_request("fresh") is not None
+
+
 def test_cancelled_row_unwinds_the_running_request():
     import threading
 

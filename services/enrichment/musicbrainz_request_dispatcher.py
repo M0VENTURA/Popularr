@@ -246,6 +246,7 @@ def _run_dispatcher() -> None:
             if not queue_available():
                 _STOP.wait(0.25)
                 continue
+            _cleanup_if_due()
             did_work = process_next_request()
             if not did_work:
                 _STOP.wait(0.1)
@@ -328,10 +329,12 @@ def submit_and_wait(
         _unregister_waiter(request_id)
         return _direct_with_id()
     deadline = time.monotonic() + _max_wait_seconds(timeout)
+    wait_logged_at = wait_started
     try:
         while True:
             check_cancelled()
             row = repo.get_request(request_id)
+            status = ""
             if row is not None:
                 status = str(row.get("status") or "").lower()
                 if status == "done":
@@ -347,10 +350,32 @@ def submit_and_wait(
                         error=str(row.get("error") or "") or None,
                     )
                     return {}
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 repo.cancel_request(request_id)
                 _log_wait_outcome("queue_timeout")
                 return {}
+            if now - wait_logged_at >= 30.0:
+                wait_logged_at = now
+                try:
+                    from helpers.logging_config import log_musicbrainz
+
+                    _active = repo.running_request() or {}
+                    log_musicbrainz(
+                        "[MB] lookup waiting in queue",
+                        id=request_id,
+                        endpoint=str(endpoint or ""),
+                        priority=priority,
+                        elapsed_s=round(now - wait_started, 1),
+                        status=status or "missing",
+                        running=bool(_active),
+                        running_id=_active.get("request_id") or "",
+                        running_endpoint=_active.get("endpoint") or "",
+                        running_priority=_active.get("priority"),
+                        running_since=_active.get("started_at") or "",
+                    )
+                except Exception:
+                    pass
             event.wait(0.25)
     except ScanWorkCancelled:
         repo.cancel_request(request_id)
