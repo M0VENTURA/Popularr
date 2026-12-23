@@ -212,6 +212,67 @@ class TestTheDrainIsCalled:
         )
 
 
+class TestAlbumRetryWaitsForTheInProgressWorker:
+    """Reported log: after enrich_album timed out, the retry spun thousands of
+    times per second against ``album_scan_in_progress``.
+
+    Root cause: the retry passed ``max_live=0`` to
+    ``drain_abandoned_workers``, but 0 means "cap disabled — never wait", so
+    the abandoned worker still held the per-album guard and every retry
+    bounced straight off it. The retry must explicitly wait for that worker.
+    """
+
+    def test_wait_for_zero_waits_even_with_max_live_zero(self, monkeypatch):
+        class _FinishingWorker:
+            def __init__(self):
+                self.checks = 0
+
+            def is_alive(self):
+                self.checks += 1
+                return self.checks < 3
+
+        monkeypatch.setattr(aw.time, "sleep", lambda _s: None)
+        worker = _FinishingWorker()
+        workers = [worker]
+
+        stats = aw.drain_abandoned_workers(
+            workers, 0, 0, wait_for_zero=True, grace_seconds=1.0
+        )
+
+        assert stats["live"] == 0
+        assert workers == [], "the finished worker must be dropped from the registry"
+        assert worker.checks >= 3, "drain returned without waiting for the worker"
+
+    def test_wait_for_zero_is_still_bounded(self, monkeypatch):
+        class _StuckWorker:
+            name = "stuck"
+
+            def is_alive(self):
+                return True
+
+        monkeypatch.setattr(aw.time, "sleep", lambda _s: None)
+        worker = _StuckWorker()
+        stats = aw.drain_abandoned_workers(
+            [worker], 0, 0, wait_for_zero=True, grace_seconds=0.01
+        )
+
+        assert stats["live"] == 1
+        assert stats["forced"] == 1, "a stuck worker is reported, not waited forever"
+
+    def test_album_retry_path_uses_wait_for_zero(self):
+        import inspect
+
+        source = inspect.getsource(ssr)
+        idx = source.index("Album retry drain failed")
+        window = source[max(0, idx - 1200): idx]
+        assert "_abandoned_album_workers" in window
+        assert "wait_for_zero=True" in window, (
+            "the album retry must explicitly wait for the abandoned worker; "
+            "max_live=0 means never wait and recreates the retry storm"
+        )
+        assert "ABANDONED_MAX_WAIT_SECONDS" in window
+
+
 # ---------------------------------------------------------------------------
 # 3. One implementation, not two
 # ---------------------------------------------------------------------------

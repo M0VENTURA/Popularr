@@ -93,16 +93,24 @@ def drain_abandoned_workers(
     *,
     grace_seconds: float = ABANDONED_GRACE_SECONDS,
     label: str = "[FULL_SCAN]",
+    wait_for_zero: bool = False,
 ) -> dict[str, int]:
     """Wait (briefly, bounded) until few enough abandoned workers remain.
 
     Called after a unit of work is abandoned and asked to cancel.  Returns
     ``{"live": n, "finished": m, "forced": k}`` where ``forced`` counts workers
     abandoned while still running because the cap could not be met.
+
+    ``max_live=0`` keeps its existing meaning: the configured cap is disabled,
+    so do not wait.  A caller that must wait for a specific album worker to
+    release its per-album guard before retrying passes ``wait_for_zero=True``;
+    that explicitly waits for zero live workers even though ``max_live`` is 0,
+    still bounded by the same grace deadline and hard ceiling.
     """
     stats = {"live": 0, "finished": 0, "forced": 0}
+    target_live = 0 if wait_for_zero else int(max_live)
 
-    if max_live <= 0:
+    if not wait_for_zero and target_live <= 0:
         # Cap disabled: never wait.  Report the true outstanding count so the
         # condition stays visible in the log rather than being hidden.
         live = live_abandoned_workers(workers)
@@ -123,7 +131,7 @@ def drain_abandoned_workers(
 
     while iterations < max_iterations:
         iterations += 1
-        if len(live_abandoned_workers(workers)) <= max_live:
+        if len(live_abandoned_workers(workers)) <= target_live:
             break
         if time.monotonic() >= deadline:
             break
@@ -132,16 +140,16 @@ def drain_abandoned_workers(
     live = live_abandoned_workers(workers)
     stats["live"] = len(live)
 
-    if len(live) > max_live:
+    if len(live) > target_live:
         # The grace period expired with stragglers left.  Log loudly: this is
         # the case where the cascade could still resume, so it must be visible
         # rather than silently tolerated.
-        stats["forced"] = len(live) - max_live
+        stats["forced"] = len(live) - target_live
         logger.warning(
             f"{label} Abandoned workers still running after grace period — "
             "these can slow the next unit of work",
             live=len(live),
-            cap=max_live,
+            cap=target_live,
             grace_seconds=effective_grace,
             workers=[getattr(w, "name", "?") for w in live],
         )
@@ -149,7 +157,7 @@ def drain_abandoned_workers(
         logger.debug(
             f"{label} Abandoned workers drained to cap",
             live=len(live),
-            cap=max_live,
+            cap=target_live,
             position=position,
         )
 

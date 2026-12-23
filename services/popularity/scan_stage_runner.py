@@ -4553,11 +4553,21 @@ def run_scan(
                         # off the guard and used to look like a completed phase.
                         try:
                             from services.scanning.abandoned_workers import (
+                                ABANDONED_MAX_WAIT_SECONDS,
                                 drain_abandoned_workers,
                             )
 
+                            # wait_for_zero is explicit: max_live=0 alone means
+                            # "cap disabled — never wait", which made this retry
+                            # bounce off the in-progress album guard instantly
+                            # and spin thousands of times per second.
                             drain_abandoned_workers(
-                                _abandoned_album_workers, 0, 0, label="[SCAN]"
+                                _abandoned_album_workers,
+                                0,
+                                0,
+                                wait_for_zero=True,
+                                grace_seconds=ABANDONED_MAX_WAIT_SECONDS,
+                                label="[SCAN]",
                             )
                         except Exception as _drain_exc:
                             logger.debug(
