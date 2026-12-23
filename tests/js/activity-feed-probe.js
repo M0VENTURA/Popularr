@@ -86,6 +86,18 @@ if (scenario === 'grouping') {
       scan_timestamp: '2026-10-16T10:05:00' },
   ]);
   out.status = grouped[0].status;
+} else if (scenario === 'superseded_failure') {
+  // An OLD failed attempt of the SAME scan type must not pin a later success.
+  const grouped = feed.groupRecentScans([
+    { artist: 'Halocene', album: "We've Got It Covered: Vol 10",
+      scan_type: 'combined', status: 'completed',
+      scan_timestamp: '2026-12-23T15:30:00' },
+    { artist: 'Halocene', album: "We've Got It Covered: Vol 10",
+      scan_type: 'combined', status: 'failed',
+      scan_timestamp: '2026-12-22T19:00:00' },
+  ]);
+  out.status = grouped[0].status;
+  out.entries = grouped.length;
 } else if (scenario === 'in_progress') {
   const grouped = feed.groupRecentScans([
     { artist: 'A', album: 'B', scan_type: 'metadata', status: 'completed',

@@ -181,6 +181,7 @@
           scan_types: [],
           latest_timestamp: ts,
           latest_timestamp_obj: parseScanTimestamp(ts),
+          _latestByType: Object.create(null),
         };
       }
 
@@ -189,24 +190,54 @@
         entry.message = String(scan.message);
       }
 
-      // Worst-status-wins. See the docstring: a completed phase must not
-      // overwrite a failed one.
-      const wanted = normaliseStatus(scan.status);
-      if (
-        STATUS_RANK[wanted]
-        && (!STATUS_RANK[normaliseStatus(entry.status)]
-          || STATUS_RANK[wanted] > STATUS_RANK[normaliseStatus(entry.status)])
-      ) {
-        entry.status = wanted;
+      // For each scan type, only the latest run's status may count. An old
+      // failed attempt leaves its row in scan_history forever; taking the
+      // worst status across ALL rows pinned a successfully rescanned album to
+      // red ("it keeps showing failed"). Phases with DIFFERENT scan types can
+      // still only make the album worse — a failed metadata phase must not be
+      // hidden by a later popularity completion.
+      const tsObj = parseScanTimestamp(ts);
+      const typeKey = String(scan.scan_type || '');
+      const previous = entry._latestByType[typeKey];
+      let isNewer = !previous || tsObj > previous.tsObj;
+      if (previous && tsObj.getTime() === previous.tsObj.getTime()) {
+        const newId = Number(scan.id);
+        const oldId = Number(previous.id);
+        if (Number.isFinite(newId) && Number.isFinite(oldId)) {
+          isNewer = newId > oldId;
+        }
+      }
+      if (isNewer) {
+        entry._latestByType[typeKey] = {
+          status: normaliseStatus(scan.status),
+          rawStatus: scan.status,
+          tsObj,
+          id: scan.id,
+        };
       }
 
       entry.scan_types.push({ type: scan.scan_type, timestamp: ts });
 
-      const tsObj = parseScanTimestamp(ts);
       if (tsObj > entry.latest_timestamp_obj) {
         entry.latest_timestamp = ts;
         entry.latest_timestamp_obj = tsObj;
       }
+    });
+
+    Object.values(grouped).forEach((entry) => {
+      let chosenStatus = null;
+      let chosenRank = -1;
+      Object.values(entry._latestByType || {}).forEach((record) => {
+        const rank = STATUS_RANK[record.status] || 0;
+        if (chosenStatus === null || rank > chosenRank) {
+          chosenStatus = rank > 0 ? record.status : record.rawStatus;
+          chosenRank = rank;
+        }
+      });
+      if (chosenStatus !== null) {
+        entry.status = chosenStatus;
+      }
+      delete entry._latestByType;
     });
 
     return inProgress.concat(

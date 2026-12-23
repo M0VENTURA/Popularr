@@ -334,6 +334,13 @@ class TestTheFeedModuleBehaves:
         data = self._run("status")
         assert data["status"] == "failed"
 
+    def test_a_newer_success_supersedes_an_older_failure(self):
+        """An old failed row must not pin a successfully rescanned album."""
+        data = self._run("superseded_failure")
+        assert "error" not in data, data.get("error")
+        assert data["entries"] == 1
+        assert data["status"] == "completed"
+
     def test_in_progress_scans_pin_to_the_top(self):
         data = self._run("in_progress")
         assert data["first_is_in_progress"] is True
