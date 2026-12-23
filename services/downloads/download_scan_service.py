@@ -9,11 +9,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import structlog
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from db.engine import db_session
 from db.repositories.queue_admin import (
     find_existing_discovered_file,
+    find_existing_discovered_file_values,
     insert_discovered_file,
 )
 from helpers.config_helpers import get_supported_audio_formats
@@ -304,7 +305,11 @@ def _queue_has_active_match(meta: dict[str, Any]) -> bool:
         return False
 
 
-def enqueue_discovered_files(files: list[DiscoveredFile]) -> dict[str, int]:
+def enqueue_discovered_files(
+    files: list[DiscoveredFile],
+    *,
+    existing_values: set[str] | None = None,
+) -> dict[str, int]:
     """Dedupe discovered files against the queue and insert the new ones."""
     queued = 0
     already_in_queue = 0
@@ -312,11 +317,18 @@ def enqueue_discovered_files(files: list[DiscoveredFile]) -> dict[str, int]:
     quality_filter = _quality_filter_config()
 
     for f in files:
-        existing = find_existing_discovered_file(
-            file_path=f.full_path,
-            filename=f.filename,
-            rel_path=f.rel_path,
-        )
+        if existing_values is not None:
+            existing = any(
+                value in existing_values
+                for value in (f.full_path, f.filename, f.rel_path)
+                if value
+            )
+        else:
+            existing = find_existing_discovered_file(
+                file_path=f.full_path,
+                filename=f.filename,
+                rel_path=f.rel_path,
+            )
         if existing:
             already_in_queue += 1
             continue
@@ -383,12 +395,42 @@ def enqueue_discovered_files(files: list[DiscoveredFile]) -> dict[str, int]:
     return {"queued": queued, "already_in_queue": already_in_queue, "quality_skipped": quality_skipped}
 
 
+def _count_library_file_paths(file_paths: list[str], *, chunk_size: int = 500) -> int:
+    """Count how many discovered paths already exist in ``tracks`` (in bulk)."""
+    if not file_paths:
+        return 0
+    found: set[str] = set()
+    unique = sorted({str(p) for p in file_paths if p})
+    try:
+        with db_session() as session:
+            for start in range(0, len(unique), max(1, chunk_size)):
+                chunk = unique[start:start + max(1, chunk_size)]
+                rows = session.execute(
+                    text("SELECT file_path FROM tracks WHERE file_path IN :paths")
+                    .bindparams(bindparam("paths", expanding=True)),
+                    {"paths": chunk},
+                ).fetchall() or []
+                for row in rows:
+                    mapping = getattr(row, "_mapping", None)
+                    value = mapping.get("file_path") if mapping is not None else row[0]
+                    if value is not None:
+                        found.add(str(value))
+    except Exception as exc:
+        logger.debug("Library check failed", error=str(exc))
+    return sum(1 for path in file_paths if path in found)
+
+
 def discover_files() -> dict[str, Any]:
     files = discover_audio_files()
     file_paths = [f.full_path for f in files]
     total = len(file_paths)
 
-    enqueued = enqueue_discovered_files(files)
+    existing_values = None
+    if files:
+        existing_values = find_existing_discovered_file_values(
+            [(f.full_path, f.filename, f.rel_path) for f in files]
+        )
+    enqueued = enqueue_discovered_files(files, existing_values=existing_values)
     queued = enqueued["queued"]
     already_in_queue = enqueued["already_in_queue"]
     quality_skipped = enqueued.get("quality_skipped", 0)
@@ -403,22 +445,7 @@ def discover_files() -> dict[str, Any]:
         except Exception as _exc:
             logger.debug("Empty-folder prune skipped", error=str(_exc))
 
-    already_in_library = 0
-    if files:
-        try:
-            with db_session() as session:
-                for f in files:
-                    row = session.execute(
-                        text("SELECT COUNT(*) FROM tracks WHERE file_path = :path"),
-                        {"path": f.full_path},
-                    ).fetchone()
-                    
-                    mapping = getattr(row, "_mapping", None) if row else None
-                    count = int(mapping.get("", list(row)[0] if row else 0) if mapping else (row[0] if row else 0))
-                    if count > 0:
-                        already_in_library += 1
-        except Exception as exc:
-            logger.debug("Library check failed", error=str(exc))
+    already_in_library = _count_library_file_paths(file_paths)
 
     return {
         "success": True,

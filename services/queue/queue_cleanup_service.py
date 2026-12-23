@@ -180,8 +180,10 @@ def reset_abandoned_items() -> dict[str, int]:
 
 
 _STUCK_COLUMNS = (
-    "id, status, updated_at, found_filename, slskd_transfer_id, "
-    "retry_count, failure_reason"
+    "id, status, updated_at, slskd_progress_at, found_filename, slskd_transfer_id, "
+    "retry_count, failure_reason, "
+    "CAST(EXTRACT(EPOCH FROM (LOCALTIMESTAMP - updated_at)) AS BIGINT) AS updated_age_seconds, "
+    "CAST(EXTRACT(EPOCH FROM (LOCALTIMESTAMP - slskd_progress_at)) AS BIGINT) AS progress_age_seconds"
 )
 
 
@@ -203,22 +205,42 @@ def _log_stuck_resets(
     old_status: str,
     new_status: str,
     reason: str,
+    reason_for_row: Any = None,
 ) -> None:
     """Log one line PER ITEM — counts alone made the reset untraceable.
 
     The old message was ``Reset stuck queue items ... downloading=1`` with no
     queue id, so there was no way to tell which item was reset or whether the
     next search was the reset row or a waiting one.
+
+    Ages are read from the same DB clock as the UPDATE predicate. Computing
+    ``datetime.now(timezone.utc) - updated_at`` in Python mixed UTC with the
+    database session's local timestamps and logged negative ages.
     """
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now_local = datetime.now()
     for row in rows:
         mapping = getattr(row, "_mapping", None)
         value = mapping if mapping is not None else {}
         updated_at = value.get("updated_at")
-        try:
-            age_seconds = int((now - updated_at).total_seconds())
-        except Exception:
-            age_seconds = None
+        progress_at = value.get("slskd_progress_at")
+        age_seconds = value.get("updated_age_seconds")
+        progress_age_seconds = value.get("progress_age_seconds")
+        if age_seconds is None:
+            try:
+                age_seconds = int((now_local - updated_at).total_seconds())
+            except Exception:
+                age_seconds = None
+        if progress_age_seconds is None and progress_at is not None:
+            try:
+                progress_age_seconds = int((now_local - progress_at).total_seconds())
+            except Exception:
+                progress_age_seconds = None
+        row_reason = reason
+        if callable(reason_for_row):
+            try:
+                row_reason = reason_for_row(value)
+            except Exception:
+                row_reason = reason
         logger.warning(
             "Reset stuck queue item",
             queue_id=value.get("id"),
@@ -227,10 +249,34 @@ def _log_stuck_resets(
             transfer_id=value.get("slskd_transfer_id"),
             found_filename=value.get("found_filename"),
             age_seconds=age_seconds,
+            progress_age_seconds=progress_age_seconds,
             last_progress_at=str(updated_at) if updated_at else None,
+            slskd_progress_at=str(progress_at) if progress_at else None,
             retry_count=value.get("retry_count"),
-            reset_reason=reason,
+            reset_reason=row_reason,
         )
+
+
+def _downloading_reset_reason(
+    value: Mapping[str, Any], no_progress_seconds: int
+) -> str:
+    updated_age = value.get("updated_age_seconds")
+    progress_age = value.get("progress_age_seconds")
+    if updated_age is not None and int(updated_age) >= _STUCK_DOWNLOAD_SECONDS:
+        return (
+            "no update for more than "
+            f"{_STUCK_DOWNLOAD_SECONDS // 3600}h; queued for retry"
+        )
+    if progress_age is not None and int(progress_age) >= no_progress_seconds:
+        no_progress_minutes = max(1, round(no_progress_seconds / 60))
+        return (
+            "no byte progress for more than "
+            f"{no_progress_minutes}m; queued for retry"
+        )
+    return (
+        "downloading for more than "
+        f"{_STUCK_DOWNLOAD_SECONDS // 3600}h; queued for retry"
+    )
 
 
 def cleanup_stuck_items() -> dict[str, Any]:
@@ -337,13 +383,16 @@ def cleanup_stuck_items() -> dict[str, Any]:
             )
             downloading_reset = int(result.rowcount or 0)
             if downloading_reset:
+                no_progress_seconds = int(_no_progress_window_seconds())
                 _log_stuck_resets(
                     rows,
                     old_status="downloading",
                     new_status="failed",
-                    reason=(
-                        "downloading for more than "
-                        f"{_STUCK_DOWNLOAD_SECONDS // 3600}h; queued for retry"
+                    reason="downloading stuck; queued for retry",
+                    reason_for_row=(
+                        lambda value: _downloading_reset_reason(
+                            value, no_progress_seconds
+                        )
                     ),
                 )
 

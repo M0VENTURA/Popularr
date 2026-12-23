@@ -49,6 +49,23 @@ logger = structlog.get_logger(__name__)
 _navidrome_art_miss_cache: dict[tuple[str, str], float] = {}
 _NAVIDROME_MISS_TTL_SECONDS = 6 * 3600
 
+# Short-lived negative cache for a full album-art miss. Without it, importing
+# an N-track album with no cover retries every provider once per track.
+_album_art_miss_cache: dict[tuple[str, str, bool], float] = {}
+_ALBUM_ART_MISS_TTL_SECONDS = float(
+    os.getenv("ALBUM_ART_MISS_TTL_SECONDS", "1800")
+)
+
+
+def _album_art_miss_key(
+    artist: str, album: str, discogs_token: str = ""
+) -> tuple[str, str, bool]:
+    return (
+        str(normalize_artist(artist) or "").strip().casefold(),
+        str(normalize_album(album) or "").strip().casefold(),
+        bool(discogs_token),
+    )
+
 # Dedicated isolated HTTP client for non-blocking art downloads to prevent pool starvation
 _art_client = httpx.Client(
     timeout=httpx.Timeout(10.0, connect=5.0),
@@ -101,6 +118,10 @@ def save_album_art_to_db(
                     "source": source,
                 },
             )
+        artist_key = str(normalize_artist(artist_name) or "").strip().casefold()
+        album_key = str(normalize_album(album_name) or "").strip().casefold()
+        for _token_state in (False, True):
+            _album_art_miss_cache.pop((artist_key, album_key, _token_state), None)
         return True
     except Exception as exc:
         logger.debug("Failed to save album art to database", error=str(exc))
@@ -622,6 +643,13 @@ def get_or_fetch_album_art(artist: str, album: str, discogs_token: str = "") -> 
         )
         return stored, stored_mime or "image/jpeg"
 
+    _miss_key = _album_art_miss_key(artist, album, discogs_token)
+    _miss_at = _album_art_miss_cache.get(_miss_key)
+    if _miss_at is not None:
+        if _time.time() - _miss_at < _ALBUM_ART_MISS_TTL_SECONDS:
+            return None, None
+        _album_art_miss_cache.pop(_miss_key, None)
+
     # Nothing stored yet: go looking, cheapest/local first.
     #
     # FAST PATH for Missing Releases: Check the missing_releases table for a cached cover URL
@@ -660,6 +688,8 @@ def get_or_fetch_album_art(artist: str, album: str, discogs_token: str = "") -> 
         save_album_art_to_db(artist, album, data, source="audiodb")
         return data, "image/jpeg"
 
+    if _ALBUM_ART_MISS_TTL_SECONDS > 0:
+        _album_art_miss_cache[_miss_key] = _time.time()
     return None, None
 
 

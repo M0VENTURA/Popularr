@@ -15,7 +15,7 @@ import os
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import structlog
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from db.engine import db_session
 from services.infrastructure.filesystem_service import resolve_downloads_dir
@@ -369,6 +369,54 @@ def find_existing_discovered_file(*, file_path: str, filename: str, rel_path: st
             return dict(row._mapping) if row else None
     except Exception as e:
         logger.error("Find existing discovered file failed", path=file_path, error=str(e))
+        return None
+
+
+def find_existing_discovered_file_values(
+    entries: list[tuple[str, str, str]],
+    *,
+    chunk_size: int = 200,
+) -> set[str] | None:
+    """Bulk equivalent of :func:`find_existing_discovered_file`.
+
+    Returns every ``file_path``/``found_filename`` value on a matching queue row.
+    ``None`` means the query failed, so callers can fall back to per-file lookups.
+    """
+    wanted: set[str] = set()
+    for file_path, filename, rel_path in entries:
+        for value in (file_path, filename, rel_path):
+            if value:
+                wanted.add(str(value))
+    if not wanted:
+        return set()
+
+    matched: set[str] = set()
+    ordered = sorted(wanted)
+    try:
+        with db_session() as session:
+            for start in range(0, len(ordered), max(1, chunk_size)):
+                chunk = ordered[start:start + max(1, chunk_size)]
+                rows = session.execute(
+                    text("""
+                        SELECT file_path, found_filename
+                        FROM download_queue
+                        WHERE file_path IN :values
+                           OR found_filename IN :values
+                    """).bindparams(bindparam("values", expanding=True)),
+                    {"values": chunk},
+                ).fetchall() or []
+                for row in rows:
+                    mapping = getattr(row, "_mapping", None)
+                    if mapping is not None:
+                        candidates = (mapping.get("file_path"), mapping.get("found_filename"))
+                    else:
+                        candidates = (row[0], row[1])
+                    for value in candidates:
+                        if value is not None:
+                            matched.add(str(value))
+        return matched
+    except Exception as e:
+        logger.error("Bulk find existing discovered files failed", error=str(e))
         return None
 
 

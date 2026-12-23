@@ -111,6 +111,14 @@ _LANDED_NOT_IMPORTED_MAX_CYCLES = 3
 #: conditional on there being something to look at.
 _SLOW_PASS_WARNING_MS = 5000.0
 
+#: Total wall-clock budget for one completion pass. A large batch of FLAC
+#: conversions/imports can legitimately exceed the 120s maintenance-hook
+#: timeout; stopping between items keeps the hook from timing out (and being
+#: skipped for the retry cooldown) while leaving the rest for the next pass.
+_COMPLETION_PASS_BUDGET_SECONDS = float(
+    os.getenv("DOWNLOAD_COMPLETION_PASS_BUDGET_SECONDS", "60")
+)
+
 
 def _refresh_downloading_item(queue_id: int) -> dict[str, Any] | None:
     try:
@@ -3542,6 +3550,7 @@ def check_completed_downloads() -> dict[str, Any]:
         "failed": 0,
         "skipped": 0,
         "errors": 0,
+        "deferred": 0,
     }
 
     def _mark(name: str, since: float) -> None:
@@ -3563,6 +3572,7 @@ def check_completed_downloads() -> dict[str, Any]:
                 "check_completed_downloads was slow",
                 **stats["timings_ms"],
                 downloading_items=stats.get("downloading_items", 0),
+                deferred=stats.get("deferred", 0),
             )
         else:
             logger.debug(
@@ -3651,7 +3661,20 @@ def check_completed_downloads() -> dict[str, Any]:
         _mark("active_transfers", t)
 
         t = _time.monotonic()
-        for item in downloading:
+        for index, item in enumerate(downloading):
+            if (
+                _COMPLETION_PASS_BUDGET_SECONDS > 0
+                and index > 0
+                and (_time.monotonic() - started) >= _COMPLETION_PASS_BUDGET_SECONDS
+            ):
+                stats["deferred"] = len(downloading) - index
+                logger.info(
+                    "Completion pass reached time budget — deferring remaining downloads",
+                    processed=index,
+                    deferred=stats["deferred"],
+                    budget_seconds=_COMPLETION_PASS_BUDGET_SECONDS,
+                )
+                break
             try:
                 _process_single_downloading_item(
                     item,
