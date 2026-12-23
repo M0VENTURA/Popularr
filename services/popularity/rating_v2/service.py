@@ -633,10 +633,16 @@ def persist_v2_diagnostics(
                 status="running",
             )
     if skipped:
-        logger.info(
-            "Rating V2 diagnostics resuming after a crash",
-            skipped=skipped, total=len(params),
-        )
+        if skipped >= len(params):
+            logger.info(
+                "Rating V2 diagnostics already up to date — skipped rewrite",
+                skipped=skipped, total=len(params),
+            )
+        else:
+            logger.info(
+                "Rating V2 diagnostics resuming after a crash",
+                skipped=skipped, total=len(params),
+            )
         params = params[skipped:]
     if not params:
         return 0

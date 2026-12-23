@@ -3501,7 +3501,18 @@ def _fetch_library_tracks(artist: str, album: str) -> list[dict[str, Any]]:
                 text(_COMPARE_LIBRARY_TRACKS_SQL),
                 {"artist": artist, "album": album},
             ).fetchall()
-    except Exception:
+    except Exception as exc:
+        from db.engine import DatabaseUnavailable, db_outage_retry_after, is_db_outage_active
+
+        if isinstance(exc, DatabaseUnavailable):
+            raise
+        message = str(exc).lower()
+        if (
+            is_db_outage_active()
+            or "database unavailable" in message
+            or "recovering from a restart" in message
+        ):
+            raise DatabaseUnavailable(db_outage_retry_after()) from exc
         return []
     return [dict(zip(_LIBRARY_TRACK_COLUMNS, row)) for row in rows]
 
@@ -4578,6 +4589,20 @@ def compare_musicbrainz_release(
         }
         return result
     except Exception as exc:
+        from db.engine import DatabaseUnavailable
+
+        if isinstance(exc, DatabaseUnavailable):
+            Logger.warning(
+                "MusicBrainz comparison skipped — database unavailable",
+                artist=artist,
+                album=album,
+                release_group_mbid=release_group_mbid,
+                error=_error(exc),
+            )
+            return {
+                "success": False,
+                "error": "Database unavailable — cannot compare library tracks",
+            }
         Logger.debug(
             "MusicBrainz comparison failed",
             artist=artist,

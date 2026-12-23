@@ -372,6 +372,44 @@ def test_compare_musicbrainz_release_case_insensitive_lookup(monkeypatch, mb_env
     assert by_num[2]["matched"] is True
 
 
+def test_fetch_library_tracks_surfaces_database_outage(monkeypatch):
+    import db.engine as engine
+    import services.enrichment.musicbrainz_service as svc
+
+    def _outage(*_a, **_k):
+        raise engine.DatabaseUnavailable(12)
+
+    monkeypatch.setattr(engine, "db_session", _outage)
+    with pytest.raises(engine.DatabaseUnavailable):
+        svc._fetch_library_tracks("Artist", "Album")
+
+
+def test_compare_reports_database_outage_not_missing_tracks(monkeypatch, mb_env):
+    import services.enrichment.musicbrainz_service as svc
+    from db.engine import DatabaseUnavailable
+
+    class _FakeClient:
+        def get_release(self, release_mbid, inc="", timeout=10.0):
+            return _make_release_tracks()
+
+        def browse_releases_for_group(self, rg_mbid, inc="media", limit=50):
+            return _make_releases_raw()
+
+    monkeypatch.setattr(svc, "get_shared_mb_client", lambda: _FakeClient())
+    monkeypatch.setattr(
+        svc, "resolve_release_id", lambda rid: "rel-0000-0000-0000-000000000001"
+    )
+
+    def _outage(*_a, **_k):
+        raise DatabaseUnavailable(12)
+
+    monkeypatch.setattr(svc, "_fetch_library_tracks", _outage)
+
+    result = svc.compare_musicbrainz_release("Artist", "Album", "rg-0001")
+    assert result["success"] is False
+    assert "database unavailable" in result["error"].lower()
+
+
 def test_compare_library_query_is_postgres_portable():
     """Regression: ``disc_number`` / ``track_number`` are TEXT columns in
     PostgreSQL, so ``compare_musicbrainz_release``'s library query must not
