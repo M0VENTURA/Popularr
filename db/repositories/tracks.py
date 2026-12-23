@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import os
+import re
 import logging
 logger = logging.getLogger(__name__)
 
@@ -480,6 +481,69 @@ _ARTIST_CREDIT_MATCH_SQL = """
 """
 
 
+def _normalized_artist_like_pattern(artist_norm: str) -> str | None:
+    tokens = re.findall(r"[^\W_]+", str(artist_norm or ""))
+    if not tokens:
+        return None
+    return "%" + "%".join(tokens) + "%"
+
+
+def _row_matches_normalized_artist(row: dict[str, Any], artist_norm: str) -> bool:
+    for field in ("artist", "album_artist"):
+        value = str(row.get(field) or "").strip()
+        if value and normalize_artist(value) == artist_norm:
+            return True
+    return False
+
+
+def _best_library_candidate(
+    candidates: list[Any],
+    *,
+    raw_title_cf: str,
+    title_norm: str,
+    album_norm: str | None,
+    strict_album: bool,
+) -> Any | None:
+    try:
+        from rapidfuzz import fuzz as _fz  # type: ignore[import-untyped]
+    except ImportError:
+        _fz = None
+
+    best_row = None
+    best_rank: tuple[int, int, int, float] | None = None
+    for cand in candidates:
+        mapping = cand._mapping if hasattr(cand, "_mapping") else cand
+        cand_title_raw = str(mapping.get("title") or "")
+        cand_title_norm = normalize_title_for_lookup(cand_title_raw)
+        if not cand_title_norm:
+            continue
+        exact_norm = cand_title_norm == title_norm
+        if exact_norm:
+            score = 1.0
+        elif _fz is not None:
+            score = _fz.token_set_ratio(title_norm, cand_title_norm) / 100.0
+        else:
+            continue
+        if score < 0.92:
+            continue
+        album_hit = bool(
+            strict_album
+            and album_norm
+            and normalize_album(str(mapping.get("album") or "")) == album_norm
+        )
+        raw_exact = cand_title_raw.strip().casefold() == raw_title_cf
+        rank = (
+            1 if album_hit else 0,
+            1 if raw_exact else 0,
+            1 if exact_norm else 0,
+            score,
+        )
+        if best_rank is None or rank > best_rank:
+            best_row = cand
+            best_rank = rank
+    return best_row
+
+
 def find_library_track(
     *,
     artist: str,
@@ -587,57 +651,67 @@ def find_library_track(
 
             # ---------------------------------------------------------
             # PASS 3
-            # Fuzzy title fallback (RapidFuzz token_set_ratio)
+            # Normalized / fuzzy title fallback within the same artist
             # ---------------------------------------------------------
-            # Playlist-import sources frequently spell titles slightly
-            # differently from the library copy ("Into the Fire (Radio
-            # Mix)" vs "Into the Fire").  Same normalized ARTIST, title
-            # within a near-exact token-set distance — high threshold
-            # (>= 0.92) so two different songs sharing a title prefix
-            # can never collide.  Exact album match is preferred as a
-            # tie-breaker when ``strict_album`` is set.
+            raw_title_cf = str(title or "").strip().casefold()
             try:
-                from rapidfuzz import fuzz as _fz  # type: ignore[import-untyped]
-            except ImportError:
-                _fz = None
-            if _fz is not None:
+                result = session.execute(
+                    text(f"""
+                        SELECT *
+                        FROM tracks
+                        WHERE {_ARTIST_CREDIT_MATCH_SQL}
+                          AND file_path IS NOT NULL
+                          AND file_path NOT LIKE '__queued_for_download__%%'
+                        LIMIT 500
+                    """),
+                    {"artist": artist_norm},
+                )
+                candidates = result.fetchall() or []
+            except Exception:
+                candidates = []
+            best_row = _best_library_candidate(
+                candidates,
+                raw_title_cf=raw_title_cf,
+                title_norm=title_norm,
+                album_norm=album_norm,
+                strict_album=strict_album,
+            )
+            if best_row is not None:
+                return dict(best_row._mapping)
+
+            pattern = _normalized_artist_like_pattern(artist_norm)
+            if pattern:
                 try:
                     result = session.execute(
-                        text(f"""
-                            SELECT id, title, album, file_path
+                        text("""
+                            SELECT *
                             FROM tracks
-                            WHERE {_ARTIST_CREDIT_MATCH_SQL}
+                            WHERE (
+                                LOWER(COALESCE(NULLIF(artist, ''), album_artist)) LIKE :pattern
+                                OR LOWER(COALESCE(NULLIF(album_artist, ''), artist)) LIKE :pattern
+                            )
                               AND file_path IS NOT NULL
                               AND file_path NOT LIKE '__queued_for_download__%%'
-                            LIMIT 500
+                            LIMIT 2000
                         """),
-                        {"artist": artist_norm},
+                        {"pattern": pattern},
                     )
-                    candidates = result.fetchall() or []
+                    normalized_candidates = [
+                        row
+                        for row in (result.fetchall() or [])
+                        if _row_matches_normalized_artist(
+                            dict(row._mapping), artist_norm
+                        )
+                    ]
                 except Exception:
-                    candidates = []
-                best_row = None
-                best_score = 0.0
-                best_album_hit = False
-                for cand in candidates:
-                    cand_title = normalize_title_for_lookup(str(cand._mapping.get("title") or ""))
-                    if not cand_title:
-                        continue
-                    score = _fz.token_set_ratio(title_norm, cand_title) / 100.0
-                    if score < 0.92 or score < best_score:
-                        continue
-                    album_hit = bool(
-                        strict_album
-                        and album_norm
-                        and normalize_album(str(cand._mapping.get("album") or "")) == album_norm
-                    )
-                    if album_hit and not best_album_hit:
-                        best_row = cand
-                        best_score = score
-                        best_album_hit = True
-                    elif album_hit == best_album_hit and score > best_score:
-                        best_row = cand
-                        best_score = score
+                    normalized_candidates = []
+                best_row = _best_library_candidate(
+                    normalized_candidates,
+                    raw_title_cf=raw_title_cf,
+                    title_norm=title_norm,
+                    album_norm=album_norm,
+                    strict_album=strict_album,
+                )
                 if best_row is not None:
                     return dict(best_row._mapping)
 
