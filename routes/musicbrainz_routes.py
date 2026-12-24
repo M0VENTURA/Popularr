@@ -728,8 +728,9 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
         _provider_failed = False
 
         def _provider_outage() -> bool:
-            if circuit_drop_count() > _drops_before:
-                return True
+            # Only skip extra fallbacks when the breaker is actually open. A
+            # single transient 503 before the breaker trips can still be
+            # followed by a healthy fallback query.
             try:
                 return not bool(client.is_available())
             except Exception:

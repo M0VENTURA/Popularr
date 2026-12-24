@@ -967,20 +967,35 @@ def get_rule_options() -> dict[str, Any]:
     }
 
 
-def _update_tracks_country_for_artist(session: Any, artist: str, country: str) -> int:
-    if not artist or not country:
+def _apply_track_country_updates(by_country: dict[str, list[str]]) -> int:
+    """Update tracks by primary key in small committed batches.
+
+    The old query ran one large ``UPDATE ... WHERE LOWER(TRIM(artist)) IN
+    (500 names)`` per country, repeatedly scanning the tracks table and holding
+    locks long enough to hit PostgreSQL's 120s statement timeout. Updating by
+    track id keeps each statement index-backed and releases locks between
+    batches.
+    """
+    updated = 0
+    if not by_country:
         return 0
-    result = session.execute(
-        text(
-            "UPDATE tracks SET artist_country = :country "
-            "WHERE (artist_country IS NULL OR TRIM(artist_country) = '') "
-            "AND (LOWER(TRIM(artist)) = LOWER(:artist) "
-            "OR LOWER(TRIM(artist)) LIKE LOWER(:artist) || ' feat.%' "
-            "OR LOWER(TRIM(artist)) LIKE LOWER(:artist) || ' ft.%')"
-        ),
-        {"country": country, "artist": artist},
-    )
-    return int(result.rowcount or 0)
+    with db_session() as session:
+        for country, track_ids in by_country.items():
+            for start in range(0, len(track_ids), 500):
+                chunk = track_ids[start:start + 500]
+                if not chunk:
+                    continue
+                result = session.execute(
+                    text(
+                        "UPDATE tracks SET artist_country = :country "
+                        "WHERE id IN :ids "
+                        "AND (artist_country IS NULL OR TRIM(artist_country) = '')"
+                    ).bindparams(bindparam("ids", expanding=True)),
+                    {"country": country, "ids": chunk},
+                )
+                updated += int(result.rowcount or 0)
+                session.commit()
+    return updated
 
 
 def backfill_track_artist_countries(
@@ -990,7 +1005,6 @@ def backfill_track_artist_countries(
 ) -> dict[str, Any]:
     """Fill tracks.artist_country from artists.country, optionally MB lookups."""
     updated = 0
-    artists_checked = 0
     artists_resolved = 0
     try:
         with db_session() as session:
@@ -1008,80 +1022,87 @@ def backfill_track_artist_countries(
                 if name and country:
                     known[name.casefold()] = country
 
-            missing_rows = session.execute(
+            track_rows = session.execute(
                 text(
-                    "SELECT DISTINCT artist FROM tracks "
+                    "SELECT id, artist FROM tracks "
                     "WHERE (artist_country IS NULL OR TRIM(artist_country) = '') "
                     "AND artist IS NOT NULL AND TRIM(artist) <> ''"
                 )
             ).fetchall() or []
-            missing = [
-                str((r._mapping if hasattr(r, "_mapping") else r).get("artist") or "").strip()
-                for r in missing_rows
-            ]
-            missing = [name for name in missing if name]
 
-            groups: dict[str, list[str]] = defaultdict(list)
-            unresolved: list[str] = []
-            for artist in missing:
-                key = _primary_artist(artist).casefold()
-                country = known.get(key)
-                if country:
-                    groups[country].append(artist.casefold())
-                else:
-                    unresolved.append(artist)
-                    artists_checked += 1
+        by_country: dict[str, list[str]] = defaultdict(list)
+        unresolved: dict[str, str] = {}
+        pending_unresolved: list[tuple[str, str]] = []
+        for row in track_rows:
+            mapping = row._mapping if hasattr(row, "_mapping") else row
+            track_id = str(mapping.get("id") or "").strip()
+            artist = str(mapping.get("artist") or "").strip()
+            if not track_id or not artist:
+                continue
+            primary = _primary_artist(artist)
+            if not primary:
+                continue
+            key = primary.casefold()
+            country = known.get(key)
+            if country:
+                by_country[country].append(track_id)
+            else:
+                pending_unresolved.append((track_id, key))
+                unresolved.setdefault(key, primary)
 
-            for country, artists in groups.items():
-                for start in range(0, len(artists), 500):
-                    chunk = artists[start:start + 500]
-                    result = session.execute(
-                        text(
-                            "UPDATE tracks SET artist_country = :country "
-                            "WHERE (artist_country IS NULL OR TRIM(artist_country) = '') "
-                            "AND LOWER(TRIM(artist)) IN :names"
-                        ).bindparams(bindparam("names", expanding=True)),
-                        {"country": country, "names": chunk},
-                    )
-                    updated += int(result.rowcount or 0)
+        artists_checked = len(unresolved)
+        if fetch_missing and unresolved:
+            try:
+                from services.enrichment.musicbrainz_service import (
+                    get_shared_mb_client,
+                )
 
-            if fetch_missing and unresolved:
-                try:
-                    from services.enrichment.musicbrainz_service import (
-                        get_shared_mb_client,
-                    )
-
-                    mb_client = get_shared_mb_client()
-                except Exception:
-                    mb_client = None
-                if mb_client is not None:
-                    for artist in unresolved[: max(0, int(limit or 0))]:
-                        try:
-                            country = _norm_country(mb_client.get_artist_country(artist))
-                        except Exception:
-                            country = ""
-                        if not country:
-                            continue
-                        artists_resolved += 1
-                        session.execute(
-                            text(
-                                "INSERT INTO artists (id, name, country) "
-                                "VALUES (:artist, :artist, :country) "
-                                "ON CONFLICT (name) DO UPDATE SET "
-                                "country = COALESCE(excluded.country, artists.country)"
-                            ),
-                            {"artist": artist, "country": country},
+                mb_client = get_shared_mb_client()
+            except Exception:
+                mb_client = None
+            if mb_client is not None:
+                resolved: dict[str, str] = {}
+                for key, artist in list(unresolved.items())[: max(0, int(limit or 0))]:
+                    try:
+                        country = _norm_country(mb_client.get_artist_country(artist))
+                    except Exception:
+                        country = ""
+                    if not country:
+                        continue
+                    resolved[key] = country
+                    artists_resolved += 1
+                if resolved:
+                    try:
+                        with db_session() as session:
+                            for key, country in resolved.items():
+                                artist_name = unresolved[key]
+                                session.execute(
+                                    text(
+                                        "INSERT INTO artists (id, name, country) "
+                                        "VALUES (:artist, :artist, :country) "
+                                        "ON CONFLICT (name) DO UPDATE SET "
+                                        "country = COALESCE(excluded.country, artists.country)"
+                                    ),
+                                    {"artist": artist_name, "country": country},
+                                )
+                            session.commit()
+                    except Exception as exc:
+                        logger.debug(
+                            "playlist country backfill artist upsert failed",
+                            error=str(exc),
                         )
-                        updated += _update_tracks_country_for_artist(
-                            session, artist, country
-                        )
-            session.commit()
+                    for track_id, key in pending_unresolved:
+                        country = resolved.get(key)
+                        if country:
+                            by_country[country].append(track_id)
+
+        updated = _apply_track_country_updates(by_country)
     except Exception as exc:
         logger.warning("Track artist-country backfill failed", error=str(exc))
         return {"success": False, "updated": updated, "error": str(exc)}
     return {
         "success": True,
         "updated": updated,
-        "missing_artists": artists_checked,
+        "missing_artists": max(0, artists_checked - artists_resolved),
         "resolved_artists": artists_resolved,
     }

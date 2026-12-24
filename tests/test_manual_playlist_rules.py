@@ -251,21 +251,51 @@ def test_options_and_country_backfill():
         session.execute(text("CREATE TABLE IF NOT EXISTS artists (id TEXT, name TEXT, country TEXT)"))
         session.execute(text("DELETE FROM artists"))
         session.execute(
-            text("INSERT INTO artists (id, name, country) VALUES ('a1', 'Aussie Band', 'Australia')")
+            text(
+                "INSERT INTO artists (id, name, country) VALUES "
+                "('a1', 'Aussie Band', 'Australia'), "
+                "('a2', 'German Band', 'Germany')"
+            )
         )
         session.commit()
     _insert_track(
         tid="t1", title="One", artist="Aussie Band", genres="Gothic Metal",
         country="", year="2020",
     )
+    _insert_track(
+        tid="t2", title="Two", artist="German Band feat. Guest", genres="Gothic Metal",
+        country="", year="2020",
+    )
+    _insert_track(
+        tid="t3", title="Three", artist="Aussie Band", genres="Gothic Metal",
+        country="Canada", year="2020",
+    )
     options = svc.get_rule_options()
     assert "Gothic Metal" in options["genres"]
     assert options["year_min"] == 2020
     backfill = svc.backfill_track_artist_countries()
     assert backfill["success"] is True
-    assert backfill["updated"] >= 1
+    assert backfill["updated"] == 2
     with db_session() as session:
-        row = session.execute(
-            text("SELECT artist_country FROM tracks WHERE id = 't1'")
-        ).fetchone()
-    assert row[0] == "Australia"
+        rows = dict(
+            session.execute(
+                text("SELECT id, artist_country FROM tracks")
+            ).fetchall()
+        )
+    assert rows["t1"] == "Australia"
+    assert rows["t2"] == "Germany"
+    assert rows["t3"] == "Canada", "an existing country must not be overwritten"
+
+
+async def test_options_route_does_not_run_country_backfill(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        svc,
+        "backfill_track_artist_countries",
+        lambda **kwargs: calls.append(kwargs) or {"success": True},
+    )
+    resp = await client.get("/api/playlist-rules/options")
+    assert resp.status_code == 200
+    assert calls == [], (
+        "loading the rule modal must not block on the country backfill update"
+    )

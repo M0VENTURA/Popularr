@@ -1739,12 +1739,8 @@ def _manual_rule_service():
 def api_playlist_rules_options():
     try:
         service = _manual_rule_service()
-        # Keep the country picker current from cached artist metadata without
-        # requiring a Navidrome/MusicBrainz call on every page load.
-        try:
-            service.backfill_track_artist_countries(fetch_missing=False)
-        except Exception:
-            pass
+        # Backfilling tracks is an explicit action (Fill Countries) so loading
+        # the rule modal never waits on a large multi-table update.
         return jsonify(service.get_rule_options())
     except Exception as exc:
         logging.error("Playlist rule options failed: %s", exc, exc_info=True)

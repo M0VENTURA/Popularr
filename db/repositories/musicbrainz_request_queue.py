@@ -4,15 +4,84 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Iterator
 
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session, sessionmaker
 
 from db.engine import db_session
 
 logger = logging.getLogger(__name__)
+
+#: The dispatcher thread runs in the same process as HTTP requests and scans,
+#: whose DB pool can be saturated under load. A dedicated one-connection pool
+#: keeps claim/complete state transitions from queueing behind unrelated work.
+_DISPATCH_ENGINE_LOCK = threading.Lock()
+_DISPATCH_ENGINE: Any = None
+_DISPATCH_FACTORY: sessionmaker[Session] | None = None
+_DISPATCH_DISABLED = False
+
+
+def _dispatcher_session_factory() -> sessionmaker[Session] | None:
+    global _DISPATCH_ENGINE, _DISPATCH_FACTORY, _DISPATCH_DISABLED
+    if _DISPATCH_DISABLED:
+        return None
+    if _DISPATCH_FACTORY is not None:
+        return _DISPATCH_FACTORY
+    with _DISPATCH_ENGINE_LOCK:
+        if _DISPATCH_DISABLED:
+            return None
+        if _DISPATCH_FACTORY is not None:
+            return _DISPATCH_FACTORY
+        try:
+            from db import engine as db_engine
+
+            main_engine = db_engine.get_engine()
+            if main_engine.dialect.name != "postgresql":
+                _DISPATCH_DISABLED = True
+                return None
+            url = db_engine.db_settings.sync_url
+            _DISPATCH_ENGINE = create_engine(
+                url,
+                pool_size=1,
+                max_overflow=0,
+                pool_timeout=10,
+                pool_recycle=db_engine.db_settings.db_pool_recycle_seconds,
+                connect_args=db_engine._build_connect_args(url),
+            )
+            _DISPATCH_FACTORY = sessionmaker(
+                bind=_DISPATCH_ENGINE, expire_on_commit=False
+            )
+            return _DISPATCH_FACTORY
+        except Exception as exc:
+            logger.debug(
+                "MusicBrainz queue dedicated dispatcher pool unavailable",
+                extra={"error": str(exc)},
+            )
+            _DISPATCH_DISABLED = True
+            return None
+
+
+@contextmanager
+def _queue_dispatcher_session() -> Iterator[Session]:
+    factory = _dispatcher_session_factory()
+    if factory is None:
+        with db_session() as session:
+            yield session
+        return
+    session = factory()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
 
 #: Allowance for small clock differences between app processes when deciding
 #: whether an in-flight row is legitimately live. Anything further in the
@@ -212,7 +281,7 @@ def promote_request_priority(request_id: str, priority: int) -> bool:
 def requeue_request(request_id: str) -> bool:
     """Return a claimed-but-not-executed row to pending without losing it."""
     try:
-        with db_session() as session:
+        with _queue_dispatcher_session() as session:
             result = session.execute(
                 text(
                     "UPDATE musicbrainz_request_queue "
@@ -286,8 +355,16 @@ def claim_request(request_id: str, *, lease_seconds: float | None = None) -> boo
     lease = running_lease_seconds() if lease_seconds is None else float(lease_seconds)
     stale_before = now - timedelta(seconds=lease)
     future_limit = now + _FUTURE_SKEW
+    started_at_mono = time.monotonic()
     try:
-        with db_session() as session:
+        with _queue_dispatcher_session() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                # Serialise competing dispatcher processes: the NOT EXISTS
+                # check alone is not atomic across workers at READ COMMITTED.
+                session.execute(
+                    text("SELECT pg_advisory_xact_lock(:key)"),
+                    {"key": 0x4D425155455545},
+                )
             result = session.execute(
                 text(
                     "UPDATE musicbrainz_request_queue "
@@ -309,8 +386,23 @@ def claim_request(request_id: str, *, lease_seconds: float | None = None) -> boo
                 },
             )
             session.commit()
-            return int(result.rowcount or 0) > 0
-    except Exception:
+            claimed = int(result.rowcount or 0) > 0
+        elapsed = time.monotonic() - started_at_mono
+        if elapsed > 2.0:
+            logger.warning(
+                "MusicBrainz queue claim was slow",
+                extra={
+                    "request_id": request_id,
+                    "elapsed_s": round(elapsed, 2),
+                    "claimed": claimed,
+                },
+            )
+        return claimed
+    except Exception as exc:
+        logger.warning(
+            "MusicBrainz queue claim failed",
+            extra={"request_id": request_id, "error": str(exc)},
+        )
         return False
 
 
@@ -336,9 +428,10 @@ def complete_request(
         "error": error,
         "completed_at": _utcnow(),
     }
+    started_at_mono = time.monotonic()
     for attempt in range(3):
         try:
-            with db_session() as session:
+            with _queue_dispatcher_session() as session:
                 result_obj = session.execute(
                     text(
                         "UPDATE musicbrainz_request_queue "
@@ -351,6 +444,15 @@ def complete_request(
                 rowcount = int(result_obj.rowcount or 0)
                 session.commit()
                 if rowcount > 0:
+                    elapsed = time.monotonic() - started_at_mono
+                    if elapsed > 2.0:
+                        logger.warning(
+                            "MusicBrainz queue completion was slow",
+                            extra={
+                                "request_id": request_id,
+                                "elapsed_s": round(elapsed, 2),
+                            },
+                        )
                     return True
                 current = session.execute(
                     text(
@@ -375,6 +477,7 @@ def complete_request(
                 extra={
                     "request_id": request_id,
                     "attempt": attempt + 1,
+                    "elapsed_s": round(time.monotonic() - started_at_mono, 2),
                     "error": str(exc),
                 },
             )
@@ -391,7 +494,7 @@ def force_complete_request(
 ) -> bool:
     """Last-resort completion when the normal guarded update fails."""
     try:
-        with db_session() as session:
+        with _queue_dispatcher_session() as session:
             result_obj = session.execute(
                 text(
                     "UPDATE musicbrainz_request_queue "
@@ -455,7 +558,7 @@ def cleanup_old_rows(cutoff: str) -> int:
     future_limit = now + _FUTURE_SKEW
     pending_cutoff = now - _pending_ttl()
     try:
-        with db_session() as session:
+        with _queue_dispatcher_session() as session:
             result = session.execute(
                 text(
                     "DELETE FROM musicbrainz_request_queue "
