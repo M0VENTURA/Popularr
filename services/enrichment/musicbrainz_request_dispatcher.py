@@ -298,6 +298,18 @@ def _max_wait_seconds(timeout: float | None) -> float:
     return max(10.0, configured, float(timeout or 0.0) + 60.0)
 
 
+def _queue_wait_status(
+    row: dict | None,
+    read_ok: bool,
+    previous: str = "",
+) -> str:
+    if not read_ok:
+        return "unreadable"
+    if row is None:
+        return "missing"
+    return str(row.get("status") or "").strip().lower() or previous or "pending"
+
+
 def submit_and_wait(
     client,
     endpoint: str,
@@ -412,10 +424,9 @@ def submit_and_wait(
     try:
         while True:
             check_cancelled()
-            row = repo.get_request(request_id)
-            status = ""
+            row, read_ok = repo.try_get_request(request_id)
+            status = _queue_wait_status(row, read_ok)
             if row is not None:
-                status = str(row.get("status") or "").lower()
                 if status == "done":
                     return _decode_done(row.get("result"))
                 if status in ("failed", "cancelled"):
@@ -445,9 +456,10 @@ def submit_and_wait(
             if now - wait_logged_at >= 30.0:
                 wait_logged_at = now
                 try:
-                    fresh = repo.get_request(request_id)
+                    fresh, fresh_ok = repo.try_get_request(request_id)
+                    status = _queue_wait_status(fresh, fresh_ok, status)
                     if fresh is not None:
-                        fresh_status = str(fresh.get("status") or "").lower()
+                        fresh_status = status
                         if fresh_status == "done":
                             return _decode_done(fresh.get("result"))
                         if fresh_status in ("failed", "cancelled"):
@@ -456,9 +468,8 @@ def submit_and_wait(
                                 error=str(fresh.get("error") or "") or None,
                             )
                             return {}
-                        status = fresh_status
                 except Exception:
-                    pass
+                    status = "unreadable"
                 try:
                     from api_clients.musicbrainz_http import circuit_remaining_seconds
                     from helpers.logging_config import log_musicbrainz
@@ -475,7 +486,7 @@ def submit_and_wait(
                         endpoint=endpoint_text,
                         priority=priority,
                         elapsed_s=round(now - wait_started, 1),
-                        status=status or "missing",
+                        status=status or "unknown",
                         running=bool(_active),
                         breaker_remaining_s=_breaker_s,
                         running_id=_active.get("request_id") or "",

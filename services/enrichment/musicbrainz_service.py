@@ -3181,63 +3181,70 @@ def _lookup_existing_mbid(existing_mbid: str, artist: str, album: str) -> dict[s
     client = get_shared_mb_client()
     context = {"existing_mbid": existing_mbid, "artist": artist, "album": album}
 
-    try:
-        data = _call_with_heartbeat(
-            "album.existing_release_get",
-            client.get_release,
-            existing_mbid,
-            inc="artist-credits+release-groups+media",
-            log_context=context,
-        )
-        if data:
-            group = data.get("release-group") or {}
-            mb_track_count = sum(
-                _as_int(m.get("track-count"), 0)
-                for m in (data.get("media") or [])
-                if isinstance(m, dict)
+    def _try_release() -> dict[str, Any] | None:
+        try:
+            data = _call_with_heartbeat(
+                "album.existing_release_get",
+                client.get_release,
+                existing_mbid,
+                inc="artist-credits+release-groups+media",
+                log_context=context,
             )
-            return {
-                "mbid": existing_mbid,
-                "title": group.get("title") or data.get("title", album),
-                "artist": primary_album_artist(data.get("artist-credit") or []) or artist,
-                "primary_type": group.get("primary-type", "Album"),
-                "secondary_types": _parse_secondary_types(group.get("secondary-types")),
-                "first_release_date": group.get("first-release-date") or data.get("date") or "",
-                "cover_art_url": _cover_art_url(str(group.get("id") or ""), existing_mbid),
-                "confidence": 1.0,
-                "source": "musicbrainz",
-                "is_stored_mbid": True,
-                "mbid_type": "release",
-                "track_count": mb_track_count,
-            }
-    except Exception:
-        pass
+            if data:
+                group = data.get("release-group") or {}
+                mb_track_count = sum(
+                    _as_int(m.get("track-count"), 0)
+                    for m in (data.get("media") or [])
+                    if isinstance(m, dict)
+                )
+                return {
+                    "mbid": existing_mbid,
+                    "title": group.get("title") or data.get("title", album),
+                    "artist": primary_album_artist(data.get("artist-credit") or []) or artist,
+                    "primary_type": group.get("primary-type", "Album"),
+                    "secondary_types": _parse_secondary_types(group.get("secondary-types")),
+                    "first_release_date": group.get("first-release-date") or data.get("date") or "",
+                    "cover_art_url": _cover_art_url(str(group.get("id") or ""), existing_mbid),
+                    "confidence": 1.0,
+                    "source": "musicbrainz",
+                    "is_stored_mbid": True,
+                    "mbid_type": "release",
+                    "track_count": mb_track_count,
+                }
+        except Exception:
+            return None
+        return None
 
-    try:
-        data = _call_with_heartbeat(
-            "album.existing_release_group_get",
-            client.get_release_group,
-            existing_mbid,
-            inc="artist-credits",
-            log_context=context,
-        )
-        if data:
-            return {
-                "mbid": existing_mbid,
-                "title": data.get("title", album),
-                "artist": _mb_artist_credit_name(data.get("artist-credit") or []) or artist,
-                "primary_type": data.get("primary-type", "Album"),
-                "secondary_types": _parse_secondary_types(data.get("secondary-types")),
-                "first_release_date": data.get("first-release-date", ""),
-                "cover_art_url": _cover_art_url(existing_mbid),
-                "confidence": 1.0,
-                "source": "musicbrainz",
-                "is_stored_mbid": True,
-                "mbid_type": "release-group",
-            }
-    except Exception:
-        pass
-    return None
+    def _try_group() -> dict[str, Any] | None:
+        try:
+            data = _call_with_heartbeat(
+                "album.existing_release_group_get",
+                client.get_release_group,
+                existing_mbid,
+                inc="artist-credits",
+                log_context=context,
+            )
+            if data:
+                return {
+                    "mbid": existing_mbid,
+                    "title": data.get("title", album),
+                    "artist": _mb_artist_credit_name(data.get("artist-credit") or []) or artist,
+                    "primary_type": data.get("primary-type", "Album"),
+                    "secondary_types": _parse_secondary_types(data.get("secondary-types")),
+                    "first_release_date": data.get("first-release-date", ""),
+                    "cover_art_url": _cover_art_url(existing_mbid),
+                    "confidence": 1.0,
+                    "source": "musicbrainz",
+                    "is_stored_mbid": True,
+                    "mbid_type": "release-group",
+                }
+        except Exception:
+            return None
+        return None
+
+    if _album_mbid_role(artist, album, existing_mbid) == "release_group":
+        return _try_group() or _try_release()
+    return _try_release() or _try_group()
 
 
 def lookup_musicbrainz_album(artist: str, album: str, existing_mbid: str = "") -> dict[str, Any]:
@@ -4467,6 +4474,50 @@ def release_group_tracklist_passes(
     )
     return similarity >= threshold, similarity
 
+def _album_mbid_role(artist: str, album: str, mbid: str) -> str:
+    """Return ``"release"``, ``"release_group"`` or ``""`` from local rows.
+
+    MusicBrainz release and release-group ids are both UUIDs, so the client
+    cannot tell them apart syntactically. Local tracks usually store both
+    columns; reading the role first avoids a guaranteed 404 on the wrong
+    endpoint. A missing column set (old SQLite test schemas) degrades to "".
+    """
+    value = str(mbid or "").strip().lower()
+    if not value:
+        return ""
+    try:
+        from db.engine import db_session
+        from sqlalchemy import text
+
+        with db_session() as session:
+            row = session.execute(
+                text(
+                    "SELECT "
+                    "  COALESCE(MAX(CASE "
+                    "    WHEN LOWER(TRIM(COALESCE(musicbrainz_releasegroupid, ''))) = :mbid "
+                    "    THEN 1 ELSE 0 END), 0) AS is_group, "
+                    "  COALESCE(MAX(CASE "
+                    "    WHEN LOWER(TRIM(COALESCE(NULLIF(musicbrainz_album_mbid, ''), "
+                    "                              musicbrainz_albumid, ''))) = :mbid "
+                    "    THEN 1 ELSE 0 END), 0) AS is_release "
+                    "FROM tracks "
+                    "WHERE LOWER(TRIM(COALESCE(NULLIF(album_artist, ''), artist))) = LOWER(:artist) "
+                    "  AND LOWER(TRIM(COALESCE(album, ''))) = LOWER(:album)"
+                ),
+                {"mbid": value, "artist": str(artist or ""), "album": str(album or "")},
+            ).first()
+        if row is not None:
+            is_group = int(row[0] or 0)
+            is_release = int(row[1] or 0)
+            if is_group:
+                return "release_group"
+            if is_release:
+                return "release"
+    except Exception:
+        return ""
+    return ""
+
+
 def compare_musicbrainz_release(
     artist: str,
     album: str,
@@ -4517,21 +4568,42 @@ def compare_musicbrainz_release(
             original_track_count = None
         else:
             client = get_shared_mb_client()
-            try:
-                direct = _call_with_heartbeat(
-                    "compare.direct_release_get",
-                    client.get_release,
-                    release_group_mbid,
-                    inc="",
-                    timeout=8.0,
-                    log_context=context,
-                )
-            except Exception:
-                direct = None
+            mbid_role = _album_mbid_role(artist, album, release_group_mbid)
+            is_group_mbid = mbid_role == "release_group"
+            if mbid_role != "release" and callable(
+                getattr(client, "get_release_group", None)
+            ):
+                if not is_group_mbid:
+                    try:
+                        group_probe = _call_with_heartbeat(
+                            "compare.release_group_get",
+                            client.get_release_group,
+                            release_group_mbid,
+                            inc="",
+                            timeout=8.0,
+                            log_context=context,
+                        )
+                    except Exception:
+                        group_probe = None
+                    if group_probe and group_probe.get("id"):
+                        is_group_mbid = True
+            direct = None
+            if not is_group_mbid:
+                try:
+                    direct = _call_with_heartbeat(
+                        "compare.direct_release_get",
+                        client.get_release,
+                        release_group_mbid,
+                        inc="",
+                        timeout=8.0,
+                        log_context=context,
+                    )
+                except Exception:
+                    direct = None
 
-            # The direct lookup is an existence check. Background callers wait for
-            # the breaker window inside the HTTP client, so only a genuine empty
-            # result should fall through to best-release resolution.
+            # The existence check only confirms a concrete release. Background
+            # callers wait for the breaker window inside the HTTP client, so only
+            # a genuine empty result falls through to best-release resolution.
             if direct and direct.get("id"):
                 release_id = release_group_mbid
             else:

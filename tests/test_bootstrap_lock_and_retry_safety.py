@@ -94,6 +94,14 @@ class TestParseRetryAfter:
         assert "parse_retry_after(retry_after" in source
         assert "min(float(retry_after)" not in source
 
+    def test_local_backoff_is_jittered(self, monkeypatch) -> None:
+        hu = http_utils()
+        monkeypatch.setattr(hu.random, "uniform", lambda _a, _b: 1.1)
+        assert hu._backoff_with_jitter(2.0) == pytest.approx(2.2)
+        assert hu._backoff_with_jitter(0.0) == 0.0
+        source = inspect.getsource(hu._RetryTransport.handle_request)
+        assert "_backoff_with_jitter(backoff)" in source
+
 
 # ---------------------------------------------------------------------------
 # 2. Private / loopback host detection

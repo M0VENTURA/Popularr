@@ -296,3 +296,35 @@ def test_delete_tracks_by_id_raises_instead_of_swallowing_errors():
 
     with pytest.raises(RuntimeError):
         delete_tracks_by_id({"z1"}, context="probe", session=_Boom())
+
+
+def test_delete_tracks_by_id_chunks_and_skips_locked_rows_on_postgres(monkeypatch):
+    import db.repositories.tracks as tracks_repo
+
+    statements: list[str] = []
+
+    class _Result:
+        rowcount = 2
+
+    class _Dialect:
+        name = "postgresql"
+
+    class _Bind:
+        dialect = _Dialect()
+
+    class _Session:
+        def get_bind(self):
+            return _Bind()
+
+        def execute(self, statement, _params=None):
+            statements.append(str(statement))
+            return _Result()
+
+    monkeypatch.setattr(tracks_repo, "_DELETE_TRACKS_CHUNK_SIZE", 2)
+    deleted = tracks_repo.delete_tracks_by_id(
+        {"a", "b", "c", "d", "e"}, context="probe", session=_Session()
+    )
+
+    assert deleted == 6
+    assert len(statements) == 3
+    assert all("FOR UPDATE SKIP LOCKED" in sql for sql in statements)

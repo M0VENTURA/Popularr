@@ -520,7 +520,12 @@ def force_complete_request(
         return False
 
 
-def get_request(request_id: str) -> dict[str, Any] | None:
+def try_get_request(request_id: str) -> tuple[dict[str, Any] | None, bool]:
+    """Return ``(row, read_ok)``.
+
+    ``read_ok=False`` means the read itself failed (transient DB error) and is
+    deliberately distinct from ``(None, True)`` — a confirmed absent row.
+    """
     try:
         with db_session() as session:
             row = session.execute(
@@ -531,9 +536,14 @@ def get_request(request_id: str) -> dict[str, Any] | None:
                 ),
                 {"request_id": request_id},
             ).mappings().first()
-        return dict(row) if row else None
+        return (dict(row) if row else None), True
     except Exception:
-        return None
+        return None, False
+
+
+def get_request(request_id: str) -> dict[str, Any] | None:
+    row, _read_ok = try_get_request(request_id)
+    return row
 
 
 def cancel_request(request_id: str) -> None:

@@ -204,6 +204,14 @@ class TestParentRollupPlaylists:
         ])
         assert {"gr4", "ar4"} <= set(lists.get("Rock - Top Tracks", [])), lists
 
+    def test_sparse_child_reaches_intermediate_parent_and_root(self, fs, builder, monkeypatch):
+        lists = _run(fs, builder, monkeypatch, [
+            _row("tt4", 4, "Technical Thrash Metal"),
+        ])
+        assert "tt4" in lists.get("Thrash Metal - Top Tracks", []), lists
+        assert "tt4" in lists.get("Heavy Metal - Top Tracks", []), lists
+        assert "tt4" in lists.get("Metal - Top Tracks", []), lists
+
     def test_post_hardcore_and_screamo_stay_out_of_punk(self, fs, builder, monkeypatch):
         lists = _run(fs, builder, monkeypatch, [
             _row("ph4", 4, "Post-Hardcore"),

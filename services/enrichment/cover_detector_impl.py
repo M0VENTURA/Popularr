@@ -190,6 +190,44 @@ _WORK_RECORDING_CACHE_MAX = 64
 #: Sentinel so a cached EMPTY browse (inconclusive) is not re-fetched.
 _MISS = object()
 
+#: Process-wide artist lookups shared by every per-album detector instance.
+#: The instance caches only span one album/pass, so the same artist (and the
+#: same artist-rel payload) was re-searched for every album in a scan.
+_ARTIST_LOOKUP_CACHE_TTL_SECONDS = 6 * 60 * 60
+_ARTIST_LOOKUP_CACHE_MAX = 2048
+_PROCESS_ARTIST_RELS_CACHE: "OrderedDict[str, tuple[float, list[dict[str, str]]]]" = OrderedDict()
+_PROCESS_BAND_MEMBERS_CACHE: "OrderedDict[str, tuple[float, list[str]]]" = OrderedDict()
+_ARTIST_CACHE_LOCK = threading.Lock()
+
+
+def _artist_cache_get(cache: "OrderedDict[str, tuple[float, Any]]", key: str) -> Any:
+    now = time.monotonic()
+    with _ARTIST_CACHE_LOCK:
+        entry = cache.get(key)
+        if entry is None:
+            return _MISS
+        cached_at, value = entry
+        if now - cached_at >= _ARTIST_LOOKUP_CACHE_TTL_SECONDS:
+            cache.pop(key, None)
+            return _MISS
+        cache.move_to_end(key)
+        return copy.deepcopy(value)
+
+
+def _artist_cache_set(cache: "OrderedDict[str, tuple[float, Any]]", key: str, value: Any) -> None:
+    with _ARTIST_CACHE_LOCK:
+        cache[key] = (time.monotonic(), copy.deepcopy(value))
+        cache.move_to_end(key)
+        while len(cache) > _ARTIST_LOOKUP_CACHE_MAX:
+            cache.popitem(last=False)
+
+
+def _clear_process_artist_caches() -> None:
+    with _ARTIST_CACHE_LOCK:
+        _PROCESS_ARTIST_RELS_CACHE.clear()
+        _PROCESS_BAND_MEMBERS_CACHE.clear()
+
+
 _WRITER_RELATION_TYPES = frozenset({"composer", "writer", "lyricist"})
 
 
@@ -3473,6 +3511,11 @@ class CoverDetector:
             cached = self._artist_band_cache.get(artist_id)
         if cached is not None:
             return cached
+        process_cached = _artist_cache_get(_PROCESS_ARTIST_RELS_CACHE, artist_id)
+        if process_cached is not _MISS:
+            with self._mem_lock:
+                self._artist_band_cache[artist_id] = process_cached
+            return copy.deepcopy(process_cached)
         if artist_id in getattr(self, "_pass_failed_artist_ids", set()):
             return []
         bands: list[dict[str, str]] = []
@@ -3507,6 +3550,8 @@ class CoverDetector:
         if bands or clean_answer:
             with self._mem_lock:
                 self._artist_band_cache[artist_id] = bands
+            if clean_answer:
+                _artist_cache_set(_PROCESS_ARTIST_RELS_CACHE, artist_id, bands)
         else:
             self._pass_failed_artist_ids.add(artist_id)
         return bands
@@ -5358,21 +5403,34 @@ class CoverDetector:
     def _get_band_members(self, artist: str) -> list[str]:
         if not artist:
             return []
+        process_key = str(artist).strip().casefold()
         with self._mem_lock:
             cached = self._band_members_cache.get(artist)
         if cached is not None:
             return cached
+        process_cached = _artist_cache_get(_PROCESS_BAND_MEMBERS_CACHE, process_key)
+        if process_cached is not _MISS:
+            with self._mem_lock:
+                self._band_members_cache[artist] = list(process_cached)
+            return list(process_cached)
         if artist in getattr(self, "_pass_band_member_attempted", set()):
             return []
 
+        drops_before = self._drops_seen()
+        lookup_clean = True
         members: list[str] = []
         try:
-            results = self._mb_call(
+            raw_results = self._mb_call(
                 lambda: self.mb.search_artists(
                     f'artist:"{escape_lucene_special_chars(artist)}"', limit=3
                 ),
                 label="search_artists",
-            ) or []
+            )
+            if raw_results is None:
+                lookup_clean = False
+                results = []
+            else:
+                results = raw_results
             for result in results:
                 if not _same_artist(result.get("name", ""), artist):
                     continue
@@ -5383,7 +5441,11 @@ class CoverDetector:
                     lambda: self.mb.get_artist(artist_mbid, inc="artist-rels") or {},
                     label="get_artist",
                 )
-                details = _ngs_relations(raw_details or {})
+                if raw_details is None:
+                    lookup_clean = False
+                    details = {}
+                else:
+                    details = _ngs_relations(raw_details)
                 for rel in details.get("artist-relation-list", []) or []:
                     if str(rel.get("type", "")).lower() in {"member of band", "member", "is person"}:
                         rel_artist = rel.get("artist") or {}
@@ -5396,15 +5458,22 @@ class CoverDetector:
                                 members.append(str(candidate).strip())
                 break
         except Exception as exc:
+            lookup_clean = False
             logger.debug("Failed to fetch band members", artist=artist, error=str(exc))
 
-        # Only cache non-empty lists so a rate-limited request doesn't poison
-        # writer-vs-band checks for the rest of the scan. Empty/failed answers
-        # are still remembered for THIS pass, so a flaky artist endpoint is not
-        # hammered once per writer/track on the album.
+        clean_answer = (
+            lookup_clean
+            and self._drops_seen() == drops_before
+            and _mb_circuit_remaining() <= 0
+        )
+        # Only cache non-empty lists in the instance so a rate-limited request
+        # doesn't poison writer-vs-band checks for the rest of the scan. A
+        # clean empty answer is safe to remember process-wide for the TTL.
         if members:
             with self._mem_lock:
                 self._band_members_cache[artist] = members
+        if clean_answer:
+            _artist_cache_set(_PROCESS_BAND_MEMBERS_CACHE, process_key, members)
         else:
             self._pass_band_member_attempted.add(artist)
         return members

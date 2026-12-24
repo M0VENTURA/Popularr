@@ -567,6 +567,7 @@ def playlist_membership_genres(
     *,
     scores: dict[str, Any] | None = None,
     include_ancestors: bool = True,
+    include_roots: bool = False,
 ) -> list[str]:
     """Playlist-membership genres: the direct pool PLUS its vocabulary ancestors.
 
@@ -578,10 +579,12 @@ def playlist_membership_genres(
 
     The direct genres keep their own ``limit`` and ``MAX_POOL_GENRES`` clamp.
     Ancestors are appended after them, nearest first, and never displace a
-    direct genre. **Roots (specificity 0) are excluded**: the existing
-    parent-rollup pass already builds Metal/Punk/Rock playlists, and adding them
-    here too pushed the same track twice. ``include_ancestors=False`` (the
-    parent-rollup switch is off) returns the leaf pool exactly.
+    direct genre. **Roots (specificity 0) are excluded by default**: the
+    existing parent-rollup pass already builds Metal/Punk/Rock playlists, and
+    adding them here too pushed the same track twice. ``include_roots=True``
+    serves user-authored rules that explicitly select a root genre.
+    ``include_ancestors=False`` (the parent-rollup switch is off) returns the
+    leaf pool exactly.
 
     The final ``genres`` value written to the track is unchanged; this is
     membership only. Use ``playlist_pool_genres`` where the exact list is wanted
@@ -620,16 +623,26 @@ def playlist_membership_genres(
         except Exception:
             continue
         blocked_ancestors = ancestor_exclusions.get(genre_id, frozenset())
+        blocked_branch = False
         for ancestor_id in ancestors:
             if ancestor_id in blocked_ancestors:
+                blocked_branch = True
+                continue
+            if blocked_branch:
                 continue
             ancestor = vocab.genres.get(ancestor_id)
             display = str(getattr(ancestor, "display", "") or "").strip()
             if not display or not is_playlist_pool_genre(display):
                 continue
             # Roots are supplied by the parent-rollup pass; adding them here
-            # duplicates the same playlist entry.
-            if ancestor is None or int(getattr(ancestor, "specificity", 0) or 0) <= 0:
+            # duplicates the same playlist entry unless a rule asks for them.
+            if (
+                ancestor is None
+                or (
+                    not include_roots
+                    and int(getattr(ancestor, "specificity", 0) or 0) <= 0
+                )
+            ):
                 continue
             # ⭐ SAME-FAMILY ANCESTORS ONLY. A parent edge can also express a
             # cross-family relationship (Alternative Metal descends from Metal

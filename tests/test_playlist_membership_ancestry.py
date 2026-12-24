@@ -56,3 +56,23 @@ def test_hardcore_metal_is_not_hardcore_punk():
     membership = playlist_membership_genres("Hardcore", limit=4)
     assert "Hardcore" in membership
     assert "Hardcore Punk" not in membership
+
+
+def test_intermediate_parents_are_used_before_the_root():
+    membership = playlist_membership_genres("Technical Thrash Metal", limit=4)
+
+    assert "Technical Thrash Metal" in membership
+    assert "Thrash Metal" in membership
+    assert "Heavy Metal" in membership
+    assert "Metal" not in membership
+
+
+def test_include_roots_supports_rule_matching_without_cross_family_leaks():
+    membership = playlist_membership_genres(
+        "Technical Thrash Metal", include_roots=True
+    )
+
+    assert "Thrash Metal" in membership
+    assert "Heavy Metal" in membership
+    assert "Metal" in membership
+    assert "Rock" not in membership

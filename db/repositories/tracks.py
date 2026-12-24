@@ -243,13 +243,22 @@ def get_current_track_rating(track_id: str) -> int:
     return 0
 
 
+_DELETE_TRACKS_CHUNK_SIZE = 250
+
+
 def delete_tracks_by_id(track_ids: Set[str], *, context: str, session: Any | None = None) -> int:
     """Delete tracks by ID.
 
+    Large stale-artist cleanups can hold thousands of ids; one ``DELETE ...
+    WHERE id IN (...)`` statement timed out on PostgreSQL and rolled the whole
+    cleanup back. Chunking bounds each statement, and on PostgreSQL
+    ``FOR UPDATE SKIP LOCKED`` leaves rows held by a concurrent Navidrome
+    import for the next pass instead of waiting on them.
+
     Args:
         track_ids: Set of track IDs to delete.
-        context: Description for logging (e.g. artist name).
-        session: Optional SQLAlchemy session. If None, creates one.
+        context: Description for logging (e.g., artist name).
+        session: Optional SQLAlchemy session. If None, opens one per chunk.
 
     Returns:
         Number of rows ACTUALLY deleted.
@@ -261,31 +270,52 @@ def delete_tracks_by_id(track_ids: Set[str], *, context: str, session: Any | Non
             violation, dropped connection, lock) therefore looked identical to
             a successful no-op and deleted rows stayed in the database.
     """
-    if not track_ids:
+    ids = list(dict.fromkeys(str(tid) for tid in track_ids or [] if str(tid or "").strip()))
+    if not ids:
         return 0
 
-    def _do_delete(sess):
-        placeholders = ", ".join([f":id_{i}" for i in range(len(track_ids))])
-        params = {f"id_{i}": tid for i, tid in enumerate(track_ids)}
-        result = sess.execute(text(f"DELETE FROM tracks WHERE id IN ({placeholders})"), params)
+    def _delete_chunk(sess: Any, chunk: list[str]) -> int:
+        placeholders = ", ".join([f":id_{i}" for i in range(len(chunk))])
+        params = {f"id_{i}": tid for i, tid in enumerate(chunk)}
+        is_postgres = False
+        get_bind = getattr(sess, "get_bind", None)
+        if callable(get_bind):
+            try:
+                is_postgres = sess.get_bind().dialect.name == "postgresql"
+            except Exception:
+                is_postgres = False
+        if is_postgres:
+            statement = text(
+                f"WITH locked AS ("
+                f"  SELECT id FROM tracks WHERE id IN ({placeholders}) "
+                f"  FOR UPDATE SKIP LOCKED"
+                f") DELETE FROM tracks WHERE id IN (SELECT id FROM locked)"
+            )
+        else:
+            statement = text(f"DELETE FROM tracks WHERE id IN ({placeholders})")
+        result = sess.execute(statement, params)
         # Report the real row count: a DELETE that matched nothing must not be
-        # counted as a successful removal of len(track_ids) tracks.
+        # counted as a successful removal of len(chunk) tracks.
         try:
-            return int(result.rowcount)
+            return int(result.rowcount or 0)
         except Exception:
-            return len(track_ids)
+            return len(chunk)
 
+    deleted = 0
+    step = max(1, int(_DELETE_TRACKS_CHUNK_SIZE))
     if session is not None:
-        deleted = _do_delete(session)
+        for start in range(0, len(ids), step):
+            deleted += _delete_chunk(session, ids[start:start + step])
     else:
-        with db_session() as sess:
-            deleted = _do_delete(sess)
+        for start in range(0, len(ids), step):
+            with db_session() as sess:
+                deleted += _delete_chunk(sess, ids[start:start + step])
 
-    _expected = len(track_ids)
+    _expected = len(ids)
     if deleted < _expected:
         logger.warning(
             "delete_tracks_by_id removed fewer rows than requested for %s: "
-            "requested=%s deleted=%s (rows were already gone, or the ids do not match)",
+            "requested=%s deleted=%s (rows were already gone, locked, or the ids do not match)",
             context,
             _expected,
             deleted,

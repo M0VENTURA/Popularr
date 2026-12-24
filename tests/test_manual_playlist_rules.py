@@ -213,6 +213,40 @@ def test_genre_match_all_and_any_work():
     assert [t["id"] for t in svc.generate_rule_tracks(rule_all)] == ["both"]
 
 
+def test_rule_parent_genre_matches_child_genres():
+    _clear_tracks()
+    _insert_track(
+        tid="tech", title="Technical", artist="A", genres="Technical Thrash Metal",
+    )
+    _insert_track(tid="rock", title="Rock", artist="B", genres="Classic Rock")
+    assert [
+        t["id"] for t in svc.generate_rule_tracks(_rule(genres=["Thrash Metal"]))
+    ] == ["tech"]
+    assert [
+        t["id"] for t in svc.generate_rule_tracks(_rule(genres=["Metal"]))
+    ] == ["tech"]
+
+
+def test_rule_options_include_parent_genres_from_children():
+    _clear_tracks()
+    _insert_track(
+        tid="tech", title="Technical", artist="A", genres="Technical Thrash Metal",
+    )
+    options = svc.get_rule_options()
+    assert "Thrash Metal" in options["genres"]
+    assert "Metal" in options["genres"]
+
+
+def test_rule_direct_genre_match_survives_ancestry_expansion():
+    _clear_tracks()
+    _insert_track(
+        tid="xmas", title="Holiday Song", artist="A", genres="Christmas; Rock",
+    )
+    assert [
+        t["id"] for t in svc.generate_rule_tracks(_rule(genres=["Christmas"]))
+    ] == ["xmas"]
+
+
 def test_save_list_and_delete_rule_round_trip():
     _clear_tracks()
     saved = svc.save_rule(_rule(genres=["Gothic Metal"], countries=["Germany"]))

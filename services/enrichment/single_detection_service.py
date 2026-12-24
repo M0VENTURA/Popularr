@@ -21,6 +21,7 @@ import json
 import os
 import re
 import threading
+import time
 from datetime import datetime
 from statistics import median as stat_median
 from typing import Any
@@ -59,8 +60,9 @@ logger = structlog.get_logger(__name__)
 
 _CACHE_LOCK = threading.Lock()
 _lb_artist_context_cache: dict[str, dict[str, Any]] = {}
-_mb_single_rg_cache: dict[str, list[dict[str, Any]]] = {}
+_mb_single_rg_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _MB_SINGLE_RG_CACHE_MAX = 4000
+_MB_SINGLE_RG_CACHE_TTL_SECONDS = 6 * 60 * 60
 _album_track_count_cache: dict[tuple[str, str], int] = {}
 _album_title_track_cache: dict[tuple[str, str], bool] = {}
 # Per (artist, album) memo for the release-year SELECT, which otherwise runs
@@ -363,26 +365,53 @@ def _is_promo_only_group(group: dict[str, Any]) -> bool:
     return bool(statuses) and all(s == "promotion" for s in statuses)
 
 
+def _mb_search_cache_is_clean(drops_before: int) -> bool:
+    try:
+        from api_clients import musicbrainz_http as _mb
+
+        if int(_mb.circuit_drop_count() or 0) != int(drops_before):
+            return False
+        if float(_mb.circuit_remaining_seconds() or 0.0) > 0.0:
+            return False
+    except Exception:
+        return True
+    return True
+
+
 def _cached_mb_release_group_search(query: str, limit: int, mb_client: Any) -> list[dict[str, Any]]:
+    now = time.monotonic()
     with _CACHE_LOCK:
         cached = _mb_single_rg_cache.get(query)
-    if cached is not None:
-        return cached
-        
+        if cached is not None:
+            cached_at, found = cached
+            if now - cached_at < _MB_SINGLE_RG_CACHE_TTL_SECONDS:
+                return [dict(item) for item in found if isinstance(item, dict)]
+            _mb_single_rg_cache.pop(query, None)
+
+    try:
+        from api_clients import musicbrainz_http as _mb
+
+        drops_before = int(_mb.circuit_drop_count() or 0)
+    except Exception:
+        drops_before = 0
+
     try:
         found = mb_client.search_release_groups(query, limit=limit) or []
     except Exception:
-        found = []
-        
+        return []
+
+    if not _mb_search_cache_is_clean(drops_before):
+        return found
+
+    stored = [dict(item) for item in found if isinstance(item, dict)]
     with _CACHE_LOCK:
-        _mb_single_rg_cache[query] = found
+        _mb_single_rg_cache[query] = (time.monotonic(), stored)
         while len(_mb_single_rg_cache) >= _MB_SINGLE_RG_CACHE_MAX:
             try:
                 _mb_single_rg_cache.pop(next(iter(_mb_single_rg_cache)))
             except (StopIteration, KeyError):
                 break
-                
-    return found
+    return stored
 
 
 def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,

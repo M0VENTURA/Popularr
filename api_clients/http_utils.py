@@ -14,6 +14,7 @@ import datetime
 import ipaddress
 import logging
 import math
+import random
 import ssl
 import time
 import threading
@@ -40,6 +41,16 @@ _POOL_TIMEOUT = 30.0
 _CONNECT_TIMEOUT_SECONDS = 10.0
 _MAX_RETRY_AFTER = 60.0
 _TOTAL_RETRY_WAIT_BUDGET = 40.0
+_RETRY_JITTER_MIN = 0.85
+_RETRY_JITTER_MAX = 1.15
+
+
+def _backoff_with_jitter(backoff: float) -> float:
+    """Spread local retry waits so concurrent callers do not retry in lockstep."""
+    base = max(0.0, float(backoff or 0.0))
+    if base <= 0.0:
+        return 0.0
+    return base * random.uniform(_RETRY_JITTER_MIN, _RETRY_JITTER_MAX)
 
 
 # ---------------------------------------------------------------------------
@@ -407,11 +418,13 @@ class _RetryTransport(httpx.BaseTransport):
             # In-process only: the shared limiter's own flock spans the whole
             # deployment, so this is not a second budget.
             if attempt_no > 1:
-                retry_provider = {
-                    "musicbrainz.org": "musicbrainz",
-                    "api.listenbrainz.org": "listenbrainz",
-                    "labs.api.listenbrainz.org": "listenbrainz",
-                }.get((host or "").lower())
+                retry_host = (host or "").lower()
+                if retry_host == "musicbrainz.org":
+                    retry_provider = "musicbrainz"
+                elif retry_host in ("api.listenbrainz.org", "labs.api.listenbrainz.org"):
+                    retry_provider = "listenbrainz"
+                else:
+                    retry_provider = ""
                 if retry_provider:
                     _throttle_shared(retry_provider)
 
@@ -517,9 +530,11 @@ class _RetryTransport(httpx.BaseTransport):
             # header falls back to the backoff schedule instead of raising
             # inside the retry policy (see ``parse_retry_after``).
             backoff = min(self._backoff * (2 ** (retry_state.attempt_number - 1)), 60.0)
-            wait = parse_retry_after(retry_after, default=backoff)
-            if wait is None:
-                wait = backoff
+            parsed_wait = parse_retry_after(retry_after, default=None)
+            if parsed_wait is not None:
+                wait = parsed_wait
+            else:
+                wait = _backoff_with_jitter(backoff)
 
             if _retry_waits["total"] + wait > _TOTAL_RETRY_WAIT_BUDGET:
                 raise _RetryBudgetExceeded()

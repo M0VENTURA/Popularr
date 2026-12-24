@@ -794,6 +794,10 @@ _WORK_RECORDINGS_CACHE = _LruCache(max_size=2000)
 #: includes EVERY query param (sorted), so two different queries can never
 #: collide onto one payload.
 _ETAG_CACHE = _LruCache(max_size=2000)
+#: Confirmed HTTP 404 lookups, keyed like the ETag cache. A missing MBID does
+#: not start existing between two tracks of the same scan; re-asking costs a
+#: scarce 1 req/s MusicBrainz slot for the same answer.
+_NOT_FOUND_CACHE = _LruCache(max_size=2000)
 
 
 def _etag_cache_key(endpoint: str, params: dict[str, Any] | None) -> str:
@@ -801,6 +805,18 @@ def _etag_cache_key(endpoint: str, params: dict[str, Any] | None) -> str:
     return "etag::" + endpoint + "::" + "&".join(
         f"{k}={query[k]}" for k in sorted(query)
     )
+
+
+def _lookup_cache_keys(endpoint: str, params: dict[str, Any] | None) -> list[str]:
+    query = dict(params or {})
+    keys = [_etag_cache_key(endpoint, query)]
+    if "fmt" in query:
+        alternate = _etag_cache_key(
+            endpoint, {k: v for k, v in query.items() if k != "fmt"}
+        )
+        if alternate not in keys:
+            keys.append(alternate)
+    return keys
 
 
 def _strict_throttle() -> None:
@@ -852,6 +868,7 @@ class MusicBrainzHttpClient:
         _WORK_DETAIL_CACHE.clear()
         _WORK_RECORDINGS_CACHE.clear()
         _ETAG_CACHE.clear()
+        _NOT_FOUND_CACHE.clear()
 
     def is_available(self) -> bool:
         return not _breaker_open()
@@ -938,6 +955,8 @@ class MusicBrainzHttpClient:
     #: hours, so this collapses the repeat lookups WITHIN one run (the expensive
     #: part) without ever hiding a change across runs.
     _ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS = 3600.0
+    #: How long a confirmed 404 is remembered without a request.
+    _NOT_FOUND_TTL_SECONDS = 6 * 3600.0
 
     def get(self, endpoint: str, *, params: dict[str, Any] | None = None,
             timeout: float | None = None) -> dict[str, Any]:
@@ -976,14 +995,26 @@ class MusicBrainzHttpClient:
         )
         if self.enabled:
             try:
-                _cache_keys = [_etag_cache_key(endpoint, params)]
-                if "fmt" in params:
-                    _cache_keys.append(
-                        _etag_cache_key(
-                            endpoint,
-                            {k: v for k, v in params.items() if k != "fmt"},
+                _cache_keys = _lookup_cache_keys(endpoint, params)
+                _not_found_at = None
+                for _cache_key in _cache_keys:
+                    _not_found_at = _NOT_FOUND_CACHE.get(_cache_key)
+                    if _not_found_at is not None:
+                        break
+                if _not_found_at is not None:
+                    _not_found_age = time.monotonic() - float(_not_found_at or 0.0)
+                    if _not_found_age < self._NOT_FOUND_TTL_SECONDS:
+                        log_musicbrainz_lookup_outcome(
+                            request_id=lookup_id,
+                            outcome="cache_not_found",
+                            endpoint=endpoint,
+                            params=params,
+                            priority=priority,
+                            started=lookup_started,
+                            status_code=404,
+                            result_count=0,
                         )
-                    )
+                        return {}
                 _cache_entry = None
                 for _cache_key in _cache_keys:
                     _cache_entry = _ETAG_CACHE.get(_cache_key)
@@ -1409,6 +1440,11 @@ class MusicBrainzHttpClient:
                 if exc.response.status_code in (400, 404):
                     _reset_transport_failures()
                     _reset_http_failures()
+                    if exc.response.status_code == 404:
+                        try:
+                            _NOT_FOUND_CACHE.set(_etag_key, time.monotonic())
+                        except Exception:
+                            pass
                     logger.debug(
                         "MusicBrainz request not found (permanent)",
                         endpoint=endpoint,

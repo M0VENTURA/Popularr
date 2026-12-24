@@ -48,7 +48,8 @@
     "",
     "Adding an entry is enough to make it selectable; nothing is hardcoded in Python.",
     "v7 notes (genre review 26): built from the CLEAN v5 file. The reviewed v6 draft was NOT used — it carried 10 mojibake sequences (U+00C3 U+00A4 etc) which would have been written straight into file tags, so no v6 content is inherited. Added: pirate_metal, symphonic_death_metal, melodic_thrash. DELIBERATELY NOT CHANGED, because each reverses a tested decision: post_punk stays in the punk family (Punk/Rock and Punk Rock remain ONE genre, one playlist); punk_rock is NOT created for the same reason; and 'indie' is NOT an indie_rock alias — it is used loosely for indie pop, indie folk and singer-songwriters and was removed for that reason.",
-    "v7 measured change (report 26, 69,094 tracks): on 'single_source_ok'. Pagan Metal, Progressive Death Metal, Traditional Doom Metal, Epic Doom Metal, Celtic Metal, Melodic Metalcore and Viking Metal lost 71-100% of their tracks to the SINGLE_SOURCE gate. The evidence exists but MusicBrainz and ListenBrainz share ONE source group, so a two-group gate cannot see it as two voices. The exemption only fires when a DIFFERENT source group independently supports the genre's PARENT or FAMILY (e.g. MusicBrainz 'Traditional Doom Metal' beside Discogs 'Doom Metal'), and artist-only evidence never qualifies. No family support -> the candidate is gated exactly as before."
+    "v7 measured change (report 26, 69,094 tracks): on 'single_source_ok'. Pagan Metal, Progressive Death Metal, Traditional Doom Metal, Epic Doom Metal, Celtic Metal, Melodic Metalcore and Viking Metal lost 71-100% of their tracks to the SINGLE_SOURCE gate. The evidence exists but MusicBrainz and ListenBrainz share ONE source group, so a two-group gate cannot see it as two voices. The exemption only fires when a DIFFERENT source group independently supports the genre's PARENT or FAMILY (e.g. MusicBrainz 'Traditional Doom Metal' beside Discogs 'Doom Metal'), and artist-only evidence never qualifies. No family support -> the candidate is gated exactly as before.",
+    "v7 Wikipedia alignment: added curated, established genre entries and aliases from Wikipedia's List of music genres and styles. Ambiguous, duplicate, non-genre and overly obscure entries were excluded; all parents resolve and hybrids set compose:false unless the combination is a true recipe."
   ],
   "tokenizer": {
     "_comment": [
@@ -1648,6 +1649,146 @@
       "specificity": 3
     },
     {
+      "id": "slacker_rock",
+      "display": "Slacker Rock",
+      "parent": "indie_rock",
+      "specificity": 3
+    },
+    {
+      "id": "art_punk",
+      "display": "Art Punk",
+      "parent": "punk",
+      "specificity": 2
+    },
+    {
+      "id": "beat_music",
+      "display": "Beat Music",
+      "parent": "rock_and_roll",
+      "specificity": 2,
+      "aliases": [
+        "british beat",
+        "merseybeat"
+      ]
+    },
+    {
+      "id": "blackened_death_metal",
+      "display": "Blackened Death Metal",
+      "parents": [
+        "death_metal",
+        "black_metal"
+      ],
+      "specificity": 3,
+      "family": "metal",
+      "compose": false
+    },
+    {
+      "id": "brutal_death_metal",
+      "display": "Brutal Death Metal",
+      "parent": "death_metal",
+      "specificity": 3
+    },
+    {
+      "id": "death_n_roll",
+      "display": "Death 'n' Roll",
+      "parents": [
+        "death_metal",
+        "rock_and_roll"
+      ],
+      "specificity": 3,
+      "family": "metal",
+      "aliases": [
+        "death and roll"
+      ],
+      "compose": false
+    },
+    {
+      "id": "drone_metal",
+      "display": "Drone Metal",
+      "parent": "doom_metal",
+      "specificity": 3
+    },
+    {
+      "id": "garage_punk",
+      "display": "Garage Punk",
+      "parents": [
+        "punk",
+        "garage_rock"
+      ],
+      "specificity": 2,
+      "family": "punk",
+      "compose": false
+    },
+    {
+      "id": "glam_punk",
+      "display": "Glam Punk",
+      "parents": [
+        "punk",
+        "glam_rock"
+      ],
+      "specificity": 3,
+      "family": "punk",
+      "compose": false
+    },
+    {
+      "id": "goregrind",
+      "display": "Goregrind",
+      "parent": "grindcore",
+      "specificity": 3
+    },
+    {
+      "id": "neo_prog",
+      "display": "Neo-Prog",
+      "parent": "progressive_rock",
+      "specificity": 3
+    },
+    {
+      "id": "occult_rock",
+      "display": "Occult Rock",
+      "parents": [
+        "psychedelic_rock",
+        "hard_rock"
+      ],
+      "specificity": 3,
+      "family": "rock",
+      "compose": false
+    },
+    {
+      "id": "powerviolence",
+      "display": "Powerviolence",
+      "parent": "hardcore_punk",
+      "specificity": 3
+    },
+    {
+      "id": "proto_punk",
+      "display": "Proto-Punk",
+      "parent": "rock",
+      "specificity": 2
+    },
+    {
+      "id": "proto_metal",
+      "display": "Proto-Metal",
+      "parent": "heavy_metal",
+      "specificity": 2
+    },
+    {
+      "id": "slam_death_metal",
+      "display": "Slam Death Metal",
+      "parent": "death_metal",
+      "specificity": 3,
+      "aliases": [
+        "slam metal"
+      ]
+    },
+    {
+      "id": "thrashcore",
+      "display": "Thrashcore",
+      "parent": "hardcore_punk",
+      "specificity": 3,
+      "aliases": [
+        "thrash core"
+      ]
+    },
+    {
       "id": "pop",
       "display": "Pop",
       "parent": null,
@@ -1752,7 +1893,8 @@
       "specificity": 2,
       "aliases": [
         "new-wave",
-        "permanent wave"
+        "permanent wave",
+        "new wave music"
       ]
     },
     {
@@ -1872,6 +2014,84 @@
       "family": "electronic"
     },
     {
+      "id": "ambient_pop",
+      "display": "Ambient Pop",
+      "parents": [
+        "pop",
+        "ambient"
+      ],
+      "specificity": 3,
+      "family": "pop",
+      "compose": false
+    },
+    {
+      "id": "avant_pop",
+      "display": "Avant-Pop",
+      "parent": "pop",
+      "specificity": 3,
+      "aliases": [
+        "experimental pop"
+      ]
+    },
+    {
+      "id": "bedroom_pop",
+      "display": "Bedroom Pop",
+      "parent": "pop",
+      "specificity": 3
+    },
+    {
+      "id": "new_romantic",
+      "display": "New Romantic",
+      "parent": "new_wave",
+      "specificity": 3,
+      "aliases": [
+        "new romantics"
+      ]
+    },
+    {
+      "id": "twee_pop",
+      "display": "Twee Pop",
+      "parent": "indie_pop",
+      "specificity": 3
+    },
+    {
+      "id": "traditional_pop",
+      "display": "Traditional Pop",
+      "parent": "pop",
+      "specificity": 1
+    },
+    {
+      "id": "jazz_pop",
+      "display": "Jazz Pop",
+      "parents": [
+        "pop",
+        "jazz"
+      ],
+      "specificity": 3,
+      "family": "pop",
+      "compose": false
+    },
+    {
+      "id": "christian_pop",
+      "display": "Christian Pop",
+      "parents": [
+        "pop",
+        "christian"
+      ],
+      "specificity": 2,
+      "family": "pop",
+      "compose": false
+    },
+    {
+      "id": "chanson",
+      "display": "Chanson",
+      "parent": "pop",
+      "specificity": 2,
+      "aliases": [
+        "french chanson"
+      ]
+    },
+    {
       "id": "electronic",
       "display": "Electronic",
       "parent": null,
@@ -1922,7 +2142,10 @@
       "id": "drone",
       "display": "Drone",
       "parent": "ambient",
-      "specificity": 2
+      "specificity": 2,
+      "aliases": [
+        "drone music"
+      ]
     },
     {
       "id": "idm",
@@ -2271,6 +2494,144 @@
       "compose": false
     },
     {
+      "id": "acid_techno",
+      "display": "Acid Techno",
+      "parent": "techno",
+      "specificity": 3
+    },
+    {
+      "id": "acid_trance",
+      "display": "Acid Trance",
+      "parent": "trance",
+      "specificity": 3
+    },
+    {
+      "id": "afro_house",
+      "display": "Afro House",
+      "parent": "house",
+      "specificity": 3
+    },
+    {
+      "id": "amapiano",
+      "display": "Amapiano",
+      "parent": "house",
+      "specificity": 3
+    },
+    {
+      "id": "chicago_house",
+      "display": "Chicago House",
+      "parent": "house",
+      "specificity": 2
+    },
+    {
+      "id": "detroit_techno",
+      "display": "Detroit Techno",
+      "parent": "techno",
+      "specificity": 2
+    },
+    {
+      "id": "chillwave",
+      "display": "Chillwave",
+      "parent": "synthwave",
+      "specificity": 3
+    },
+    {
+      "id": "electro_swing",
+      "display": "Electro Swing",
+      "parents": [
+        "electronic",
+        "swing"
+      ],
+      "specificity": 3,
+      "family": "electronic",
+      "compose": false
+    },
+    {
+      "id": "folktronica",
+      "display": "Folktronica",
+      "parents": [
+        "folk",
+        "electronic"
+      ],
+      "specificity": 3,
+      "family": "electronic",
+      "compose": false
+    },
+    {
+      "id": "french_house",
+      "display": "French House",
+      "parent": "house",
+      "specificity": 3
+    },
+    {
+      "id": "future_garage",
+      "display": "Future Garage",
+      "parent": "uk_garage",
+      "specificity": 3
+    },
+    {
+      "id": "future_house",
+      "display": "Future House",
+      "parent": "house",
+      "specificity": 3
+    },
+    {
+      "id": "hard_trance",
+      "display": "Hard Trance",
+      "parent": "trance",
+      "specificity": 3
+    },
+    {
+      "id": "hi_nrg",
+      "display": "Hi-NRG",
+      "parent": "edm",
+      "specificity": 2
+    },
+    {
+      "id": "italo_disco",
+      "display": "Italo Disco",
+      "parents": [
+        "disco",
+        "electronic"
+      ],
+      "specificity": 2,
+      "family": "electronic",
+      "compose": false
+    },
+    {
+      "id": "new_beat",
+      "display": "New Beat",
+      "parent": "edm",
+      "specificity": 2,
+      "aliases": [
+        "belgian new beat"
+      ]
+    },
+    {
+      "id": "tech_trance",
+      "display": "Tech Trance",
+      "parent": "trance",
+      "specificity": 3
+    },
+    {
+      "id": "tropical_house",
+      "display": "Tropical House",
+      "parent": "house",
+      "specificity": 3
+    },
+    {
+      "id": "uk_bass",
+      "display": "UK Bass",
+      "parent": "electronic",
+      "specificity": 2
+    },
+    {
+      "id": "uk_drill",
+      "display": "UK Drill",
+      "parent": "drill",
+      "specificity": 3
+    },
+    {
       "id": "folk",
       "display": "Folk",
       "parent": null,
@@ -2411,6 +2772,42 @@
       ]
     },
     {
+      "id": "anti_folk",
+      "display": "Anti-Folk",
+      "parent": "folk",
+      "specificity": 3
+    },
+    {
+      "id": "psychedelic_folk",
+      "display": "Psychedelic Folk",
+      "parent": "folk",
+      "specificity": 2
+    },
+    {
+      "id": "freak_folk",
+      "display": "Freak Folk",
+      "parent": "psychedelic_folk",
+      "specificity": 3
+    },
+    {
+      "id": "cajun_music",
+      "display": "Cajun Music",
+      "parent": "folk",
+      "specificity": 2
+    },
+    {
+      "id": "zydeco",
+      "display": "Zydeco",
+      "parent": "folk",
+      "specificity": 2
+    },
+    {
+      "id": "progressive_bluegrass",
+      "display": "Progressive Bluegrass",
+      "parent": "bluegrass",
+      "specificity": 3
+    },
+    {
       "id": "country",
       "display": "Country",
       "parent": null,
@@ -2458,6 +2855,68 @@
       ]
     },
     {
+      "id": "classic_country",
+      "display": "Classic Country",
+      "parent": "country",
+      "specificity": 2
+    },
+    {
+      "id": "neotraditional_country",
+      "display": "Neotraditional Country",
+      "parent": "country",
+      "specificity": 3
+    },
+    {
+      "id": "bro_country",
+      "display": "Bro-Country",
+      "parent": "country",
+      "specificity": 3
+    },
+    {
+      "id": "country_folk",
+      "display": "Country Folk",
+      "parents": [
+        "country",
+        "folk"
+      ],
+      "specificity": 2,
+      "family": "country",
+      "compose": false
+    },
+    {
+      "id": "country_rap",
+      "display": "Country Rap",
+      "parents": [
+        "country",
+        "hip_hop"
+      ],
+      "specificity": 3,
+      "family": "country",
+      "compose": false
+    },
+    {
+      "id": "cowpunk",
+      "display": "Cowpunk",
+      "parents": [
+        "punk",
+        "country"
+      ],
+      "specificity": 3,
+      "family": "punk",
+      "compose": false
+    },
+    {
+      "id": "western_swing",
+      "display": "Western Swing",
+      "parents": [
+        "country",
+        "swing"
+      ],
+      "specificity": 3,
+      "family": "country",
+      "compose": false
+    },
+    {
       "id": "blues",
       "display": "Blues",
       "parent": null,
@@ -2486,6 +2945,48 @@
       "id": "chicago_blues",
       "display": "Chicago Blues",
       "parent": "electric_blues",
+      "specificity": 3
+    },
+    {
+      "id": "boogie_woogie",
+      "display": "Boogie-Woogie",
+      "parent": "blues",
+      "specificity": 2
+    },
+    {
+      "id": "jump_blues",
+      "display": "Jump Blues",
+      "parent": "blues",
+      "specificity": 2
+    },
+    {
+      "id": "texas_blues",
+      "display": "Texas Blues",
+      "parent": "blues",
+      "specificity": 2
+    },
+    {
+      "id": "piedmont_blues",
+      "display": "Piedmont Blues",
+      "parent": "blues",
+      "specificity": 3
+    },
+    {
+      "id": "swamp_blues",
+      "display": "Swamp Blues",
+      "parent": "blues",
+      "specificity": 3
+    },
+    {
+      "id": "gospel_blues",
+      "display": "Gospel Blues",
+      "parent": "blues",
+      "specificity": 3
+    },
+    {
+      "id": "soul_blues",
+      "display": "Soul Blues",
+      "parent": "blues",
       "specificity": 3
     },
     {
@@ -2589,6 +3090,94 @@
       "specificity": 3
     },
     {
+      "id": "afro_cuban_jazz",
+      "display": "Afro-Cuban Jazz",
+      "parents": [
+        "jazz",
+        "latin"
+      ],
+      "specificity": 3,
+      "family": "jazz",
+      "compose": false
+    },
+    {
+      "id": "avant_garde_jazz",
+      "display": "Avant-Garde Jazz",
+      "parent": "free_jazz",
+      "specificity": 3
+    },
+    {
+      "id": "dixieland",
+      "display": "Dixieland",
+      "parent": "jazz",
+      "specificity": 2
+    },
+    {
+      "id": "gypsy_jazz",
+      "display": "Gypsy Jazz",
+      "parent": "jazz",
+      "specificity": 3
+    },
+    {
+      "id": "hard_bop",
+      "display": "Hard Bop",
+      "parent": "bebop",
+      "specificity": 3
+    },
+    {
+      "id": "jazz_funk",
+      "display": "Jazz-Funk",
+      "parent": "jazz_fusion",
+      "specificity": 3
+    },
+    {
+      "id": "modal_jazz",
+      "display": "Modal Jazz",
+      "parent": "jazz",
+      "specificity": 2
+    },
+    {
+      "id": "neo_swing",
+      "display": "Neo-Swing",
+      "parent": "swing",
+      "specificity": 3
+    },
+    {
+      "id": "post_bop",
+      "display": "Post-Bop",
+      "parent": "bebop",
+      "specificity": 3
+    },
+    {
+      "id": "soul_jazz",
+      "display": "Soul Jazz",
+      "parent": "jazz",
+      "specificity": 3
+    },
+    {
+      "id": "stride_jazz",
+      "display": "Stride Jazz",
+      "parent": "jazz",
+      "specificity": 3
+    },
+    {
+      "id": "third_stream",
+      "display": "Third Stream",
+      "parents": [
+        "jazz",
+        "classical"
+      ],
+      "specificity": 3,
+      "family": "jazz",
+      "compose": false
+    },
+    {
+      "id": "west_coast_jazz",
+      "display": "West Coast Jazz",
+      "parent": "jazz",
+      "specificity": 2
+    },
+    {
       "id": "soul",
       "display": "Soul",
       "parent": null,
@@ -2683,11 +3272,70 @@
       ]
     },
     {
+      "id": "alternative_r_and_b",
+      "display": "Alternative R&B",
+      "parent": "contemporary_r_and_b",
+      "specificity": 3,
+      "aliases": [
+        "alt r&b",
+        "alt rnb",
+        "alternative rnb"
+      ]
+    },
+    {
+      "id": "british_soul",
+      "display": "British Soul",
+      "parent": "soul",
+      "specificity": 3
+    },
+    {
+      "id": "northern_soul",
+      "display": "Northern Soul",
+      "parent": "soul",
+      "specificity": 3
+    },
+    {
+      "id": "psychedelic_soul",
+      "display": "Psychedelic Soul",
+      "parent": "soul",
+      "specificity": 3
+    },
+    {
+      "id": "quiet_storm",
+      "display": "Quiet Storm",
+      "parent": "soul",
+      "specificity": 3
+    },
+    {
+      "id": "retro_soul",
+      "display": "Retro Soul",
+      "parent": "soul",
+      "specificity": 3
+    },
+    {
+      "id": "southern_soul",
+      "display": "Southern Soul",
+      "parent": "soul",
+      "specificity": 3
+    },
+    {
+      "id": "progressive_soul",
+      "display": "Progressive Soul",
+      "parent": "soul",
+      "specificity": 3
+    },
+    {
       "id": "gospel",
       "display": "Gospel",
       "parent": null,
       "specificity": 0,
       "family": "gospel"
+    },
+    {
+      "id": "southern_gospel",
+      "display": "Southern Gospel",
+      "parent": "gospel",
+      "specificity": 3
     },
     {
       "id": "christian",
@@ -2884,13 +3532,68 @@
       "specificity": 2
     },
     {
+      "id": "chopped_and_screwed",
+      "display": "Chopped and Screwed",
+      "parent": "hip_hop",
+      "specificity": 3
+    },
+    {
+      "id": "cloud_rap",
+      "display": "Cloud Rap",
+      "parent": "hip_hop",
+      "specificity": 3
+    },
+    {
+      "id": "experimental_hip_hop",
+      "display": "Experimental Hip-Hop",
+      "parent": "alternative_hip_hop",
+      "specificity": 3
+    },
+    {
+      "id": "instrumental_hip_hop",
+      "display": "Instrumental Hip-Hop",
+      "parent": "hip_hop",
+      "specificity": 2
+    },
+    {
+      "id": "memphis_rap",
+      "display": "Memphis Rap",
+      "parent": "southern_hip_hop",
+      "specificity": 3
+    },
+    {
+      "id": "nerdcore",
+      "display": "Nerdcore",
+      "parent": "hip_hop",
+      "specificity": 3
+    },
+    {
+      "id": "turntablism",
+      "display": "Turntablism",
+      "parent": "hip_hop",
+      "specificity": 2
+    },
+    {
+      "id": "hyphy",
+      "display": "Hyphy",
+      "parent": "west_coast_hip_hop",
+      "specificity": 3
+    },
+    {
+      "id": "chicano_rap",
+      "display": "Chicano Rap",
+      "parent": "west_coast_hip_hop",
+      "specificity": 3
+    },
+    {
       "id": "classical",
       "display": "Classical",
       "parent": null,
       "specificity": 0,
       "family": "classical",
       "aliases": [
-        "classical music"
+        "classical music",
+        "western classical music"
       ]
     },
     {
@@ -2905,7 +3608,8 @@
       "parent": "classical",
       "specificity": 2,
       "aliases": [
-        "baroque period"
+        "baroque period",
+        "baroque music"
       ]
     },
     {
@@ -2914,7 +3618,8 @@
       "parent": "classical",
       "specificity": 2,
       "aliases": [
-        "romantic period"
+        "romantic period",
+        "romantic music"
       ]
     },
     {
@@ -3024,6 +3729,50 @@
         ],
         "require_confirmation": false
       }
+    },
+    {
+      "id": "early_music",
+      "display": "Early Music",
+      "parent": "classical",
+      "specificity": 1
+    },
+    {
+      "id": "renaissance_music",
+      "display": "Renaissance Music",
+      "parent": "early_music",
+      "specificity": 2
+    },
+    {
+      "id": "classical_period",
+      "display": "Classical Period",
+      "parent": "classical",
+      "specificity": 2,
+      "aliases": [
+        "classical era",
+        "classical period music"
+      ]
+    },
+    {
+      "id": "impressionist_music",
+      "display": "Impressionist Music",
+      "parent": "classical",
+      "specificity": 2,
+      "aliases": [
+        "impressionism",
+        "impressionism in music"
+      ]
+    },
+    {
+      "id": "minimal_music",
+      "display": "Minimal Music",
+      "parent": "contemporary_classical",
+      "specificity": 3
+    },
+    {
+      "id": "postmodern_music",
+      "display": "Postmodern Music",
+      "parent": "contemporary_classical",
+      "specificity": 3
     },
     {
       "id": "world",
@@ -3136,6 +3885,108 @@
       "specificity": 3
     },
     {
+      "id": "fado",
+      "display": "Fado",
+      "parent": "world",
+      "specificity": 2
+    },
+    {
+      "id": "klezmer",
+      "display": "Klezmer",
+      "parent": "world",
+      "specificity": 2
+    },
+    {
+      "id": "polka",
+      "display": "Polka",
+      "parent": "world",
+      "specificity": 2
+    },
+    {
+      "id": "bachata",
+      "display": "Bachata",
+      "parent": "latin",
+      "specificity": 2
+    },
+    {
+      "id": "merengue",
+      "display": "Merengue",
+      "parent": "latin",
+      "specificity": 2
+    },
+    {
+      "id": "cumbia",
+      "display": "Cumbia",
+      "parent": "latin",
+      "specificity": 2
+    },
+    {
+      "id": "samba",
+      "display": "Samba",
+      "parent": "latin",
+      "specificity": 2
+    },
+    {
+      "id": "bolero",
+      "display": "Bolero",
+      "parent": "latin",
+      "specificity": 2
+    },
+    {
+      "id": "mambo",
+      "display": "Mambo",
+      "parent": "latin",
+      "specificity": 2
+    },
+    {
+      "id": "calypso",
+      "display": "Calypso",
+      "parent": "world",
+      "specificity": 2
+    },
+    {
+      "id": "soca",
+      "display": "Soca",
+      "parent": "world",
+      "specificity": 2
+    },
+    {
+      "id": "zouk",
+      "display": "Zouk",
+      "parent": "world",
+      "specificity": 2
+    },
+    {
+      "id": "forro",
+      "display": "Forró",
+      "parent": "latin",
+      "specificity": 2
+    },
+    {
+      "id": "sertanejo",
+      "display": "Sertanejo",
+      "parent": "latin",
+      "specificity": 2
+    },
+    {
+      "id": "mariachi",
+      "display": "Mariachi",
+      "parent": "latin",
+      "specificity": 2
+    },
+    {
+      "id": "ranchera",
+      "display": "Ranchera",
+      "parent": "latin",
+      "specificity": 2
+    },
+    {
+      "id": "tejano",
+      "display": "Tejano",
+      "parent": "latin",
+      "specificity": 2
+    },
+    {
       "id": "reggae",
       "display": "Reggae",
       "parent": null,
@@ -3167,17 +4018,44 @@
       "specificity": 2
     },
     {
+      "id": "roots_reggae",
+      "display": "Roots Reggae",
+      "parent": "reggae",
+      "specificity": 2
+    },
+    {
+      "id": "lovers_rock",
+      "display": "Lovers Rock",
+      "parent": "reggae",
+      "specificity": 3
+    },
+    {
+      "id": "ragga",
+      "display": "Ragga",
+      "parent": "dancehall",
+      "specificity": 3,
+      "aliases": [
+        "raggamuffin"
+      ]
+    },
+    {
       "id": "experimental",
       "display": "Experimental",
       "parent": null,
       "specificity": 0,
-      "family": "experimental"
+      "family": "experimental",
+      "aliases": [
+        "experimental music"
+      ]
     },
     {
       "id": "noise",
       "display": "Noise",
       "parent": "experimental",
-      "specificity": 2
+      "specificity": 2,
+      "aliases": [
+        "noise music"
+      ]
     },
     {
       "id": "avant_garde",
@@ -3186,7 +4064,8 @@
       "specificity": 2,
       "aliases": [
         "avant garde",
-        "avantgarde"
+        "avantgarde",
+        "avant-garde music"
       ]
     },
     {
@@ -3867,7 +4746,7 @@
       "Provider trust itself stays in config (Provider Trust panel) - it is not duplicated here."
     ],
     "level_weights": {
-      "track": 1.0,
+      "track": 1,
       "album": 0.7,
       "artist": 0.35
     },

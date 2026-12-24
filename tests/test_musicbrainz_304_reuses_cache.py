@@ -33,6 +33,7 @@ def _client(handler, monkeypatch):
     # The strict throttle sleeps up to 1.2s per request; skip it in tests.
     monkeypatch.setattr(mbhttp, "_strict_throttle", lambda: None)
     mbhttp._ETAG_CACHE.clear()
+    mbhttp._NOT_FOUND_CACHE.clear()
     # Each test starts with a closed circuit — a prior test's exhausted 5xx
     # retries leave it open, which would short-circuit the next test's
     # request before it ever reaches the transport.
@@ -277,3 +278,28 @@ def test_404_is_still_a_debug_not_a_warning(monkeypatch) -> None:
     assert any("not found" in e for e in events), (
         "404 must stay on the debug path, not be lumped with the 304 fix"
     )
+
+
+def test_404_is_cached_for_an_identical_lookup(monkeypatch) -> None:
+    from services.enrichment import musicbrainz_request_dispatcher as mq
+
+    monkeypatch.setattr(mq, "queue_available", lambda: False)
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(404, json={})
+
+    client = _client(handler, monkeypatch)
+    params = {"fmt": "json"}
+
+    assert client.get("recording/does-not-exist", params=params) == {}
+    assert client.get("recording/does-not-exist", params=params) == {}
+    assert len(calls) == 1, "a confirmed 404 was sent to MusicBrainz again"
+
+    assert client.get("recording/another-missing", params=params) == {}
+    assert len(calls) == 2
+
+    client.clear_caches()
+    assert client.get("recording/does-not-exist", params=params) == {}
+    assert len(calls) == 3

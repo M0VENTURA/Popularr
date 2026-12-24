@@ -108,7 +108,7 @@ def _canonical_genre(raw: Any) -> str:
     return text_value
 
 
-def _track_genres(raw: Any) -> set[str]:
+def _track_genres(raw: Any, *, include_ancestors: bool = False) -> set[str]:
     try:
         from db.repositories.popularity_repository import parse_genre_value
 
@@ -121,6 +121,21 @@ def _track_genres(raw: Any) -> set[str]:
         key = name.casefold()
         if key and key not in _GENRE_MARKERS:
             out.add(key)
+    if include_ancestors:
+        try:
+            from services.enrichment.genre_aggregation_service import (
+                playlist_membership_genres,
+            )
+
+            for value in playlist_membership_genres(
+                raw, include_ancestors=True, include_roots=True
+            ):
+                name = _canonical_genre(value)
+                key = name.casefold()
+                if key and key not in _GENRE_MARKERS:
+                    out.add(key)
+        except Exception:
+            pass
     return out
 
 
@@ -626,7 +641,7 @@ def generate_rule_tracks(rule: dict[str, Any] | None) -> list[dict[str, Any]]:
             continue
 
         year = _year_value(mapping.get("year"))
-        track_genres = _track_genres(mapping.get("genres"))
+        track_genres = _track_genres(mapping.get("genres"), include_ancestors=True)
         track_moods = _track_moods(mapping.get("mood"))
         try:
             mood_confidence = float(mapping.get("mood_confidence") or 0)
@@ -901,7 +916,7 @@ def get_rule_options() -> dict[str, Any]:
             ).fetchall() or []
         for row in rows:
             mapping = row._mapping if hasattr(row, "_mapping") else row
-            for part in _track_genres(mapping.get("genres")):
+            for part in _track_genres(mapping.get("genres"), include_ancestors=True):
                 name = _canonical_genre(part)
                 key = name.casefold()
                 if not name or key in _GENRE_MARKERS:

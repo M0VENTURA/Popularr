@@ -38,6 +38,25 @@ class _FakeClient:
         return {"endpoint": endpoint, "ok": True}
 
 
+def test_queue_wait_status_distinguishes_unreadable_from_missing():
+    assert mq._queue_wait_status(None, False) == "unreadable"
+    assert mq._queue_wait_status(None, True) == "missing"
+    assert mq._queue_wait_status({"status": "pending"}, True) == "pending"
+    assert mq._queue_wait_status({"status": ""}, True, "running") == "running"
+
+
+def test_try_get_request_marks_a_db_read_error(monkeypatch):
+    class _Boom:
+        def __enter__(self):
+            raise RuntimeError("transient DB blip")
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(repo, "db_session", lambda: _Boom())
+    assert repo.try_get_request("x") == (None, False)
+
+
 def test_pending_requests_are_claimed_in_priority_order():
     repo.enqueue("bg", priority=3, endpoint="release/bg", params="{}", timeout=1.0)
     repo.enqueue("fg", priority=1, endpoint="release/fg", params="{}", timeout=1.0)

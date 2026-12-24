@@ -296,6 +296,39 @@ def test_compare_uses_concrete_release_directly(monkeypatch, mb_env):
     assert by_num[1]["matched"] is True
 
 
+def test_compare_release_group_mbid_does_not_probe_release_endpoint(monkeypatch, mb_env):
+    """A known/ambiguous release-group id is checked on the group endpoint first."""
+    import services.enrichment.musicbrainz_service as svc
+
+    release_calls: list[str] = []
+    group_calls: list[str] = []
+
+    class _FakeClient:
+        def get_release_group(self, mbid, inc="", timeout=None):
+            group_calls.append(mbid)
+            return {"id": mbid, "title": "Album"}
+
+        def get_release(self, mbid, inc="", timeout=10.0):
+            release_calls.append(mbid)
+            if mbid == "rg-0001":
+                raise AssertionError("release/<id> must not be probed for a release-group")
+            return _make_release_tracks()
+
+        def browse_releases_for_group(self, rg_mbid, inc="media", limit=50):
+            return _make_releases_raw()
+
+    monkeypatch.setattr(svc, "get_shared_mb_client", lambda: _FakeClient())
+    monkeypatch.setattr(
+        svc, "resolve_release_id", lambda rid: "rel-0000-0000-0000-000000000001"
+    )
+
+    result = svc.compare_musicbrainz_release("Artist", "Album", "rg-0001")
+
+    assert result["success"] is True, result
+    assert group_calls == ["rg-0001"]
+    assert "rg-0001" not in release_calls
+
+
 def test_compare_uses_cached_group_payload_when_breaker_is_open(monkeypatch, mb_env):
     """A cached search result must still open its review during an outage."""
     import services.enrichment.musicbrainz_service as svc
