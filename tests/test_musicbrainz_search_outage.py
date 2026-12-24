@@ -46,6 +46,38 @@ async def test_the_release_modal_keeps_cached_results_and_reports_a_slow_search(
     assert isinstance(data["releases"], list)
 
 
+async def test_unavailable_provider_returns_quickly_without_search_fallbacks(
+    client, monkeypatch
+):
+    from routes import musicbrainz_routes as mr
+
+    class _CountingUnavailableMB:
+        def __init__(self):
+            self.calls = []
+
+        def is_available(self) -> bool:
+            return False
+
+        def get(self, endpoint, *, params=None, **_kwargs):
+            self.calls.append((endpoint, dict(params or {})))
+            return {}
+
+    fake = _CountingUnavailableMB()
+    monkeypatch.setattr(mr, "_get_mb_client", lambda: fake)
+
+    resp = await client.post(
+        "/api/musicbrainz/search",
+        json={"artist": "Violet Orlandi", "album": "Ruining Classics, Vol. 1"},
+    )
+
+    assert resp.status_code == 200
+    data = await resp.get_json()
+    assert data["degraded"] is True
+    assert len(fake.calls) == 1, (
+        "an outage must not multiply the wait with extra fallback searches"
+    )
+
+
 async def test_a_provider_answered_search_is_not_marked_cached_only(
     client, monkeypatch
 ):

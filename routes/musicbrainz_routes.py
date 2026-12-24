@@ -727,6 +727,14 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
         _provider_answered = False
         _provider_failed = False
 
+        def _provider_outage() -> bool:
+            if circuit_drop_count() > _drops_before:
+                return True
+            try:
+                return not bool(client.is_available())
+            except Exception:
+                return False
+
         if artist_mbid:
             _seen_artist_groups: set[str] = set()
             _offset = 0
@@ -765,7 +773,11 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
             _rec_offset = 0
             _rec_pages = 0
             _rec_total = 1
-            while _rec_pages < 5 and _rec_offset < min(max(_rec_total, 1), 500):
+            while (
+                not _provider_outage()
+                and _rec_pages < 5
+                and _rec_offset < min(max(_rec_total, 1), 500)
+            ):
                 _raw_recordings = client.get("recording/", params={
                     "query": f"arid:{artist_mbid}",
                     "fmt": "json",
@@ -1147,7 +1159,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                 _provider_failed = True
             raw_groups = raw.get("release-groups", []) if isinstance(raw.get("release-groups"), list) else []
 
-            if not raw_groups and album and not artist_only:
+            if not raw_groups and album and not artist_only and not _provider_outage():
                 try:
                     from helpers.normalization_service import normalize_title_for_lucene_query
                     _rg_terms = normalize_title_for_lucene_query(album)
@@ -1170,7 +1182,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                     _provider_failed = True
                     logger.debug("Unquoted releasegroup fallback failed", error=str(exc))
 
-            if not raw_groups and artist and not artist_only:
+            if not raw_groups and artist and not artist_only and not _provider_outage():
                 # The strict ``artist:"X" AND releasegroup:"Y"`` query can
                 # return 0 when the local album title has edition markers /
                 # spelling drift.  Fall back to an ARTIST-scoped search but
@@ -1229,7 +1241,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
             _artist_term = query
         elif artist and not album and not track:
             _artist_term = artist
-        if _artist_term:
+        if _artist_term and not _provider_outage():
             _search_artists = getattr(client, "search_artists", None)
             if callable(_search_artists):
                 try:

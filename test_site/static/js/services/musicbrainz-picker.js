@@ -49,6 +49,7 @@
   // bumps ``_mbPollToken``; a timer whose token no longer matches is stale and
   // does nothing, so a new search or Stop cannot be overwritten by an old poll.
   const DEGRADED_POLL_CAP_SECONDS = 60;
+  const SEARCH_TIMEOUT_MS = 65000;
   let _mbPollTimer = null;
   let _mbPollToken = 0;
   let _mbAbort = null;
@@ -366,10 +367,9 @@
         if (token !== _mbPollToken || !resultsEl.isConnected) return;
         const note = resultsEl.querySelector('p.mt-2');
         if (note) {
-          note.textContent =
-            'Waiting for background MusicBrainz tasks to finish — this search will continue automatically…';
+          note.textContent = 'MusicBrainz is responding slowly — still searching…';
         }
-      }, 1500);
+      }, 5000);
     }
 
     try {
@@ -395,8 +395,8 @@
         : null;
       _mbAbort = controller;
       const requestOptions = controller
-        ? { signal: controller.signal, timeoutMs: 130000 }
-        : { timeoutMs: 130000 };
+        ? { signal: controller.signal, timeoutMs: SEARCH_TIMEOUT_MS }
+        : { timeoutMs: SEARCH_TIMEOUT_MS };
       const data = await global.api.postJson(
         SEARCH_ENDPOINT,
         payload,
