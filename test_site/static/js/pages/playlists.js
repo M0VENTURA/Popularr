@@ -75,6 +75,33 @@
   // Reported by /api/playlists/all: both the Gemini integration and the cover
   // toggle must be configured before the Regenerate button is offered.
   let aiCoverAvailable = false;
+  let manualRules = [];
+  let ruleOptions = {
+    genres: [], countries: [], moods: [],
+    year_min: null, year_max: null,
+    bpm_min: null, bpm_max: null,
+    danceability_min: null, danceability_max: null,
+  };
+  let navidromeManagePlaylists = [];
+  const RULE_PRIORITY_FIELDS = {
+    genres: 'rulePriorityGenres',
+    min_stars: 'rulePriorityStars',
+    countries: 'rulePriorityCountries',
+    cover_mode: 'rulePriorityCover',
+    live_mode: 'rulePriorityLive',
+    year: 'rulePriorityYear',
+    mood: 'rulePriorityMood',
+    bpm: 'rulePriorityBpm',
+    danceability: 'rulePriorityDanceability',
+    acoustic_mode: 'rulePriorityAcoustic',
+    remix_mode: 'rulePriorityRemix',
+  };
+  const RULE_PRIORITY_LABELS = {
+    genres: 'Genres', min_stars: 'Stars', countries: 'Country',
+    cover_mode: 'Cover', live_mode: 'Live', year: 'Year',
+    mood: 'Mood', bpm: 'BPM', danceability: 'Danceability',
+    acoustic_mode: 'Acoustic', remix_mode: 'Remix',
+  };
 
   const compactView = global.matchMedia('(max-width: 767.98px)');
 
@@ -922,6 +949,416 @@
     });
   }
 
+  // ── Manual playlist rules ───────────────────────────────────────────────
+
+  function confirmRuleAction(message) {
+    if (global.ui && global.ui.confirm) {
+      try {
+        return Promise.resolve(global.ui.confirm({ message }));
+      } catch (_error) {
+        return Promise.resolve(false);
+      }
+    }
+    return Promise.resolve(global.confirm(message));
+  }
+
+  function ruleSummary(rule) {
+    const r = rule.rules || {};
+    const bits = [];
+    if (r.genres && r.genres.length) {
+      bits.push(`Genres: ${r.genres.join(r.genre_match === 'all' ? ' + ' : ' / ')}`);
+    }
+    if (r.min_stars) bits.push(`>= ${r.min_stars}★`);
+    if (r.countries && r.countries.length) bits.push(`Country: ${r.countries.join(' / ')}`);
+    if (r.cover_mode === 'only') bits.push('Covers only');
+    else if (r.cover_mode === 'exclude') bits.push('No covers');
+    if (r.live_mode === 'studio') bits.push('Studio only');
+    else if (r.live_mode === 'live') bits.push('Live only');
+    if (r.acoustic_mode === 'only') bits.push('Acoustic only');
+    else if (r.acoustic_mode === 'exclude') bits.push('No acoustic');
+    if (r.remix_mode === 'only') bits.push('Remixes only');
+    else if (r.remix_mode === 'exclude') bits.push('No remixes');
+    if (r.moods && r.moods.length) bits.push(`Mood: ${r.moods.join(' / ')}`);
+    if (r.mood_min_confidence) bits.push(`Mood confidence >= ${r.mood_min_confidence}`);
+    if (r.bpm_min != null || r.bpm_max != null) {
+      bits.push(`BPM ${r.bpm_min != null ? r.bpm_min : '…'}-${r.bpm_max != null ? r.bpm_max : '…'}`);
+    }
+    if (r.danceability_min != null || r.danceability_max != null) {
+      bits.push(`Dance ${r.danceability_min != null ? r.danceability_min : '…'}-${r.danceability_max != null ? r.danceability_max : '…'}`);
+    }
+    if (r.year_from) bits.push(`From ${r.year_from}`);
+    if (r.year_to) bits.push(`To ${r.year_to}`);
+    const weighted = Object.entries(r.priorities || {})
+      .filter(([, value]) => ['high', 'normal', 'low'].includes(value));
+    if (weighted.length) {
+      bits.push('Priority: ' + weighted.map(([key, value]) => `${RULE_PRIORITY_LABELS[key] || key} ${value}`).join(', '));
+    }
+    if (r.limit) bits.push(`${r.limit} max`);
+    return bits.length ? bits.join(' · ') : 'Any library track';
+  }
+
+  function renderManualRules() {
+    const container = document.getElementById('manualRulesList');
+    if (!container) return;
+    if (!manualRules.length) {
+      container.innerHTML = '<p class="text-muted small mb-0 px-1">No manual rules yet. Create one to generate a playlist from your library.</p>';
+      return;
+    }
+    container.innerHTML = manualRules.map((rule) => {
+      const status = rule.last_generated_at
+        ? `Last generated: ${rule.last_track_count || 0} track(s)`
+        : 'Not generated yet';
+      const badge = rule.enabled === false
+        ? '<span class="badge bg-secondary ms-1">Disabled</span>'
+        : '<span class="badge bg-success-subtle text-success-emphasis ms-1">Enabled</span>';
+      const error = rule.last_error
+        ? `<div class="small text-danger">${esc(rule.last_error)}</div>`
+        : '';
+      return `
+        <div class="border rounded p-2 d-flex justify-content-between align-items-center gap-2 flex-wrap">
+          <div style="min-width:220px; flex:1 1 300px;">
+            <div class="fw-semibold"><i class="bi bi-list-check text-info"></i> ${esc(rule.name)}${badge}</div>
+            <div class="small text-muted">${esc(ruleSummary(rule))}</div>
+            <div class="small text-muted">${esc(status)}</div>
+            ${error}
+          </div>
+          <div class="d-flex gap-1 flex-wrap">
+            <button type="button" class="btn btn-sm btn-outline-success" data-action="rules-run" data-rule-id="${esc(rule.id)}" title="Generate and sync this playlist">
+              <i class="bi bi-play-fill"></i> Run
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-primary" data-action="rules-edit" data-rule-id="${esc(rule.id)}" title="Edit rule">
+              <i class="bi bi-pencil"></i>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-danger" data-action="rules-delete" data-rule-id="${esc(rule.id)}" title="Delete rule">
+              <i class="bi bi-trash"></i>
+            </button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function fillRuleMultiSelect(select, items, selectedValues) {
+    if (!select) return;
+    const selected = new Set((selectedValues || []).map((v) => String(v).toLowerCase()));
+    select.innerHTML = (items || []).map((item) => (
+      `<option value="${esc(item)}"${selected.has(String(item).toLowerCase()) ? ' selected' : ''}>${esc(item)}</option>`
+    )).join('');
+  }
+
+  function populateRuleSelects(rule) {
+    const r = (rule && rule.rules) || {};
+    fillRuleMultiSelect(
+      document.getElementById('ruleGenres'),
+      ruleOptions.genres || [],
+      r.genres || []
+    );
+    fillRuleMultiSelect(
+      document.getElementById('ruleCountries'),
+      ruleOptions.countries || [],
+      r.countries || []
+    );
+    fillRuleMultiSelect(
+      document.getElementById('ruleMoods'),
+      ruleOptions.moods || [],
+      r.moods || []
+    );
+    for (const [value, fieldId] of [['genres', 'ruleGenres'], ['moods', 'ruleMoods']]) {
+      const select = document.getElementById(fieldId);
+      if (!select || !rule) continue;
+      for (const selectedValue of (r[value] || [])) {
+        if (!Array.from(select.options).some((o) => o.value.toLowerCase() === String(selectedValue).toLowerCase())) {
+          const opt = document.createElement('option');
+          opt.value = selectedValue;
+          opt.textContent = selectedValue;
+          opt.selected = true;
+          select.appendChild(opt);
+        }
+      }
+    }
+  }
+
+  async function loadManualRules() {
+    try {
+      const [rulesData, optionsData] = await Promise.all([
+        global.api.getJson('/api/playlist-rules'),
+        global.api.getJson('/api/playlist-rules/options'),
+      ]);
+      manualRules = rulesData.rules || [];
+      ruleOptions = optionsData || ruleOptions;
+      renderManualRules();
+    } catch (error) {
+      console.error('loadManualRules:', error);
+      const container = document.getElementById('manualRulesList');
+      if (container) {
+        container.innerHTML = '<p class="text-danger small mb-0 px-1">Could not load manual rules.</p>';
+      }
+    }
+  }
+
+  function openManualRuleModal(ruleId) {
+    const rule = ruleId ? manualRules.find((item) => item.id === ruleId) : null;
+    const r = (rule && rule.rules) || {};
+    document.getElementById('ruleId').value = rule ? rule.id : '';
+    document.getElementById('ruleName').value = rule ? rule.name : '';
+    document.getElementById('ruleEnabled').checked = rule ? rule.enabled !== false : true;
+    document.getElementById('ruleGenreMatch').value = r.genre_match || 'any';
+    document.getElementById('ruleMinStars').value = String(r.min_stars != null ? r.min_stars : 4);
+    document.getElementById('ruleCoverMode').value = r.cover_mode || 'any';
+    document.getElementById('ruleLiveMode').value = r.live_mode || 'any';
+    document.getElementById('ruleAcousticMode').value = r.acoustic_mode || 'any';
+    document.getElementById('ruleRemixMode').value = r.remix_mode || 'any';
+    document.getElementById('ruleMoodMinConfidence').value =
+      r.mood_min_confidence != null ? r.mood_min_confidence : '';
+    document.getElementById('ruleBpmMin').value = r.bpm_min != null ? r.bpm_min : '';
+    document.getElementById('ruleBpmMax').value = r.bpm_max != null ? r.bpm_max : '';
+    document.getElementById('ruleDanceMin').value = r.danceability_min != null ? r.danceability_min : '';
+    document.getElementById('ruleDanceMax').value = r.danceability_max != null ? r.danceability_max : '';
+    document.getElementById('ruleYearFrom').value = r.year_from || '';
+    document.getElementById('ruleYearTo').value = r.year_to || '';
+    document.getElementById('ruleLimit').value = r.limit != null ? r.limit : 100;
+    document.getElementById('ruleSort').value = r.sort || 'popularity';
+    document.getElementById('ruleIncludeExcluded').checked = Boolean(r.include_excluded);
+    document.getElementById('ruleYearFrom').placeholder =
+      ruleOptions.year_min ? `e.g., ${ruleOptions.year_min}` : 'e.g., 2000';
+    document.getElementById('ruleYearTo').placeholder =
+      ruleOptions.year_max ? `e.g., ${ruleOptions.year_max}` : 'Leave blank for after';
+    document.getElementById('ruleBpmMin').placeholder =
+      ruleOptions.bpm_min != null ? `e.g., ${Math.round(ruleOptions.bpm_min)}` : 'e.g., 80';
+    document.getElementById('ruleBpmMax').placeholder =
+      ruleOptions.bpm_max != null ? `e.g., ${Math.round(ruleOptions.bpm_max)}` : 'e.g., 140';
+    document.getElementById('ruleDanceMin').placeholder =
+      ruleOptions.danceability_min != null ? `e.g., ${ruleOptions.danceability_min}` : '0.00';
+    document.getElementById('ruleDanceMax').placeholder =
+      ruleOptions.danceability_max != null ? `e.g., ${ruleOptions.danceability_max}` : '1.00';
+    for (const [criterion, fieldId] of Object.entries(RULE_PRIORITY_FIELDS)) {
+      const el = document.getElementById(fieldId);
+      if (el) el.value = (r.priorities && r.priorities[criterion]) || 'must';
+    }
+    populateRuleSelects(rule);
+    const modalEl = document.getElementById('manualRuleModal');
+    if (modalEl && global.modal) global.modal.show(modalEl);
+    document.getElementById('ruleName').focus();
+  }
+
+  function optionalNumber(id) {
+    const raw = (document.getElementById(id).value || '').trim();
+    if (!raw) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
+  }
+
+  function collectManualRule() {
+    const yearFromRaw = document.getElementById('ruleYearFrom').value.trim();
+    const yearToRaw = document.getElementById('ruleYearTo').value.trim();
+    const priorities = {};
+    for (const [criterion, fieldId] of Object.entries(RULE_PRIORITY_FIELDS)) {
+      priorities[criterion] = document.getElementById(fieldId).value || 'must';
+    }
+    return {
+      id: document.getElementById('ruleId').value.trim(),
+      name: document.getElementById('ruleName').value.trim(),
+      enabled: document.getElementById('ruleEnabled').checked,
+      rules: {
+        genres: Array.from(document.getElementById('ruleGenres').selectedOptions).map((o) => o.value),
+        genre_match: document.getElementById('ruleGenreMatch').value,
+        min_stars: parseInt(document.getElementById('ruleMinStars').value, 10) || 0,
+        countries: Array.from(document.getElementById('ruleCountries').selectedOptions).map((o) => o.value),
+        cover_mode: document.getElementById('ruleCoverMode').value,
+        live_mode: document.getElementById('ruleLiveMode').value,
+        moods: Array.from(document.getElementById('ruleMoods').selectedOptions).map((o) => o.value),
+        mood_min_confidence: optionalNumber('ruleMoodMinConfidence') || 0,
+        bpm_min: optionalNumber('ruleBpmMin'),
+        bpm_max: optionalNumber('ruleBpmMax'),
+        danceability_min: optionalNumber('ruleDanceMin'),
+        danceability_max: optionalNumber('ruleDanceMax'),
+        acoustic_mode: document.getElementById('ruleAcousticMode').value,
+        remix_mode: document.getElementById('ruleRemixMode').value,
+        year_from: yearFromRaw ? parseInt(yearFromRaw, 10) : null,
+        year_to: yearToRaw ? parseInt(yearToRaw, 10) : null,
+        limit: Math.max(0, parseInt(document.getElementById('ruleLimit').value, 10) || 0),
+        sort: document.getElementById('ruleSort').value,
+        include_excluded: document.getElementById('ruleIncludeExcluded').checked,
+        priorities,
+      },
+    };
+  }
+
+  async function saveManualRule(btn) {
+    const payload = collectManualRule();
+    if (!payload.name) {
+      showAlert('Playlist name is required', true);
+      return;
+    }
+    return global.buttonState.withBusy(btn, 'Saving…', async () => {
+      try {
+        await global.api.postJson('/api/playlist-rules/save', payload);
+        const modalEl = document.getElementById('manualRuleModal');
+        if (modalEl && global.modal) global.modal.hide(modalEl);
+        showAlert(`Saved rule "${payload.name}"`, false);
+        await loadManualRules();
+      } catch (error) {
+        console.error('saveManualRule:', error);
+        showAlert(error.message || 'Could not save rule', true);
+      }
+    });
+  }
+
+  async function runManualRule(ruleId, btn) {
+    const rule = manualRules.find((item) => item.id === ruleId);
+    return global.buttonState.withBusy(btn, 'Running…', async () => {
+      try {
+        const result = await global.api.postJson('/api/playlist-rules/run', { id: ruleId }, { timeoutMs: 120000 });
+        const note = result.sync
+          ? (result.sync.unchanged ? 'already up to date' : (result.sync.created ? 'created' : (result.sync.updated ? 'updated' : 'synced')))
+          : (result.preview_only ? 'preview only (Navidrome not configured)' : 'synced');
+        showAlert(`"${result.name || (rule && rule.name) || 'Rule'}" generated ${result.track_count || 0} track(s) — ${note}.`, false);
+        await loadManualRules();
+        await loadPlaylists();
+      } catch (error) {
+        console.error('runManualRule:', error);
+        showAlert(error.message || 'Rule generation failed', true);
+      }
+    });
+  }
+
+  async function deleteManualRule(ruleId, btn) {
+    const rule = manualRules.find((item) => item.id === ruleId);
+    const ok = await confirmRuleAction(`Delete rule "${(rule && rule.name) || ''}"? The existing playlist is kept.`);
+    if (!ok) return;
+    return global.buttonState.withBusy(btn, 'Deleting…', async () => {
+      try {
+        await global.api.postJson('/api/playlist-rules/delete', { id: ruleId });
+        showAlert(`Deleted rule "${(rule && rule.name) || ''}"`, false);
+        await loadManualRules();
+      } catch (error) {
+        console.error('deleteManualRule:', error);
+        showAlert(error.message || 'Could not delete rule', true);
+      }
+    });
+  }
+
+  async function resyncAllManualRules(btn) {
+    const ok = await confirmRuleAction('Regenerate and sync every enabled manual rule playlist to Navidrome?');
+    if (!ok) return;
+    return global.buttonState.withBusy(btn, 'Resyncing…', async () => {
+      try {
+        const data = await global.api.postJson('/api/playlist-rules/resync-all', {}, { timeoutMs: 300000 });
+        showAlert(
+          `Resync complete: ${data.synced || 0} synced, ${data.skipped || 0} skipped, ${data.failed || 0} failed.`,
+          Boolean(data.failed)
+        );
+        await loadManualRules();
+        await loadPlaylists();
+      } catch (error) {
+        console.error('resyncAllManualRules:', error);
+        showAlert(error.message || 'Rule resync failed', true);
+      }
+    });
+  }
+
+  async function rebuildManagedPlaylists() {
+    const ok = await confirmRuleAction('Rebuild all Popularr-managed playlists from the database? This runs in the background.');
+    if (!ok) return;
+    try {
+      const data = await global.api.postJson('/api/playlists/rebuild-all', {});
+      showAlert(data.message || 'Global playlist rebuild started', false);
+    } catch (error) {
+      console.error('rebuildManagedPlaylists:', error);
+      showAlert(error.message || 'Could not start managed playlist rebuild', true);
+    }
+  }
+
+  async function backfillTrackCountries(btn) {
+    return global.buttonState.withBusy(btn, 'Filling…', async () => {
+      try {
+        const data = await global.api.postJson('/api/playlist-rules/backfill-countries', {});
+        showAlert(
+          `Updated country for ${data.updated || 0} track(s).` +
+            (data.missing_artists ? ` ${data.missing_artists} artist(s) still need a country.` : ''),
+          false
+        );
+        await loadManualRules();
+      } catch (error) {
+        console.error('backfillTrackCountries:', error);
+        showAlert(error.message || 'Country backfill failed', true);
+      }
+    });
+  }
+
+  async function openNavidromeManageModal() {
+    const listEl = document.getElementById('navidromeManageList');
+    if (listEl) listEl.innerHTML = '<p class="text-muted small mb-0">Loading playlists…</p>';
+    const modalEl = document.getElementById('navidromeManageModal');
+    if (modalEl && global.modal) global.modal.show(modalEl);
+    try {
+      const data = await global.api.getJson('/api/playlists/all');
+      navidromeManagePlaylists = data.playlists || [];
+      if (!listEl) return;
+      if (!navidromeManagePlaylists.length) {
+        listEl.innerHTML = '<p class="text-muted small mb-0">No playlists found.</p>';
+        return;
+      }
+      listEl.innerHTML = navidromeManagePlaylists.map((playlist, index) => `
+        <div class="form-check border rounded p-2 ps-4">
+          <input class="form-check-input" type="checkbox" id="navManage${index}" data-nav-manage-index="${index}">
+          <label class="form-check-label d-flex justify-content-between gap-2" for="navManage${index}">
+            <span><i class="bi ${playlistIcon(playlist)}"></i> ${esc(playlist.name)}</span>
+            <span class="small text-muted text-nowrap">${esc(playlist.source === 'navidrome' ? 'Navidrome' : 'File')}</span>
+          </label>
+        </div>`).join('');
+    } catch (error) {
+      console.error('openNavidromeManageModal:', error);
+      if (listEl) listEl.innerHTML = `<p class="text-danger small mb-0">${esc(error.message || 'Could not load playlists')}</p>`;
+    }
+  }
+
+  async function deleteSelectedNavidromePlaylists(btn) {
+    const checked = Array.from(document.querySelectorAll('[data-nav-manage-index]:checked'))
+      .map((el) => navidromeManagePlaylists[parseInt(el.dataset.navManageIndex, 10)])
+      .filter(Boolean);
+    if (!checked.length) {
+      showAlert('Select at least one playlist to delete', true);
+      return;
+    }
+    const ok = await confirmRuleAction(`Delete ${checked.length} selected playlist(s)? This cannot be undone.`);
+    if (!ok) return;
+    return global.buttonState.withBusy(btn, 'Deleting…', async () => {
+      try {
+        const navPlaylists = checked.filter((p) => p.source === 'navidrome');
+        const filePlaylists = checked.filter((p) => p.source === 'file');
+        let failed = 0;
+        if (navPlaylists.length) {
+          const result = await global.api.postJson('/api/navidrome/playlists/bulk-delete', {
+            playlist_ids: navPlaylists.map((p) => p.id),
+          }, { timeoutMs: 120000 });
+          failed += Number(result.failed || 0);
+        }
+        for (const playlist of filePlaylists) {
+          try {
+            await global.api.postJson('/api/playlists/delete', {
+              source: playlist.source,
+              id: playlist.id,
+              file_path: playlist.file_path || null,
+            });
+          } catch (_error) {
+            failed += 1;
+          }
+        }
+        const modalEl = document.getElementById('navidromeManageModal');
+        if (modalEl && global.modal) global.modal.hide(modalEl);
+        showAlert(
+          `Deleted ${checked.length - failed} playlist(s)` + (failed ? `; ${failed} failed.` : '.'),
+          failed > 0
+        );
+        await loadPlaylists();
+        await loadManualRules();
+      } catch (error) {
+        console.error('deleteSelectedNavidromePlaylists:', error);
+        showAlert(error.message || 'Bulk delete failed', true);
+      }
+    });
+  }
+
   // ── Init ────────────────────────────────────────────────────────────────
 
   // Re-render tracks in the right layout when crossing the mobile breakpoint.
@@ -932,6 +1369,7 @@
   document.addEventListener('DOMContentLoaded', function () {
     bindActions();
     loadPlaylists();
+    loadManualRules();
 
     const exportModal = document.getElementById('exportPlaylistModal');
     if (exportModal) {
@@ -974,6 +1412,16 @@
     'playlists-import-csv': () => openCsvImportModal(),
     'playlists-create-from-import': () => createPlaylistFromImport(),
     'playlists-regenerate-cover': () => regenerateCover(),
+    'rules-new': () => openManualRuleModal(),
+    'rules-edit': (el) => openManualRuleModal(el.dataset.ruleId || ''),
+    'rules-save': (el) => saveManualRule(el),
+    'rules-run': (el) => runManualRule(el.dataset.ruleId || '', el),
+    'rules-delete': (el) => deleteManualRule(el.dataset.ruleId || '', el),
+    'rules-resync-all': (el) => resyncAllManualRules(el),
+    'playlists-rebuild-all': () => rebuildManagedPlaylists(),
+    'rules-backfill-countries': (el) => backfillTrackCountries(el),
+    'navidrome-manage': () => openNavidromeManageModal(),
+    'navidrome-delete-selected': (el) => deleteSelectedNavidromePlaylists(el),
   };
 
   function bindActions() {

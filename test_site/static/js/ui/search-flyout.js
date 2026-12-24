@@ -1,13 +1,13 @@
 ﻿/* ==========================================================================
    static/js/ui/search-flyout.js
-   Unified hybrid search â€” All / In Library / MusicBrainz.
+   Unified hybrid search — All / In Library / MusicBrainz.
    Typing syncs the input only; searches run on Enter or a filter change.
 
    Load order:
-       utils/dom.js  â†’  utils/api.js  â†’  ui/toast.js
+       utils/dom.js  →  utils/api.js  →  ui/toast.js
        unified_search.js
 
-   â”€â”€ BUGS FIXED â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+   ── BUGS FIXED ────────────────────────────────────────────────────────────
    1. THE MUSICBRAINZ COUNT BADGE RESET ITSELF TO ZERO ON THE LIBRARY TAB.
       On SCOPE_LIBRARY the MB promise was built as:
 
@@ -31,7 +31,7 @@
             ? !panel.classList.contains('d-none') : false);
       `||` binds tighter than `?:`, so the condition was
       `(!panel || panel.classList.get)`. DOMTokenList has no `.get` method,
-      so with a panel present that evaluated to `undefined` â€” falsy â€” and the
+      so with a panel present that evaluated to `undefined` — falsy — and the
       ternary ALWAYS produced `false`. Every click called
       setAdvancedFiltersVisible(false).
       (This was already annotated in the file; the corrected form is kept.)
@@ -41,13 +41,13 @@
       every release object from every search. It is now cleared per run.
 
    4. `hasAdvanced` WAS COMPUTED TWO DIFFERENT WAYS. runSearch() used
-      hasAnyAdvancedFilter(adv) â€” driven by ADVANCED_FILTER_KEYS â€” while
+      hasAnyAdvancedFilter(adv) — driven by ADVANCED_FILTER_KEYS — while
       fetchMb() re-derived it from its own hand-written OR chain. Both now
       use the one helper, so adding a filter key cannot leave one of them
       behind. (The previous fix to forward year_to/genre is preserved.)
 
    NOTE ON esc(): the local implementation is replaced by utils/dom.js's
-   escapeHtml, which escapes &, <, >, " and ' â€” the same five entities.
+   escapeHtml, which escapes &, <, >, " and ' — the same five entities.
    ========================================================================== */
 
 (function (global) {
@@ -79,6 +79,7 @@
   let _selectedArtist = null;
   let _mbState = { degraded: false, warning: '', error: '', retryAfter: 0 };
   let _mbRetryTimer = null;
+  let _mbInFlight = { key: '', promise: null };
   // Index into the currently rendered `.us-row` list, or -1 for "nothing
   // highlighted". Kept as an INDEX rather than an element reference because
   // every render replaces the rows wholesale via innerHTML, which would leave
@@ -133,13 +134,13 @@
     return !!modalEl && !modalEl.classList.contains('d-none');
   };
 
-  // â”€â”€ Recent searches â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Recent searches ─────────────────────────────────────────────────────
   //
   // Re-running a search is the common case (the same artist, album or track
   // reached for repeatedly), and the flyout starts empty every time.
   //
   // localStorage, not sessionStorage: the point is to survive a restart.
-  // Every access is wrapped â€” a browser in private mode can THROW on read, a
+  // Every access is wrapped — a browser in private mode can THROW on read, a
   // full quota throws on write, and a corrupt value throws in JSON.parse.
   // Recents are a convenience; none of those may break the flyout.
 
@@ -167,7 +168,7 @@
       const store = global.localStorage;
       if (!store) return;
       store.setItem(RECENTS_KEY, JSON.stringify(list.slice(0, RECENTS_MAX)));
-    } catch (_e) { /* storage unavailable â€” recents are best-effort */ }
+    } catch (_e) { /* storage unavailable — recents are best-effort */ }
   }
 
   /**
@@ -175,7 +176,7 @@
    *
    * Case-insensitive de-duplication keeps "Weezer" from displacing "weezer"
    * and then sitting next to it, while the STORED text is the version the user
-   * actually typed â€” re-running a recent should reproduce their last search,
+   * actually typed — re-running a recent should reproduce their last search,
    * not a normalised form of it.
    */
   function rememberSearch(query) {
@@ -227,7 +228,7 @@
    *
    * Mirrors the text into every box the banner keeps in sync (#navSearchInput
    * and #dashboardTopSearchInput) so the visible query and the one that ran
-   * cannot disagree â€” the same mirroring the typing handler performs.
+   * cannot disagree — the same mirroring the typing handler performs.
    */
   function applyRecentSearch(query) {
     const q = String(query || '');
@@ -258,7 +259,7 @@
     resetActiveRow();
   }
 
-  // â”€â”€ Keyboard navigation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Keyboard navigation ─────────────────────────────────────────────────
 
   /**
    * Every row the user can arrow onto, in DOM order.
@@ -278,7 +279,7 @@
     // aria-current attribute live on the row elements, and those elements
     // survive a close/open cycle (only innerHTML replaces them). Zeroing the
     // index alone therefore left a stale highlight painted on a hidden row
-    // that reappeared the next time the flyout was opened â€” which is exactly
+    // that reappeared the next time the flyout was opened — which is exactly
     // what this function exists to prevent.
     setActiveRow(-1);
   }
@@ -327,7 +328,7 @@
   }
 
   function activeRow() {
-    // A highlight is only meaningful while its own list is on screen â€” a
+    // A highlight is only meaningful while its own list is on screen — a
     // closed flyout must never turn Enter into "open the last highlighted row".
     if (!isSearchOpen()) return null;
     const rows = navigableRows();
@@ -363,7 +364,7 @@
     return true;
   }
 
-  // â”€â”€ Counts & scope â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Counts & scope ──────────────────────────────────────────────────────
 
   function countLibrary(local) {
     const albumBuckets = (local.albums || []).length + (local.compilations || []).length
@@ -399,7 +400,7 @@
     });
   }
 
-  // â”€â”€ Filters â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Filters ─────────────────────────────────────────────────────────────
 
   function getTypeFilter() {
     const el = document.getElementById('unifiedSearchType');
@@ -433,7 +434,7 @@
     return ADVANCED_FILTER_KEYS.some((key) => !!adv[key]);
   }
 
-  // â”€â”€ Fetching â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Fetching ────────────────────────────────────────────────────────────
 
   function fetchLibrary(query) {
     return global.api.postJson('/api/search', { query });
@@ -480,12 +481,35 @@
   }
 
   /**
-   * Search MusicBrainz.
+   * Search MusicBrainz, sharing one in-flight request for identical searches.
+   * Repeated triggers on the same query must not pile duplicate rows onto the
+   * single MusicBrainz execution queue.
    * @returns {Promise<Object>} normalized result with releases and status flags.
    */
   function fetchMb(query, limit, opts) {
+    const key = JSON.stringify({
+      query,
+      limit,
+      opts: opts || {},
+      scope: _scope,
+      artist: _selectedArtist && _selectedArtist.id ? _selectedArtist.id : '',
+    });
+    if (_mbInFlight.key === key && _mbInFlight.promise) {
+      return _mbInFlight.promise;
+    }
+    const promise = fetchMbRequest(query, limit, opts);
+    const entry = { key, promise };
+    _mbInFlight = entry;
+    const clear = () => {
+      if (_mbInFlight === entry) _mbInFlight = { key: '', promise: null };
+    };
+    promise.then(clear, clear);
+    return promise;
+  }
+
+  function fetchMbRequest(query, limit, opts) {
     const options = opts || {};
-    // One source of truth â€” see bug 4.
+    // One source of truth — see bug 4.
     const hasAdvanced = hasAnyAdvancedFilter(options);
 
     if (_scope === SCOPE_MB && _selectedArtist && _selectedArtist.id) {
@@ -549,7 +573,7 @@
       `<i class="bi bi-exclamation-triangle-fill me-1"></i>${message}</div>`;
   }
 
-  // â”€â”€ Row builders â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Row builders ────────────────────────────────────────────────────────
 
   const IMG_PLACEHOLDER =
     'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2244%22 height=%2244%22%3E%3Crect fill=%22%232a2a2a%22 width=%2244%22 height=%2244%22/%3E%3C/svg%3E';
@@ -557,9 +581,9 @@
   /**
    * Build a 44px thumbnail.
    *
-   * There is deliberately no inline `onerror` attribute here â€” the fallback
+   * There is deliberately no inline `onerror` attribute here — the fallback
    * is a single delegated capture-phase listener registered in init() (see
-   * `resultsEl.addEventListener('error', â€¦, true)`). One listener replaces
+   * `resultsEl.addEventListener('error', …, true)`). One listener replaces
    * an attribute on every row, and `error` events do not bubble, which is
    * why that listener must use capture.
    */
@@ -634,7 +658,7 @@
   // inverted form is a display label, not the artist's identity, and using it
   // for either would break the link and the avatar lookup.
   //
-  // Falls back to the raw name rather than throwing â€” the flyout must keep
+  // Falls back to the raw name rather than throwing — the flyout must keep
   // working if that script is ever missing.
   const names = global.artistNames || {
     sortName: (v) => (v === null || v === undefined ? '' : String(v)),
@@ -754,7 +778,7 @@
             '<i class="bi bi-music-note-fill"></i>', 'accent-library-bg') +
           '<span class="us-row-main">' +
             `<span class="us-row-title d-block">${esc(it.title)}${yearSuffix}</span>` +
-            `<span class="us-row-sub d-block"><span class="us-artist">By ${esc(it.artist)}</span> Â· ` +
+            `<span class="us-row-sub d-block"><span class="us-artist">By ${esc(it.artist)}</span> · ` +
             `<span class="us-type">${esc(it.typeLabel || 'Album')}</span></span>` +
             trackLine +
           '</span>' +
@@ -781,7 +805,7 @@
           '<i class="bi bi-hexagon-fill"></i>', 'accent-mb-bg') +
         '<span class="us-row-main">' +
           `<span class="us-row-title d-block">${esc(it.title)}${yearSuffix}${featuredBadge}</span>` +
-          `<span class="us-row-sub d-block"><span class="us-artist">By ${esc(it.artist)}</span> Â· ` +
+          `<span class="us-row-sub d-block"><span class="us-artist">By ${esc(it.artist)}</span> · ` +
           `<span class="us-type">${esc(it.typeLabel || 'Release')}</span></span>` +
           trackLine +
           listenLine +
@@ -806,7 +830,7 @@
   // the bucket its TYPE maps to (``/api/search`` returns ``albums``,
   // ``compilations``, ``live_albums``, ``eps`` and ``singles``), so reading only
   // ``local.albums`` silently dropped every local compilation, live album, EP and
-  // single while the result counts â€” which sum all five â€” still counted them.
+  // single while the result counts — which sum all five — still counted them.
   // That is the reported "Library 2 but only the track is showing" for a Various
   // Artists album, whose bucket is ``compilations``.
   const LOCAL_RELEASE_BUCKETS = ['albums', 'compilations', 'live_albums', 'eps', 'singles'];
@@ -915,7 +939,7 @@
     if (options.allMbButton && options.mbPending) {
       html += '<div class="text-center my-2 text-muted small">' +
         '<span class="spinner-border spinner-border-sm me-1" role="status"></span> ' +
-        'Loading MusicBrainz resultsâ€¦</div>';
+        'Loading MusicBrainz results…</div>';
     } else if (options.allMbButton && mbReleases.length) {
       html += '<div class="text-center my-2">' +
         '<button type="button" class="btn btn-sm btn-outline-info us-all-mb-btn">' +
@@ -966,7 +990,7 @@
       renderReleaseSections(buildBuckets(local || {}, releases), true, '');
   }
 
-  // â”€â”€ Search â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Search ──────────────────────────────────────────────────────────────
 
   function runSearch() {
     const input = getInputEl();
@@ -990,7 +1014,7 @@
     const seq = ++_runSeq;
 
     if (query.length < MIN_QUERY_LENGTH && !hasAdvanced) {
-      // The recents list is what makes this state useful rather than empty â€”
+      // The recents list is what makes this state useful rather than empty —
       // re-running a previous search is the common case, and it is also the
       // state the flyout opens in.
       const recents = readRecentSearches();
@@ -1001,9 +1025,9 @@
     }
     resultsEl.innerHTML = '<div class="text-center py-5">' +
       '<div class="spinner-border text-primary" role="status">' +
-      '<span class="visually-hidden">Loadingâ€¦</span></div></div>';
+      '<span class="visually-hidden">Loading…</span></div></div>';
 
-    // Forward EVERY advanced filter â€” year_to and genre were previously read
+    // Forward EVERY advanced filter — year_to and genre were previously read
     // and then dropped before the request was built.
     const mbOpts = { type: getTypeFilter() };
     ADVANCED_FILTER_KEYS.forEach((key) => { mbOpts[key] = adv[key]; });
@@ -1037,7 +1061,7 @@
       : Promise.resolve(emptyLocalResult());
 
     // One MB request in every scope. The count travels on the resolved
-    // value; nothing writes _counts.mb as a side effect any more â€” see bug 1.
+    // value; nothing writes _counts.mb as a side effect any more — see bug 1.
     const mbLimit = _scope === SCOPE_ALL ? MB_LIMIT_ALL_TAB : MB_LIMIT_MB_TAB;
     const mbPromise = fetchMb(query, mbLimit, mbOpts);
 
@@ -1065,11 +1089,11 @@
         `${(filtered.tracks || []).length} track${(filtered.tracks || []).length === 1 ? '' : 's'}`,
       ];
       if (_scope === SCOPE_ALL) counts.push(`${_counts.mb || 0} musicbrainz`);
-      if (getMetaEl()) getMetaEl().textContent = counts.join(' Â· ');
+      if (getMetaEl()) getMetaEl().textContent = counts.join(' · ');
 
       const warnHtml = filtered.error
         ? '<div class="alert alert-warning py-2 small mb-2"><i class="bi bi-exclamation-triangle-fill"></i> ' +
-          `Library search failed (${esc(filtered.error)}) â€” showing MusicBrainz only.</div>`
+          `Library search failed (${esc(filtered.error)}) — showing MusicBrainz only.</div>`
         : '';
 
       // On the Library tab, MB results inform the count badge but are not
@@ -1121,7 +1145,7 @@
 
       // Only render from here once the library response is in. Rendering
       // with a still-empty localResult briefly paints "No library matches
-      // for X" â€” or drops the local albums out of the merged list â€” and
+      // for X" — or drops the local albums out of the merged list — and
       // then repaints a moment later when the library request lands.
       // Whether the user saw that flash was pure request-timing luck.
       if (localSettled) renderLocal(localResult);
@@ -1157,7 +1181,7 @@
     }
   }
 
-  // â”€â”€ Queueing â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Queueing ────────────────────────────────────────────────────────────
 
   function notifyError(message) {
     const errEl = getErrorEl();
@@ -1188,9 +1212,9 @@
    *    without touching the button, so the click looked ignored while a
    *    MusicBrainz probe (seconds) and then the queue POST ran.
    * 2. NO IN-FLIGHT GUARD. `_queuedIds[id]` was only set inside the picker's
-   *    CALLBACK, which fires after the user has picked a version â€” so until
+   *    CALLBACK, which fires after the user has picked a version — so until
    *    then a second click was not blocked and started ANOTHER probe. N
-   *    clicks â†’ N probes â†’ N popups arriving together.
+   *    clicks → N probes → N popups arriving together.
    *
    * A *pick* and a *queue* are different events: picking opens the version
    * flyout, queueing actually enqueues. Only the latter may mark the button
@@ -1206,10 +1230,10 @@
 
     const artist = mbReleaseArtist(rel);
 
-    // Show a spinner immediately â€” the release-picker probe is a network
+    // Show a spinner immediately — the release-picker probe is a network
     // round trip measured in seconds, so silence reads as "nothing happened".
     const restoreBusy = (global.buttonState && global.buttonState.setBusy)
-      ? global.buttonState.setBusy(btn, 'Queuingâ€¦')
+      ? global.buttonState.setBusy(btn, 'Queuing…')
       : function () {};
 
     // Always clear the guard and the busy state, then either mark the button
@@ -1255,7 +1279,7 @@
         queue_items_only: true,
       });
 
-      // Nothing enqueued (already owned / already queued) â†’ the API answers
+      // Nothing enqueued (already owned / already queued) → the API answers
       // 200 with queued:false. Marking the button "Queued" and firing the
       // green pill here would claim a download that will never happen.
       //
@@ -1292,7 +1316,7 @@
     }
   }
 
-  // â”€â”€ Panel / flyout â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Panel / flyout ──────────────────────────────────────────────────────
 
   function setAdvancedFiltersVisible(visible) {
     const panel = document.getElementById('unifiedAdvancedFilters');
@@ -1331,7 +1355,7 @@
     // The flyout's `top` comes from --navbar-height in popularr.css, which
     // main.js keeps in sync with the real navbar. Setting an inline `top`
     // here would make this a SECOND source of truth that only updated on
-    // open â€” so a resize or mobile-menu expand while the flyout was open
+    // open — so a resize or mobile-menu expand while the flyout was open
     // would leave it detached from the navbar.
     const backdrop = document.getElementById('searchBackdrop');
     modalEl.classList.remove('d-none');
@@ -1376,12 +1400,12 @@
     const value = (navEl && navEl.value) || (dashEl && dashEl.value) || '';
     if (input.value !== value) input.value = value;
     if (getErrorEl()) getErrorEl().classList.add('d-none');
-    // Cleared from the banner â†’ show the recents too, so both boxes behave
+    // Cleared from the banner → show the recents too, so both boxes behave
     // the same. A cached re-render only; no request is issued.
     if (!value.trim()) refreshRecentView();
   }
 
-  // â”€â”€ MusicBrainz tracklist table (used by the release picker) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── MusicBrainz tracklist table (used by the release picker) ────────────
 
   function renderMbReleaseTrackTable(tracks) {
     if (!tracks || !tracks.length) {
@@ -1421,7 +1445,7 @@
       `<tbody>${rows}</tbody></table>`;
   }
 
-  // â”€â”€ Filter sheet (mobile) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Filter sheet (mobile) ───────────────────────────────────────────────
 
   function updateFilterButtonState() {
     const select = document.getElementById('unifiedSearchType');
@@ -1496,7 +1520,7 @@
     });
   }
 
-  // â”€â”€ Init â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Init ────────────────────────────────────────────────────────────────
 
   document.addEventListener('DOMContentLoaded', function () {
     const modalEl = getModalEl();
@@ -1512,10 +1536,10 @@
     });
 
     // ------------------------------------------------------------------
-    // Ctrl+K / âŒ˜K opens the unified search.
+    // Ctrl+K / ⌘K opens the unified search.
     //
     // Bound on `document` rather than on the banner input because the whole
-    // point is to work when focus is ANYWHERE â€” a shortcut that only fires
+    // point is to work when focus is ANYWHERE — a shortcut that only fires
     // once you have already clicked into the box saves nobody anything.
     //
     // The modifier check is deliberately `ctrlKey || metaKey` with the other
@@ -1525,8 +1549,8 @@
     // some layouts report the uppercase form regardless.
     //
     // preventDefault stops two real collisions: the browser's own
-    // "focus address bar / search" binding, and â€” because Ctrl+K is also
-    // bound by several editors and by Chrome's search box â€” jumping the page.
+    // "focus address bar / search" binding, and — because Ctrl+K is also
+    // bound by several editors and by Chrome's search box — jumping the page.
     // ------------------------------------------------------------------
     document.addEventListener('keydown', function (e) {
       if (!(e.ctrlKey || e.metaKey) || e.ctrlKey && e.metaKey) return;
@@ -1542,7 +1566,7 @@
       openUnifiedSearch();
     });
 
-    // Label the hint with the modifier the platform actually uses: âŒ˜ on Apple
+    // Label the hint with the modifier the platform actually uses: ⌘ on Apple
     // hardware, Ctrl everywhere else. Navigator.platform is deprecated but is
     // still the only synchronous way to tell them apart, and a wrong label is
     // merely cosmetic if it is ever unavailable.
@@ -1554,17 +1578,17 @@
         ''
       );
       const kbd = document.getElementById('navSearchKbd');
-      if (kbd) kbd.textContent = isMac ? 'âŒ˜' : 'Ctrl';
+      if (kbd) kbd.textContent = isMac ? '⌘' : 'Ctrl';
     } catch (_e) { /* cosmetic only */ }
 
-    // Typing syncs text only â€” no live searching.
+    // Typing syncs text only — no live searching.
     input.addEventListener('input', function () {
       const navEl = document.getElementById('navSearchInput');
       if (navEl && navEl.value !== input.value) navEl.value = input.value;
       const dashEl = document.getElementById('dashboardTopSearchInput');
       if (dashEl && dashEl.value !== input.value) dashEl.value = input.value;
       // Clearing the box returns to the recent list. This is a re-render of
-      // already-cached text â€” NO request is issued â€” so it does not contradict
+      // already-cached text — NO request is issued — so it does not contradict
       // the "typing syncs text only" rule the line above states. Without it the
       // recents would only ever be reachable by closing and reopening.
       if (!input.value.trim()) refreshRecentView();
@@ -1573,7 +1597,7 @@
     input.addEventListener('keydown', function (e) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         // preventDefault stops the caret jumping to the start/end of the text
-        // â€” an ArrowUp that also rewrites the caret position reads as the
+        // — an ArrowUp that also rewrites the caret position reads as the
         // input being reset rather than the list being navigated.
         e.preventDefault();
         moveActiveRow(e.key === 'ArrowDown' ? 1 : -1);
@@ -1607,8 +1631,8 @@
     // Enter must START a search from the BANNER box, not merely mirror text.
     //
     // The banner input (#navSearchInput) is where the typing actually happens:
-    // openUnifiedSearch focuses it back, so the flyout's own input â€” whose Enter
-    // handler is right above and works â€” rarely holds focus. The banner's inline
+    // openUnifiedSearch focuses it back, so the flyout's own input — whose Enter
+    // handler is right above and works — rarely holds focus. The banner's inline
     // handler only called syncNavSearchQuery(), which copies the text across and
     // nothing else, and runSearch is private to this closure, so the markup had
     // no way to reach it. The symptom was exactly that: a query ran only after
@@ -1650,7 +1674,7 @@
       // where the typing usually happens, behaves identically.
       if (handleEnterKey()) return;
       // Bypass openUnifiedSearch's "same query as last time" short-circuit:
-      // pressing Enter is an explicit instruction to search, so it always runs â€”
+      // pressing Enter is an explicit instruction to search, so it always runs —
       // including when the user re-submits the same text.
       runSearch();
       setAdvancedFiltersVisible(false);
@@ -1706,12 +1730,12 @@
     });
 
     // Broken-artwork fallback. The old markup carried an inline
-    // onerror="this.onerror=null;this.src='â€¦'" on every <img>; this replaces
+    // onerror="this.onerror=null;this.src='…'" on every <img>; this replaces
     // all of them with one listener.
     //
     // CAPTURE IS REQUIRED: `error` events from <img> do not bubble, so a
     // normal (bubbling) listener on the container would never fire. The
-    // src check is the equivalent of the old `this.onerror = null` guard â€”
+    // src check is the equivalent of the old `this.onerror = null` guard —
     // without it, a placeholder that itself failed would loop.
     resultsEl.addEventListener('error', function (e) {
       const img = e.target;
@@ -1802,7 +1826,7 @@
   global.openUnifiedFilterSheet = openUnifiedFilterSheet;
   global._renderMbReleaseTrackTable = renderMbReleaseTrackTable;
 
-  // Exported for tests/probes only â€” the markup reaches all of this through
+  // Exported for tests/probes only — the markup reaches all of this through
   // `openUnifiedSearch` / `submitUnifiedSearch`. Namespaced under ONE key so
   // the page's global namespace does not gain a dozen more bare identifiers.
   global._unifiedSearchInternals = {

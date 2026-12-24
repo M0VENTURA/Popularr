@@ -190,6 +190,21 @@ TABLES_TO_ENSURE: dict[str, str] = {
             PRIMARY KEY (server_key, playlist_name, song_id)
         )
     """,
+    # User-authored rule playlists. The rule payload is stored as JSON so the
+    # rule vocabulary can grow without a schema migration per new filter.
+    "playlist_rules": """
+        CREATE TABLE IF NOT EXISTS playlist_rules (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            rules TEXT NOT NULL DEFAULT '{}',
+            enabled BOOLEAN DEFAULT TRUE,
+            last_generated_at TIMESTAMP,
+            last_track_count INTEGER,
+            last_error TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
     "scan_history": """
         CREATE TABLE IF NOT EXISTS scan_history (
             id BIGSERIAL PRIMARY KEY, scan_type TEXT, artist TEXT, album TEXT, 
@@ -480,7 +495,7 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         "artist_id": "TEXT", "artist": "TEXT", "album_artist": "TEXT", "album": "TEXT",
         "title": "TEXT", "duration": "DOUBLE PRECISION", "file_path": "TEXT",
         "track_number": "TEXT", "disc_number": "TEXT", "year": "TEXT", "release_year": "INTEGER",
-        "releasecountry": "TEXT", "releasetype": "TEXT", "writer": "TEXT", "vocalists": "TEXT", 
+        "releasecountry": "TEXT", "artist_country": "TEXT", "releasetype": "TEXT", "writer": "TEXT", "vocalists": "TEXT", 
         # Release-detail fields. The album form posts these and the scan
         # extracts them from file tags, but they had no column — so
         # save_to_db's "only known columns" filter silently discarded every

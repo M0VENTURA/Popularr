@@ -1073,6 +1073,17 @@ def _fetch_artist_metadata(artist: str) -> dict[str, Any]:
                         """),
                         {"artist": artist, **result},
                     )
+                    if result.get("country"):
+                        session.execute(
+                            text(
+                                "UPDATE tracks SET artist_country = :country "
+                                "WHERE (artist_country IS NULL OR TRIM(artist_country) = '') "
+                                "AND (LOWER(TRIM(artist)) = LOWER(:artist) "
+                                "OR LOWER(TRIM(artist)) LIKE LOWER(:artist) || ' feat.%' "
+                                "OR LOWER(TRIM(artist)) LIKE LOWER(:artist) || ' ft.%')"
+                            ),
+                            {"country": result["country"], "artist": artist},
+                        )
         except Exception as exc:
             Logger.warning("[ENRICH] artist metadata persistence failed", error=_safe_error(exc), **context)
 

@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import text
 
 from db.engine import db_session
+
+logger = logging.getLogger(__name__)
 
 #: Allowance for small clock differences between app processes when deciding
 #: whether an in-flight row is legitimately live. Anything further in the
@@ -316,6 +320,76 @@ def complete_request(
     *,
     error: str | None = None,
 ) -> bool:
+    """Mark a claimed row done/failed with retry and explicit failure logging.
+
+    A swallowed UPDATE error used to leave a successfully executed request in
+    ``status='running'`` until its execution lease expired, which blocked every
+    new MusicBrainz search behind it for two minutes. Transient DB failures are
+    now retried and reported; the dispatcher can also force-complete a row if
+    its status was changed while the HTTP call was in flight.
+    """
+    status = "failed" if error else "done"
+    params = {
+        "request_id": request_id,
+        "status": status,
+        "result": result,
+        "error": error,
+        "completed_at": _utcnow(),
+    }
+    for attempt in range(3):
+        try:
+            with db_session() as session:
+                result_obj = session.execute(
+                    text(
+                        "UPDATE musicbrainz_request_queue "
+                        "SET status = :status, result = :result, error = :error, "
+                        "    completed_at = :completed_at "
+                        "WHERE request_id = :request_id AND status = 'running'"
+                    ),
+                    params,
+                )
+                rowcount = int(result_obj.rowcount or 0)
+                session.commit()
+                if rowcount > 0:
+                    return True
+                current = session.execute(
+                    text(
+                        "SELECT status FROM musicbrainz_request_queue "
+                        "WHERE request_id = :request_id"
+                    ),
+                    {"request_id": request_id},
+                ).scalar()
+                current_status = str(current or "").strip().lower()
+                if current_status in ("done", "failed", "cancelled"):
+                    return True
+                logger.warning(
+                    "MusicBrainz queue completion did not match a running row",
+                    extra={
+                        "request_id": request_id,
+                        "current_status": current_status,
+                    },
+                )
+        except Exception as exc:
+            logger.warning(
+                "MusicBrainz queue completion failed; retrying",
+                extra={
+                    "request_id": request_id,
+                    "attempt": attempt + 1,
+                    "error": str(exc),
+                },
+            )
+        if attempt < 2:
+            time.sleep(0.25 * (attempt + 1))
+    return False
+
+
+def force_complete_request(
+    request_id: str,
+    result: str | None,
+    *,
+    error: str | None = None,
+) -> bool:
+    """Last-resort completion when the normal guarded update fails."""
     try:
         with db_session() as session:
             result_obj = session.execute(
@@ -323,7 +397,7 @@ def complete_request(
                     "UPDATE musicbrainz_request_queue "
                     "SET status = :status, result = :result, error = :error, "
                     "    completed_at = :completed_at "
-                    "WHERE request_id = :request_id AND status = 'running'"
+                    "WHERE request_id = :request_id"
                 ),
                 {
                     "request_id": request_id,
@@ -335,7 +409,11 @@ def complete_request(
             )
             session.commit()
             return int(result_obj.rowcount or 0) > 0
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "MusicBrainz queue force-completion failed",
+            extra={"request_id": request_id, "error": str(exc)},
+        )
         return False
 
 

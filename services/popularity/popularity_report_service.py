@@ -139,6 +139,7 @@ POPULARITY_REPORT_COLUMNS: tuple[str, ...] = (
     # Playlist/matching inputs: identity/version flags, mood, audio features,
     # and audio-derived genres. These let a generated playlist be built from
     # the exported file instead of requiring the live database.
+    "artist_country",
     "recording_mbid",
     "canonical_song_id",
     "musicbrainz_workid",
@@ -254,6 +255,7 @@ _POPULARITY_REPORT_SELECT = """
            single_sources, single_sources_used,
            is_live, popularity_frozen,
            lastfm_last_updated, listenbrainz_last_updated,
+           artist_country,
            recording_mbid, canonical_song_id, musicbrainz_workid,
            version_class, is_cover, is_remix, alternate_take, rating_manual,
            mood, mood_confidence, mood_source, mood_last_updated,

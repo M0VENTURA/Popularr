@@ -99,6 +99,7 @@ def test_matching_features_are_written_and_formatted():
     import io
 
     matching_columns = {
+        "artist_country",
         "recording_mbid",
         "canonical_song_id",
         "musicbrainz_workid",
@@ -133,11 +134,11 @@ def test_matching_features_are_written_and_formatted():
         session.execute(
             text(
                 "INSERT INTO tracks (id, title, artist, album, album_artist, stars, "
-                "recording_mbid, canonical_song_id, musicbrainz_workid, version_class, "
+                "artist_country, recording_mbid, canonical_song_id, musicbrainz_workid, version_class, "
                 "is_cover, is_remix, alternate_take, rating_manual, "
                 "mood, mood_confidence, mood_source, bpm, danceability, "
                 "essentia_genres) VALUES "
-                "('match-1', 'Song', 'Artist', 'Album', 'Artist', 5, "
+                "('match-1', 'Song', 'Artist', 'Album', 'Artist', 5, 'Germany', "
                 "'rec-1', 'canon-1', 'work-1', 'studio', "
                 "1, 0, 0, 1, 'Dark; Melancholic', 0.82, 'essentia', 92.5, 0.44, "
                 "'[\"Gothic Metal\", \"Darkwave\"]')"
@@ -153,6 +154,7 @@ def test_matching_features_are_written_and_formatted():
             session.commit()
 
     row = rows[0]
+    assert row["artist_country"] == "Germany"
     assert row["recording_mbid"] == "rec-1"
     assert row["canonical_song_id"] == "canon-1"
     assert row["musicbrainz_workid"] == "work-1"

@@ -1723,3 +1723,133 @@ async def api_playlists_rebuild_all():
     )
     thread.start()
     return jsonify({"accepted": True, "message": "Global playlist rebuild started"}), 202
+
+
+# =============================================================================
+# MANUAL PLAYLIST RULES
+# =============================================================================
+
+def _manual_rule_service():
+    from services.playlists import manual_playlist_service
+
+    return manual_playlist_service
+
+
+@playlists_bp.route("/api/playlist-rules/options", methods=["GET"])
+def api_playlist_rules_options():
+    try:
+        service = _manual_rule_service()
+        # Keep the country picker current from cached artist metadata without
+        # requiring a Navidrome/MusicBrainz call on every page load.
+        try:
+            service.backfill_track_artist_countries(fetch_missing=False)
+        except Exception:
+            pass
+        return jsonify(service.get_rule_options())
+    except Exception as exc:
+        logging.error("Playlist rule options failed: %s", exc, exc_info=True)
+        return jsonify({"error": str(exc)}), 500
+
+
+@playlists_bp.route("/api/playlist-rules", methods=["GET"])
+def api_playlist_rules_list():
+    try:
+        return jsonify({"rules": _manual_rule_service().list_rules()})
+    except Exception as exc:
+        logging.error("Playlist rules list failed: %s", exc, exc_info=True)
+        return jsonify({"error": str(exc), "rules": []}), 500
+
+
+@playlists_bp.route("/api/playlist-rules/save", methods=["POST"])
+async def api_playlist_rules_save():
+    try:
+        data = (await request.get_json(silent=True)) or {}
+        rule = await asyncio.to_thread(_manual_rule_service().save_rule, data)
+        return jsonify({"success": True, "rule": rule})
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logging.error("Playlist rule save failed: %s", exc, exc_info=True)
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@playlists_bp.route("/api/playlist-rules/delete", methods=["POST"])
+async def api_playlist_rules_delete():
+    try:
+        data = (await request.get_json(silent=True)) or {}
+        rule_id = str(data.get("id") or "").strip()
+        if not rule_id:
+            return jsonify({"success": False, "error": "Rule id is required"}), 400
+        deleted = await asyncio.to_thread(_manual_rule_service().delete_rule, rule_id)
+        if not deleted:
+            return jsonify({"success": False, "error": "Rule not found"}), 404
+        return jsonify({"success": True})
+    except Exception as exc:
+        logging.error("Playlist rule delete failed: %s", exc, exc_info=True)
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@playlists_bp.route("/api/playlist-rules/run", methods=["POST"])
+async def api_playlist_rules_run():
+    try:
+        data = (await request.get_json(silent=True)) or {}
+        rule_id = str(data.get("id") or "").strip()
+        service = _manual_rule_service()
+        rule = await asyncio.to_thread(service.get_rule, rule_id) if rule_id else None
+        if not rule:
+            return jsonify({"success": False, "error": "Rule not found"}), 404
+        if data.get("sync", True):
+            from routes.navidrome import get_navidrome_client
+
+            client = get_navidrome_client()
+            result = await asyncio.to_thread(service.sync_rule_playlist, rule, client)
+        else:
+            tracks = await asyncio.to_thread(service.generate_rule_tracks, rule)
+            result = {
+                "id": rule_id,
+                "name": rule.get("name"),
+                "track_count": len(tracks),
+                "tracks": tracks,
+                "success": True,
+                "preview_only": True,
+            }
+        result["tracks"] = list(result.get("tracks") or [])[:50]
+        return jsonify(result)
+    except Exception as exc:
+        logging.error("Playlist rule run failed: %s", exc, exc_info=True)
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@playlists_bp.route("/api/playlist-rules/resync-all", methods=["POST"])
+async def api_playlist_rules_resync_all():
+    try:
+        from routes.navidrome import get_navidrome_client
+
+        client = get_navidrome_client()
+        if not client:
+            return jsonify({
+                "success": False,
+                "error": "Navidrome is not configured",
+            }), 400
+        service = _manual_rule_service()
+        result = await asyncio.to_thread(service.resync_all_rules, client)
+        return jsonify(result)
+    except Exception as exc:
+        logging.error("Playlist rules resync failed: %s", exc, exc_info=True)
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@playlists_bp.route("/api/playlist-rules/backfill-countries", methods=["POST"])
+async def api_playlist_rules_backfill_countries():
+    try:
+        data = (await request.get_json(silent=True)) or {}
+        service = _manual_rule_service()
+        result = await asyncio.to_thread(
+            service.backfill_track_artist_countries,
+            fetch_missing=bool(data.get("fetch_missing", False)),
+            limit=int(data.get("limit") or 50),
+        )
+        return jsonify(result)
+    except Exception as exc:
+        logging.error("Playlist country backfill failed: %s", exc, exc_info=True)
+        return jsonify({"success": False, "error": str(exc)}), 500

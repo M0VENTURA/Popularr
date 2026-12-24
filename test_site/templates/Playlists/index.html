@@ -33,6 +33,38 @@
 
   <div id="playlistsAlert"></div>
 
+  <!-- ======================= MANUAL PLAYLIST RULES ======================= -->
+  <div class="card shadow-sm mb-3" id="manualRulesCard">
+    <div class="card-header py-2 d-flex justify-content-between align-items-center gap-2 flex-wrap">
+      <div>
+        <span class="fw-semibold"><i class="bi bi-sliders text-info"></i> Manual Playlist Rules</span>
+        <small class="text-muted ms-2">Create playlist families from genres, ratings, country, cover and year rules</small>
+      </div>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <button type="button" class="btn btn-sm btn-outline-success" data-action="rules-new" title="Create a new manual playlist rule">
+          <i class="bi bi-plus-lg"></i> New Rule
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-primary" data-action="rules-resync-all" title="Regenerate and sync every enabled manual rule playlist to Navidrome">
+          <i class="bi bi-arrow-repeat"></i> Resync Rules
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-primary" data-action="playlists-rebuild-all" title="Rebuild all Popularr-managed playlists from the database in the background">
+          <i class="bi bi-buildings"></i> Rebuild Managed
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rules-backfill-countries" title="Fill track artist-country values from cached artist metadata">
+          <i class="bi bi-globe2"></i> Fill Countries
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-danger" data-action="navidrome-manage" title="Select current playlists and delete them from Navidrome">
+          <i class="bi bi-trash3"></i> Manage Navidrome
+        </button>
+      </div>
+    </div>
+    <div class="card-body p-2">
+      <div id="manualRulesList" class="d-flex flex-column gap-2">
+        <p class="text-muted small mb-0 px-1">Loading rules…</p>
+      </div>
+    </div>
+  </div>
+
   <div class="row g-3">
     <!-- ======================= LEFT: PLAYLIST LIST ======================= -->
     <div class="col-12 col-lg-4" id="playlistListPanel">
@@ -275,6 +307,204 @@
         <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
         <button type="button" class="btn btn-sm btn-danger" data-action="playlists-submit-delete">
           <i class="bi bi-trash"></i> Delete
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= MANUAL RULE MODAL ======================= -->
+<div class="modal fade" id="manualRuleModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h6 class="modal-title"><i class="bi bi-sliders"></i> Manual Playlist Rule</h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="ruleId" value="">
+        <div class="row g-3">
+          <div class="col-md-8">
+            <label for="ruleName" class="form-label small fw-semibold">Playlist Name <span class="text-danger">*</span></label>
+            <input type="text" id="ruleName" class="form-control form-control-sm" maxlength="200" placeholder="e.g., Australian Alternative Rock">
+          </div>
+          <div class="col-md-4 d-flex align-items-end">
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" id="ruleEnabled" checked>
+              <label class="form-check-label small" for="ruleEnabled">Enabled for resync</label>
+            </div>
+          </div>
+          <div class="col-md-6">
+            <label for="ruleGenres" class="form-label small fw-semibold">Genres</label>
+            <select id="ruleGenres" class="form-select form-select-sm" multiple size="7"></select>
+            <div class="form-text">Select one or more genres used in the database. Leave blank for any.</div>
+          </div>
+          <div class="col-md-6">
+            <label for="ruleCountries" class="form-label small fw-semibold">Country of Origin</label>
+            <select id="ruleCountries" class="form-select form-select-sm" multiple size="7"></select>
+            <div class="form-text">Use <strong>Fill Countries</strong> first if the list is empty.</div>
+          </div>
+          <div class="col-md-3">
+            <label for="ruleGenreMatch" class="form-label small fw-semibold">Genre Match</label>
+            <select id="ruleGenreMatch" class="form-select form-select-sm">
+              <option value="any">Any selected genre</option>
+              <option value="all">All selected genres</option>
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label for="ruleMinStars" class="form-label small fw-semibold">Minimum Stars</label>
+            <select id="ruleMinStars" class="form-select form-select-sm">
+              <option value="0">Any</option>
+              <option value="1">1★</option>
+              <option value="2">2★</option>
+              <option value="3">3★</option>
+              <option value="4" selected>4★</option>
+              <option value="5">5★</option>
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label for="ruleCoverMode" class="form-label small fw-semibold">Cover</label>
+            <select id="ruleCoverMode" class="form-select form-select-sm">
+              <option value="any">Any</option>
+              <option value="only">Covers only</option>
+              <option value="exclude">Exclude covers</option>
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label for="ruleLiveMode" class="form-label small fw-semibold">Live / Studio</label>
+            <select id="ruleLiveMode" class="form-select form-select-sm">
+              <option value="any">Any</option>
+              <option value="studio">Studio only</option>
+              <option value="live">Live only</option>
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label for="ruleYearFrom" class="form-label small fw-semibold">Year From</label>
+            <input type="number" id="ruleYearFrom" class="form-control form-control-sm" min="1900" max="2100" placeholder="e.g., 2000">
+          </div>
+          <div class="col-md-3">
+            <label for="ruleYearTo" class="form-label small fw-semibold">Year To</label>
+            <input type="number" id="ruleYearTo" class="form-control form-control-sm" min="1900" max="2100" placeholder="Leave blank for after">
+          </div>
+          <div class="col-md-3">
+            <label for="ruleLimit" class="form-label small fw-semibold">Track Limit</label>
+            <input type="number" id="ruleLimit" class="form-control form-control-sm" min="0" max="10000" value="100">
+            <div class="form-text">0 = no limit</div>
+          </div>
+          <div class="col-md-3">
+            <label for="ruleSort" class="form-label small fw-semibold">Order</label>
+            <select id="ruleSort" class="form-select form-select-sm">
+              <option value="popularity">Popularity</option>
+              <option value="stars">Stars</option>
+              <option value="year">Year</option>
+              <option value="title">Title</option>
+              <option value="artist">Artist</option>
+              <option value="random">Random</option>
+            </select>
+          </div>
+          <div class="col-md-6">
+            <label for="ruleMoods" class="form-label small fw-semibold">Moods</label>
+            <select id="ruleMoods" class="form-select form-select-sm" multiple size="4"></select>
+            <div class="form-text">Moods saved by the scanner (e.g., Dark, Melancholic).</div>
+          </div>
+          <div class="col-md-2">
+            <label for="ruleMoodMinConfidence" class="form-label small fw-semibold">Min Mood Confidence</label>
+            <input type="number" id="ruleMoodMinConfidence" class="form-control form-control-sm" min="0" max="1" step="0.05" placeholder="0.00">
+          </div>
+          <div class="col-md-2">
+            <label for="ruleAcousticMode" class="form-label small fw-semibold">Acoustic</label>
+            <select id="ruleAcousticMode" class="form-select form-select-sm">
+              <option value="any">Any</option>
+              <option value="only">Acoustic only</option>
+              <option value="exclude">Exclude acoustic</option>
+            </select>
+          </div>
+          <div class="col-md-2">
+            <label for="ruleRemixMode" class="form-label small fw-semibold">Remix</label>
+            <select id="ruleRemixMode" class="form-select form-select-sm">
+              <option value="any">Any</option>
+              <option value="only">Remixes only</option>
+              <option value="exclude">Exclude remixes</option>
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label for="ruleBpmMin" class="form-label small fw-semibold">BPM Min</label>
+            <input type="number" id="ruleBpmMin" class="form-control form-control-sm" min="20" max="400" step="1" placeholder="e.g., 80">
+          </div>
+          <div class="col-md-3">
+            <label for="ruleBpmMax" class="form-label small fw-semibold">BPM Max</label>
+            <input type="number" id="ruleBpmMax" class="form-control form-control-sm" min="20" max="400" step="1" placeholder="e.g., 140">
+          </div>
+          <div class="col-md-3">
+            <label for="ruleDanceMin" class="form-label small fw-semibold">Danceability Min</label>
+            <input type="number" id="ruleDanceMin" class="form-control form-control-sm" min="0" max="1" step="0.01" placeholder="0.00">
+          </div>
+          <div class="col-md-3">
+            <label for="ruleDanceMax" class="form-label small fw-semibold">Danceability Max</label>
+            <input type="number" id="ruleDanceMax" class="form-control form-control-sm" min="0" max="1" step="0.01" placeholder="1.00">
+          </div>
+          <div class="col-12">
+            <div class="form-check">
+              <input class="form-check-input" type="checkbox" id="ruleIncludeExcluded">
+              <label class="form-check-label small" for="ruleIncludeExcluded">Include tracks excluded from stats (intros/interludes/live markers)</label>
+            </div>
+          </div>
+          <div class="col-12">
+            <hr class="my-2">
+            <div class="fw-semibold small mb-1">Matching Priority</div>
+            <div class="form-text mb-2">
+              <strong>Must match</strong> filters tracks. <strong>High / Normal / Low</strong> scores matching tracks by that setting without excluding non-matches. <strong>Ignore</strong> disables the setting.
+            </div>
+            <div class="row g-2">
+              {% for key, label in [
+                ('Genres', 'Genres'), ('Stars', 'Star Rating'), ('Countries', 'Country'),
+                ('Cover', 'Cover'), ('Live', 'Live / Studio'), ('Year', 'Year'),
+                ('Mood', 'Mood'), ('Bpm', 'BPM'), ('Danceability', 'Danceability'),
+                ('Acoustic', 'Acoustic'), ('Remix', 'Remix')
+              ] %}
+              <div class="col-6 col-md-3 col-lg-2">
+                <label for="rulePriority{{ key }}" class="form-label small text-muted mb-0">{{ label }}</label>
+                <select id="rulePriority{{ key }}" class="form-select form-select-sm rule-priority-select">
+                  <option value="must">Must match</option>
+                  <option value="high">High</option>
+                  <option value="normal">Normal</option>
+                  <option value="low">Low</option>
+                  <option value="off">Ignore</option>
+                </select>
+              </div>
+              {% endfor %}
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-sm btn-primary" data-action="rules-save">
+          <i class="bi bi-check-lg"></i> Save Rule
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= NAVIDROME PLAYLIST MANAGER MODAL ======================= -->
+<div class="modal fade" id="navidromeManageModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h6 class="modal-title text-danger"><i class="bi bi-trash3"></i> Manage Current Playlists</h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-muted mb-2">Select the playlists you want to delete. This removes them from Navidrome or the local Playlists folder and cannot be undone.</p>
+        <div id="navidromeManageList" class="d-flex flex-column gap-2" style="max-height: 55vh; overflow-y: auto;">
+          <p class="text-muted small mb-0">Loading playlists…</p>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-sm btn-danger" data-action="navidrome-delete-selected">
+          <i class="bi bi-trash3"></i> Delete Selected
         </button>
       </div>
     </div>

@@ -451,6 +451,19 @@ def test_dispatcher_requeues_when_breaker_defers_a_claimed_request():
     assert row["started_at"] is None
 
 
+def test_dispatcher_force_completes_when_guarded_completion_fails(monkeypatch):
+    repo.enqueue("complete", priority=3, endpoint="release/x", params="{}", timeout=1.0)
+    monkeypatch.setattr(repo, "complete_request", lambda *_a, **_k: False)
+
+    assert mq.process_next_request(_FakeClient()) is True
+
+    row = repo.get_request("complete")
+    assert row["status"] == "done", (
+        "a completed HTTP lookup must never be left blocking the queue as running"
+    )
+    assert json.loads(row["result"])["ok"] is True
+
+
 def test_foreground_request_bypasses_queue_while_another_request_runs():
     """A WebUI search must not wait behind a slow claimed background request."""
     repo.enqueue("bg", priority=3, endpoint="release/bg", params="{}", timeout=1.0)

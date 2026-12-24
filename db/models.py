@@ -95,6 +95,7 @@ class Track(Base):
     year: Mapped[str | None] = mapped_column(String)
     release_year: Mapped[int | None] = mapped_column(Integer)
     releasecountry: Mapped[str | None] = mapped_column(String)
+    artist_country: Mapped[str | None] = mapped_column(String)
 
     # Flags & Modifiers
     is_single: Mapped[bool | None] = mapped_column(server_default=text("FALSE"))

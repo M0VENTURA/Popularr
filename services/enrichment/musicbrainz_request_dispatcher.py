@@ -223,10 +223,26 @@ def process_next_request(client=None) -> bool:
             with musicbrainz_lookup_id_scope(request_id):
                 result = client._get_direct(endpoint, params=params, timeout=timeout)
         payload = result if isinstance(result, dict) else {}
-        repo.complete_request(
-            request_id,
-            json.dumps(payload, default=str),
-        )
+        try:
+            result_json = json.dumps(payload, default=str)
+        except Exception as exc:
+            logger.warning(
+                "MusicBrainz queue result serialization failed",
+                extra={"request_id": request_id, "error": str(exc)},
+            )
+            result_json = "{}"
+            payload = {}
+        if not repo.complete_request(request_id, result_json):
+            logger.warning(
+                "MusicBrainz queue completion failed; forcing completion",
+                extra={"request_id": request_id},
+            )
+            if not repo.force_complete_request(request_id, result_json):
+                repo.force_complete_request(
+                    request_id,
+                    "{}",
+                    error="queue completion payload could not be stored",
+                )
     except BaseException as exc:
         try:
             from api_clients.musicbrainz_http import MusicBrainzQueueDeferred
@@ -238,9 +254,9 @@ def process_next_request(client=None) -> bool:
             if deferred:
                 repo.requeue_request(request_id)
             else:
-                repo.complete_request(
-                    request_id, "{}", error=f"{type(exc).__name__}: {exc}"
-                )
+                err = f"{type(exc).__name__}: {exc}"
+                if not repo.complete_request(request_id, "{}", error=err):
+                    repo.force_complete_request(request_id, "{}", error=err)
         except Exception:
             pass
     finally:
