@@ -39,6 +39,7 @@ from helpers.config_helpers import (
 from helpers.logging_config import log_scan_detail, log_unified
 from helpers.normalization_service import (
     is_track_artist_placeholder,
+    preserve_title_performance_markers,
     safe_album_rename,
     strip_featured_artist,
 )
@@ -5909,7 +5910,13 @@ def run_scan(
                                         _rename_title(
                                             track_id=str(_row.get("id") or ""),
                                             old_title=_local_title,
-                                            new_title=_release_title,
+                                            new_title=(
+                                                preserve_title_performance_markers(
+                                                    _local_title,
+                                                    _release_title,
+                                                    preserve_cover=bool(_row.get("is_cover")),
+                                                )
+                                            ),
                                         )
                                         logger.debug(
                                             "[METADATA_REVIEW] confident rename applied",

@@ -98,6 +98,7 @@ from db.repositories.tracks import insert_or_update_track
 from helpers.normalization_service import (
     edition_annotations_compatible,
     extract_version_info,
+    preserve_title_performance_markers,
     safe_int,
     safe_str,
     is_track_artist_placeholder,
@@ -1976,8 +1977,17 @@ def _resolve_track_mb_metadata(
                 # missing), is "potentially wrong": the release title is then
                 # left as a RECOMMENDATION (stashed to the dashboard's
                 # "metadata requiring approval" panel) rather than auto-applied.
-                _release_title = _as_str(mb_data["title"]).strip()
+                _raw_release_title = _as_str(mb_data["title"]).strip()
                 _local_title = _as_str(track.get("title") or "").strip()
+                try:
+                    _local_is_cover = bool(int(track.get("is_cover") or 0))
+                except (TypeError, ValueError):
+                    _local_is_cover = bool(track.get("is_cover"))
+                _release_title = preserve_title_performance_markers(
+                    _local_title,
+                    _raw_release_title,
+                    preserve_cover=_local_is_cover,
+                )
                 _title_match_confirmed = bool(
                     (mb_data or {}).get("_title_match_confirmed")
                 )
@@ -1997,7 +2007,9 @@ def _resolve_track_mb_metadata(
                 # Compare button and the proposal builder already use, so all
                 # three surfaces now agree.
                 _title_differs = not titles_match_for_review(
-                    _local_title, _release_title
+                    _local_title,
+                    _raw_release_title,
+                    local_is_cover=_local_is_cover,
                 )
                 if (
                     _from_batch

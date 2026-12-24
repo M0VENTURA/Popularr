@@ -42,6 +42,7 @@ from db.engine import db_session
 from helpers.normalization_service import (
     has_cover_marker,
     normalize_unicode_punctuation,
+    preserve_title_performance_markers,
     titles_match_for_review,
 )
 from services.enrichment.genre_aggregation_service import strip_track_affiliation_tags
@@ -1021,10 +1022,19 @@ def _track_proposals(
             # difference surfaces (with that verdict attached) and can be
             # skipped when the claim is false.  Shared with the Compare button
             # through ``titles_match_for_review`` so the two can never disagree.
-            if field == "title" and titles_match_for_review(
-                current, proposed, local_is_cover=local_is_cover
-            ):
-                continue
+            if field == "title":
+                if titles_match_for_review(
+                    current, proposed, local_is_cover=local_is_cover
+                ):
+                    continue
+                # MusicBrainz live recordings often omit "(Live)" from their
+                # title. Never let a metadata lookup erase a local performance
+                # marker — keep it on the proposed title that gets written.
+                proposed = preserve_title_performance_markers(
+                    current, proposed, preserve_cover=local_is_cover
+                )
+                if not proposed or _norm(proposed) == _norm(current):
+                    continue
             # Genres are an unordered SET: "Rock, Metal" and "Metal, Rock" are
             # the same genres and must not raise a bar. Subset differences still
             # differ, and the two columns use different encodings (TEXT vs

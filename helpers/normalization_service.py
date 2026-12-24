@@ -801,6 +801,66 @@ def strip_credited_artist_prefix(artist: Any, title: Any) -> str | None:
     return None
 
 
+def _title_annotation_markers(title: str) -> list[tuple[str, frozenset[str]]]:
+    """Return raw trailing annotations and their protected version tokens."""
+    markers: list[tuple[str, frozenset[str]]] = []
+    for match in _TITLE_ANNOTATION_RE.finditer(str(title or "")):
+        raw = match.group(0)
+        body = match.group(1) or match.group(2) or ""
+        tokens = version_tokens_in_descriptor(body)
+        if tokens:
+            markers.append((raw, tokens))
+    return markers
+
+
+def preserve_title_performance_markers(
+    local_title: str,
+    proposed_title: str,
+    *,
+    preserve_cover: bool = False,
+) -> str:
+    """Keep local performance/version annotations when MusicBrainz proposes a title.
+
+    MusicBrainz recordings on live releases often carry no ``(Live)`` suffix,
+    so using the bare MB title would erase a local performance marker during a
+    metadata lookup. Copy any local non-cover version markers that are missing
+    from the proposed title. A confirmed cover can also retain its ``(X Cover)``
+    annotation when its base wording changes.
+    """
+    local = str(local_title or "").strip()
+    proposed = str(proposed_title or "").strip()
+    if not local or not proposed:
+        return proposed
+    markers = _title_annotation_markers(local)
+    existing_tokens = set(protected_version_tokens(proposed))
+    additions: list[str] = []
+
+    def _append(raw: str) -> None:
+        snippet = raw.rstrip()
+        if not snippet:
+            return
+        if not snippet[0].isspace() and not snippet.startswith(("-", "–", "—")):
+            snippet = " " + snippet
+        additions.append(snippet)
+
+    for raw, tokens in markers:
+        if "cover" in tokens:
+            continue
+        if tokens <= existing_tokens:
+            continue
+        _append(raw)
+        existing_tokens |= tokens
+
+    if preserve_cover and not has_cover_marker(proposed):
+        for raw, tokens in markers:
+            if "cover" not in tokens:
+                continue
+            _append(raw)
+            break
+
+    return f"{proposed}{''.join(additions)}".strip() if additions else proposed
+
+
 def titles_match_for_review(
     current: Any,
     proposed: Any,
@@ -2405,10 +2465,15 @@ _COVER_ATTRIBUTION_RE = re.compile(
 
 
 def strip_cover_attribution(title: str) -> str:
-    """Strip cover attributions from the end of a track title."""
+    """Strip cover attributions from a track title.
+
+    Handles annotations that are no longer at the very end, such as
+    ``"Song (Kate Bush Cover) (Live)"`` written by a later live-marker pass.
+    """
     if not title:
         return ""
-    result = _COVER_ATTRIBUTION_RE.sub("", title).strip()
+    result = _COVER_ANNOTATION_RE.sub(" ", title)
+    result = re.sub(r"\s+", " ", result).strip()
     return result if result else title
 
 

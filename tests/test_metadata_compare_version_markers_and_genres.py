@@ -505,6 +505,7 @@ class TestConfirmedCoverKeepsItsOwnAnnotation:
     @pytest.mark.parametrize("lib,mb", [
         ("Sometimes (Ours Cover)", "Sometimes"),
         ("The Life (Babybird Cover)", "The Life"),
+        ("Running Up That Hill (Kate Bush Cover) (Live)", "Running Up That Hill"),
     ])
     def test_the_preview_does_not_propose_stripping_it(self, lib, mb):
         assert "title" not in _fields(
@@ -516,11 +517,34 @@ class TestConfirmedCoverKeepsItsOwnAnnotation:
     @pytest.mark.parametrize("lib,mb", [
         ("Sometimes (Ours Cover)", "Sometimes"),
         ("The Life (Babybird Cover)", "The Life"),
+        ("Running Up That Hill (Kate Bush Cover) (Live)", "Running Up That Hill"),
     ])
     def test_the_compare_button_agrees(self, lib, mb):
         assert "title" not in _diff_fields(lib, mb, is_cover=1)
         # CONTROL: without the flag the marker is still reviewable.
         assert "title" in _diff_fields(lib, mb, is_cover=0)
+
+    def test_a_reviewed_cover_change_keeps_the_local_live_marker(self):
+        out = _track_proposals(
+            [_local(title="Running Up That Hill (Kate Bush Cover) (Live)")],
+            _comparison(mb_title="Running Up That Hill"),
+            _metadata(mb_title="Running Up That Hill"),
+        )
+        assert out
+        change = next(c for c in out[0]["changes"] if c["field"] == "title")
+        assert change["proposed"] == "Running Up That Hill (Live)", (
+            "a metadata lookup must not erase the local performance marker"
+        )
+
+    def test_a_real_rename_keeps_the_local_live_marker(self):
+        out = _track_proposals(
+            [_local(title="Old Song (Live)")],
+            _comparison(mb_title="New Song"),
+            _metadata(mb_title="New Song"),
+        )
+        assert out
+        change = next(c for c in out[0]["changes"] if c["field"] == "title")
+        assert change["proposed"] == "New Song (Live)"
 
     def test_an_mb_cover_claim_is_still_reported(self):
         """CONTROL — only OUR annotation is suppressed, never MusicBrainz's."""
