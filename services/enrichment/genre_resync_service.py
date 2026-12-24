@@ -1002,8 +1002,19 @@ def resync_genres(
         # to the tracks in Navidrome").
         # Name the file-write phase before its first read-modify-write, for the
         # same reason: file #1 can take a while on a network mount.
+        applied_rows = [r for r in changed_rows if r.get("applied", True)]
+        files_total = len(applied_rows)
+
+        def _report_files(done: int, total: int) -> None:
+            if on_progress is None:
+                return
+            try:
+                on_progress(done, total, done, "files")
+            except Exception as exc:
+                logger.debug("Genre resync file progress callback failed", error=str(exc))
+
         if on_progress is not None and write_file_tags:
-            _report(total_rows, files_written=0, stage="files")
+            _report_files(0, files_total)
         _navidrome_sync_suppressed = False
         if sync_navidrome and not dry_run:
             try:
@@ -1021,13 +1032,11 @@ def resync_genres(
             except Exception:
                 pass
         pushed = _push_to_files(
-            [r for r in changed_rows if r.get("applied", True)],
+            applied_rows,
             write_file_tags=bool(write_file_tags),
             sync_navidrome=bool(sync_navidrome),
             on_progress=(
-                lambda done, total: _report(
-                    total_rows, files_written=done, stage="files"
-                )
+                lambda done, total: _report_files(done, total)
             ) if on_progress else None,
         )
 

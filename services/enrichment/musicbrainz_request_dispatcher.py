@@ -360,16 +360,27 @@ def submit_and_wait(
         event = threading.Event()
         _ensure_worker()
     else:
-        if priority == PRIORITY_WEBUI and repo.running_request_exists():
-            # A foreground page/search action must not sit behind the single
-            # claimed background request (e.g. a slow release.fetch_metadata
-            # waiting on a provider timeout). Run it directly instead: the
-            # shared rate limiter and foreground turn gate still apply, and
-            # the queued background row keeps its claim.
-            logger.debug(
-                "Foreground MusicBrainz request bypassing queue while a request runs"
-            )
-            return _direct_with_id()
+        if priority == PRIORITY_WEBUI:
+            _blocked_by_background = repo.running_request_exists()
+            if not _blocked_by_background:
+                _next_pending = repo.peek_next_pending() or {}
+                try:
+                    _blocked_by_background = (
+                        int(_next_pending.get("priority") or 3) > priority
+                    )
+                except (TypeError, ValueError):
+                    _blocked_by_background = False
+            if _blocked_by_background:
+                # A foreground page/search action must not sit behind the single
+                # claimed background request (e.g. a slow release.fetch_metadata
+                # waiting on a provider timeout), nor behind a background row
+                # that is about to be claimed. Run it directly instead: the
+                # shared rate limiter and foreground turn gate still apply, and
+                # the queued background row keeps its place.
+                logger.debug(
+                    "Foreground MusicBrainz request bypassing queue while background work is queued"
+                )
+                return _direct_with_id()
         event = _register_waiter(request_id)
         _ensure_worker()
         inserted = repo.enqueue(
@@ -450,7 +461,7 @@ def submit_and_wait(
                     )
                 except Exception:
                     pass
-            event.wait(0.25)
+            event.wait(min(0.5, max(0.01, deadline - now)))
     except ScanWorkCancelled:
         if owns_request:
             repo.cancel_request(request_id)

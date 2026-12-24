@@ -956,6 +956,50 @@ class MusicBrainzHttpClient:
             priority=priority,
             caller=_lookup_caller(),
         )
+        if self.enabled:
+            try:
+                _cache_keys = [_etag_cache_key(endpoint, params)]
+                if "fmt" in params:
+                    _cache_keys.append(
+                        _etag_cache_key(
+                            endpoint,
+                            {k: v for k, v in params.items() if k != "fmt"},
+                        )
+                    )
+                _cache_entry = None
+                for _cache_key in _cache_keys:
+                    _cache_entry = _ETAG_CACHE.get(_cache_key)
+                    if _cache_entry is not None:
+                        break
+                if isinstance(_cache_entry, (list, tuple)) and len(_cache_entry) >= 3:
+                    _cached_at = float(_cache_entry[2] or 0.0)
+                    _age = time.monotonic() - _cached_at
+                    _breaker_was_open = _breaker_open()
+                    _foreground = priority == PRIORITY_WEBUI
+                    if (
+                        _cached_at
+                        and _age < self._ETAG_SERVE_WITHOUT_REVALIDATING_SECONDS
+                        and not (_breaker_was_open and _foreground)
+                    ):
+                        _payload = (
+                            _cache_entry[1]
+                            if isinstance(_cache_entry[1], dict)
+                            else {}
+                        )
+                        log_musicbrainz_lookup_outcome(
+                            request_id=lookup_id,
+                            outcome=(
+                                "cache_breaker" if _breaker_was_open else "cache"
+                            ),
+                            endpoint=endpoint,
+                            params=params,
+                            priority=priority,
+                            started=lookup_started,
+                            result_count=_lookup_result_count(_payload),
+                        )
+                        return _payload
+            except Exception:
+                pass
         if queue_module is not None:
             try:
                 return queue_module.submit_and_wait(

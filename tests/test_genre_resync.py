@@ -383,6 +383,50 @@ class TestApplyProgressAndSpeed:
             (0, 2500), (1000, 2500), (2000, 2500), (2500, 2500),
         ], frames
 
+    def test_file_progress_total_is_only_the_changed_files(self, monkeypatch):
+        rows = [
+            _row(
+                id="1",
+                genres="Rock",
+                musicbrainz_genres='["Punk"]',
+                file_path="/music/1.mp3",
+            ),
+            _row(
+                id="2",
+                genres="Rock",
+                musicbrainz_genres='["Rock"]',
+                file_path="/music/2.mp3",
+            ),
+        ]
+        updates: list = []
+        monkeypatch.setattr(svc, "db_session", lambda: _session_cm(rows, updates))
+        captured: dict = {}
+
+        def _fake_push(changed_rows, **kwargs):
+            captured["rows"] = changed_rows
+            callback = kwargs.get("on_progress")
+            if callback is not None:
+                callback(len(changed_rows), len(changed_rows))
+            return {
+                "files_written": len(changed_rows),
+                "files_failed": 0,
+                "navidrome": None,
+            }
+
+        monkeypatch.setattr(svc, "_push_to_files", _fake_push)
+        frames: list[tuple] = []
+        svc.resync_genres(
+            dry_run=False,
+            write_file_tags=True,
+            sync_navidrome=False,
+            on_progress=lambda *args: frames.append(args),
+        )
+
+        assert len(captured["rows"]) == 1
+        file_frames = [frame for frame in frames if frame[3] == "files"]
+        assert file_frames
+        assert all(frame[1] == 1 for frame in file_frames), file_frames
+
     def test_the_file_write_uses_the_carried_path(self, monkeypatch):
         """No per-track DB lookup on the slowest phase of the job."""
         from services.metadata import tag_file_service as tfs

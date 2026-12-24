@@ -159,7 +159,10 @@ class TestTheApplyReportsProgressDuringTheGenrePhase:
     def test_progress_frames_fill_the_gap(self) -> None:
         """No frame may be published only after the whole phase completes."""
         src = APPLY_SERVICE.read_text(encoding="utf-8")
-        start = src.index("def _genre_progress")
+        start = src.index(
+            "def _genre_progress",
+            src.index("def apply_genre_playlist_resync"),
+        )
         body = src[start:start + 3000]
         # Three distinct bands: aggregation, the DB save, then file writes.
         assert "Recomputing genres" in body

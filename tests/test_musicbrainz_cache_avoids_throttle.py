@@ -167,6 +167,27 @@ class TestTheCacheIsStillCorrect:
 
         assert session.calls == 2
 
+    def test_a_fresh_cache_hit_never_enters_the_queue(self, client, monkeypatch) -> None:
+        """A cache hit must not wait behind the single MusicBrainz queue slot."""
+        import services.enrichment.musicbrainz_request_dispatcher as mq
+
+        c, session, _t = client
+        key = mbh._etag_cache_key(ENDPOINT, {**PARAMS, "fmt": "json"})
+        mbh._ETAG_CACHE.set(key, ['"e"', {"cached": True}, time.monotonic()])
+        monkeypatch.setattr(mq, "queue_available", lambda: True)
+        submitted: list = []
+        monkeypatch.setattr(
+            mq,
+            "submit_and_wait",
+            lambda *a, **k: submitted.append(1) or {"wrong": True},
+        )
+
+        result = c.get(ENDPOINT, params=PARAMS)
+
+        assert result == {"cached": True}
+        assert submitted == [], "a fresh cache hit was enqueued behind the queue"
+        assert session.calls == 0
+
 
 class TestTheWindowIsSane:
     def test_it_is_long_enough_to_collapse_one_scan(self) -> None:
