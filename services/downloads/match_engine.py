@@ -237,6 +237,9 @@ def _filename_title_norms(title: str) -> list[str]:
         normalized = " ".join(normalized.split())
         if normalized and normalized not in out:
             out.append(normalized)
+        folded = _fold_homoglyphs(normalized)
+        if folded and folded not in out:
+            out.append(folded)
 
     direct_norm = normalize_match_text(strip_brackets(title))
     _add_parts(direct_norm)
@@ -247,6 +250,10 @@ def _filename_title_norms(title: str) -> list[str]:
         _add_parts(normalize_core_filename(raw))
         _add_parts(normalize_string(raw))
     return out
+
+
+def _fold_homoglyphs(value: str) -> str:
+    return str(value or "").translate(str.maketrans({"0": "o"}))
 
 
 def _filename_path_norms(file_path: str) -> list[str]:
@@ -268,6 +275,9 @@ def _filename_path_norms(file_path: str) -> list[str]:
         normalized = " ".join(str(value or "").split())
         if normalized and normalized not in out:
             out.append(normalized)
+        folded = _fold_homoglyphs(normalized)
+        if folded and folded not in out:
+            out.append(folded)
     return out
 
 

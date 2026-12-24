@@ -602,6 +602,34 @@ async def api_playlist_create_custom():
         return jsonify({"success": False, "error": str(exc)}), 500
 
 
+@playlists_bp.route("/api/playlists/similar-tracks", methods=["POST"])
+async def api_playlists_similar_tracks():
+    data = (await request.get_json(silent=True)) or {}
+    seed_ids = data.get("seed_ids") or data.get("track_ids") or []
+    if isinstance(seed_ids, str):
+        seed_ids = [seed_ids]
+    try:
+        limit = int(data.get("limit") or 30)
+    except (TypeError, ValueError):
+        limit = 30
+    try:
+        from services.playlists.similar_track_playlist_service import (
+            find_similar_tracks,
+        )
+
+        result = await asyncio.to_thread(
+            find_similar_tracks,
+            [str(value) for value in seed_ids],
+            limit=limit,
+        )
+        return jsonify(result)
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logging.error("Similar tracks lookup failed: %s", exc, exc_info=True)
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
 @playlists_bp.route("/api/playlist/create", methods=["POST"])
 async def api_playlist_create():
     try:

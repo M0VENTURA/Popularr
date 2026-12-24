@@ -13,7 +13,7 @@
           <i class="bi bi-question-circle"></i>
         </a>
       </h4>
-      <p class="text-muted small mb-0">All smart and regular playlists in the system — view, rename and import</p>
+      <p class="text-muted small mb-0">Build, view, rename and import smart and regular playlists</p>
     </div>
     <div class="d-flex gap-2 flex-wrap">
       {#
@@ -22,6 +22,15 @@
         through one delegated listener instead of requiring the template to
         reach thirteen window globals.
       #}
+      <button type="button" class="btn btn-sm btn-success" data-action="playlists-similar-open" title="Search your library for up to 5 songs and build a playlist of similar tracks">
+        <i class="bi bi-diagram-3"></i> Build Similar Playlist
+      </button>
+      <button type="button" class="btn btn-sm btn-outline-success" data-action="playlists-generate" title="Generate a recommended-tracks playlist from Last.fm / ListenBrainz; missing tracks are queued to Soulseek">
+        <i class="bi bi-magic"></i> Generate Recommended
+      </button>
+      <a href="/downloads/monitor#playlists" class="btn btn-sm btn-outline-warning" title="Open the Playlist Downloads tab on the Downloads page">
+        <i class="bi bi-cloud-download"></i> Playlist Downloads
+      </a>
       <button type="button" class="btn btn-sm btn-outline-primary" data-action="playlists-import-csv" title="Import a playlist from an Exportify CSV export">
         <i class="bi bi-upload"></i> Import CSV
       </button>
@@ -79,11 +88,6 @@
               <span class="fw-semibold"><i class="bi bi-collection-play text-primary"></i> Regular</span>
               <span class="badge bg-primary ms-1" id="regularCount">0</span>
             </div>
-          </div>
-          <div class="mt-2">
-            <button type="button" class="btn btn-sm btn-outline-success w-100" data-action="playlists-generate" title="Generate a recommended-tracks playlist from Last.fm / ListenBrainz; missing tracks are queued to Soulseek">
-              <i class="bi bi-magic"></i> Generate Recommended Playlist
-            </button>
           </div>
         </div>
         <div class="card-body p-2">
@@ -505,6 +509,53 @@
         <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
         <button type="button" class="btn btn-sm btn-danger" data-action="navidrome-delete-selected">
           <i class="bi bi-trash3"></i> Delete Selected
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= SIMILAR TRACKS BUILDER MODAL ======================= -->
+<div class="modal fade" id="similarTracksModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h6 class="modal-title"><i class="bi bi-diagram-3"></i> Build Similar Tracks Playlist</h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="text-muted small mb-3">
+          Search your collection for up to <strong>5 seed songs</strong>. Popularr compares
+          genres, artist, mood, BPM, danceability and year to find the closest library tracks.
+        </p>
+        <div class="row g-3 mb-3">
+          <div class="col-md-7">
+            <label for="similarPlaylistName" class="form-label small fw-semibold">Playlist Name</label>
+            <input type="text" id="similarPlaylistName" class="form-control form-control-sm" value="Similar Tracks Mix" maxlength="100">
+          </div>
+          <div class="col-md-5">
+            <label for="similarTrackLimit" class="form-label small fw-semibold">Track Limit</label>
+            <input type="number" id="similarTrackLimit" class="form-control form-control-sm" value="30" min="5" max="100">
+          </div>
+        </div>
+        <div class="mb-2">
+          <label for="similarSeedSearch" class="form-label small fw-semibold">Find Seed Songs <span class="text-muted fw-normal" id="similarSeedCount">(0/5 selected)</span></label>
+          <input type="text" id="similarSeedSearch" class="form-control form-control-sm" placeholder="Search title or artist…" autocomplete="off">
+          <div id="similarSeedResults" class="list-group mt-2" style="max-height: 180px; overflow-y: auto;"></div>
+        </div>
+        <div class="mb-3">
+          <div class="small fw-semibold mb-1">Selected Seeds</div>
+          <div id="similarSeedSelected" class="d-flex flex-column gap-1"></div>
+        </div>
+        <div id="similarResult" class="d-none"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+        <button type="button" class="btn btn-sm btn-outline-primary" id="similarBuildBtn" data-action="playlists-similar-build">
+          <i class="bi bi-search"></i> Find Similar Tracks
+        </button>
+        <button type="button" class="btn btn-sm btn-success" id="similarCreateBtn" data-action="playlists-similar-create" disabled>
+          <i class="bi bi-plus-circle"></i> Create Playlist
         </button>
       </div>
     </div>

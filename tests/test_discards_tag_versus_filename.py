@@ -356,6 +356,63 @@ class TestAFilenameMatchWidensTheLengthBand:
 # 4. The filename discounts other editions
 # ---------------------------------------------------------------------------
 
+class TestAGenericPlaceholderTitleDefersToFilename:
+    PATH = (
+        "/music/Anarchy/HARDCORE PUNK/Hardcore - UK and UK82/"
+        "Broken Bones - Discography/Broken Bones - F.O.A.D. + Bonecrusher/"
+        "01 F.0.A.D.mp3"
+    )
+    ITEM = {
+        "artist": "Broken Bones",
+        "album_artist": "Broken Bones",
+        "title": "F.O.A.D.",
+        "duration": 120,
+    }
+
+    def test_track_1_tag_does_not_reject_a_confirmed_filename(self, qmm, matcher):
+        matcher(
+            title="Track 1",
+            artist="broken bones",
+            album="Broken Bones - F.O.A.D. + Bonecrusher",
+            duration_ms=120_000,
+        )
+        verdict, detail = _verdict(
+            qmm,
+            self.PATH,
+            artist="Broken Bones",
+            title="F.O.A.D.",
+            duration=120,
+        )
+        assert verdict is not False, detail
+
+    def test_end_to_end_it_is_accepted_from_filename(self, dcs, matcher):
+        matcher(
+            title="Track 1",
+            artist="broken bones",
+            album="Broken Bones - F.O.A.D. + Bonecrusher",
+            duration_ms=120_000,
+        )
+        ok, source = dcs._file_matches_queue_item(self.PATH, self.ITEM)
+        assert ok is True
+        assert source == "filename"
+
+    def test_placeholder_with_an_unrelated_filename_still_rejects(self, qmm, matcher):
+        matcher(
+            title="Track 1",
+            artist="broken bones",
+            album="Broken Bones - F.O.A.D. + Bonecrusher",
+            duration_ms=120_000,
+        )
+        verdict, _detail = _verdict(
+            qmm,
+            "/music/Broken Bones/Some Album/07 Completely Different Song.mp3",
+            artist="Broken Bones",
+            title="F.O.A.D.",
+            duration=120,
+        )
+        assert verdict is not True
+
+
 class TestTheFilenameDiscountsOtherEditions:
     PATH = "/x/music/Spice Girls/Greatest Hits (2007)/Spice Girls - Greatest Hits - 04 - Mama.mp3"
 
@@ -441,3 +498,16 @@ class TestFilenameEvidence:
             "/x/Adele - Greatest Hits 2012/12 - Chasing Pavements.mp3", item
         )
         assert confirmed is False
+
+    def test_a_zero_for_letter_o_in_the_filename_still_confirms(self):
+        from services.downloads.match_engine import filename_evidence
+
+        item = {
+            "artist": "Broken Bones",
+            "album_artist": "Broken Bones",
+            "title": "F.O.A.D.",
+        }
+        matches, confirmed = filename_evidence(
+            "/music/Broken Bones/F.O.A.D/01 F.0.A.D.mp3", item
+        )
+        assert matches is True and confirmed is True

@@ -72,6 +72,11 @@ TOLERANCE_DURATION_SEC = _config["tolerance_duration_sec"]
 
 _SPLIT_CONTRACTION_RE = re.compile(r"\b([a-z]+)\s+(s|t|m|re|ve|ll|d)\b")
 _LEADING_TRACK_NUM_RE = re.compile(r"^\s*\d{1,3}\s+(?=[a-z])")
+_GENERIC_PLACEHOLDER_TITLE_RE = re.compile(
+    r"^(?:track|audio(?:\s+track)?|untitled|unknown|unknown\s+title|title)"
+    r"\s*(?:#|no\.?)?\s*\d*(?:\s*(?:of|/)\s*\d+)?$",
+    re.IGNORECASE,
+)
 _NON_LATIN_SCRIPT_RE = re.compile(
     r"[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F\u4E00-\u9FFF\u3040-\u30FF\u0400-\u04FF]"
 )
@@ -355,6 +360,11 @@ def _metadata_matches_queue_item(
             or _title_norm_for_tag in _album_norm_for_tag
         )
     )
+    _title_is_generic_placeholder = bool(
+        _title_norm_for_tag
+        and _GENERIC_PLACEHOLDER_TITLE_RE.match(_title_norm_for_tag)
+    )
+    _title_is_uninformative = _title_is_album_name or _title_is_generic_placeholder
 
     # ⚠️ IS THE ARTIST TAG ACTUALLY A TITLE?
     #
@@ -400,7 +410,7 @@ def _metadata_matches_queue_item(
     )
     _filename_confirms_title = False
     if (
-        _title_is_album_name
+        _title_is_uninformative
         or _artist_tag_is_title
         or _edition_disagrees
         or _duration_outside_tolerance
@@ -451,7 +461,7 @@ def _metadata_matches_queue_item(
     # Treated exactly like a missing title: defer to the filename rather than
     # reject, because the tag is a mis-tagged rip, not a different song. See the
     # note where ``_title_is_album_name`` is computed.
-    if not file_title or _title_is_album_name:
+    if not file_title or _title_is_uninformative:
         # ...unless the filename ITSELF names a different song. Deferring is
         # safe (the caller falls through to filename matching, which rejects
         # then); claiming a match here would not be.

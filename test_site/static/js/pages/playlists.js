@@ -72,6 +72,10 @@
   let exportJobId = null;
   let exportPoller = null;
   let exportTransientRetries = 0;
+  let similarSeeds = [];
+  let similarSearchResults = [];
+  let similarTracks = [];
+  let similarSearchTimer = null;
   // Reported by /api/playlists/all: both the Gemini integration and the cover
   // toggle must be configured before the Regenerate button is offered.
   let aiCoverAvailable = false;
@@ -660,6 +664,212 @@
       } catch (error) {
         console.error('submitDelete:', error);
         showAlert(error.message || 'Delete failed', true);
+      }
+    });
+  }
+
+  // ── Similar tracks builder ──────────────────────────────────────────────
+
+  function renderSimilarSeeds() {
+    const countEl = document.getElementById('similarSeedCount');
+    const listEl = document.getElementById('similarSeedSelected');
+    if (countEl) countEl.textContent = `(${similarSeeds.length}/5 selected)`;
+    if (!listEl) return;
+    if (!similarSeeds.length) {
+      listEl.innerHTML = '<div class="text-muted small">No seed songs selected yet.</div>';
+      return;
+    }
+    listEl.innerHTML = similarSeeds.map((seed, index) => `
+      <div class="d-flex align-items-center justify-content-between gap-2 border rounded px-2 py-1 small">
+        <div class="text-truncate" style="min-width:0">
+          <strong>${esc(seed.title)}</strong>
+          <span class="text-muted"> — ${esc(seed.artist || '')}</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-danger py-0 px-1"
+                data-action="playlists-similar-remove-seed" data-index="${index}" title="Remove seed">
+          <i class="bi bi-x-lg"></i>
+        </button>
+      </div>`).join('');
+  }
+
+  function renderSimilarSearchResults() {
+    const el = document.getElementById('similarSeedResults');
+    if (!el) return;
+    if (!similarSearchResults.length) {
+      el.innerHTML = '';
+      return;
+    }
+    const selectedIds = new Set(similarSeeds.map((seed) => String(seed.id)));
+    const canAdd = similarSeeds.length < 5;
+    el.innerHTML = similarSearchResults.map((song, index) => {
+      const already = selectedIds.has(String(song.id));
+      return `
+        <button type="button" class="list-group-item list-group-item-action py-1 small text-start"
+                data-action="playlists-similar-add-seed" data-index="${index}"
+                ${already || !canAdd ? 'disabled' : ''}>
+          <span class="fw-semibold">${esc(song.title)}</span>
+          <span class="text-muted"> — ${esc(song.artist || '')}${song.album ? ' · ' + esc(song.album) : ''}</span>
+          ${already ? '<span class="badge bg-secondary ms-1">selected</span>' : ''}
+        </button>`;
+    }).join('');
+  }
+
+  function openSimilarModal() {
+    similarSeeds = [];
+    similarSearchResults = [];
+    similarTracks = [];
+    const searchEl = document.getElementById('similarSeedSearch');
+    if (searchEl) searchEl.value = '';
+    const resultsEl = document.getElementById('similarSeedResults');
+    if (resultsEl) resultsEl.innerHTML = '';
+    const resultEl = document.getElementById('similarResult');
+    if (resultEl) {
+      resultEl.classList.add('d-none');
+      resultEl.innerHTML = '';
+    }
+    const createBtn = document.getElementById('similarCreateBtn');
+    if (createBtn) createBtn.disabled = true;
+    renderSimilarSeeds();
+    const modalEl = document.getElementById('similarTracksModal');
+    if (modalEl && global.modal) global.modal.show(modalEl);
+    if (searchEl) searchEl.focus();
+  }
+
+  async function searchSimilarSeeds(query) {
+    const q = String(query || '').trim();
+    if (q.length < 2) {
+      similarSearchResults = [];
+      renderSimilarSearchResults();
+      return;
+    }
+    try {
+      const data = await global.api.postJson('/api/playlist/search-songs', { query: q });
+      similarSearchResults = data.songs || [];
+      renderSimilarSearchResults();
+    } catch (error) {
+      console.error('searchSimilarSeeds:', error);
+      similarSearchResults = [];
+      renderSimilarSearchResults();
+    }
+  }
+
+  function addSimilarSeed(index) {
+    if (similarSeeds.length >= 5) {
+      showAlert('You can select up to five seed songs.', true);
+      return;
+    }
+    const song = similarSearchResults[index];
+    if (!song) return;
+    if (similarSeeds.some((seed) => String(seed.id) === String(song.id))) return;
+    similarSeeds.push({
+      id: song.id,
+      title: song.title || '',
+      artist: song.artist || '',
+      album: song.album || '',
+    });
+    similarSearchResults = [];
+    const searchEl = document.getElementById('similarSeedSearch');
+    if (searchEl) searchEl.value = '';
+    renderSimilarSearchResults();
+    renderSimilarSeeds();
+  }
+
+  function removeSimilarSeed(index) {
+    if (!Number.isInteger(index) || index < 0 || index >= similarSeeds.length) return;
+    similarSeeds.splice(index, 1);
+    renderSimilarSeeds();
+    renderSimilarSearchResults();
+  }
+
+  function renderSimilarTracks() {
+    const el = document.getElementById('similarResult');
+    if (!el) return;
+    if (!similarTracks.length) {
+      el.className = 'alert alert-warning small py-2';
+      el.innerHTML = '<i class="bi bi-exclamation-triangle me-1"></i>No similar tracks found in the library for those seeds.';
+      return;
+    }
+    el.className = 'small';
+    el.innerHTML = `
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <span class="fw-semibold">${esc(String(similarTracks.length))} similar track(s) found</span>
+        <span class="text-muted">Preview — highest similarity first</span>
+      </div>
+      <div class="table-responsive" style="max-height: 220px; overflow-y: auto;">
+        <table class="table table-sm table-hover align-middle mb-0">
+          <thead><tr><th>#</th><th>Track</th><th>Artist</th><th>Match</th></tr></thead>
+          <tbody>
+            ${similarTracks.map((track, index) => `
+              <tr>
+                <td class="text-muted">${index + 1}</td>
+                <td class="text-truncate" style="max-width:220px;" title="${esc(track.title)}">${esc(track.title)}</td>
+                <td class="text-truncate" style="max-width:150px;" title="${esc(track.artist)}">${esc(track.artist)}</td>
+                <td class="text-muted small">${esc(track.matched_seed_title || '')}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>`;
+  }
+
+  async function buildSimilarTracks() {
+    if (!similarSeeds.length) {
+      showAlert('Search for and select at least one seed song first.', true);
+      return;
+    }
+    const btn = document.getElementById('similarBuildBtn');
+    const resultEl = document.getElementById('similarResult');
+    const createBtn = document.getElementById('similarCreateBtn');
+    const limit = Math.max(5, Math.min(
+      parseInt(document.getElementById('similarTrackLimit').value, 10) || 30, 100
+    ));
+    if (resultEl) {
+      resultEl.className = 'alert alert-info small py-2';
+      resultEl.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Comparing tracks in your library…';
+      resultEl.classList.remove('d-none');
+    }
+    if (createBtn) createBtn.disabled = true;
+    return global.buttonState.withBusy(btn, 'Finding…', async () => {
+      try {
+        const data = await global.api.postJson('/api/playlists/similar-tracks', {
+          seed_ids: similarSeeds.map((seed) => seed.id),
+          limit,
+        }, { timeoutMs: 60000 });
+        similarTracks = data.tracks || [];
+        renderSimilarTracks();
+        if (createBtn) createBtn.disabled = similarTracks.length === 0;
+      } catch (error) {
+        console.error('buildSimilarTracks:', error);
+        similarTracks = [];
+        if (resultEl) {
+          resultEl.className = 'alert alert-danger small py-2';
+          resultEl.innerHTML = `<i class="bi bi-exclamation-triangle me-1"></i>${esc(error.message || 'Could not find similar tracks')}`;
+        }
+      }
+    });
+  }
+
+  async function createSimilarPlaylist() {
+    if (!similarTracks.length) {
+      showAlert('Find similar tracks first.', true);
+      return;
+    }
+    const name = document.getElementById('similarPlaylistName').value.trim() || 'Similar Tracks Mix';
+    const btn = document.getElementById('similarCreateBtn');
+    return global.buttonState.withBusy(btn, 'Creating…', async () => {
+      try {
+        const data = await global.api.postJson('/api/playlist/create', {
+          playlist_name: name,
+          playlist_description: `Similar tracks based on ${similarSeeds.length} seed song(s)`,
+          matched_tracks: similarTracks,
+          format: 'm3u',
+        });
+        showAlert(`Playlist "${name}" created with ${data.track_count || similarTracks.length} similar track(s)`, false);
+        const modalEl = document.getElementById('similarTracksModal');
+        if (modalEl && global.modal) global.modal.hide(modalEl);
+        await loadPlaylists();
+      } catch (error) {
+        console.error('createSimilarPlaylist:', error);
+        showAlert(error.message || 'Failed to create playlist', true);
       }
     });
   }
@@ -1409,6 +1619,11 @@
     'playlists-export': () => openExportModal(),
     'playlists-generate': () => openGeneratorModal(),
     'playlists-submit-generate': () => submitGenerator(),
+    'playlists-similar-open': () => openSimilarModal(),
+    'playlists-similar-add-seed': (el) => addSimilarSeed(Number(el.dataset.index)),
+    'playlists-similar-remove-seed': (el) => removeSimilarSeed(Number(el.dataset.index)),
+    'playlists-similar-build': () => buildSimilarTracks(),
+    'playlists-similar-create': () => createSimilarPlaylist(),
     'playlists-import-csv': () => openCsvImportModal(),
     'playlists-create-from-import': () => createPlaylistFromImport(),
     'playlists-regenerate-cover': () => regenerateCover(),
@@ -1438,6 +1653,10 @@
     document.addEventListener('input', (event) => {
       if (event.target && event.target.matches && event.target.matches('[data-playlist-filter]')) {
         applyPlaylistFilter(event.target.value);
+      }
+      if (event.target && event.target.id === 'similarSeedSearch') {
+        if (similarSearchTimer) clearTimeout(similarSearchTimer);
+        similarSearchTimer = setTimeout(() => searchSimilarSeeds(event.target.value), 250);
       }
     });
 
