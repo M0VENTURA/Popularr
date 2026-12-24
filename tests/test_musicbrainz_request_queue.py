@@ -464,6 +464,45 @@ def test_dispatcher_force_completes_when_guarded_completion_fails(monkeypatch):
     assert json.loads(row["result"])["ok"] is True
 
 
+def test_dispatcher_logs_outcome_after_completion(monkeypatch):
+    import time
+
+    import api_clients.musicbrainz_http as mb
+
+    order: list = []
+    original_complete = repo.complete_request
+
+    def _complete(*args, **kwargs):
+        order.append("complete")
+        return original_complete(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "complete_request", _complete)
+    monkeypatch.setattr(
+        mb,
+        "_emit_lookup_outcome_fields",
+        lambda fields: order.append(("result", fields.get("outcome"))),
+    )
+
+    class _LoggingClient:
+        def _get_direct(self, endpoint, *, params=None, timeout=None):
+            mb.log_musicbrainz_lookup_outcome(
+                request_id="ordered",
+                outcome="ok",
+                endpoint=endpoint,
+                params=params,
+                priority=3,
+                started=time.monotonic(),
+            )
+            return {"ok": True}
+
+    repo.enqueue("ordered", priority=3, endpoint="release/x", params="{}", timeout=1.0)
+    assert mq.process_next_request(_LoggingClient()) is True
+    assert order == ["complete", ("result", "ok")], (
+        "the queue result log must follow the row completion so waiters never see "
+        "an 'ok' outcome while the row is still running"
+    )
+
+
 def test_foreground_request_bypasses_queue_while_another_request_runs():
     """A WebUI search must not wait behind a slow claimed background request."""
     import api_clients.musicbrainz_http as mb

@@ -260,9 +260,15 @@ def process_next_request(client=None) -> bool:
         except Exception:
             pass
     finally:
+        try:
+            from api_clients.musicbrainz_http import flush_deferred_lookup_outcome
+
+            flush_deferred_lookup_outcome()
+        except Exception:
+            pass
+        _signal(request_id)
         watch_stop.set()
         watcher.join(timeout=0.5)
-        _signal(request_id)
         _cleanup_if_due()
     return True
 
@@ -395,6 +401,14 @@ def submit_and_wait(
             return _direct_with_id()
     deadline = time.monotonic() + _max_wait_seconds(timeout)
     wait_logged_at = wait_started
+
+    def _decode_done(raw: Any) -> dict[str, Any]:
+        try:
+            decoded = json.loads(raw) if isinstance(raw, str) and raw else {}
+        except Exception:
+            decoded = {}
+        return decoded if isinstance(decoded, dict) else {}
+
     try:
         while True:
             check_cancelled()
@@ -403,12 +417,7 @@ def submit_and_wait(
             if row is not None:
                 status = str(row.get("status") or "").lower()
                 if status == "done":
-                    raw = row.get("result")
-                    try:
-                        decoded = json.loads(raw) if isinstance(raw, str) and raw else {}
-                    except Exception:
-                        decoded = {}
-                    return decoded if isinstance(decoded, dict) else {}
+                    return _decode_done(row.get("result"))
                 if status in ("failed", "cancelled"):
                     _log_wait_outcome(
                         f"queue_{status}",
@@ -435,6 +444,21 @@ def submit_and_wait(
                 return {}
             if now - wait_logged_at >= 30.0:
                 wait_logged_at = now
+                try:
+                    fresh = repo.get_request(request_id)
+                    if fresh is not None:
+                        fresh_status = str(fresh.get("status") or "").lower()
+                        if fresh_status == "done":
+                            return _decode_done(fresh.get("result"))
+                        if fresh_status in ("failed", "cancelled"):
+                            _log_wait_outcome(
+                                f"queue_{fresh_status}",
+                                error=str(fresh.get("error") or "") or None,
+                            )
+                            return {}
+                        status = fresh_status
+                except Exception:
+                    pass
                 try:
                     from api_clients.musicbrainz_http import circuit_remaining_seconds
                     from helpers.logging_config import log_musicbrainz

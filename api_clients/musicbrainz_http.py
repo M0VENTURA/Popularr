@@ -86,6 +86,9 @@ _LOOKUP_CONTEXT: ContextVar[dict[str, Any]] = ContextVar(
 _ACTIVE_LOOKUP_ID: ContextVar[str] = ContextVar(
     "musicbrainz_lookup_id", default=""
 )
+_DEFERRED_LOOKUP_OUTCOME: ContextVar[dict[str, Any] | None] = ContextVar(
+    "musicbrainz_deferred_lookup_outcome", default=None
+)
 _LOOKUP_CONTEXT_SKIP_MODULES = frozenset({
     "api_clients.musicbrainz_http",
     "services.enrichment.musicbrainz_request_dispatcher",
@@ -271,8 +274,23 @@ def log_musicbrainz_lookup_outcome(
         fields["caller"] = caller
     for key, value in _lookup_context_fields().items():
         fields.setdefault(key, value)
+    if _lookup_queue_dispatched():
+        _DEFERRED_LOOKUP_OUTCOME.set(fields)
+        return
+    _emit_lookup_outcome_fields(fields)
+
+
+def _emit_lookup_outcome_fields(fields: dict[str, Any]) -> None:
+    outcome = str(fields.get("outcome") or "")
     level = "warning" if outcome in _LOOKUP_WARNING_OUTCOMES else "info"
     log_musicbrainz("[MB] lookup result", level=level, **fields)
+
+
+def flush_deferred_lookup_outcome() -> None:
+    fields = _DEFERRED_LOOKUP_OUTCOME.get()
+    _DEFERRED_LOOKUP_OUTCOME.set(None)
+    if isinstance(fields, dict):
+        _emit_lookup_outcome_fields(fields)
 
 
 MUSICBRAINZ_UUID_RE = re.compile(
