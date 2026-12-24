@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import time
 import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -967,6 +968,71 @@ def get_rule_options() -> dict[str, Any]:
     }
 
 
+def _is_lock_timeout(exc: BaseException) -> bool:
+    message = str(exc or "").casefold()
+    return any(
+        marker in message
+        for marker in (
+            "lock timeout",
+            "locknotavailable",
+            "canceling statement due to lock",
+        )
+    )
+
+
+def _apply_country_chunk(country: str, chunk: list[str]) -> int:
+    attempts = 4
+    base_delay = 0.5
+    for attempt in range(attempts):
+        try:
+            with db_session() as session:
+                is_postgres = session.get_bind().dialect.name == "postgresql"
+                if is_postgres:
+                    statement = text(
+                        "WITH locked AS ("
+                        "  SELECT id FROM tracks "
+                        "  WHERE id IN :ids "
+                        "    AND (artist_country IS NULL OR TRIM(artist_country) = '') "
+                        "  FOR UPDATE SKIP LOCKED"
+                        ") "
+                        "UPDATE tracks SET artist_country = :country "
+                        "WHERE id IN (SELECT id FROM locked)"
+                    ).bindparams(bindparam("ids", expanding=True))
+                else:
+                    statement = text(
+                        "UPDATE tracks SET artist_country = :country "
+                        "WHERE id IN :ids "
+                        "AND (artist_country IS NULL OR TRIM(artist_country) = '')"
+                    ).bindparams(bindparam("ids", expanding=True))
+                result = session.execute(
+                    statement,
+                    {"country": country, "ids": chunk},
+                )
+                session.commit()
+                return int(result.rowcount or 0)
+        except Exception as exc:
+            if not _is_lock_timeout(exc):
+                raise
+            if attempt + 1 >= attempts:
+                logger.warning(
+                    "Track artist-country update still locked; leaving rows for the next pass",
+                    country=country,
+                    rows=len(chunk),
+                    attempts=attempts,
+                )
+                return 0
+            delay = base_delay * (2 ** attempt)
+            logger.debug(
+                "Track artist-country update waiting for row lock",
+                country=country,
+                rows=len(chunk),
+                attempt=attempt + 1,
+                retry_in_s=delay,
+            )
+            time.sleep(delay)
+    return 0
+
+
 def _apply_track_country_updates(by_country: dict[str, list[str]]) -> int:
     """Update tracks by primary key in small committed batches.
 
@@ -979,22 +1045,12 @@ def _apply_track_country_updates(by_country: dict[str, list[str]]) -> int:
     updated = 0
     if not by_country:
         return 0
-    with db_session() as session:
-        for country, track_ids in by_country.items():
-            for start in range(0, len(track_ids), 500):
-                chunk = track_ids[start:start + 500]
-                if not chunk:
-                    continue
-                result = session.execute(
-                    text(
-                        "UPDATE tracks SET artist_country = :country "
-                        "WHERE id IN :ids "
-                        "AND (artist_country IS NULL OR TRIM(artist_country) = '')"
-                    ).bindparams(bindparam("ids", expanding=True)),
-                    {"country": country, "ids": chunk},
-                )
-                updated += int(result.rowcount or 0)
-                session.commit()
+    for country, track_ids in by_country.items():
+        for start in range(0, len(track_ids), 500):
+            chunk = track_ids[start:start + 500]
+            if not chunk:
+                continue
+            updated += _apply_country_chunk(country, chunk)
     return updated
 
 

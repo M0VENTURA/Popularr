@@ -299,3 +299,85 @@ async def test_options_route_does_not_run_country_backfill(client, monkeypatch):
     assert calls == [], (
         "loading the rule modal must not block on the country backfill update"
     )
+
+
+class _ChunkDialect:
+    name = "sqlite"
+
+
+class _ChunkBind:
+    dialect = _ChunkDialect()
+
+
+class _ChunkResult:
+    rowcount = 2
+
+
+class _ChunkSession:
+    def __init__(self, captured=None):
+        self.captured = captured if captured is not None else []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get_bind(self):
+        return _ChunkBind()
+
+    def execute(self, statement, params=None):
+        self.captured.append((str(statement), dict(params or {})))
+        return _ChunkResult()
+
+    def commit(self):
+        pass
+
+
+def test_country_chunk_retries_lock_timeout(monkeypatch):
+    calls = []
+
+    class _Locked:
+        def __enter__(self):
+            raise Exception("canceling statement due to lock timeout (LockNotAvailable)")
+
+        def __exit__(self, *exc):
+            return False
+
+    def _session():
+        calls.append(1)
+        if len(calls) == 1:
+            return _Locked()
+        return _ChunkSession()
+
+    monkeypatch.setattr(svc, "db_session", _session)
+    monkeypatch.setattr(svc.time, "sleep", lambda _seconds: None)
+
+    updated = svc._apply_country_chunk("United Kingdom", ["a", "b"])
+
+    assert updated == 2
+    assert len(calls) == 2, "a row-lock timeout must be retried with a fresh session"
+
+
+def test_postgres_country_chunk_skips_locked_rows(monkeypatch):
+    captured = []
+
+    class _PgDialect:
+        name = "postgresql"
+
+    class _PgBind:
+        dialect = _PgDialect()
+
+    class _PgSession(_ChunkSession):
+        def get_bind(self):
+            return _PgBind()
+
+    monkeypatch.setattr(svc, "db_session", lambda: _PgSession(captured))
+
+    updated = svc._apply_country_chunk("United Kingdom", ["a", "b"])
+
+    assert updated == 2
+    sql = captured[0][0]
+    assert "FOR UPDATE SKIP LOCKED" in sql, (
+        "the backfill must skip rows Navidrome import currently holds locked"
+    )
