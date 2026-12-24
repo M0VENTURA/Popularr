@@ -623,3 +623,34 @@ class TestAlbumTypePersistenceIsFillOnly:
 
         assert self._read("type-empty") == "album"
 
+
+def test_scan_refreshes_compilation_context_after_type_change():
+    from services.popularity.scan_hooks import prepare_album_context
+    from services.popularity.scan_stage_runner import _refresh_album_live_context
+
+    tracks = [{"id": "t1", "title": "Song", "artist": "Placebo"}]
+    album_context = prepare_album_context(
+        artist="Placebo",
+        album="Black Market Music B-Sides",
+        tracks=tracks,
+        album_artist="Placebo",
+        musicbrainz_album_type="album",
+    )
+    assert album_context["is_compilation"] is False
+
+    track_contexts = [{
+        "title": "Song",
+        "track": {"title": "Song", "is_live": 0, "duration": 200},
+    }]
+    _refresh_album_live_context(
+        "Black Market Music B-Sides",
+        album_context,
+        track_contexts,
+        "album+compilation",
+    )
+
+    assert album_context["is_compilation"] is True
+    assert album_context["is_single_artist_compilation"] is True
+    assert album_context["is_va_compilation"] is False
+    assert album_context["musicbrainz_album_type"] == "album+compilation"
+

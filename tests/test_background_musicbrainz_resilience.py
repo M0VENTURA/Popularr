@@ -532,6 +532,34 @@ def test_confirmed_album_type_miss_stops_forcing_rerun():
     assert stale is True and "musicbrainz_albumtype" in reason
 
 
+def test_album_type_needs_verification_when_lookup_never_completed():
+    from services.popularity.scan_stage_runner import is_album_incomplete
+
+    unverified, reason = is_album_incomplete([
+        _complete_track(
+            musicbrainz_albumtype="album",
+            musicbrainz_albumtype_checked_at=None,
+        )
+    ])
+    verified, _ = is_album_incomplete([
+        _complete_track(
+            musicbrainz_albumtype="album",
+            musicbrainz_albumtype_checked_at=FRESH,
+        )
+    ])
+    skipped, _ = is_album_incomplete([
+        _complete_track(
+            musicbrainz_albumtype="album",
+            musicbrainz_albumtype_checked_at=None,
+            album_lookup_skip="1",
+        )
+    ])
+
+    assert unverified is True and "not verified" in reason
+    assert verified is False
+    assert skipped is False
+
+
 def test_confirmed_release_group_and_discogs_misses_stop_reruns():
     from services.popularity.scan_stage_runner import is_album_incomplete
 

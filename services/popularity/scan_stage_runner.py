@@ -50,6 +50,7 @@ from api_clients.listenbrainz import get_recording_tags_batch
 
 # Popularity & Scan Services
 from services.catalog.album_classification_service import (
+    classify_compilation_category,
     detect_live_album_type,
     is_bonus_track_title,
     is_instrumental_track_title,
@@ -863,6 +864,16 @@ def is_album_incomplete(
                 ):
                     continue
                 return True, f"track '{title}' missing {field}"
+            elif (
+                field == "musicbrainz_albumtype"
+                and "musicbrainz_albumtype_checked_at" in track
+                and str(track.get("album_lookup_skip") or "").strip().lower()
+                not in ("1", "true", "on", "yes")
+                and not _metadata_lookup_checked_recently(
+                    track, "musicbrainz_albumtype_checked_at"
+                )
+            ):
+                return True, f"track '{title}' album type not verified against MusicBrainz"
 
         if not include_metadata_targets:
             continue
@@ -1259,9 +1270,23 @@ def _duration_seconds(value: Any) -> float | None:
 def _refresh_album_live_context(album, album_context, track_contexts, album_type_field) -> None:
     if not album_type_field:
         return
-    album_context["musicbrainz_album_type"] = str(album_type_field)
-    album_context["live_album_type"] = detect_live_album_type(album, album_type_field)
+    _album_type = str(album_type_field)
+    album_context["musicbrainz_album_type"] = _album_type
+    _primary = normalize_primary_release_type(_album_type)
+    if _primary:
+        album_context["primary_release_type"] = _primary
+    album_context["live_album_type"] = detect_live_album_type(album, _album_type)
     album_context["is_live_album"] = bool(album_context["live_album_type"])
+    _comp_category = classify_compilation_category(
+        artist=str(album_context.get("artist") or ""),
+        album=str(album or ""),
+        tracks=[(_tc.get("track") or {}) for _tc in (track_contexts or [])],
+        album_artist=album_context.get("album_artist"),
+        type_text=_album_type,
+    )
+    album_context["is_compilation"] = _comp_category != ""
+    album_context["is_va_compilation"] = _comp_category == "va"
+    album_context["is_single_artist_compilation"] = _comp_category == "single_artist"
     for _tc in track_contexts or []:
         _track = _tc.get("track") or {}
         _tc["album_context_live"] = 1 if album_context["is_live_album"] else 0
@@ -1270,7 +1295,7 @@ def _refresh_album_live_context(album, album_context, track_contexts, album_type
             album=album,
             is_live=int(_track.get("is_live") or 0),
             album_context_live=_tc["album_context_live"],
-            album_type=str(album_type_field),
+            album_type=_album_type,
             duration=_duration_seconds(_track.get("duration")),
         )
 
