@@ -793,7 +793,7 @@
     el.innerHTML = `
       <div class="d-flex justify-content-between align-items-center mb-2">
         <span class="fw-semibold">${esc(String(similarTracks.length))} similar track(s) found</span>
-        <span class="text-muted">Preview — highest similarity first</span>
+        <span class="text-muted">Preview — seed-balanced similarity</span>
       </div>
       <div class="table-responsive" style="max-height: 220px; overflow-y: auto;">
         <table class="table table-sm table-hover align-middle mb-0">
@@ -822,6 +822,8 @@
     const limit = Math.max(5, Math.min(
       parseInt(document.getElementById('similarTrackLimit').value, 10) || 30, 100
     ));
+    const mixModeEl = document.getElementById('similarMixMode');
+    const mixMode = mixModeEl ? mixModeEl.value : 'discovery';
     if (resultEl) {
       resultEl.className = 'alert alert-info small py-2';
       resultEl.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Comparing tracks in your library…';
@@ -833,6 +835,7 @@
         const data = await global.api.postJson('/api/playlists/similar-tracks', {
           seed_ids: similarSeeds.map((seed) => seed.id),
           limit,
+          mix_mode: mixMode,
         }, { timeoutMs: 60000 });
         similarTracks = data.tracks || [];
         renderSimilarTracks();

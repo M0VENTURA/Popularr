@@ -612,6 +612,24 @@ async def api_playlists_similar_tracks():
         limit = int(data.get("limit") or 30)
     except (TypeError, ValueError):
         limit = 30
+
+    def _optional_int(key: str) -> int | None:
+        raw = data.get(key)
+        if raw in (None, ""):
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
+
+    def _optional_bool(key: str) -> bool | None:
+        raw = data.get(key)
+        if raw in (None, ""):
+            return None
+        if isinstance(raw, bool):
+            return raw
+        return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
     try:
         from services.playlists.similar_track_playlist_service import (
             find_similar_tracks,
@@ -621,6 +639,11 @@ async def api_playlists_similar_tracks():
             find_similar_tracks,
             [str(value) for value in seed_ids],
             limit=limit,
+            mix_mode=str(data.get("mix_mode") or "discovery"),
+            exclude_seed_artists=_optional_bool("exclude_seed_artists"),
+            max_per_artist=_optional_int("max_per_artist"),
+            max_per_album=_optional_int("max_per_album"),
+            max_per_seed_artist=_optional_int("max_per_seed_artist"),
         )
         return jsonify(result)
     except ValueError as exc:

@@ -28,8 +28,8 @@
     "                 require_confirmation         true = rejected unless a confirm rule matches",
     "                 artist_requires_min_sources  artist evidence counts only with N source groups",
     "  redundant_with OPTIONAL (v5). If ANY listed genre is also selected for the track, this",
-    "               genre is dropped. Applied after slot selection; the freed slot is not",
-    "               refilled; never empties a track. An explicit keep_together pair wins.",
+    "               genre is dropped. Applied after slot selection; freed slots are refilled",
+    "               conservatively; never empties a track. An explicit keep_together pair wins.",
     "",
     "v4 notes:",
     "  'hardcore' is METALLIC hardcore (Hatebreed-style); 'hardcore_punk' is the punk lineage;",
@@ -120,10 +120,7 @@
       "parent": "rock",
       "specificity": 2,
       "aliases": [
-        "soft-rock",
-        "adult oriented rock",
-        "aor",
-        "yacht rock"
+        "soft-rock"
       ]
     },
     {
@@ -154,8 +151,7 @@
       "specificity": 2,
       "aliases": [
         "j rock",
-        "jrock",
-        "visual kei"
+        "jrock"
       ]
     },
     {
@@ -169,8 +165,7 @@
         "alt-rock",
         "alternative",
         "modern rock",
-        "alternrock",
-        "geek rock"
+        "alternrock"
       ],
       "redundant_with": [
         "pop_punk",
@@ -373,9 +368,6 @@
       "specificity": 2,
       "aliases": [
         "psych rock",
-        "psychedelic",
-        "neo-psychedelia",
-        "heavy psych",
         "acid rock"
       ]
     },
@@ -394,11 +386,14 @@
     {
       "id": "stoner_rock",
       "display": "Stoner Rock",
-      "parent": "psychedelic_rock",
       "specificity": 2,
       "family": "rock",
       "aliases": [
         "desert rock"
+      ],
+      "parents": [
+        "hard_rock",
+        "psychedelic_rock"
       ]
     },
     {
@@ -414,7 +409,7 @@
     {
       "id": "art_rock",
       "display": "Art Rock",
-      "parent": "progressive_rock",
+      "parent": "rock",
       "specificity": 2
     },
     {
@@ -463,7 +458,7 @@
     {
       "id": "math_rock",
       "display": "Math Rock",
-      "parent": "post_rock",
+      "parent": "alternative_rock",
       "specificity": 3
     },
     {
@@ -476,10 +471,7 @@
       "id": "surf_rock",
       "display": "Surf Rock",
       "parent": "rock",
-      "specificity": 2,
-      "aliases": [
-        "surf"
-      ]
+      "specificity": 2
     },
     {
       "id": "southern_rock",
@@ -687,7 +679,6 @@
     {
       "id": "metal",
       "display": "Metal",
-      "parent": "rock",
       "specificity": 0,
       "family": "metal",
       "aliases": [
@@ -702,8 +693,7 @@
       "aliases": [
         "heavy-metal",
         "british metal",
-        "general heavy metal",
-        "melodic metal"
+        "general heavy metal"
       ],
       "redundant_with": [
         "nu_metal",
@@ -804,10 +794,7 @@
         "hardcore_punk"
       ],
       "specificity": 3,
-      "family": "metal",
-      "aliases": [
-        "crossover"
-      ]
+      "family": "metal"
     },
     {
       "id": "groove_metal",
@@ -979,11 +966,15 @@
     {
       "id": "sludge_metal",
       "display": "Sludge Metal",
-      "parent": "doom_metal",
       "specificity": 2,
       "aliases": [
         "sludge"
-      ]
+      ],
+      "parents": [
+        "doom_metal",
+        "hardcore_punk"
+      ],
+      "family": "metal"
     },
     {
       "id": "stoner_metal",
@@ -1070,17 +1061,18 @@
         "folk"
       ],
       "specificity": 2,
-      "family": "metal",
-      "aliases": [
-        "epic folk metal"
-      ]
+      "family": "metal"
     },
     {
       "id": "viking_metal",
       "display": "Viking Metal",
-      "parent": "folk_metal",
       "specificity": 3,
-      "single_source_ok": true
+      "single_source_ok": true,
+      "parents": [
+        "metal",
+        "folk_metal"
+      ],
+      "family": "metal"
     },
     {
       "id": "pirate_metal",
@@ -1358,7 +1350,6 @@
     {
       "id": "punk",
       "display": "Punk",
-      "parent": "rock",
       "specificity": 0,
       "family": "punk",
       "aliases": [
@@ -1401,8 +1392,7 @@
       "specificity": 2,
       "family": "punk",
       "aliases": [
-        "ska-punk",
-        "third wave ska revival"
+        "ska-punk"
       ]
     },
     {
@@ -1464,11 +1454,8 @@
     {
       "id": "oi",
       "display": "Oi!",
-      "parent": "punk",
-      "specificity": 3,
-      "aliases": [
-        "street punk"
-      ]
+      "parent": "street_punk",
+      "specificity": 3
     },
     {
       "id": "crust_punk",
@@ -1545,11 +1532,7 @@
       "id": "screamo",
       "display": "Screamo",
       "parent": "post_hardcore",
-      "specificity": 3,
-      "aliases": [
-        "emoviolence",
-        "pop screamo"
-      ]
+      "specificity": 3
     },
     {
       "id": "post_punk",
@@ -1569,10 +1552,7 @@
       ],
       "specificity": 3,
       "family": "punk",
-      "compose": false,
-      "aliases": [
-        "garage rock revival"
-      ]
+      "compose": false
     },
     {
       "id": "dance_punk",
@@ -1585,8 +1565,6 @@
       "family": "punk",
       "aliases": [
         "dance punk",
-        "new rave",
-        "synthpunk",
         "dance-punk revival"
       ]
     },
@@ -1598,7 +1576,6 @@
       "family": "rock",
       "aliases": [
         "goth rock",
-        "goth",
         "gothic"
       ]
     },
@@ -1614,8 +1591,9 @@
     {
       "id": "dark_cabaret",
       "display": "Dark Cabaret",
-      "parent": "gothic_rock",
-      "specificity": 3
+      "parent": "experimental",
+      "specificity": 3,
+      "family": "experimental"
     },
     {
       "id": "darkwave",
@@ -1942,10 +1920,7 @@
         "psychedelic_rock"
       ],
       "specificity": 3,
-      "family": "pop",
-      "aliases": [
-        "sunshine pop"
-      ]
+      "family": "pop"
     },
     {
       "id": "hyperpop",
@@ -2098,7 +2073,6 @@
       "specificity": 0,
       "family": "electronic",
       "aliases": [
-        "electronica",
         "electronic music"
       ]
     },
@@ -2331,10 +2305,7 @@
       "id": "minimal_techno",
       "display": "Minimal Techno",
       "parent": "techno",
-      "specificity": 3,
-      "aliases": [
-        "minimal"
-      ]
+      "specificity": 3
     },
     {
       "id": "hardcore_techno",
@@ -2342,8 +2313,7 @@
       "parent": "techno",
       "specificity": 3,
       "aliases": [
-        "hardcore electronic",
-        "happy hardcore"
+        "hardcore electronic"
       ]
     },
     {
@@ -2381,8 +2351,7 @@
       "aliases": [
         "psy-trance",
         "psy trance",
-        "psychedelic trance",
-        "goa trance"
+        "psychedelic trance"
       ]
     },
     {
@@ -2461,20 +2430,14 @@
       "parent": "edm",
       "specificity": 2,
       "aliases": [
-        "ukg",
-        "2-step",
-        "2 step",
-        "speed garage"
+        "ukg"
       ]
     },
     {
       "id": "dubstep",
       "display": "Dubstep",
       "parent": "edm",
-      "specificity": 2,
-      "aliases": [
-        "brostep"
-      ]
+      "specificity": 2
     },
     {
       "id": "future_bass",
@@ -2650,12 +2613,12 @@
     {
       "id": "singer_songwriter",
       "display": "Singer-Songwriter",
-      "parent": "folk",
-      "specificity": 1,
+      "specificity": 0,
       "aliases": [
         "singer songwriter",
         "songwriter"
-      ]
+      ],
+      "family": "singer_songwriter"
     },
     {
       "id": "contemporary_folk",
@@ -2663,7 +2626,6 @@
       "parent": "folk",
       "specificity": 2,
       "aliases": [
-        "indie folk",
         "modern folk",
         "alternative folk"
       ]
@@ -3024,11 +2986,7 @@
       "id": "jazz_fusion",
       "display": "Jazz Fusion",
       "parent": "jazz",
-      "specificity": 2,
-      "aliases": [
-        "fusion",
-        "jazz-rock"
-      ]
+      "specificity": 2
     },
     {
       "id": "smooth_jazz",
@@ -3415,7 +3373,6 @@
       "aliases": [
         "conscious hip hop",
         "conscious rap",
-        "conscious",
         "political hip hop"
       ]
     },
@@ -3436,8 +3393,7 @@
       "specificity": 2,
       "aliases": [
         "west coast hip hop",
-        "west coast rap",
-        "g-funk"
+        "west coast rap"
       ]
     },
     {
@@ -3522,8 +3478,12 @@
     {
       "id": "grime",
       "display": "Grime",
-      "parent": "hip_hop",
-      "specificity": 2
+      "specificity": 2,
+      "parents": [
+        "electronic",
+        "hip_hop"
+      ],
+      "family": "electronic"
     },
     {
       "id": "drill",
@@ -3668,10 +3628,8 @@
     {
       "id": "film_score",
       "display": "Film Score",
-      "parent": "classical",
-      "specificity": 2,
+      "specificity": 1,
       "aliases": [
-        "score",
         "original score",
         "film music"
       ],
@@ -3684,13 +3642,13 @@
           "Soundtrack"
         ],
         "require_confirmation": true
-      }
+      },
+      "family": "soundtrack"
     },
     {
       "id": "video_game_music",
       "display": "Video Game Music",
-      "parent": "classical",
-      "specificity": 2,
+      "specificity": 1,
       "aliases": [
         "game music",
         "vgm",
@@ -3705,13 +3663,13 @@
           "Soundtrack"
         ],
         "require_confirmation": true
-      }
+      },
+      "family": "soundtrack"
     },
     {
       "id": "musical_theatre",
       "display": "Musical Theatre",
-      "parent": "classical",
-      "specificity": 2,
+      "specificity": 1,
       "aliases": [
         "musical",
         "show tunes",
@@ -3728,7 +3686,8 @@
           "Audio drama"
         ],
         "require_confirmation": false
-      }
+      },
+      "family": "soundtrack"
     },
     {
       "id": "early_music",
@@ -3798,11 +3757,7 @@
       "id": "afrobeats",
       "display": "Afrobeats",
       "parent": "world",
-      "specificity": 2,
-      "aliases": [
-        "afropop",
-        "afro pop"
-      ]
+      "specificity": 2
     },
     {
       "id": "highlife",
@@ -4093,7 +4048,7 @@
       "id": "soundtrack",
       "display": "Soundtrack",
       "parent": null,
-      "specificity": 1,
+      "specificity": 0,
       "family": "soundtrack",
       "aliases": [
         "original soundtrack",
@@ -4101,8 +4056,7 @@
         "soundtracks",
         "stage & screen",
         "stage and screen",
-        "movie soundtrack",
-        "theme"
+        "movie soundtrack"
       ],
       "scope": {
         "levels": [
@@ -4145,6 +4099,571 @@
         ],
         "require_confirmation": false
       }
+    },
+    {
+      "id": "yacht_rock",
+      "display": "Yacht Rock",
+      "parent": "soft_rock",
+      "specificity": 3,
+      "aliases": [
+        "yacht-rock"
+      ]
+    },
+    {
+      "id": "aor",
+      "display": "AOR",
+      "parent": "rock",
+      "specificity": 2,
+      "aliases": [
+        "album oriented rock",
+        "album-oriented rock",
+        "adult oriented rock",
+        "adult-oriented rock"
+      ]
+    },
+    {
+      "id": "geek_rock",
+      "display": "Geek Rock",
+      "parent": "alternative_rock",
+      "specificity": 3,
+      "aliases": [
+        "geek-rock"
+      ]
+    },
+    {
+      "id": "neo_psychedelia",
+      "display": "Neo-Psychedelia",
+      "parent": "psychedelic_rock",
+      "specificity": 3,
+      "aliases": [
+        "neo psychedelia"
+      ]
+    },
+    {
+      "id": "heavy_psych",
+      "display": "Heavy Psych",
+      "parent": "psychedelic_rock",
+      "specificity": 3,
+      "aliases": [
+        "heavy-psych"
+      ]
+    },
+    {
+      "id": "garage_rock_revival",
+      "display": "Garage Rock Revival",
+      "parent": "garage_rock",
+      "specificity": 3
+    },
+    {
+      "id": "synthpunk",
+      "display": "Synthpunk",
+      "parents": [
+        "punk",
+        "electronic"
+      ],
+      "specificity": 3,
+      "family": "punk",
+      "aliases": [
+        "synth-punk"
+      ]
+    },
+    {
+      "id": "new_rave",
+      "display": "New Rave",
+      "parent": "dance_punk",
+      "specificity": 3,
+      "family": "punk",
+      "aliases": [
+        "new-rave"
+      ]
+    },
+    {
+      "id": "emoviolence",
+      "display": "Emoviolence",
+      "parent": "screamo",
+      "specificity": 3,
+      "family": "punk",
+      "aliases": [
+        "emo violence"
+      ]
+    },
+    {
+      "id": "sasscore",
+      "display": "Sasscore",
+      "parent": "screamo",
+      "specificity": 3,
+      "family": "punk"
+    },
+    {
+      "id": "skramz",
+      "display": "Skramz",
+      "parent": "screamo",
+      "specificity": 3,
+      "family": "punk"
+    },
+    {
+      "id": "happy_hardcore",
+      "display": "Happy Hardcore",
+      "parent": "hardcore_techno",
+      "specificity": 3,
+      "family": "electronic",
+      "aliases": [
+        "happy-hardcore"
+      ]
+    },
+    {
+      "id": "uk_hardcore",
+      "display": "UK Hardcore",
+      "parent": "hardcore_techno",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "frenchcore",
+      "display": "Frenchcore",
+      "parent": "hardcore_techno",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "brostep",
+      "display": "Brostep",
+      "parent": "dubstep",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "riddim_dubstep",
+      "display": "Riddim Dubstep",
+      "parent": "dubstep",
+      "specificity": 3,
+      "family": "electronic",
+      "aliases": [
+        "riddim"
+      ]
+    },
+    {
+      "id": "melodic_dubstep",
+      "display": "Melodic Dubstep",
+      "parent": "dubstep",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "goa_trance",
+      "display": "Goa Trance",
+      "parent": "trance",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "uplifting_trance",
+      "display": "Uplifting Trance",
+      "parent": "trance",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "vocal_trance",
+      "display": "Vocal Trance",
+      "parent": "trance",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "speed_garage",
+      "display": "Speed Garage",
+      "parent": "uk_garage",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "two_step_garage",
+      "display": "2-Step Garage",
+      "parent": "uk_garage",
+      "specificity": 3,
+      "family": "electronic",
+      "aliases": [
+        "2-step",
+        "2 step",
+        "2-step garage"
+      ]
+    },
+    {
+      "id": "g_funk",
+      "display": "G-Funk",
+      "parent": "west_coast_hip_hop",
+      "specificity": 3,
+      "family": "hip_hop",
+      "aliases": [
+        "g funk",
+        "gfunk"
+      ]
+    },
+    {
+      "id": "jazz_rock",
+      "display": "Jazz-Rock",
+      "parent": "jazz_fusion",
+      "specificity": 3,
+      "family": "jazz"
+    },
+    {
+      "id": "indie_folk",
+      "display": "Indie Folk",
+      "parent": "contemporary_folk",
+      "specificity": 3,
+      "family": "folk",
+      "aliases": [
+        "indie-folk"
+      ]
+    },
+    {
+      "id": "sunshine_pop",
+      "display": "Sunshine Pop",
+      "parent": "psychedelic_pop",
+      "specificity": 3,
+      "family": "pop",
+      "aliases": [
+        "sunshine-pop"
+      ]
+    },
+    {
+      "id": "afropop",
+      "display": "Afropop",
+      "parent": "world",
+      "specificity": 2,
+      "family": "world",
+      "aliases": [
+        "afro pop",
+        "afro-pop"
+      ]
+    },
+    {
+      "id": "french_electro",
+      "display": "French Electro",
+      "parent": "electro",
+      "specificity": 3,
+      "family": "electronic",
+      "aliases": [
+        "french-electro"
+      ]
+    },
+    {
+      "id": "epic_folk_metal",
+      "display": "Epic Folk Metal",
+      "parent": "folk_metal",
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "old_school_death_metal",
+      "display": "Old School Death Metal",
+      "parent": "death_metal",
+      "specificity": 3,
+      "family": "metal",
+      "aliases": [
+        "osdm"
+      ]
+    },
+    {
+      "id": "blackened_deathcore",
+      "display": "Blackened Deathcore",
+      "parents": [
+        "deathcore",
+        "black_metal"
+      ],
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "symphonic_deathcore",
+      "display": "Symphonic Deathcore",
+      "parents": [
+        "deathcore",
+        "symphonic_metal"
+      ],
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "melodic_deathcore",
+      "display": "Melodic Deathcore",
+      "parent": "deathcore",
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "technical_deathcore",
+      "display": "Technical Deathcore",
+      "parent": "deathcore",
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "progressive_deathcore",
+      "display": "Progressive Deathcore",
+      "parents": [
+        "deathcore",
+        "progressive_metal"
+      ],
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "blackened_thrash_metal",
+      "display": "Blackened Thrash Metal",
+      "parents": [
+        "thrash_metal",
+        "black_metal"
+      ],
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "melodic_blackened_death_metal",
+      "display": "Melodic Blackened Death Metal",
+      "parents": [
+        "melodic_death_metal",
+        "black_metal"
+      ],
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "atmospheric_sludge_metal",
+      "display": "Atmospheric Sludge Metal",
+      "parent": "sludge_metal",
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "post_black_metal",
+      "display": "Post-Black Metal",
+      "parents": [
+        "black_metal",
+        "post_metal"
+      ],
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "dsbm",
+      "display": "DSBM",
+      "parent": "black_metal",
+      "specificity": 3,
+      "family": "metal",
+      "aliases": [
+        "depressive suicidal black metal"
+      ]
+    },
+    {
+      "id": "war_metal",
+      "display": "War Metal",
+      "parents": [
+        "black_metal",
+        "death_metal"
+      ],
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "us_power_metal",
+      "display": "US Power Metal",
+      "parent": "power_metal",
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "european_power_metal",
+      "display": "European Power Metal",
+      "parent": "power_metal",
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "melodic_metal",
+      "display": "Melodic Metal",
+      "parent": "metal",
+      "specificity": 1,
+      "family": "metal",
+      "redundant_with": [
+        "melodic_death_metal",
+        "melodic_metalcore",
+        "melodic_black_metal",
+        "melodic_deathcore"
+      ]
+    },
+    {
+      "id": "street_punk",
+      "display": "Street Punk",
+      "parent": "punk",
+      "specificity": 2,
+      "family": "punk"
+    },
+    {
+      "id": "d_beat",
+      "display": "D-Beat",
+      "parent": "hardcore_punk",
+      "specificity": 3,
+      "family": "punk",
+      "aliases": [
+        "d beat",
+        "d-beat"
+      ]
+    },
+    {
+      "id": "easycore",
+      "display": "Easycore",
+      "parents": [
+        "pop_punk",
+        "metalcore"
+      ],
+      "specificity": 3,
+      "family": "punk"
+    },
+    {
+      "id": "ramonescore",
+      "display": "Ramonescore",
+      "parent": "pop_punk",
+      "specificity": 3,
+      "family": "punk"
+    },
+    {
+      "id": "orgcore",
+      "display": "Orgcore",
+      "parent": "punk",
+      "specificity": 2,
+      "family": "punk"
+    },
+    {
+      "id": "egg_punk",
+      "display": "Egg Punk",
+      "parent": "punk",
+      "specificity": 2,
+      "family": "punk"
+    },
+    {
+      "id": "industrial_techno",
+      "display": "Industrial Techno",
+      "parents": [
+        "techno",
+        "industrial"
+      ],
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "hard_techno",
+      "display": "Hard Techno",
+      "parent": "techno",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "melodic_techno",
+      "display": "Melodic Techno",
+      "parent": "techno",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "organic_house",
+      "display": "Organic House",
+      "parent": "house",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "bass_house",
+      "display": "Bass House",
+      "parent": "house",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "lo_fi_house",
+      "display": "Lo-Fi House",
+      "parent": "house",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "footwork",
+      "display": "Footwork",
+      "parent": "electronic",
+      "specificity": 2,
+      "family": "electronic"
+    },
+    {
+      "id": "juke",
+      "display": "Juke",
+      "parent": "footwork",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "jungle_terror",
+      "display": "Jungle Terror",
+      "parent": "edm",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "breakbeat_hardcore",
+      "display": "Breakbeat Hardcore",
+      "parent": "breakbeat",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "intelligent_drum_and_bass",
+      "display": "Intelligent Drum and Bass",
+      "parent": "drum_and_bass",
+      "specificity": 3,
+      "family": "electronic",
+      "aliases": [
+        "intelligent dnb",
+        "intelligent d&b"
+      ]
+    },
+    {
+      "id": "jump_up",
+      "display": "Jump-Up",
+      "parent": "drum_and_bass",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "dancefloor_drum_and_bass",
+      "display": "Dancefloor Drum and Bass",
+      "parent": "drum_and_bass",
+      "specificity": 3,
+      "family": "electronic"
+    },
+    {
+      "id": "electronica",
+      "display": "Electronica",
+      "parent": "electronic",
+      "specificity": 1,
+      "family": "electronic"
+    },
+    {
+      "id": "easy_listening",
+      "display": "Easy Listening",
+      "parent": "pop",
+      "specificity": 2,
+      "family": "pop"
+    },
+    {
+      "id": "third_wave_ska",
+      "display": "Third Wave Ska",
+      "parent": "ska",
+      "specificity": 2,
+      "family": "punk",
+      "aliases": [
+        "third-wave ska",
+        "third wave ska revival"
+      ]
     }
   ],
   "moods": [
@@ -4891,8 +5410,8 @@
         "   MusicBrainz and ListenBrainz at track level and its family is not already in positions 1-2.",
         "5. artist_only_same_family: artist-only evidence may only add a genre whose family already",
         "   appears in track/album evidence.",
-        "6. redundant_genres: apply each genre's redundant_with after selection; no refill; never empty;",
-        "   explicit keep_together pairs always win."
+        "6. redundant_genres: apply each genre's redundant_with after selection; refill freed slots",
+        "   conservatively; never empty; explicit keep_together pairs always win."
       ],
       "metal_rock_arbitration": {
         "enabled": true,
@@ -4912,7 +5431,7 @@
       "artist_only_same_family": true,
       "redundant_genres": {
         "enabled": true,
-        "refill_slot": false,
+        "refill_slot": true,
         "never_empty": true,
         "keep_together_wins": true
       }

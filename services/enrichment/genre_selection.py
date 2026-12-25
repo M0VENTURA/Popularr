@@ -266,7 +266,7 @@ class SelectionSettings:
     #: introduce a different one.
     artist_only_same_family: bool = True
     #: Honour each vocabulary entry's ``redundant_with`` list after the slots are
-    #: decided. The freed slot is NOT refilled.
+    #: decided. Freed slots are refilled conservatively from eligible candidates.
     declared_redundancy: bool = True
     #: Position 3 may accept ONE source group when the genre is named by both
     #: MusicBrainz and ListenBrainz at track level AND its family is not already
@@ -1963,10 +1963,10 @@ def apply_declared_redundancy(
     an ANCESTOR of ``nu_metal`` — they meet at ``metal``. ``Alternative Rock``
     beside ``Emo Pop`` is the same story.
 
-    ⚠️ IT RUNS AFTER THE SLOTS ARE DECIDED, and the freed slot is NOT refilled.
-    Filling it would let the redundancy rule silently promote whatever the trim
-    happened to place next — a genre that never earned a slot. The list gets
-    shorter, which is the honest outcome: "these two names were one reading".
+    ⚠️ IT RUNS AFTER THE SLOTS ARE DECIDED. The pipeline then refills any freed
+    slot conservatively (see ``_refill_after_declared_redundancy``): the
+    replacement must still clear the floors, position levels, family limit and
+    redundancy checks, so the rule cannot promote an ineligible candidate.
 
     ⚠️ IT NEVER EMPTIES A TRACK. If every candidate is lost to a redundant pair the
     first one is kept, because a track with no genre is worse than a track with a
@@ -2034,6 +2034,82 @@ def apply_declared_redundancy(
         kept=[c.display for c in kept],
     )
     return kept
+
+
+def _refill_after_declared_redundancy(
+    selected: list[Candidate],
+    pool: list[Candidate],
+    *,
+    vocab: Vocabulary,
+    settings: SelectionSettings,
+    reasons: list[dict[str, Any]] | None = None,
+) -> list[Candidate]:
+    """Refill slots freed by ``apply_declared_redundancy``.
+
+    The refill is deliberately conservative: a candidate must still clear the
+    confidence/relative floors for the new position, satisfy its position's
+    evidence levels, respect the family-slot limit, and not be redundant with
+    any already-selected genre (in either direction).
+    """
+    if not selected or len(selected) >= settings.max_genres:
+        return selected
+    out = list(selected)
+    selected_ids = {c.genre_id for c in out}
+    family_counts: dict[str, int] = {}
+    for candidate in out:
+        family = candidate.family or candidate.genre_id
+        family_counts[family] = family_counts.get(family, 0) + 1
+    top_score = float(out[0].score or 0.0)
+
+    for candidate in _ranked(pool):
+        if len(out) >= settings.max_genres:
+            break
+        if candidate.genre_id in selected_ids:
+            continue
+        position = len(out)
+        if not (candidate.manual or candidate.rescued or candidate.composed):
+            if candidate.confidence < _floor_for(settings, position):
+                continue
+            relative = _relative_floor_for(settings, position)
+            if top_score > 0 and relative and (candidate.score / top_score) < relative:
+                continue
+            required_levels = (
+                settings.position_levels.get(position)
+                if settings.position_levels
+                else None
+            )
+            if required_levels and not (candidate.entities & set(required_levels)):
+                continue
+
+        entry = vocab.genres.get(candidate.genre_id)
+        if entry and not candidate.manual:
+            if any(
+                rid in selected_ids
+                and not _pair_is_kept(candidate.genre_id, rid, settings.keep_together)
+                for rid in entry.redundant_with
+            ):
+                continue
+        if any(
+            candidate.genre_id in (vocab.genres.get(chosen.genre_id).redundant_with if vocab.genres.get(chosen.genre_id) else ())
+            and not _pair_is_kept(chosen.genre_id, candidate.genre_id, settings.keep_together)
+            for chosen in out
+        ):
+            continue
+
+        family = candidate.family or candidate.genre_id
+        if family_counts.get(family, 0) >= settings.family_slot_limit:
+            track_sources = {
+                c.source for c in candidate.contributions if c.entity == ENTITY_TRACK
+            }
+            if len(track_sources) < settings.family_override_sources:
+                continue
+
+        out.append(candidate)
+        selected_ids.add(candidate.genre_id)
+        family_counts[family] = family_counts.get(family, 0) + 1
+        if reasons is not None:
+            reasons[:] = [r for r in reasons if r.get("id") != candidate.genre_id]
+    return out
 
 
 def _condense_pool(
@@ -2691,6 +2767,16 @@ def remove_redundant_ancestors(
         for other in candidates:
             if other.genre_id == candidate.genre_id:
                 continue
+            # Metal and Punk are independent family roots now, but the bare
+            # Rock umbrella still adds no information beside either family.
+            if candidate.genre_id == "rock" and (
+                other.family or other.genre_id
+            ) in {"metal", "punk"}:
+                drop.add(candidate.genre_id)
+                triggers[candidate.genre_id] = (
+                    REASON_REDUNDANT_ANCESTOR, other.display,
+                )
+                break
             if not _is_ancestor(candidate.genre_id, other.genre_id, vocab):
                 continue
             # ⚠️ THE EXPLICIT PAIR RULES COME FIRST — they are statements about
@@ -3754,6 +3840,13 @@ def select_album_or_track_genres(
             "Declared redundancy shortened the final set",
             before=_before_redundancy, after=len(selected),
         )
+        selected = _refill_after_declared_redundancy(
+            selected,
+            pool,
+            vocab=vocab,
+            settings=settings,
+            reasons=trim_removed,
+        )
 
     # ⭐ SPECIFIC-EVIDENCE RESCUE. A directly evidenced child must not lose to
     # its generic parent (Traditional Doom Metal vs Doom Metal), and a hybrid
@@ -3869,14 +3962,42 @@ def select_album_or_track_genres(
     # genre at all.
     if not selected:
         _marker_ids = _marker_genre_ids(vocab)
-        _fallback_pool = [c for c in pool if c.genre_id not in _marker_ids]
+
+        def _eligible_for_never_blank(candidate: "Candidate") -> bool:
+            if candidate.manual:
+                return True
+            if not (
+                candidate.has_entity(ENTITY_TRACK)
+                or candidate.has_entity(ENTITY_ALBUM)
+            ):
+                return False
+            for contribution in candidate.contributions:
+                source = str(contribution.source or "").strip()
+                if not source or source.startswith("parent:"):
+                    continue
+                if source in {"navidrome", "lastfm", "essentia", "context", "library"}:
+                    continue
+                try:
+                    weight = float(settings.source_weights.get(source, 0.10) or 0.0)
+                except (TypeError, ValueError):
+                    weight = 0.0
+                if weight > 0:
+                    return True
+            return False
+
+        _fallback_pool = [
+            c for c in pool
+            if c.genre_id not in _marker_ids and _eligible_for_never_blank(c)
+        ]
         if not _fallback_pool:
             _fallback_pool = [
-                c for c in _pre_condense_pool if c.genre_id not in _marker_ids
+                c for c in _pre_condense_pool
+                if c.genre_id not in _marker_ids and _eligible_for_never_blank(c)
             ]
         if not _fallback_pool:
             _fallback_pool = [
-                c for c in considered if c.genre_id not in _marker_ids
+                c for c in considered
+                if c.genre_id not in _marker_ids and _eligible_for_never_blank(c)
             ]
         if _fallback_pool:
             best = max(

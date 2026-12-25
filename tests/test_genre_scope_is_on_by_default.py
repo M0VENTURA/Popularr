@@ -143,7 +143,7 @@ class TestASoundtrackIsConfirmedByItsReleaseType:
         """It declares require_confirmation in the shipped default now."""
         from services.enrichment.genre_aggregation_service import aggregate_genres
 
-        evidence = {"lastfm@track": ["Film Score"], "musicbrainz@track": ["Score"]}
+        evidence = {"lastfm@track": ["Film Score"], "musicbrainz@track": ["Original Score"]}
         assert aggregate_genres(evidence, max_genres=4, context_title="T",
                                  context_album="Greatest Hits") == []
         assert "Film Score" in aggregate_genres(

@@ -526,16 +526,25 @@
       <div class="modal-body">
         <p class="text-muted small mb-3">
           Search your collection for up to <strong>5 seed songs</strong>. Popularr compares
-          genres, artist, mood, BPM, danceability and year to find the closest library tracks.
+          specificity-weighted genres, mood, BPM/danceability and year, then balances the
+          result across seeds and caps repeated artists/albums.
         </p>
         <div class="row g-3 mb-3">
-          <div class="col-md-7">
+          <div class="col-md-5">
             <label for="similarPlaylistName" class="form-label small fw-semibold">Playlist Name</label>
             <input type="text" id="similarPlaylistName" class="form-control form-control-sm" value="Similar Tracks Mix" maxlength="100">
           </div>
-          <div class="col-md-5">
+          <div class="col-md-3">
             <label for="similarTrackLimit" class="form-label small fw-semibold">Track Limit</label>
             <input type="number" id="similarTrackLimit" class="form-control form-control-sm" value="30" min="5" max="100">
+          </div>
+          <div class="col-md-4">
+            <label for="similarMixMode" class="form-label small fw-semibold">Mix Mode</label>
+            <select id="similarMixMode" class="form-select form-select-sm">
+              <option value="discovery" selected>Discovery — exclude seed artists, 2 per artist</option>
+              <option value="deep_cut">Deep Cut — seed artists allowed, 3 per artist</option>
+              <option value="pure_audio">Pure Audio — ignore artist identity</option>
+            </select>
           </div>
         </div>
         <div class="mb-2">

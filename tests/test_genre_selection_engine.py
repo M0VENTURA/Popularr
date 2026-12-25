@@ -104,11 +104,13 @@ class TestTheShippedVocabulary:
         assert set(vocab.genres["folk_metal"].parents) == {"heavy_metal", "folk"}
         assert set(vocab.genres["synthpop"].parents) == {"pop", "electronic"}
 
-    def test_metal_sits_under_rock_so_the_ancestor_rule_works(self) -> None:
-        """§9's headline rule is ``Rock + Death Metal -> Death Metal``, which
-        only holds if ``rock`` is an ancestor of ``death_metal``."""
+    def test_metal_is_its_own_root_and_rock_is_still_absorbed(self) -> None:
+        """Metal is a family root; the bare Rock umbrella is still dropped
+        beside a metal genre by the condensation rule."""
         vocab = get_vocabulary()
-        assert "rock" in vocab.genres["death_metal"].ancestors(vocab.genres)
+        assert vocab.genres["metal"].parents == ()
+        assert "rock" not in vocab.genres["death_metal"].ancestors(vocab.genres)
+        assert "metal" in vocab.genres["death_metal"].ancestors(vocab.genres)
 
     def test_families_are_their_own_branch_despite_the_hierarchy(self) -> None:
         """``metal`` is under ``rock`` but is its OWN family, or the family-slot

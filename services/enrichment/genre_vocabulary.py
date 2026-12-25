@@ -613,6 +613,188 @@ def validate_vocabulary(data: Any) -> list[str]:
                     f"genre {raw.get('id')!r} has parent {parent!r}, which is not a genre id"
                 )
 
+    # ── Structural / semantic checks that need the complete id set ──────────
+    by_id = {
+        str(raw.get("id") or "").strip(): raw
+        for raw in genres
+        if isinstance(raw, dict) and str(raw.get("id") or "").strip()
+    }
+    canonical_keys: dict[str, str] = {}
+    for gid, raw in by_id.items():
+        display = str(raw.get("display") or "").strip()
+        for key in (gid, normalize_token(display), normalize_token(gid.replace("_", " "))):
+            if key:
+                canonical_keys.setdefault(key, gid)
+
+    for gid, raw in by_id.items():
+        # An explicit alias must not silently steal another genre's canonical
+        # name. Derived display/id aliases are excluded here so a genre's own
+        # display never false-positives.
+        extra = raw.get("aliases")
+        aliases = (
+            [str(a) for a in extra if a]
+            if isinstance(extra, list)
+            else ([str(extra)] if isinstance(extra, str) and extra else [])
+        )
+        for alias in aliases:
+            key = normalize_token(alias)
+            owner = canonical_keys.get(key)
+            if owner and owner != gid:
+                errors.append(
+                    f"genre {gid!r} alias {alias!r} matches canonical genre {owner!r}"
+                )
+
+        # Redundancy references must resolve and must not point at self.
+        for rid in raw.get("redundant_with") or []:
+            rid = str(rid or "").strip()
+            if not rid:
+                continue
+            if rid == gid:
+                errors.append(f"genre {gid!r} is redundant with itself")
+            elif rid not in ids:
+                errors.append(
+                    f"genre {gid!r} redundant_with references unknown genre {rid!r}"
+                )
+
+        # A child may equal its parent's specificity, never be less specific.
+        specificity = raw.get("specificity", 1)
+        if isinstance(specificity, int):
+            for parent in _entry_parents(raw):
+                parent_raw = by_id.get(parent)
+                if not isinstance(parent_raw, dict):
+                    continue
+                parent_spec = parent_raw.get("specificity", 1)
+                if isinstance(parent_spec, int) and specificity < parent_spec:
+                    errors.append(
+                        f"genre {gid!r} specificity {specificity} is lower than "
+                        f"parent {parent!r} specificity {parent_spec}"
+                    )
+
+    # Circular parent relationships.
+    for gid in by_id:
+        visiting: set[str] = set()
+        visited: set[str] = set()
+
+        def _has_cycle(node: str) -> bool:
+            if node in visiting:
+                return True
+            if node in visited:
+                return False
+            visiting.add(node)
+            raw = by_id.get(node)
+            if isinstance(raw, dict):
+                for parent in _entry_parents(raw):
+                    if parent in by_id and _has_cycle(parent):
+                        return True
+            visiting.remove(node)
+            visited.add(node)
+            return False
+
+        if _has_cycle(gid):
+            errors.append(f"genre {gid!r} has a circular parent relationship")
+
+    # Evidence-policy sanity. These are the knobs the resolver reads; a typo
+    # here silently disables a rule rather than failing loudly.
+    policy = data.get("evidence_policy")
+    if policy is not None:
+        if not isinstance(policy, dict):
+            errors.append("'evidence_policy' must be an object when present")
+        else:
+            positions = policy.get("positions")
+            if positions is not None:
+                if not isinstance(positions, list):
+                    errors.append("evidence_policy.positions must be a list")
+                else:
+                    for index, position in enumerate(positions):
+                        if not isinstance(position, dict):
+                            errors.append(
+                                f"evidence_policy.positions[{index}] must be an object"
+                            )
+                            continue
+                        for key in ("min_score", "relative_floor"):
+                            value = position.get(key)
+                            if value is None:
+                                continue
+                            try:
+                                number = float(value)
+                            except (TypeError, ValueError):
+                                errors.append(
+                                    f"evidence_policy.positions[{index}].{key} must be numeric"
+                                )
+                                continue
+                            if not 0.0 <= number <= 1.0:
+                                errors.append(
+                                    f"evidence_policy.positions[{index}].{key} must be 0-1"
+                                )
+                        levels = position.get("requires_levels_any")
+                        if levels is not None:
+                            if not isinstance(levels, list):
+                                errors.append(
+                                    f"evidence_policy.positions[{index}].requires_levels_any must be a list"
+                                )
+                            else:
+                                for level in levels:
+                                    if str(level) not in ("track", "album", "artist"):
+                                        errors.append(
+                                            f"evidence_policy.positions[{index}] has invalid level {level!r}"
+                                        )
+            source_groups = policy.get("source_groups")
+            if source_groups is not None:
+                if not isinstance(source_groups, dict):
+                    errors.append("evidence_policy.source_groups must be an object")
+                else:
+                    seen_sources: dict[str, str] = {}
+                    for group, providers in source_groups.items():
+                        if str(group).startswith("_"):
+                            continue
+                        if not isinstance(providers, list):
+                            errors.append(
+                                f"evidence_policy.source_groups[{group!r}] must be a list"
+                            )
+                            continue
+                        for provider in providers:
+                            key = str(provider or "").strip().casefold()
+                            if not key:
+                                continue
+                            owner = seen_sources.get(key)
+                            if owner and owner != str(group):
+                                errors.append(
+                                    f"source {provider!r} appears in both source groups "
+                                    f"{owner!r} and {group!r}"
+                                )
+                            seen_sources.setdefault(key, str(group))
+            source_levels = policy.get("source_levels")
+            if source_levels is not None:
+                if not isinstance(source_levels, dict):
+                    errors.append("evidence_policy.source_levels must be an object")
+                else:
+                    for provider, level in source_levels.items():
+                        if str(provider).startswith("_"):
+                            continue
+                        if str(level) not in ("track", "album", "artist"):
+                            errors.append(
+                                f"evidence_policy.source_levels[{provider!r}] has invalid level {level!r}"
+                            )
+            level_weights = policy.get("level_weights")
+            if level_weights is not None:
+                if not isinstance(level_weights, dict):
+                    errors.append("evidence_policy.level_weights must be an object")
+                else:
+                    for level, weight in level_weights.items():
+                        if str(level).startswith("_"):
+                            continue
+                        try:
+                            number = float(weight)
+                        except (TypeError, ValueError):
+                            errors.append(
+                                f"evidence_policy.level_weights[{level!r}] must be numeric"
+                            )
+                            continue
+                        if number < 0:
+                            errors.append(
+                                f"evidence_policy.level_weights[{level!r}] must be >= 0"
+                            )
+
     for section in ("moods",):
         block = data.get(section)
         if block is not None and not isinstance(block, list):
