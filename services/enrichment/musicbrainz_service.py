@@ -1701,6 +1701,7 @@ class MusicBrainzService:
             "composer": ", ".join(dict.fromkeys(composers)),
             "lyricist": ", ".join(dict.fromkeys(lyricists)),
             "work_mbid": work_mbid,
+            "is_cover": bool(cover_work_mbid),
             "is_cover_relation": bool(cover_work_mbid),
             "cover_work_mbid": cover_work_mbid,
             "genres": genres,

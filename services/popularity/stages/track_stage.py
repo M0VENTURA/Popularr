@@ -1678,6 +1678,19 @@ def _resolve_track_mb_metadata(
         _batch_fills_work = bool(
             _as_str((mb_data or {}).get("work_mbid")).strip()
         ) and not _stored_work_mbid
+        _batch_has_metadata = bool(
+            mb_data
+            and any(
+                mb_data.get(_key)
+                for _key in (
+                    "artist_mbid",
+                    "writer",
+                    "work_mbid",
+                    "is_cover",
+                    "is_cover_relation",
+                )
+            )
+        )
         # A resolved recording + genres is not a complete metadata row: the
         # album completeness gate also requires the work MBID, and cover
         # detection uses it. Without this condition the scan kept forcing the
@@ -1717,11 +1730,27 @@ def _resolve_track_mb_metadata(
                 )
 
             _from_batch = bool(mb_data)
-            _resolution_attempted = bool(mb_data) or _needs_work_lookup
+            _resolution_attempted = bool(
+                _batch_has_metadata
+                or (
+                    mb_data
+                    and str(mb_data.get("identity_source") or "")
+                    in {"release", "tracklist"}
+                )
+                or _needs_work_lookup
+            )
             _batch_mb_snapshot = mb_data
             _lookup_returned_metadata = False
+            _needs_metadata_fetch = bool(
+                _force_meta
+                and mb_data
+                and (
+                    not _batch_has_metadata
+                    or (not mb_data.get("artist_mbid") and not _stored_artist_mbid)
+                )
+            )
 
-            if not mb_data or _needs_work_lookup:
+            if not mb_data or _needs_work_lookup or _needs_metadata_fetch:
                 _track_mbid = _as_str(
                     track.get("recording_mbid")
                     or track.get("mbid")
@@ -1809,6 +1838,7 @@ def _resolve_track_mb_metadata(
                     _resolution_outage = False
 
         if mb_data:
+            _apply_metadata = _metadata_update_allowed()
             recording_mbid = mb_data.get("recording_mbid")
             confidence = mb_data.get("confidence")
 
@@ -1851,6 +1881,16 @@ def _resolve_track_mb_metadata(
             if mb_data.get("is_remix"):
                 payload["is_remix"] = True
 
+            if (
+                (mb_data.get("is_cover") or mb_data.get("is_cover_relation"))
+                and _apply_metadata
+                and not _field_ignored_for_track(track, "is_cover")
+                and not _as_bool(track.get("cover_manual_override"))
+                and not _as_bool(track.get("is_cover"))
+            ):
+                payload["is_cover"] = True
+                payload["is_cover_reason"] = "musicbrainz_cover_relation"
+
             if recording_mbid:
                 # ⭐ When the config says APPLY during the scan, MusicBrainz's
                 # writers are authoritative — including the album release's own
@@ -1860,7 +1900,6 @@ def _resolve_track_mb_metadata(
                 # match re-proposed the same writer change.
                 # When applying is OFF, the recommendation panel/stash owns the
                 # change and the local writer is left untouched.
-                _apply_metadata = _metadata_update_allowed()
                 _raw_existing_writer = track.get("writer")
                 _sanitized_existing_writer = (
                     _coerce_writer_list(_raw_existing_writer)

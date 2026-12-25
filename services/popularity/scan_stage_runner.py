@@ -228,6 +228,37 @@ def _album_is_release_bound(tracks: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _album_release_identity_incomplete(tracks: list[dict[str, Any]]) -> bool:
+    """True when fetching the album release can still fill a track field."""
+    return any(
+        not str(
+            _t.get("recording_mbid")
+            or _t.get("mbid")
+            or _t.get("musicbrainz_trackid")
+            or ""
+        ).strip()
+        or not str(_t.get("musicbrainz_releasetrackid") or "").strip()
+        or not str(_t.get("musicbrainz_workid") or "").strip()
+        or not str(_t.get("genres") or "").strip()
+        or not str(_t.get("writer") or "").strip()
+        or (
+            "musicbrainz_artistid" in _t
+            and not str(_t.get("musicbrainz_artistid") or "").strip()
+            and not (
+                "artist_mbid_checked_at" in _t
+                and _metadata_lookup_checked_recently(
+                    _t, "artist_mbid_checked_at"
+                )
+                and (
+                    "release_identity_checked_at" not in _t
+                    or _release_identity_checked_recently(_t)
+                )
+            )
+        )
+        for _t in tracks or []
+    )
+
+
 def _provider_wait_max_seconds() -> float:
     """Cap for one MusicBrainz pause. 0 disables the cap (wait indefinitely)."""
     try:
@@ -927,6 +958,10 @@ def is_album_incomplete(
                 "artist_mbid_checked_at" in track
                 and _metadata_lookup_checked_recently(
                     track, "artist_mbid_checked_at"
+                )
+                and (
+                    "release_identity_checked_at" not in track
+                    or _release_identity_checked_recently(track)
                 )
             ):
                 return True, f"track '{title}' missing artist MBID"
@@ -4806,18 +4841,8 @@ def run_scan(
                 # The per-track search remains for rows that do not map (album not
                 # in MusicBrainz, ambiguous edition, duplicate titles, bonus tracks).
                 # -------------------------------------------------------------
-                _release_identity_incomplete = any(
-                    not str(
-                        _t.get("recording_mbid")
-                        or _t.get("mbid")
-                        or _t.get("musicbrainz_trackid")
-                        or ""
-                    ).strip()
-                    or not str(_t.get("musicbrainz_releasetrackid") or "").strip()
-                    or not str(_t.get("musicbrainz_workid") or "").strip()
-                    or not str(_t.get("genres") or "").strip()
-                    or not str(_t.get("writer") or "").strip()
-                    for _t in track_dicts
+                _release_identity_incomplete = _album_release_identity_incomplete(
+                    track_dicts
                 )
                 _allow_release_network = (
                     not options.get("popularity_only")

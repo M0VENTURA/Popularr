@@ -143,3 +143,28 @@ def test_flatten_release_prefers_the_cover_work_relation():
     assert track["is_cover_relation"] is True
     assert track["cover_work_mbid"] == "work-cover"
     assert track["work_mbid"] == "work-cover"
+
+
+def test_recording_metadata_carries_the_cover_relation():
+    service = mb_service.MusicBrainzService.__new__(mb_service.MusicBrainzService)
+    recording = {
+        "id": "rec-self",
+        "title": "Song",
+        "artist-credit": [
+            {"artist": {"id": "artist-self", "name": "Covers Band"}}
+        ],
+        "relations": [
+            {
+                "type": "performance",
+                "attributes": ["cover"],
+                "work": {"id": "work-cover", "title": "Song"},
+            }
+        ],
+    }
+
+    meta = service._recording_to_metadata(recording, "rec-self", 1.0)
+
+    assert meta["is_cover"] is True
+    assert meta["is_cover_relation"] is True
+    assert meta["cover_work_mbid"] == "work-cover"
+    assert meta["work_mbid"] == "work-cover"
