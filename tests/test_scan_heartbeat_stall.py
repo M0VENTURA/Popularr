@@ -119,3 +119,49 @@ class TestStallWatchdog:
         import threading
 
         assert any(threading.current_thread().name in t for t in tops), tops
+
+
+class TestCoverPassKeepsTheScanAlive:
+    def test_cover_pass_progress_touches_the_scan_heartbeat(self, monkeypatch):
+        from services.popularity import scan_stage_runner as runner
+
+        touches: list[int] = []
+
+        def _fake_detect(
+            album, artist, tracks, conn=None, force=False,
+            recording_details=None, on_activity=None,
+        ):
+            if on_activity is not None:
+                on_activity()
+            return []
+
+        monkeypatch.setattr(runner, "detect_covers_for_album", _fake_detect)
+        monkeypatch.setattr(runner, "get_feature", lambda *a, **k: True)
+
+        runner._run_album_cover_detection(
+            artist="Various Artists",
+            album="Battlefield Vietnam",
+            tracks=[{"id": "t1", "title": "War", "artist": "Various Artists"}],
+            options={"_scan_activity": lambda: touches.append(1)},
+        )
+
+        assert touches, "cover detection progress must touch the scan heartbeat"
+
+    def test_a_detector_without_the_activity_hook_still_runs(self, monkeypatch):
+        from services.popularity import scan_stage_runner as runner
+
+        def _fake_detect(album, artist, tracks, conn=None, force=False,
+                         recording_details=None):
+            return []
+
+        monkeypatch.setattr(runner, "detect_covers_for_album", _fake_detect)
+        monkeypatch.setattr(runner, "get_feature", lambda *a, **k: True)
+
+        result = runner._run_album_cover_detection(
+            artist="Artist",
+            album="Album",
+            tracks=[{"id": "t1", "title": "Song", "artist": "Artist"}],
+            options={"_scan_activity": lambda: None},
+        )
+
+        assert result == set()

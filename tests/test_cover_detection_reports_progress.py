@@ -89,7 +89,8 @@ def _recording(mbid: str, title: str, artist: str, year: int) -> dict:
     }
 
 
-def _run(monkeypatch, tracks, work_recordings=None, album="No Grave but the Sea"):
+def _run(monkeypatch, tracks, work_recordings=None, album="No Grave but the Sea",
+         on_activity=None):
     """Drive the real detector with the DB writes stubbed out.
 
     ``apply_cover_metadata_batch`` / ``_persist_checked`` /
@@ -106,7 +107,9 @@ def _run(monkeypatch, tracks, work_recordings=None, album="No Grave but the Sea"
         impl, "apply_cover_metadata_batch",
         lambda conn, updates: [u["track_id"] for u in updates],
     )
-    det.detect_covers_for_album(album, "Alestorm", tracks)
+    det.detect_covers_for_album(
+        album, "Alestorm", tracks, on_activity=on_activity,
+    )
     return det
 
 
@@ -131,6 +134,15 @@ class TestTheStartLine:
             "Checking 8 track(s)" in line and "Alestorm - No Grave but the Sea" in line
             for line in unified
         ), f"no START line naming the work to do: {unified}"
+
+    def test_it_reports_progress_to_the_scan_heartbeat(self, monkeypatch, logged):
+        touches: list[int] = []
+        _run(
+            monkeypatch,
+            _plain_tracks(3),
+            on_activity=lambda: touches.append(1),
+        )
+        assert touches, "cover detection must touch the scan heartbeat as it works"
 
     def test_it_reports_the_already_settled_count(self, monkeypatch, logged):
         """⭐ The number that makes the wait predictable.

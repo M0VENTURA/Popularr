@@ -2231,14 +2231,22 @@ def _run_album_cover_detection(artist: str, album: str, tracks: list[dict[str, A
         # and a track list. The single count this function used to log said only
         # "N cover(s) found", so an album where nothing needed to be checked and one
         # where every track was checked both produced one identical line.
-        _results = detect_covers_for_album(
-            album=album,
-            artist=artist,
-            tracks=tracks,
-            conn=None,
-            force=_force_covers,
-            recording_details=options.get("album_recording_details") or None,
-        ) or []
+        _cover_kwargs: dict[str, Any] = {
+            "album": album,
+            "artist": artist,
+            "tracks": tracks,
+            "conn": None,
+            "force": _force_covers,
+            "recording_details": options.get("album_recording_details") or None,
+        }
+        _on_activity = options.get("_scan_activity")
+        if callable(_on_activity):
+            try:
+                if "on_activity" in inspect.signature(detect_covers_for_album).parameters:
+                    _cover_kwargs["on_activity"] = _on_activity
+            except (TypeError, ValueError):
+                pass
+        _results = detect_covers_for_album(**_cover_kwargs) or []
         _pass_counts = dict(getattr(_results, "pass_counts", None) or {})
         try:
             from services.enrichment.cover_retry_queue import has_pending_for_album
@@ -5898,6 +5906,9 @@ def run_scan(
                     ):
                         log_unified("Scan stopped while waiting for MusicBrainz")
                         break
+                    options["_scan_activity"] = (
+                        _scan_heartbeat.touch if _scan_heartbeat is not None else None
+                    )
                     _cover_title_ids = _run_album_cover_detection(
                         artist=artist, album=album, tracks=tracks, options=options,
                     ) or set()

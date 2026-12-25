@@ -61,7 +61,7 @@ import threading
 import time
 from collections import OrderedDict
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 import structlog
 
@@ -1972,6 +1972,7 @@ class CoverDetector:
         tracks: list[dict[str, Any]],
         force: bool = False,
         recording_details: dict[str, dict[str, Any]] | None = None,
+        on_activity: Callable[[], None] | None = None,
     ) -> list[dict[str, Any]]:
         """Detect cover songs in an album.
 
@@ -2000,6 +2001,14 @@ class CoverDetector:
         * structlog, unchanged, for the existing file logs.
         """
         from helpers.logging_config import log_scan_detail, log_unified
+
+        def _activity() -> None:
+            if on_activity is None:
+                return
+            try:
+                on_activity()
+            except Exception:
+                pass
 
         # Reset first: a pass that raises before the summary must not leave the
         # previous album's numbers in place for the caller to read.
@@ -2257,6 +2266,7 @@ class CoverDetector:
             )
 
         def _record(result: dict[str, Any], track: dict[str, Any]) -> None:
+            _activity()
             # A track is never a cover OF ITS OWN performer. On a Various
             # Artists compilation the album artist is the placeholder
             # "Various Artists", which matches no real credit, so an
@@ -2385,6 +2395,7 @@ class CoverDetector:
 
         def _step_done(step: str, index: int) -> None:
             """Report movement after one detection technique has finished."""
+            _activity()
             if not _to_check:
                 # Every verdict was already settled, so the six techniques all
                 # returned immediately and there is no wait to narrate.
@@ -2413,6 +2424,7 @@ class CoverDetector:
         # which previously re-derived over the network what the metadata scan
         # had already logged.
         for track in tracks:
+            _activity()
             tid = track.get("id")
             if not tid or tid in seen_track_ids:
                 continue
@@ -2479,6 +2491,7 @@ class CoverDetector:
 
         # Step 2: ISRC-based matching
         for track in tracks:
+            _activity()
             tid = track.get("id")
             if not tid or tid in seen_track_ids:
                 continue
@@ -2529,6 +2542,7 @@ class CoverDetector:
                 album=album, release_mbid=_album_release_mbid,
             )
         for track in tracks:
+            _activity()
             tid = track.get("id")
             if not tid or tid in seen_track_ids:
                 continue
@@ -2620,6 +2634,7 @@ class CoverDetector:
         track_artist_coverage_cache: dict[str, float] = {}
 
         for tid, info in track_writers.items():
+            _activity()
             if tid in seen_track_ids or writer_skip_all:
                 continue
             if self._pass_breaker_deferred or _mb_circuit_remaining() > 0:
@@ -2685,6 +2700,7 @@ class CoverDetector:
 
         # Step 5: heuristic title-based detection
         for track in tracks:
+            _activity()
             tid = track.get("id")
             if not tid or tid in seen_track_ids:
                 continue
@@ -2779,6 +2795,7 @@ class CoverDetector:
 
         # Step 6: work-based fallback
         for track in tracks:
+            _activity()
             tid = track.get("id")
             if not tid or tid in seen_track_ids:
                 continue

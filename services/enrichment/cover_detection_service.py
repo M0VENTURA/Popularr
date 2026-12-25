@@ -632,6 +632,7 @@ def detect_covers_for_album(
     conn: Any = None,
     force: bool = False,
     recording_details: dict[str, dict[str, Any]] | None = None,
+    on_activity: Any = None,
 ) -> list[dict[str, Any]]:
     """Detect covers for a single album context (called during popularity scan).
 
@@ -650,10 +651,16 @@ def detect_covers_for_album(
     """
     try:
         detector = CoverDetector(db_connection=conn)
-        results = detector.detect_covers_for_album(
-            album=album, artist=artist, tracks=tracks, force=force,
-            recording_details=recording_details,
-        )
+        _detector_kwargs: dict[str, Any] = {
+            "album": album,
+            "artist": artist,
+            "tracks": tracks,
+            "force": force,
+            "recording_details": recording_details,
+        }
+        if on_activity is not None:
+            _detector_kwargs["on_activity"] = on_activity
+        results = detector.detect_covers_for_album(**_detector_kwargs)
         return CoverPassResults(
             list(results or []),
             getattr(detector, "last_pass_counts", None) or {},
