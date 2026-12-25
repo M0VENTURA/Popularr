@@ -47,7 +47,7 @@ logger = structlog.get_logger("popularr.navidrome_import")
 # Default worker count for parallel artist import.
 #
 # ⚠️ KEEP THIS LOW. Each artist worker fetches its album tracklists with up to
-# ``navidrome.album_fetch_workers`` (default 4) threads, so 4 artists could put
+# ``navidrome.album_fetch_workers`` (default 6) threads, so 4 artists could put
 # 16 concurrent requests on a SQLite-backed Navidrome. The reported burst drove
 # `Fetched X album(s)` from 0.0s to 6.7–9.8s. Two artists (2 × 4 = 8 requests)
 # keeps the import moving without the stall. Overridable via env/config.

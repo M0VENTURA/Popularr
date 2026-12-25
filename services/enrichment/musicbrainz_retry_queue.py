@@ -346,6 +346,34 @@ def _execute_album_missing_tracks(payload: dict[str, Any]) -> dict[str, Any]:
 register_musicbrainz_retry_job("album_missing_tracks", _execute_album_missing_tracks)
 
 
+def _execute_scan_album(payload: dict[str, Any]) -> dict[str, Any]:
+    """Retry one album parked by the scan while the MusicBrainz breaker was open."""
+    from services.popularity.pipeline import run_popularity_scan
+
+    artist = str(payload.get("artist") or "").strip()
+    album = str(payload.get("album") or "").strip()
+    if not artist or not album:
+        return {"skipped": True, "reason": "missing artist or album"}
+    result = run_popularity_scan(
+        artist_filter=artist,
+        album_filter=album,
+        track_id_filter=str(payload.get("track_id_filter") or "").strip() or None,
+        force=bool(payload.get("force")),
+        metadata_only=bool(payload.get("metadata_only")),
+        popularity_only=bool(payload.get("popularity_only")),
+        singles_only=bool(payload.get("singles_only")),
+        caller_scan_type="retry",
+    )
+    if result is False:
+        return {"stopped": True}
+    if isinstance(result, dict) and int(result.get("parked_albums") or 0) > 0:
+        raise RuntimeError("MusicBrainz still unavailable — album re-parked")
+    return result if isinstance(result, dict) else {"result": result}
+
+
+register_musicbrainz_retry_job("scan_album", _execute_scan_album)
+
+
 def drain_musicbrainz_retry_queue(limit: int = 25) -> dict[str, Any]:
     """Retry due MusicBrainz jobs, delaying all work while the breaker is open."""
     if not _ensure_table():

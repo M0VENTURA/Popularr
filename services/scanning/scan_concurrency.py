@@ -40,7 +40,7 @@ import structlog
 logger = structlog.get_logger(__name__)
 
 #: How many scan workers may run at once when nothing is configured.
-DEFAULT_MAX_CONCURRENT_SCANS = 2
+DEFAULT_MAX_CONCURRENT_SCANS = 1
 
 #: Never let the cap collapse to "no scans" or grow without bound.
 _MIN_CONCURRENT_SCANS = 1

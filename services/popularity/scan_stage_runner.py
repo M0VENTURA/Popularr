@@ -260,7 +260,7 @@ def _album_release_identity_incomplete(tracks: list[dict[str, Any]]) -> bool:
 
 
 def _provider_wait_max_seconds() -> float:
-    """Cap for one MusicBrainz pause. 0 disables the cap (wait indefinitely)."""
+    """Legacy cap for one MusicBrainz pause (kept for config compatibility)."""
     try:
         value = float(
             get_feature("provider_outage_max_wait_seconds", 6 * 3600) or 0
@@ -270,70 +270,97 @@ def _provider_wait_max_seconds() -> float:
     return max(0.0, value)
 
 
+class _AlbumParkedForMusicBrainz(Exception):
+    """Raised when an album is parked because the MusicBrainz breaker is open."""
+
+    def __init__(self, artist: str, album: str, reason: str = "") -> None:
+        self.artist = artist
+        self.album = album
+        self.reason = reason
+        super().__init__(reason or f"MusicBrainz unavailable for {artist} — {album}")
+
+
+def _park_album_for_musicbrainz_retry(
+    artist: str,
+    album: str,
+    options: dict[str, Any] | None = None,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Persist one album for a later retry instead of sleeping the scan."""
+    artist = str(artist or "").strip()
+    album = str(album or "").strip()
+    if not artist or not album:
+        return {"queued": False, "error": "missing artist or album"}
+    opts = options or {}
+    payload: dict[str, Any] = {
+        "artist": artist,
+        "album": album,
+        "force": bool(opts.get("force")),
+        "metadata_only": bool(opts.get("metadata_only")),
+        "popularity_only": bool(opts.get("popularity_only")),
+        "singles_only": bool(opts.get("singles_only")),
+        "genres_only": bool(opts.get("genres_only")),
+        "finalise_only": bool(opts.get("finalise_only")),
+    }
+    track_id_filter = str(opts.get("track_id_filter") or "").strip()
+    if track_id_filter:
+        payload["track_id_filter"] = track_id_filter
+    try:
+        from services.enrichment.musicbrainz_retry_queue import (
+            enqueue_musicbrainz_retry,
+        )
+
+        result = enqueue_musicbrainz_retry(
+            "scan_album",
+            payload,
+            retry_key=f"scan_album|{artist.casefold()}|{album.casefold()}",
+            priority=3,
+            last_error=str(reason or "MusicBrainz circuit breaker open"),
+        )
+        if result.get("queued"):
+            log_unified(
+                f"[SCAN] MusicBrainz unavailable — parked '{artist} — {album}' "
+                "for durable retry"
+            )
+        return result
+    except Exception as exc:
+        logger.debug(
+            "Album MusicBrainz retry enqueue failed",
+            artist=artist,
+            album=album,
+            error=str(exc),
+        )
+        return {"queued": False, "error": str(exc)}
+
+
 def _wait_for_musicbrainz(
     *,
     artist: str,
     album: str,
     should_stop: Callable[[], bool] | None = None,
+    options: dict[str, Any] | None = None,
 ) -> bool:
-    """Pause the scan while the MusicBrainz circuit breaker is open.
+    """Return True when MusicBrainz is usable; park the album when it is not.
 
-    ⭐ COMPLETENESS OVER SPEED. Continuing while the breaker is open drops every
-    MusicBrainz request (no network, no progress) and leaves the album with
-    holes that force a whole extra scan later. The scan instead WAITS for the
-    breaker to close and then finishes the same album — the requested
-    behaviour for a scan that must complete fully.
-
-    The heartbeat is TOUCHED while waiting (with an explicit activity line) so
-    the stall watchdog does not cancel an artist for an outage it cannot fix.
-    Returns False only when the scan was stopped/cancelled. A very long outage is
-    capped by ``provider_outage_max_wait_seconds`` (default 6h); after that the
-    scan proceeds and the album is retried on the next run.
+    The old implementation slept for up to ``provider_outage_max_wait_seconds``
+    (default 6h) while the breaker was open, holding the whole scan runner on
+    one album. The album is now parked in the durable retry queue and the
+    caller unwinds to the next album. Returns False only when the scan was
+    stopped/cancelled.
     """
+    if should_stop and should_stop():
+        return False
     try:
         from api_clients.musicbrainz_http import circuit_remaining_seconds
+
+        remaining = float(circuit_remaining_seconds())
     except Exception:
         return True
-
-    max_wait = _provider_wait_max_seconds()
-    started = time.monotonic()
-    next_notice = 0.0
-    while True:
-        try:
-            remaining = float(circuit_remaining_seconds())
-        except Exception:
-            return True
-        if remaining <= 0:
-            return True
-        if should_stop and should_stop():
-            return False
-
-        elapsed = time.monotonic() - started
-        if max_wait and elapsed >= max_wait:
-            log_unified(
-                f"[SCAN] MusicBrainz still unavailable after {int(elapsed)}s — "
-                f"continuing; '{album}' will be retried on the next scan"
-            )
-            return True
-
-        _heartbeat = globals().get("_scan_heartbeat")
-        if _heartbeat:
-            try:
-                _heartbeat.set_activity(
-                    f"waiting for MusicBrainz to recover ({int(remaining) + 1}s)"
-                )
-                _heartbeat.touch()
-            except Exception:
-                pass
-
-        if elapsed >= next_notice:
-            log_unified(
-                f"[SCAN] Paused: waiting for MusicBrainz to recover before "
-                f"continuing '{artist} — {album}' (circuit breaker "
-                f"{int(remaining) + 1}s)"
-            )
-            next_notice = elapsed + 60.0
-        time.sleep(min(5.0, max(0.5, remaining)))
+    if remaining <= 0:
+        return True
+    reason = f"MusicBrainz circuit breaker open ({int(remaining) + 1}s)"
+    _park_album_for_musicbrainz_retry(artist, album, options, reason)
+    raise _AlbumParkedForMusicBrainz(artist, album, reason)
 
 
 def _recording_mbid_checked_recently(track: dict[str, Any]) -> bool:
@@ -3215,6 +3242,9 @@ def run_scan(
     # rather than found up to date. Kept separate so the end-of-run summary can
     # tell the truth about why nothing was processed (see _zero_track_summary).
     abandoned_albums = 0
+    # Albums parked because the MusicBrainz breaker was open. They are in the
+    # durable retry queue and will be revisited without holding this scan.
+    parked_albums = 0
     results: list[dict[str, Any]] = []
     last_checkpoint_artist: str | None = None
     scan_type = _resolve_scan_type(options)
@@ -4190,7 +4220,7 @@ def run_scan(
                     if _mode_genres:
                         skip_days = int(get_feature("genre_skip_days", 7) or 0)
                     elif _mode_meta:
-                        skip_days = int(get_feature("metadata_skip_days", 0) or 0)
+                        skip_days = int(get_feature("metadata_skip_days", 7) or 0)
                         if _album_is_old:
                             skip_days = int(get_feature("metadata_old_album_skip_days", 30) or 0)
                     elif _mode_pop:
@@ -4399,15 +4429,23 @@ def run_scan(
                 skipped_albums += 1
                 continue
 
-            # ⭐ PAUSE, DON'T DROP. While the MusicBrainz breaker is open every
+            # ⭐ PARK, DON'T SLEEP. While the MusicBrainz breaker is open every
             # request is discarded; processing this album now would leave it
-            # incomplete and force a later re-run. Wait for the provider to
-            # recover (heartbeat kept alive) and then run the same album.
-            if not _wait_for_musicbrainz(
-                artist=artist, album=album, should_stop=_should_stop_scan
-            ):
-                log_unified("Scan stopped while waiting for MusicBrainz")
-                break
+            # incomplete. Park it in the durable retry queue and move on so the
+            # rest of the library can still make progress.
+            try:
+                if not _wait_for_musicbrainz(
+                    artist=artist,
+                    album=album,
+                    should_stop=_should_stop_scan,
+                    options=options,
+                ):
+                    log_unified("Scan stopped while waiting for MusicBrainz")
+                    break
+            except _AlbumParkedForMusicBrainz:
+                skipped_albums += 1
+                parked_albums += 1
+                continue
 
             # -------------------------------------------------------------
             # Load-time snapshot of every track row.
@@ -4594,7 +4632,10 @@ def run_scan(
                     _album_wait_stopped = False
                     while True:
                         if not _wait_for_musicbrainz(
-                            artist=artist, album=album, should_stop=_should_stop_scan
+                            artist=artist,
+                            album=album,
+                            should_stop=_should_stop_scan,
+                            options=options,
                         ):
                             _album_wait_stopped = True
                             break
@@ -4861,7 +4902,10 @@ def run_scan(
                     _mb_remaining_now = lambda: 0.0  # type: ignore[assignment]
                     _release_drops_before = 0
                 if not _wait_for_musicbrainz(
-                    artist=artist, album=album, should_stop=_should_stop_scan
+                    artist=artist,
+                    album=album,
+                    should_stop=_should_stop_scan,
+                    options=options,
                 ):
                     log_unified("Scan stopped while waiting for MusicBrainz")
                     break
@@ -4967,7 +5011,10 @@ def run_scan(
 
                         if _needs_album_lb:
                             if not _wait_for_musicbrainz(
-                                artist=artist, album=album, should_stop=_should_stop_scan
+                                artist=artist,
+                                album=album,
+                                should_stop=_should_stop_scan,
+                                options=options,
                             ):
                                 log_unified("Scan stopped while waiting for MusicBrainz")
                                 break
@@ -5453,7 +5500,10 @@ def run_scan(
                         continue
 
                 if not _wait_for_musicbrainz(
-                    artist=artist, album=album, should_stop=_should_stop_scan
+                    artist=artist,
+                    album=album,
+                    should_stop=_should_stop_scan,
+                    options=options,
                 ):
                     log_unified("Scan stopped while waiting for MusicBrainz")
                     break
@@ -5504,7 +5554,10 @@ def run_scan(
                             f"complete ({_track_reason}) — waiting and retrying the same album"
                         )
                         if not _wait_for_musicbrainz(
-                            artist=artist, album=album, should_stop=_should_stop_scan
+                            artist=artist,
+                            album=album,
+                            should_stop=_should_stop_scan,
+                            options=options,
                         ):
                             _track_wait_stopped = True
                             break
@@ -5527,7 +5580,10 @@ def run_scan(
                             "retrying only those"
                         )
                         if not _wait_for_musicbrainz(
-                            artist=artist, album=album, should_stop=_should_stop_scan
+                            artist=artist,
+                            album=album,
+                            should_stop=_should_stop_scan,
+                            options=options,
                         ):
                             _track_wait_stopped = True
                             break
@@ -5732,7 +5788,10 @@ def run_scan(
                     _post_wait_stopped = False
                     while True:
                         if not _wait_for_musicbrainz(
-                            artist=artist, album=album, should_stop=_should_stop_scan
+                            artist=artist,
+                            album=album,
+                            should_stop=_should_stop_scan,
+                            options=options,
                         ):
                             _post_wait_stopped = True
                             break
@@ -5832,7 +5891,10 @@ def run_scan(
                     _cover_title_ids: set[str] = set()
                 else:
                     if not _wait_for_musicbrainz(
-                        artist=artist, album=album, should_stop=_should_stop_scan
+                        artist=artist,
+                        album=album,
+                        should_stop=_should_stop_scan,
+                        options=options,
                     ):
                         log_unified("Scan stopped while waiting for MusicBrainz")
                         break
@@ -6456,6 +6518,26 @@ def run_scan(
 
                 _album_fully_scanned = True
 
+            except _AlbumParkedForMusicBrainz:
+                # The album is already in the durable retry queue. Persist any
+                # completed track work, then move to the next album instead of
+                # holding the runner on the open breaker.
+                try:
+                    _deferred_payloads = _dedupe_track_payloads(
+                        _deferred_persist.drain()
+                    )
+                    if _deferred_payloads:
+                        upsert_tracks_bulk(_deferred_payloads)
+                except Exception as exc:
+                    logger.warning(
+                        "Deferred persist flush failed while parking album",
+                        artist=artist,
+                        album=album,
+                        error=str(exc),
+                    )
+                skipped_albums += 1
+                parked_albums += 1
+                continue
             except _DatabaseUnavailable:
                 # ⚠️ INFRASTRUCTURE, NOT THIS ALBUM. The per-album island below
                 # logs and continues, which is right for a bad track or a
@@ -6651,6 +6733,8 @@ def run_scan(
         "albums_skipped": skipped_albums,
         # Additive: the subset of albums_skipped that blew their time budget.
         "abandoned_albums": abandoned_albums,
+        # Additive: albums parked in the durable MusicBrainz retry queue.
+        "parked_albums": parked_albums,
         "tracks_processed": tracks_processed,
         "tracks_preserved": _preserved_tracks,
         "preservation_rate": _preserved_ratio,

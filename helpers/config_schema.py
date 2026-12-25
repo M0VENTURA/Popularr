@@ -1450,7 +1450,7 @@ _FEATURE_FIELDS = _FEATURE_FIELDS + (
     ConfigField(
         key="max_concurrent_scans",
         id="max_concurrent_scans",
-        label="Max Concurrent Scans", kind="number", default=2,
+        label="Max Concurrent Scans", kind="number", default=1,
         min=1, max=8, step=1, group="pop_abandoned", section="features",
         layout="row",
         help="Hard cap on scan workers running at once across the whole app "
@@ -1459,7 +1459,7 @@ _FEATURE_FIELDS = _FEATURE_FIELDS + (
              "connections and an API-budget slot; too many at once is what drove "
              "PostgreSQL out of memory on a large library. A scan that cannot get "
              "a slot within ten minutes fails with a clear message instead of "
-             "piling on. Default: <strong>2</strong>",
+             "piling on. Default: <strong>1</strong>",
     ),
 )
 
@@ -2668,9 +2668,10 @@ _SCAN_BEHAVIOUR_FIELDS: tuple[ConfigField, ...] = (
              "Default: <strong>0</strong>",
     ),
     _scan_feature(
-        "metadata_skip_days", "Metadata Scan Window (days)", 0, min=0, max=365,
+        "metadata_skip_days", "Metadata Scan Window (days)", 7, min=0, max=365,
         help="Albums whose <strong>Metadata</strong> scan ran within this many days "
-             "are skipped. Set to <strong>0 to always run</strong> (default).",
+             "are skipped. Set to <strong>0 to always run</strong>. "
+             "Default: <strong>7</strong>",
     ),
     _scan_feature(
         "old_album_age_months", "Old Album Age Threshold (months)", 48,

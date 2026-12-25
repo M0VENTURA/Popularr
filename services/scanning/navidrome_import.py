@@ -146,11 +146,11 @@ def _album_fetch_workers() -> int:
 
         value = int(
             (get_config().get("navidrome") or {}).get(
-                "album_fetch_workers", 4
+                "album_fetch_workers", 6
             )
         )
     except Exception:
-        value = 4
+        value = 6
     return max(1, min(8, value))
 
 

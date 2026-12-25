@@ -235,11 +235,16 @@ def build_record(r):
         if vals:
             prov[src] = vals
             groups[src] = grp
+    cur = core_of(canon_set(split_cell(r.get("genres") or r.get("genre_output_core"))))
     # Resolve the ambiguous bare "Hardcore" value against each provider's own
     # genre list BEFORE pool() strips the specificity-0 Rock/Punk context.
+    # Existing Final Genres disambiguate a bare token when the provider list
+    # itself only says "Rock" (Comeback Kid: Hardcore Punk, not metal Hardcore).
     for _src in ("discogs", "musicbrainz", "listenbrainz"):
         if _src in prov:
-            prov[_src] = gs._remap_hardcore_in_context(prov[_src], vocab)
+            prov[_src] = gs._remap_hardcore_in_context(
+                prov[_src], vocab, existing_genres=cur
+            )
     live = str(r.get("is_live") or "0").lower() in ("1", "true", "yes", "t")
     return {
         "artist": (r.get("artist") or "").strip(),
@@ -249,7 +254,7 @@ def build_record(r):
         "is_live": live,
         "prov": prov,
         "groups": groups,
-        "cur": core_of(canon_set(split_cell(r.get("genres") or r.get("genre_output_core")))),
+        "cur": cur,
     }
 
 

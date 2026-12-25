@@ -1009,7 +1009,7 @@
                 <td>{% if o_sgl|int == 0 %}<span class="text-success">always</span>{% else %}{{ o_sgl }} days{% endif %}</td>
                 <td class="text-muted">Single / EP verdicts. A track whose verdict is still fresh is not re-assessed.</td>
               </tr>
-              {% set n_meta = rw.get('metadata_skip_days', 0) %}
+              {% set n_meta = rw.get('metadata_skip_days', 7) %}
               {% set o_meta = rw.get('metadata_old_album_skip_days', 30) %}
               {# Finalise is dispatched as a singles pass, so it uses the Singles windows. #}
               {% set n_fin = rw.get('singles_skip_days', 7) %}

@@ -1705,6 +1705,10 @@ def _resolve_track_mb_metadata(
             and not provider_lookup_is_fresh(
                 track.get("work_mbid_checked_at"), 7
             )
+            # The album release snapshot already asked for work-rels on every
+            # recording. If it found no work for this row, a per-track
+            # recording fetch cannot improve on it — skip the fallback churn.
+            and not (mb_data and options.get("album_release_resolved"))
         )
 
         if (frozen_track and not _force_meta) or (
@@ -1750,7 +1754,16 @@ def _resolve_track_mb_metadata(
                 )
             )
 
-            if not mb_data or _needs_work_lookup or _needs_metadata_fetch:
+            _recording_miss_fresh = bool(
+                not _stored_mbid
+                and not mb_data
+                and provider_lookup_is_fresh(
+                    track.get("recording_mbid_checked_at"), 7
+                )
+            )
+            if not _recording_miss_fresh and (
+                not mb_data or _needs_work_lookup or _needs_metadata_fetch
+            ):
                 _track_mbid = _as_str(
                     track.get("recording_mbid")
                     or track.get("mbid")
@@ -3128,6 +3141,12 @@ def process_track(
                                     )
                                     if _mb_entry and _mb_entry.get("recording_mbid"):
                                         recording_mbid = _mb_entry["recording_mbid"]
+                                    elif provider_lookup_is_fresh(
+                                        track.get("recording_mbid_checked_at"), 7
+                                    ):
+                                        # Confirmed miss already stamped — do not
+                                        # repeat the per-track search.
+                                        pass
                                     else:
                                         # Durable "searched, found nothing" stamp for
                                         # the ListenBrainz popularity path (see the

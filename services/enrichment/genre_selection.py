@@ -829,7 +829,11 @@ def _settings_from_config(settings: SelectionSettings | None) -> SelectionSettin
 # Candidate collection
 # ---------------------------------------------------------------------------
 
-def _hardcore_is_punk_in_context(raw_values: Iterable[Any], vocab: Vocabulary) -> bool:
+def _hardcore_is_punk_in_context(
+    raw_values: Iterable[Any],
+    vocab: Vocabulary,
+    existing_genres: Any = None,
+) -> bool:
     """A bare "Hardcore" value in explicit PUNK context means HARDCORE PUNK.
 
     The bare vocabulary token ``Hardcore`` is the metallic-hardcore genre in
@@ -837,6 +841,10 @@ def _hardcore_is_punk_in_context(raw_values: Iterable[Any], vocab: Vocabulary) -
     metal styles under Rock too, so a generic "Rock" value is not punk
     evidence. Only an explicit punk-family value (Punk, Hardcore Punk, …) with
     no competing metal-family value selects the punk reading.
+
+    Existing Final Genres are used only to disambiguate an otherwise ambiguous
+    bare token: a row already classified as Hardcore Punk (and not Hardcore)
+    keeps that reading when a provider says only "Hardcore".
     """
     tokens = [
         str(value or "").strip()
@@ -865,13 +873,35 @@ def _hardcore_is_punk_in_context(raw_values: Iterable[Any], vocab: Vocabulary) -
             family == "punk" or canonical in {"punk", "hardcore_punk"}
         ):
             has_punk_context = True
+
+    if not has_punk_context and existing_genres:
+        existing_tokens = (
+            re.split(r"[,;]", existing_genres)
+            if isinstance(existing_genres, str)
+            else [str(value) for value in existing_genres]
+        )
+        existing_ids: set[str] = set()
+        for token in existing_tokens:
+            try:
+                classification = vocab.classify(str(token or "").strip())
+            except Exception:
+                continue
+            canonical = str(classification.canonical or "").casefold()
+            if canonical:
+                existing_ids.add(canonical)
+        if "hardcore_punk" in existing_ids and "hardcore" not in existing_ids:
+            has_punk_context = True
     return has_punk_context and not has_other_metal
 
 
-def _remap_hardcore_in_context(values: list[str], vocab: Vocabulary) -> list[str]:
+def _remap_hardcore_in_context(
+    values: list[str],
+    vocab: Vocabulary,
+    existing_genres: Any = None,
+) -> list[str]:
     """Replace an ambiguous bare "Hardcore" token with "Hardcore Punk" when the
     provider's own list says punk (see :func:`_hardcore_is_punk_in_context`)."""
-    if not _hardcore_is_punk_in_context(values, vocab):
+    if not _hardcore_is_punk_in_context(values, vocab, existing_genres):
         return values
     return [
         "Hardcore Punk" if str(value or "").strip().casefold() == "hardcore" else value
@@ -887,6 +917,7 @@ def collect_candidates(
     album_title: str = "",
     track_title: str = "",
     release_types: Iterable[str] = (),
+    existing_genres: Any = None,
 ) -> tuple[list[Candidate], dict[str, list[str]]]:
     """Classify every value and score the GENRE candidates.
 
@@ -953,7 +984,9 @@ def collect_candidates(
 
         parsed = tokenize_values(kept_raw, vocab)
         if source in {"discogs", "musicbrainz", "musicbrainz_tags", "listenbrainz"}:
-            parsed = _remap_hardcore_in_context(parsed, vocab)
+            parsed = _remap_hardcore_in_context(
+                parsed, vocab, existing_genres=existing_genres
+            )
         alphabetically_sorted = values_are_alphabetical(parsed)
         entity_weight = settings.entity_weights.get(entity, DEFAULT_ENTITY_WEIGHTS[ENTITY_TRACK])
         source_weight = settings.source_weights.get(source, 0.10)
@@ -1432,6 +1465,19 @@ def apply_metal_over_rock_policy(
         except (TypeError, ValueError):
             return False
 
+    def _winner_credible(side: list[Candidate]) -> bool:
+        """A family may suppress its rival only if its best genre clears the floor."""
+        if not side:
+            return False
+        best = max(side, key=lambda c: (c.confidence, c.score))
+        if best.manual:
+            return True
+        try:
+            floor = _floor_for(settings, 0)
+        except Exception:
+            floor = 0.0
+        return float(best.confidence or 0.0) >= floor
+
     if not settings.metal_suppresses_rock:
         return candidates, []
 
@@ -1544,11 +1590,26 @@ def apply_metal_over_rock_policy(
                     metal=[c.display for c in _metal_pool],
                     rival_rock=[c.display for c in _rivals],
                 )
+            if not _winner_credible(_rivals):
+                return _decline(
+                    "Genre rock-over-metal policy declined — the rock winner is "
+                    "below the confidence floor",
+                    rock_confidence=round(
+                        max((float(c.confidence or 0.0) for c in _rivals), default=0.0),
+                        3,
+                    ),
+                    metal=[c.display for c in _metal_pool],
+                    rival_rock=[c.display for c in _rivals],
+                )
             # ROCK holds the majority: the metal side loses.
             logger.debug(
                 "Genre rock-over-metal policy applied — rock holds most of the "
                 "evidence",
                 rock_share=round(1.0 - _share, 3),
+                winner_confidence=round(
+                    max((float(c.confidence or 0.0) for c in _rivals), default=0.0),
+                    3,
+                ),
                 metal=[c.display for c in _metal_pool],
                 rival_rock=[c.display for c in _rivals],
             )
@@ -1747,6 +1808,9 @@ def apply_metal_over_rock_policy(
         trigger = next(c.display for c in metal if c.genre_id == NU_METAL_ID)
         reason = REASON_ROCK_SUPPRESSED_BY_METAL
 
+    if not _winner_credible(non_nu_metal or metal):
+        return candidates, []
+
     drop: set[str] = set()
     for candidate in rock:
         if candidate.manual:
@@ -1764,6 +1828,13 @@ def apply_metal_over_rock_policy(
         removed=sorted(r["id"] for r in removed),
         reason=reason,
         trigger=trigger,
+        winner_confidence=round(
+            max(
+                (float(c.confidence or 0.0) for c in (non_nu_metal or metal)),
+                default=0.0,
+            ),
+            3,
+        ),
     )
     return [c for c in candidates if c.genre_id not in drop], removed
 
@@ -2314,6 +2385,38 @@ def require_source_corroboration(
                 return True
         return False
 
+    def _has_corroborated_ancestor(candidate: "Candidate") -> bool:
+        """A single-source child may ride a corroborated parent/ancestor.
+
+        This is the general form of the ``single_source_ok`` exemption: a
+        provider naming a narrow subgenre (Traditional Doom Metal) should not
+        lose it when another source independently corroborates the broader
+        parent (Doom Metal). The parent must itself have the required number of
+        independent source groups, so a lone sibling or a same-group echo does
+        not qualify.
+        """
+        if independent_source_groups is None or not by_id:
+            return False
+        entry = by_id.get(candidate.genre_id)
+        if entry is None or entry.specificity < 3:
+            return False
+        if not (candidate.has_entity(ENTITY_TRACK) or candidate.has_entity(ENTITY_ALBUM)):
+            return False
+        for key in (*entry.parents, *entry.ancestors(by_id)):
+            if not key:
+                continue
+            parent = next(
+                (c for c in candidates if c.genre_id == key and c is not candidate),
+                None,
+            )
+            if parent is None:
+                continue
+            if parent.manual:
+                return True
+            if len(independent_source_groups(parent.sources)) >= minimum:
+                return True
+        return False
+
     kept: list[Candidate] = []
     for candidate in candidates:
         if candidate.manual:
@@ -2348,6 +2451,16 @@ def require_source_corroboration(
                 sources=sorted(candidate.sources),
             )
             candidate.rescue_route = "SINGLE_SOURCE_OK"
+            kept.append(candidate)
+            continue
+        if _has_corroborated_ancestor(candidate):
+            logger.debug(
+                "Genre kept on single-source exemption — its parent/ancestor "
+                "is corroborated by another source group",
+                genre=candidate.display,
+                sources=sorted(candidate.sources),
+            )
+            candidate.rescue_route = "SINGLE_SOURCE_ANCESTOR"
             kept.append(candidate)
             continue
         if reasons is not None:
@@ -3511,6 +3624,7 @@ def select_album_or_track_genres(
         album_title=album_title,
         track_title=track_title,
         release_types=release_types,
+        existing_genres=existing_genres,
     )
     score_candidates(candidates, settings=settings)
     # ⭐ PARENT EVIDENCE SUPPORTS THE CHILD (asymmetric). Applied BEFORE the
@@ -3747,6 +3861,42 @@ def select_album_or_track_genres(
             reasons=removed,
             max_core=settings.final_core_genres,
         )
+
+    # ⭐ NEVER BLANK A TRACK. The confidence floors and metal/rock policy can
+    # each be right on their own and still empty the set together (e.g. Rock
+    # suppressed by a low-confidence Heavy Metal, then Heavy Metal dropped by
+    # the floor). Keep the best surviving candidate instead of writing no
+    # genre at all.
+    if not selected:
+        _marker_ids = _marker_genre_ids(vocab)
+        _fallback_pool = [c for c in pool if c.genre_id not in _marker_ids]
+        if not _fallback_pool:
+            _fallback_pool = [
+                c for c in _pre_condense_pool if c.genre_id not in _marker_ids
+            ]
+        if not _fallback_pool:
+            _fallback_pool = [
+                c for c in considered if c.genre_id not in _marker_ids
+            ]
+        if _fallback_pool:
+            best = max(
+                _fallback_pool,
+                key=lambda c: (
+                    bool(c.manual),
+                    float(c.confidence or 0.0),
+                    float(c.score or 0.0),
+                    int(c.specificity or 0),
+                ),
+            )
+            best.rescued = True
+            selected = [best]
+            removed = [r for r in removed if r.get("id") != best.genre_id]
+            trim_removed = [r for r in trim_removed if r.get("id") != best.genre_id]
+            logger.debug(
+                "Genre selection kept best candidate after floors emptied it",
+                genre=best.display,
+                confidence=round(float(best.confidence or 0.0), 3),
+            )
 
     # Musical genres first, markers last — the contract the playlist builder
     # reads. ``_pool_markers`` was split out before the trim.

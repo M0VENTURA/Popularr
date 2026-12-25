@@ -178,6 +178,96 @@ def test_stored_only_batch_entry_does_not_stamp_artist_mbid_checked(monkeypatch)
     assert "artist_mbid_checked_at" not in result["payload"]
 
 
+def test_fresh_recording_miss_skips_the_per_track_search(monkeypatch):
+    from services.popularity.stages import track_stage
+
+    track = _track(
+        recording_mbid="",
+        musicbrainz_workid="",
+        recording_mbid_checked_at=datetime.now(timezone.utc),
+    )
+    monkeypatch.setattr(track_stage, "_has_real_genres", lambda _t: True)
+    monkeypatch.setattr(track_stage, "_metadata_update_allowed", lambda: True)
+    monkeypatch.setattr(
+        track_stage,
+        "get_shared_mb_service",
+        lambda: pytest.fail("a fresh confirmed miss must not re-search"),
+    )
+
+    result = track_stage._resolve_track_mb_metadata(
+        track_id=track["id"],
+        track=track,
+        track_title=track["title"],
+        track_artist=track["artist"],
+        frozen_track=False,
+        force_meta=True,
+        options={},
+    )
+
+    assert "recording_mbid" not in result["payload"]
+
+
+def test_album_release_snapshot_skips_per_track_work_fallback(monkeypatch):
+    from services.popularity.stages import track_stage
+
+    track = _track(musicbrainz_workid="")
+    key = album_recording_batch_key(
+        track["artist"], track["title"], track["disc_number"], track["track_number"]
+    )
+    monkeypatch.setattr(track_stage, "_has_real_genres", lambda _t: True)
+    monkeypatch.setattr(track_stage, "_metadata_update_allowed", lambda: True)
+    monkeypatch.setattr(
+        track_stage,
+        "get_shared_mb_service",
+        lambda: pytest.fail("the release snapshot already checked work-rels"),
+    )
+
+    result = track_stage._resolve_track_mb_metadata(
+        track_id=track["id"],
+        track=track,
+        track_title=track["title"],
+        track_artist=track["artist"],
+        frozen_track=False,
+        force_meta=False,
+        options={
+            "album_release_resolved": True,
+            "mb_batch_metadata": {
+                key: {
+                    "recording_mbid": "rec-1",
+                    "identity_source": "release",
+                }
+            },
+        },
+    )
+
+    assert "musicbrainz_workid" not in result["payload"]
+
+
+def test_scan_album_retry_handler_requeues_when_still_parked(monkeypatch):
+    from services.enrichment import musicbrainz_retry_queue as queue
+
+    monkeypatch.setattr(
+        "services.popularity.pipeline.run_popularity_scan",
+        lambda **kwargs: {"parked_albums": 1},
+    )
+
+    with pytest.raises(RuntimeError, match="still unavailable"):
+        queue._execute_scan_album({"artist": "A", "album": "B"})
+
+
+def test_scan_album_retry_handler_returns_completed_result(monkeypatch):
+    from services.enrichment import musicbrainz_retry_queue as queue
+
+    monkeypatch.setattr(
+        "services.popularity.pipeline.run_popularity_scan",
+        lambda **kwargs: {"success": True, "parked_albums": 0},
+    )
+
+    result = queue._execute_scan_album({"artist": "A", "album": "B"})
+
+    assert result["success"] is True
+
+
 def test_stored_only_batch_entry_does_not_suppress_forced_lookup(monkeypatch):
     from services.popularity.stages import track_stage
 

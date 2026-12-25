@@ -24,8 +24,8 @@ def _fresh_semaphore(monkeypatch):
     sc.reset_for_tests()
 
 
-def test_default_cap_is_two():
-    assert sc.DEFAULT_MAX_CONCURRENT_SCANS == 2
+def test_default_cap_is_one():
+    assert sc.DEFAULT_MAX_CONCURRENT_SCANS == 1
 
 
 def test_the_cap_reads_the_environment_override(monkeypatch):

@@ -357,7 +357,7 @@ class TestTheRescanWindowSummary:
             ("album_skip_days", 7),
             ("popularity_skip_days", 7),
             ("singles_skip_days", 7),
-            ("metadata_skip_days", 0),
+            ("metadata_skip_days", 7),
         ],
     )
     def test_every_window_is_shown_from_the_live_config(self, key, default):
