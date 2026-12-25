@@ -30,6 +30,7 @@ fail silently at scan time.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -350,6 +351,14 @@ class Vocabulary:
     #: override, or a fallback to the shipped default. The dashboard shows it so
     #: a silent recovery is still visible.
     notice: str = ""
+    #: The shipped vocabulary version the user override was based on.
+    base_version: int | None = None
+    #: The version of the shipped vocabulary currently on disk.
+    shipped_version: int | None = None
+    #: ``shipped``, ``diff`` (base-versioned user overrides), or ``legacy_full``.
+    override_format: str = "shipped"
+    #: Human-readable conflicts between the user override and the shipped base.
+    conflicts: tuple[str, ...] = ()
 
     def is_noise_value(self, raw: Any) -> bool:
         """True when ``raw`` is listed in the vocabulary's ``noise_values``.
@@ -992,14 +1001,16 @@ def _entry_aliases(raw: dict[str, Any]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 _CACHE: Vocabulary | None = None
-_CACHE_STAMP: tuple[str, float, int] | None = None
+_CACHE_STAMP: Any = None
+_CACHE_DATA: dict[str, Any] | None = None
 
 
 def clear_vocabulary_cache() -> None:
     """Drop the cached vocabulary. Called after a save, and by tests."""
-    global _CACHE, _CACHE_STAMP
+    global _CACHE, _CACHE_STAMP, _CACHE_DATA
     _CACHE = None
     _CACHE_STAMP = None
+    _CACHE_DATA = None
 
 
 def _stamp(path: str) -> tuple[str, float, int]:
@@ -1010,115 +1021,480 @@ def _stamp(path: str) -> tuple[str, float, int]:
         return (path, 0.0, 0)
 
 
+def _canonical_json(value: Any) -> str:
+    try:
+        return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        return repr(value)
+
+
+def _is_diff_override(data: Any) -> bool:
+    """True for the base-versioned override document (not a legacy full copy)."""
+    return (
+        isinstance(data, dict)
+        and isinstance(data.get("overrides"), dict)
+        and not isinstance(data.get("genres"), list)
+    )
+
+
+def _validate_diff_override(data: Any) -> list[str]:
+    """Validate the override document itself, before merging it with the base."""
+    if not isinstance(data, dict):
+        return ["the override must be a JSON object"]
+    errors: list[str] = []
+    base_version = data.get("base_version")
+    if not isinstance(base_version, int) or base_version < 1:
+        errors.append("base_version must be a positive integer")
+    overrides = data.get("overrides")
+    if not isinstance(overrides, dict):
+        errors.append("'overrides' must be an object")
+        return errors
+    for key in ("genres", "moods", "removed_genres", "removed_moods"):
+        if key in overrides and not isinstance(overrides[key], list):
+            errors.append(f"overrides.{key} must be a list")
+    geography = overrides.get("geography")
+    if geography is not None:
+        if not isinstance(geography, dict):
+            errors.append("overrides.geography must be an object")
+        else:
+            for key in ("countries", "regions"):
+                if key in geography and not isinstance(geography[key], dict):
+                    errors.append(f"overrides.geography.{key} must be an object")
+            for key in ("removed_countries", "removed_regions"):
+                if key in geography and not isinstance(geography[key], list):
+                    errors.append(f"overrides.geography.{key} must be a list")
+    for key in ("attributes", "tokenizer", "evidence_policy"):
+        if key in overrides and not isinstance(overrides[key], dict):
+            errors.append(f"overrides.{key} must be an object")
+    if "noise_values" in overrides and not isinstance(
+        overrides["noise_values"], (list, dict)
+    ):
+        errors.append("overrides.noise_values must be a list or an object")
+    errors.extend(_mojibake_problems(data))
+    return errors
+
+
+def _merge_override(
+    shipped: dict[str, Any], override: dict[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
+    """Return the effective vocabulary (shipped + user diff) and conflicts."""
+    effective = copy.deepcopy(shipped)
+    overrides = override.get("overrides") if isinstance(override.get("overrides"), dict) else {}
+
+    removed_genres = {
+        str(value).strip()
+        for value in (overrides.get("removed_genres") or [])
+        if str(value or "").strip()
+    }
+    base_genres = [
+        genre
+        for genre in (effective.get("genres") or [])
+        if isinstance(genre, dict)
+        and str(genre.get("id") or "").strip() not in removed_genres
+    ]
+    genre_index = {
+        str(genre.get("id") or "").strip(): index
+        for index, genre in enumerate(base_genres)
+        if isinstance(genre, dict) and str(genre.get("id") or "").strip()
+    }
+    for raw in overrides.get("genres") or []:
+        if not isinstance(raw, dict):
+            base_genres.append(raw)
+            continue
+        gid = str(raw.get("id") or "").strip()
+        if gid and gid in genre_index:
+            base_genres[genre_index[gid]] = copy.deepcopy(raw)
+        else:
+            if gid:
+                genre_index[gid] = len(base_genres)
+            base_genres.append(copy.deepcopy(raw))
+    effective["genres"] = base_genres
+
+    removed_moods = {
+        str(value).strip()
+        for value in (overrides.get("removed_moods") or [])
+        if str(value or "").strip()
+    }
+    base_moods = [
+        mood
+        for mood in (effective.get("moods") or [])
+        if isinstance(mood, dict)
+        and str(mood.get("id") or "").strip() not in removed_moods
+    ]
+    mood_index = {
+        str(mood.get("id") or "").strip(): index
+        for index, mood in enumerate(base_moods)
+        if isinstance(mood, dict) and str(mood.get("id") or "").strip()
+    }
+    for raw in overrides.get("moods") or []:
+        if not isinstance(raw, dict):
+            base_moods.append(raw)
+            continue
+        mid = str(raw.get("id") or "").strip()
+        if mid and mid in mood_index:
+            base_moods[mood_index[mid]] = copy.deepcopy(raw)
+        else:
+            if mid:
+                mood_index[mid] = len(base_moods)
+            base_moods.append(copy.deepcopy(raw))
+    effective["moods"] = base_moods
+
+    geography = effective.get("geography")
+    if not isinstance(geography, dict):
+        geography = {}
+    geography = copy.deepcopy(geography)
+    override_geo = overrides.get("geography") if isinstance(overrides.get("geography"), dict) else {}
+    for section, removed_key in (
+        ("countries", "removed_countries"),
+        ("regions", "removed_regions"),
+    ):
+        current = geography.get(section)
+        if not isinstance(current, dict):
+            current = {}
+        current = dict(current)
+        for key in override_geo.get(removed_key) or []:
+            current.pop(str(key), None)
+        incoming = override_geo.get(section)
+        if isinstance(incoming, dict):
+            current.update(copy.deepcopy(incoming))
+        geography[section] = current
+    effective["geography"] = geography
+
+    for key in ("attributes", "noise_values", "tokenizer", "evidence_policy"):
+        if key in overrides:
+            effective[key] = copy.deepcopy(overrides[key])
+
+    return effective, _override_conflicts(shipped, override)
+
+
+def _override_conflicts(
+    shipped: dict[str, Any], override: dict[str, Any]
+) -> list[str]:
+    conflicts: list[str] = []
+    base_version = override.get("base_version")
+    shipped_version = shipped.get("version")
+    if base_version == shipped_version:
+        return conflicts
+    conflicts.append(
+        f"Override is based on vocabulary v{base_version}; shipped vocabulary is "
+        f"v{shipped_version}."
+    )
+    shipped_genres = {
+        str(genre.get("id") or "").strip(): genre
+        for genre in (shipped.get("genres") or [])
+        if isinstance(genre, dict) and str(genre.get("id") or "").strip()
+    }
+    overrides = override.get("overrides") if isinstance(override.get("overrides"), dict) else {}
+    for raw in overrides.get("genres") or []:
+        if not isinstance(raw, dict):
+            continue
+        gid = str(raw.get("id") or "").strip()
+        if gid and gid in shipped_genres and _canonical_json(raw) != _canonical_json(shipped_genres[gid]):
+            conflicts.append(
+                f"Genre {gid!r} is overridden and also differs from shipped "
+                f"v{shipped_version}."
+            )
+    if len(conflicts) > 20:
+        extra = len(conflicts) - 20
+        conflicts = conflicts[:20] + [f"... and {extra} more override conflict(s)."]
+    return conflicts
+
+
+def _legacy_conflicts(
+    shipped: dict[str, Any], override: dict[str, Any]
+) -> list[str]:
+    conflicts: list[str] = []
+    base_version = override.get("version")
+    shipped_version = shipped.get("version")
+    if base_version != shipped_version:
+        conflicts.append(
+            f"Legacy full override is version {base_version}; shipped vocabulary "
+            f"is version {shipped_version}. Save from the Config page to migrate "
+            "to a base-versioned override."
+        )
+    shipped_genres = {
+        str(genre.get("id") or "").strip(): genre
+        for genre in (shipped.get("genres") or [])
+        if isinstance(genre, dict) and str(genre.get("id") or "").strip()
+    }
+    override_genres = {
+        str(genre.get("id") or "").strip(): genre
+        for genre in (override.get("genres") or [])
+        if isinstance(genre, dict) and str(genre.get("id") or "").strip()
+    }
+    changed = [
+        gid for gid, genre in override_genres.items()
+        if gid in shipped_genres and _canonical_json(genre) != _canonical_json(shipped_genres[gid])
+    ]
+    missing = [gid for gid in shipped_genres if gid not in override_genres]
+    added = [gid for gid in override_genres if gid not in shipped_genres]
+    if changed or missing or added:
+        conflicts.append(
+            f"Legacy full override differs from shipped v{shipped_version}: "
+            f"{len(changed)} changed, {len(missing)} missing, {len(added)} added genre(s)."
+        )
+    return conflicts
+
+
+def _diff_override(
+    shipped: dict[str, Any], effective: dict[str, Any]
+) -> dict[str, Any]:
+    """Build the base-versioned override document from an effective vocabulary."""
+    overrides: dict[str, Any] = {}
+
+    shipped_genres = {
+        str(genre.get("id") or "").strip(): genre
+        for genre in (shipped.get("genres") or [])
+        if isinstance(genre, dict) and str(genre.get("id") or "").strip()
+    }
+    effective_genres = {
+        str(genre.get("id") or "").strip(): genre
+        for genre in (effective.get("genres") or [])
+        if isinstance(genre, dict) and str(genre.get("id") or "").strip()
+    }
+    changed_genres = [
+        copy.deepcopy(genre)
+        for gid, genre in effective_genres.items()
+        if gid not in shipped_genres
+        or _canonical_json(genre) != _canonical_json(shipped_genres[gid])
+    ]
+    removed_genres = [gid for gid in shipped_genres if gid not in effective_genres]
+    if changed_genres:
+        overrides["genres"] = changed_genres
+    if removed_genres:
+        overrides["removed_genres"] = removed_genres
+
+    shipped_moods = {
+        str(mood.get("id") or "").strip(): mood
+        for mood in (shipped.get("moods") or [])
+        if isinstance(mood, dict) and str(mood.get("id") or "").strip()
+    }
+    effective_moods = {
+        str(mood.get("id") or "").strip(): mood
+        for mood in (effective.get("moods") or [])
+        if isinstance(mood, dict) and str(mood.get("id") or "").strip()
+    }
+    changed_moods = [
+        copy.deepcopy(mood)
+        for mid, mood in effective_moods.items()
+        if mid not in shipped_moods
+        or _canonical_json(mood) != _canonical_json(shipped_moods[mid])
+    ]
+    removed_moods = [mid for mid in shipped_moods if mid not in effective_moods]
+    if changed_moods:
+        overrides["moods"] = changed_moods
+    if removed_moods:
+        overrides["removed_moods"] = removed_moods
+
+    shipped_geo = shipped.get("geography") if isinstance(shipped.get("geography"), dict) else {}
+    effective_geo = effective.get("geography") if isinstance(effective.get("geography"), dict) else {}
+    geo_overrides: dict[str, Any] = {}
+    for section, removed_key in (
+        ("countries", "removed_countries"),
+        ("regions", "removed_regions"),
+    ):
+        shipped_map = shipped_geo.get(section) if isinstance(shipped_geo.get(section), dict) else {}
+        effective_map = effective_geo.get(section) if isinstance(effective_geo.get(section), dict) else {}
+        changed = {
+            key: copy.deepcopy(value)
+            for key, value in effective_map.items()
+            if key not in shipped_map
+            or _canonical_json(value) != _canonical_json(shipped_map[key])
+        }
+        removed = [key for key in shipped_map if key not in effective_map]
+        if changed:
+            geo_overrides[section] = changed
+        if removed:
+            geo_overrides[removed_key] = removed
+    if geo_overrides:
+        overrides["geography"] = geo_overrides
+
+    for key in ("attributes", "noise_values", "tokenizer", "evidence_policy"):
+        if _canonical_json(effective.get(key)) != _canonical_json(shipped.get(key)):
+            overrides[key] = copy.deepcopy(effective.get(key))
+
+    return {"base_version": shipped.get("version"), "overrides": overrides}
+
+
+def _load_shipped_data() -> tuple[dict[str, Any], list[str]]:
+    try:
+        with open(DEFAULT_VOCABULARY_PATH, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except Exception as exc:
+        logger.error(
+            "Shipped genre vocabulary unreadable",
+            path=DEFAULT_VOCABULARY_PATH,
+            error=str(exc),
+        )
+        return {}, [f"shipped vocabulary unreadable: {exc}"]
+    if not isinstance(data, dict):
+        return {}, ["shipped vocabulary must be a JSON object"]
+    return data, validate_vocabulary(data)
+
+
 def get_vocabulary() -> Vocabulary:
-    """The active vocabulary: the user's override if present, else the default.
+    """The effective vocabulary: shipped base + the user's base-versioned diff.
 
-    Re-read whenever the file's mtime or size changes, so a Config-page save
-    takes effect on the next scan without a restart.
+    A legacy full override is still accepted and used, but it is reported as
+    ``legacy_full`` with conflicts so the Config page can migrate it on save.
+    Re-read whenever either file's mtime or size changes.
     """
-    global _CACHE, _CACHE_STAMP
+    global _CACHE, _CACHE_STAMP, _CACHE_DATA
 
-    override = override_vocabulary_path()
-    path = override if os.path.isfile(override) else DEFAULT_VOCABULARY_PATH
-    #: Whether ``path`` is the user's override rather than the shipped default.
-    #: Needed BEFORE the fallback decision below, which may turn this off.
-    is_override = path == override
-    stamp = _stamp(path)
+    override_path = override_vocabulary_path()
+    shipped_path = DEFAULT_VOCABULARY_PATH
+    override_exists = os.path.isfile(override_path)
+    stamp = (
+        _stamp(shipped_path),
+        _stamp(override_path) if override_exists else None,
+    )
 
     if _CACHE is not None and _CACHE_STAMP == stamp:
         return _CACHE
 
-    data: Any = {}
-    try:
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-    except FileNotFoundError:
-        logger.warning("Genre vocabulary file missing", path=path)
-        data = {}
-    except Exception as exc:
-        logger.error("Genre vocabulary unreadable", path=path, error=str(exc))
-        data = {}
+    shipped_data, shipped_errors = _load_shipped_data()
+    shipped_version = shipped_data.get("version") if isinstance(shipped_data, dict) else None
 
-    errors = validate_vocabulary(data)
-    #: Notes for the dashboard. Initialised here because the happy path (a valid
-    #: file) skips every branch that would set them.
+    data: dict[str, Any] = shipped_data
+    errors: list[str] = list(shipped_errors)
+    is_override = False
+    override_format = "shipped"
+    base_version = shipped_version
+    conflicts: tuple[str, ...] = ()
     repair_note = ""
     fallback_note = ""
-    if errors:
-        # ⭐⭐ TRY TO REPAIR BEFORE GIVING UP — see ``genre_vocabulary_repair``.
-        #
-        # ⚠️ REPORTED: the live ``/config/genre_vocabulary.json`` carried 10
-        # double-decoded strings ("Neue Deutsche HÃ¤rte"), and this block logged
-        # all ten as ERROR on EVERY load while using the corrupt file anyway. Every
-        # request paid for ten log lines and the corrupt ``display`` values still
-        # reached file tags.
-        #
-        # Repair only touches the known mojibake sequences, backs the file up
-        # first, and rewrites atomically. If the file is still invalid after
-        # that, the SHIPPED DEFAULT is used instead of a corrupt override —
-        # "never no genres" — and the reason is surfaced on the vocabulary for
-        # the dashboard to show.
-        repaired_data, errors, repair_note = _attempt_repair(path, data, errors)
-        if repaired_data is not None:
-            data = repaired_data
 
-    # ⭐⭐ NEVER RUN ON A CORRUPT OVERRIDE.
-    #
-    # A user override that is still broken after repair is worse than the
-    # shipped default: it silently changes every genre decision and can write
-    # broken display names into tags. Falling back keeps the library working.
-    if errors and is_override and DEFAULT_VOCABULARY_PATH != path:
+    if override_exists:
+        override_data: Any = {}
         try:
-            with open(DEFAULT_VOCABULARY_PATH, encoding="utf-8") as handle:
-                default_data = json.load(handle)
-            default_errors = validate_vocabulary(default_data)
-            if not default_errors:
-                logger.error(
-                    "Genre vocabulary override is invalid even after repair — "
-                    "falling back to the shipped default",
-                    path=path,
-                    problems=len(errors),
-                )
-                data = default_data
-                errors = []
-                is_override = False
-                fallback_note = (
-                    f"The override at {path} is invalid ({len(errors)} problems) "
-                    "and could not be repaired; the shipped default is in use."
-                )
-            else:  # pragma: no cover - the shipped file is validated by tests
-                logger.error(
-                    "Shipped genre vocabulary is ALSO invalid — check the build",
-                    problems=default_errors[:3],
-                )
+            with open(override_path, encoding="utf-8") as handle:
+                override_data = json.load(handle)
         except Exception as exc:
             logger.error(
-                "Could not read the shipped genre vocabulary for fallback",
+                "Genre vocabulary override unreadable",
+                path=override_path,
                 error=str(exc),
             )
+            fallback_note = (
+                f"The override at {override_path} could not be read ({exc}); "
+                "the shipped default is in use."
+            )
+        else:
+            if _is_diff_override(override_data):
+                override_errors = _validate_diff_override(override_data)
+                if override_errors:
+                    repaired, override_errors, repair_note = _attempt_repair(
+                        override_path,
+                        override_data,
+                        override_errors,
+                        validator=_validate_diff_override,
+                    )
+                    if repaired is not None:
+                        override_data = repaired
+                if override_errors:
+                    fallback_note = (
+                        f"The override at {override_path} is invalid "
+                        f"({len(override_errors)} problems) and could not be "
+                        "repaired; the shipped default is in use."
+                    )
+                    _log_validation_errors_once(override_path, override_errors)
+                else:
+                    effective, conflicts = _merge_override(shipped_data, override_data)
+                    effective_errors = validate_vocabulary(effective)
+                    if effective_errors:
+                        repaired, effective_errors, repair_note = _attempt_repair(
+                            override_path,
+                            override_data,
+                            effective_errors,
+                            validator=_validate_diff_override,
+                        )
+                        if repaired is not None:
+                            override_data = repaired
+                            effective, conflicts = _merge_override(
+                                shipped_data, override_data
+                            )
+                            effective_errors = validate_vocabulary(effective)
+                    if effective_errors:
+                        fallback_note = (
+                            f"The override at {override_path} is invalid "
+                            f"({len(effective_errors)} problems) and could not be "
+                            "repaired; the shipped default is in use."
+                        )
+                        _log_validation_errors_once(override_path, effective_errors)
+                    else:
+                        data = effective
+                        errors = []
+                        is_override = True
+                        override_format = "diff"
+                        base_version = override_data.get("base_version")
+                        conflicts = tuple(conflicts)
+            else:
+                override_errors = validate_vocabulary(override_data)
+                if override_errors:
+                    repaired, override_errors, repair_note = _attempt_repair(
+                        override_path, override_data, override_errors
+                    )
+                    if repaired is not None:
+                        override_data = repaired
+                if override_errors:
+                    fallback_note = (
+                        f"The override at {override_path} is invalid "
+                        f"({len(override_errors)} problems) and could not be "
+                        "repaired; the shipped default is in use."
+                    )
+                    _log_validation_errors_once(override_path, override_errors)
+                else:
+                    data = override_data
+                    errors = []
+                    is_override = True
+                    override_format = "legacy_full"
+                    base_version = override_data.get("version")
+                    conflicts = tuple(_legacy_conflicts(shipped_data, override_data))
+
+    if fallback_note:
+        data = shipped_data
+        errors = list(shipped_errors)
+        is_override = False
+        override_format = "shipped"
+        base_version = shipped_version
+        conflicts = ()
+        repair_note = ""
 
     if errors:
-        # Only reachable when the file is broken AND there is nothing to fall
-        # back to. Log ONCE per distinct problem set, not once per load.
-        _log_validation_errors_once(path, errors)
+        _log_validation_errors_once(
+            override_path if is_override else shipped_path, errors
+        )
 
     vocab = _build(
         data,
-        path=path,
+        path=override_path if is_override else shipped_path,
         is_override=is_override,
         errors=tuple(errors),
         notice=repair_note or fallback_note,
+        base_version=base_version,
+        shipped_version=shipped_version,
+        override_format=override_format,
+        conflicts=conflicts,
     )
     _CACHE = vocab
-    # ⚠️ RE-STAMP AFTER A REPAIR. ``stamp`` was taken BEFORE the file was
-    # rewritten, so caching it would make the next call see a changed mtime,
-    # reload, and re-run the whole repair check on every single request.
-    _CACHE_STAMP = _stamp(path) if repair_note else stamp
+    _CACHE_DATA = data
+    _CACHE_STAMP = (
+        (
+            _stamp(shipped_path),
+            _stamp(override_path) if os.path.isfile(override_path) else None,
+        )
+        if repair_note
+        else stamp
+    )
     return vocab
 
 
 def _attempt_repair(
-    path: str, data: Any, errors: list[str]
+    path: str,
+    data: Any,
+    errors: list[str],
+    *,
+    validator: Any = None,
 ) -> tuple[Any | None, list[str], str]:
     """Repair mojibake in place and re-read. Returns ``(data|None, errors, note)``.
 
@@ -1158,7 +1534,8 @@ def _attempt_repair(
         f"Repaired {len(report.get('changes') or [])} double-decoded value(s) in "
         f"{path}; the previous file was backed up."
     )
-    return fresh, validate_vocabulary(fresh), note
+    check = validator or validate_vocabulary
+    return fresh, check(fresh), note
 
 
 _LOGGED_ERROR_SETS: set[tuple[str, ...]] = set()
@@ -1186,6 +1563,10 @@ def _build(
     is_override: bool,
     errors: tuple[str, ...],
     notice: str = "",
+    base_version: int | None = None,
+    shipped_version: int | None = None,
+    override_format: str = "shipped",
+    conflicts: tuple[str, ...] = (),
 ) -> Vocabulary:
     genres: dict[str, GenreEntry] = {}
     lookup: dict[str, str] = {}
@@ -1307,6 +1688,10 @@ def _build(
         is_override=is_override,
         errors=errors,
         notice=notice,
+        base_version=base_version,
+        shipped_version=shipped_version,
+        override_format=override_format,
+        conflicts=conflicts,
         # ⭐ Carried through so ``tokenize_values`` can read
         # ``protected_values`` without re-reading the file (a caller may have
         # built a vocabulary from an override or a test fixture).
@@ -1542,7 +1927,17 @@ def tokenize_values(raw: Any, vocab: "Vocabulary") -> list[str]:
 # ---------------------------------------------------------------------------
 
 def read_override_text() -> str:
-    """The override's raw JSON text, or the default's if there is no override."""
+    """The effective vocabulary as JSON text for the Config page.
+
+    The editor always shows the merged result (shipped base + user diff), so a
+    save can be diffed against the shipped base again.
+    """
+    try:
+        get_vocabulary()
+        if _CACHE_DATA is not None:
+            return json.dumps(_CACHE_DATA, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
     path = override_vocabulary_path()
     if not os.path.isfile(path):
         path = DEFAULT_VOCABULARY_PATH
@@ -1555,11 +1950,11 @@ def read_override_text() -> str:
 
 
 def save_vocabulary_text(text: str) -> dict[str, Any]:
-    """Validate *text* and write it as the override.
+    """Validate *text* and write it as a base-versioned override diff.
 
-    Refuses to write an invalid vocabulary. That is deliberate: the file is
-    read during a scan, and a broken one would silently produce no genres at all
-    — far worse than a rejected save with the error shown.
+    The Config page edits the effective vocabulary. Saving stores only the
+    difference from the shipped base, so future shipped updates still reach
+    untouched entries while user edits are preserved.
     """
     try:
         data = json.loads(text or "")
@@ -1575,6 +1970,34 @@ def save_vocabulary_text(text: str) -> dict[str, Any]:
             "problem_count": len(errors),
         }
 
+    shipped_data, shipped_errors = _load_shipped_data()
+    if shipped_errors:
+        return {
+            "success": False,
+            "error": "the shipped vocabulary is not valid",
+            "problems": shipped_errors[:20],
+            "problem_count": len(shipped_errors),
+        }
+
+    override_doc = _diff_override(shipped_data, data)
+    override_errors = _validate_diff_override(override_doc)
+    if override_errors:
+        return {
+            "success": False,
+            "error": "the override could not be built",
+            "problems": override_errors[:20],
+            "problem_count": len(override_errors),
+        }
+    merged, _conflicts = _merge_override(shipped_data, override_doc)
+    merged_errors = validate_vocabulary(merged)
+    if merged_errors:
+        return {
+            "success": False,
+            "error": "the merged vocabulary is not valid",
+            "problems": merged_errors[:20],
+            "problem_count": len(merged_errors),
+        }
+
     path = override_vocabulary_path()
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1582,7 +2005,7 @@ def save_vocabulary_text(text: str) -> dict[str, Any]:
         # a truncated read would look like an empty vocabulary.
         tmp = f"{path}.tmp"
         with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=2)
+            json.dump(override_doc, handle, ensure_ascii=False, indent=2)
         os.replace(tmp, path)
     except Exception as exc:
         logger.error("Could not save the genre vocabulary", path=path, error=str(exc))
@@ -1595,6 +2018,8 @@ def save_vocabulary_text(text: str) -> dict[str, Any]:
         path=path,
         genres=len(vocab.genres),
         moods=len(vocab.moods),
+        base_version=vocab.base_version,
+        conflicts=len(vocab.conflicts),
     )
     return {
         "success": True,
@@ -1602,6 +2027,10 @@ def save_vocabulary_text(text: str) -> dict[str, Any]:
         "genres": len(vocab.genres),
         "moods": len(vocab.moods),
         "countries": len(vocab.countries),
+        "base_version": vocab.base_version,
+        "shipped_version": vocab.shipped_version,
+        "override_format": vocab.override_format,
+        "conflicts": list(vocab.conflicts),
     }
 
 
@@ -1620,4 +2049,7 @@ def reset_vocabulary() -> dict[str, Any]:
         "reset": True,
         "genres": len(vocab.genres),
         "source_path": vocab.source_path,
+        "base_version": vocab.base_version,
+        "shipped_version": vocab.shipped_version,
+        "override_format": vocab.override_format,
     }

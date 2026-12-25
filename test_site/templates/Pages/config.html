@@ -2169,6 +2169,8 @@
         <small class="text-muted">
           This is a JSON file, not part of <code>config.yaml</code>: it is data, it is large, and it
           lives in the config volume so a container rebuild never overwrites your edits.
+          Saving stores only your differences from the shipped vocabulary, so future shipped
+          updates still reach untouched entries.
           <strong>An invalid vocabulary is refused rather than saved</strong> — a broken file would
           silently produce no genres at all.
           <br>

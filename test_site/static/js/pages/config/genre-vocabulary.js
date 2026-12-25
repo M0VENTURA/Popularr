@@ -59,8 +59,17 @@
         if (text) text.value = data.text || '';
         const source = document.getElementById('genre_vocab_source');
         if (source) {
-          source.textContent = `${data.genres} genres, ${data.moods} moods, ${data.countries} countries, `
+          let line = `${data.genres} genres, ${data.moods} moods, ${data.countries} countries, `
             + `${data.regions} regions — from ${data.is_override ? 'your edited copy' : 'the shipped default'} (${data.source_path})`;
+          if (data.base_version || data.shipped_version) {
+            line += ` · base v${data.base_version ?? '?'}, shipped v${data.shipped_version ?? '?'}`;
+          }
+          if (data.notice) line += ` · ${data.notice}`;
+          if (Array.isArray(data.conflicts) && data.conflicts.length) {
+            line += ` · conflicts: ${data.conflicts.slice(0, 3).join('; ')}`;
+            if (data.conflicts.length > 3) line += ` (+${data.conflicts.length - 3} more)`;
+          }
+          source.textContent = line;
         }
         setGenreVocabStatus('Loaded', 'success');
         renderGenreVocabularyTable();
@@ -126,6 +135,9 @@
         setGenreVocabStatus(`Saved — ${body.genres} genres, ${body.moods} moods`, 'success');
         toast('Genre Vocabulary', `Saved ${body.genres} genres and ${body.moods} moods.`, 'success');
         loadGenreVocabulary();
+        if (Array.isArray(body.conflicts) && body.conflicts.length) {
+          setGenreVocabStatus(`Saved with ${body.conflicts.length} conflict(s) — see source line`, 'error');
+        }
       } else {
         setGenreVocabStatus('Not saved — see the problems above', 'error');
       }

@@ -263,6 +263,11 @@ def api_genre_vocabulary() -> Any:
                 "regions": len(vocab.regions),
                 "attributes": len(vocab.attributes),
                 "errors": list(vocab.errors),
+                "notice": vocab.notice,
+                "base_version": vocab.base_version,
+                "shipped_version": vocab.shipped_version,
+                "override_format": vocab.override_format,
+                "conflicts": list(vocab.conflicts),
             }
         )
     except Exception as exc:
