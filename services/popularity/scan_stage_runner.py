@@ -150,6 +150,10 @@ _GENRE_SOURCE_FIELDS: tuple[str, ...] = (
 #: ages out so a corrected release or a newly added edition is retried monthly.
 _RELEASE_IDENTITY_RETRY_DAYS = 30
 _CONFIRMED_MISS_RETRY_DAYS = 30
+#: Total enrich attempts for one album before parking it in the durable retry
+#: queue. One immediate retry absorbs a transient provider stall; repeated
+#: 120s timeouts must not hold the whole scan on one album forever.
+_ALBUM_ENRICH_MAX_ATTEMPTS = 2
 
 _EMPTY_GENRE_MARKERS: tuple[Any, ...] = (None, "", [], {}, "null", "none", "[]", "{}")
 
@@ -3430,6 +3434,18 @@ def run_scan(
     def _post_album_stars(artist: str, album_results: list[dict[str, Any]], is_compilation: bool = False, is_va_compilation: bool = False, reconciled: bool = False, provisional: bool = False, album: str = "") -> dict[str, Any]:
         if not album_results or options.get("metadata_only"):
             return {}
+        # ⚠️ ALBUM-RELATIVE NORMALIZATION RUNS UNDER V2 TOO. This updates the
+        # legacy ``popularity`` column (album-relative) while leaving
+        # ``final_score`` on the catalogue-wide pre-remap blend. The V2 early
+        # return below used to skip it, so under V2 its reader in the report/UI
+        # saw ``raw_score == final_score == popularity`` and looked unnormalised.
+        try:
+            _apply_album_relative_normalization(
+                album_results,
+                is_compilation=(is_compilation or is_va_compilation),
+            )
+        except Exception as exc:
+            logger.debug("Album-relative normalization failed", error=str(exc))
         # Rating Engine V2 owns the final stars. Running V1's provisional and
         # reconciled passes first was wasted work and produced contradictory
         # V1 demotion logs before V2 overwrote them at finalise.
@@ -3498,12 +3514,6 @@ def run_scan(
                         artist=artist, album=album, error=str(exc),
                     )
             return {}
-
-        try:
-            # FIX: Ensure single-artist compilations bypass standard album stretching
-            _apply_album_relative_normalization(album_results, is_compilation=(is_compilation or is_va_compilation))
-        except Exception as exc:
-            logger.debug("Album-relative normalization failed", error=str(exc))
 
         _artist_results = _artist_scan_results.get(artist, [])
         scan_scores = [
@@ -4638,6 +4648,7 @@ def run_scan(
                     log_scan_detail(f"[POPULARITY] Enriching album: {artist} - {album}")
 
                     _album_wait_stopped = False
+                    _album_attempts = 0
                     while True:
                         if not _wait_for_musicbrainz(
                             artist=artist,
@@ -4664,13 +4675,16 @@ def run_scan(
                         )
                         if not _album_abandoned:
                             break
+                        _album_attempts += 1
 
                         # COMPLETENESS BEFORE MOVING ON. A phase that hit its
                         # wall-clock budget (typically while waiting on the
                         # MusicBrainz breaker) is retried for THIS SAME ALBUM
                         # instead of skipping it and leaving holes for another
-                        # full scan. Only an explicit user stop/artist cancel
-                        # may end the retry loop.
+                        # full scan. A bounded number of attempts absorbs a
+                        # transient stall; after that the album is parked in the
+                        # durable retry queue so one stuck release cannot hold
+                        # the entire scan forever.
                         log_unified(
                             f"[POPULARITY] Album '{artist} - {album}' did not complete "
                             f"({_album_abandon_reason}) — waiting and retrying the same album"
@@ -4706,6 +4720,13 @@ def run_scan(
                                 artist=artist,
                                 album=album,
                                 error=str(_drain_exc),
+                            )
+                        if _album_attempts >= _ALBUM_ENRICH_MAX_ATTEMPTS:
+                            _park_album_for_musicbrainz_retry(
+                                artist, album, options, _album_abandon_reason
+                            )
+                            raise _AlbumParkedForMusicBrainz(
+                                artist, album, _album_abandon_reason
                             )
 
                     if _album_wait_stopped:

@@ -1186,10 +1186,13 @@ def _configured_lastfm_client(client: Any = None, api_key: str | None = None) ->
     if client is not None:
         return client
     try:
+        from helpers.config_helpers import get_config
+        integrations = (get_config() or {}).get("api_integrations") or {}
+        lastfm = integrations.get("lastfm") or {}
+        if not lastfm.get("enabled", True):
+            return None
         if not api_key:
-            from helpers.config_helpers import get_config
-            integrations = (get_config() or {}).get("api_integrations") or {}
-            api_key = (integrations.get("lastfm") or {}).get("api_key")
+            api_key = lastfm.get("api_key")
         return LastFmClient(api_key=api_key) if api_key else None
     except Exception as exc:
         logger.debug("Last.fm client unavailable", error=str(exc))

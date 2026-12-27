@@ -132,7 +132,9 @@ def should_use_cached_score(track):
     return False
 
 
-def popularity_sources_are_complete(track: dict[str, Any]) -> bool:
+def popularity_sources_are_complete(
+    track: dict[str, Any], *, include_lastfm: bool | None = None
+) -> bool:
     """True when every popularity source that is MISSING was actually ASKED.
 
     A score cached while one source was zero freezes that source forever: the
@@ -161,12 +163,23 @@ def popularity_sources_are_complete(track: dict[str, Any]) -> bool:
 
     ``5`` and ``True`` coerce through ``int()`` like the scoring path, so a
     count stored as a string is judged the same way.
+
+    When Last.fm is disabled in config it is not an active source and is not
+    required here — only ListenBrainz needs to have been asked.
     """
     try:
-        sources = (
-            ("lastfm_listeners", "lastfm_last_updated"),
-            ("listenbrainz_listens", "listenbrainz_last_updated"),
-        )
+        if include_lastfm is None:
+            try:
+                from services.popularity.popularity_config import (
+                    lastfm_integration_enabled,
+                )
+
+                include_lastfm = lastfm_integration_enabled()
+            except Exception:
+                include_lastfm = True
+        sources = [("listenbrainz_listens", "listenbrainz_last_updated")]
+        if include_lastfm:
+            sources.insert(0, ("lastfm_listeners", "lastfm_last_updated"))
         for count_key, stamp_key in sources:
             if int(track.get(count_key) or 0) > 0:
                 continue  # has evidence

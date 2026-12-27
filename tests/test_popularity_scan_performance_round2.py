@@ -101,9 +101,11 @@ class TestTheCurvePoolsAreHoisted:
     def test_the_assign_path_accepts_a_precomputed_pool(self, fs):
         import inspect
 
-        src = inspect.getsource(fs._assign_stars)
+        # ``_assign_stars`` is the medium-single ceiling wrapper; the curve
+        # implementation with the precomputed-pool branch is uncapped.
+        src = inspect.getsource(fs._assign_stars_uncapped)
         assert "album_curve_artist_pool is not None" in src, (
-            "_assign_stars does not honour a precomputed artist pool"
+            "_assign_stars_uncapped does not honour a precomputed artist pool"
         )
 
     def test_a_prepared_pool_is_not_resorted(self, fs):

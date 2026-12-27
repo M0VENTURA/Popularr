@@ -85,6 +85,11 @@ def _safe_float(value: Any) -> float | None:
         return None
 
 
+def _star_tier(candidate: dict[str, Any]) -> int:
+    """1 for 4–5★ tracks (preferred), 0 for everything else."""
+    return 1 if (_safe_float(candidate.get("stars")) or 0.0) >= 4.0 else 0
+
+
 def _year_of(value: Any) -> int | None:
     raw = str(value or "").strip()
     if len(raw) >= 4 and raw[:4].isdigit():
@@ -416,18 +421,20 @@ def find_similar_tracks(
         }
         prior = best_by_identity.get(identity)
         score_key = (
+            _star_tier(cand),
             final_score,
             _safe_float(cand.get("stars")) or 0.0,
             _safe_float(cand.get("final_score")) or 0.0,
         )
         prior_key = (
             (
+                _star_tier(prior["cand"]),
                 prior["score"],
                 _safe_float(prior["cand"].get("stars")) or 0.0,
                 _safe_float(prior["cand"].get("final_score")) or 0.0,
             )
             if prior
-            else (-1.0, -1.0, -1.0)
+            else (-1, -1.0, -1.0, -1.0)
         )
         if score_key > prior_key:
             best_by_identity[identity] = entry
@@ -444,6 +451,7 @@ def find_similar_tracks(
     for seed_id, items in by_seed.items():
         items.sort(
             key=lambda item: (
+                _star_tier(item[1]["cand"]),
                 item[0],
                 item[1]["score"],
                 _safe_float(item[1]["cand"].get("stars")) or 0.0,
@@ -491,21 +499,33 @@ def find_similar_tracks(
         selected.append(entry)
 
     # Round-robin across seeds so one prolific seed cannot consume the list.
-    active = True
-    while len(selected) < limit and active:
-        active = False
-        for seed in seeds:
-            if len(selected) >= limit:
-                break
-            seed_id = str(seed.get("id") or "")
-            items = by_seed.get(seed_id) or []
-            while items:
-                _pair_score_value, entry = items.pop(0)
-                if not _can_pick(entry):
-                    continue
-                _pick(entry)
-                active = True
-                break
+    # Prefer 4–5★ tracks first; lower-star matches are used only to fill
+    # whatever slots remain after the preferred tier is exhausted.
+    for wanted_tier in (1, 0):
+        active = True
+        while len(selected) < limit and active:
+            active = False
+            for seed in seeds:
+                if len(selected) >= limit:
+                    break
+                seed_id = str(seed.get("id") or "")
+                items = by_seed.get(seed_id) or []
+                while items:
+                    _pair_score_value, entry = items[0]
+                    tier = _star_tier(entry["cand"])
+                    if tier > wanted_tier:
+                        # Already attempted and rejected by a cap in the
+                        # preferred pass; caps only tighten, so discard.
+                        items.pop(0)
+                        continue
+                    if tier < wanted_tier:
+                        break
+                    items.pop(0)
+                    if not _can_pick(entry):
+                        continue
+                    _pick(entry)
+                    active = True
+                    break
 
     # Fill any remaining slots from the global ranking (e.g. a seed with no
     # candidates or a cap that only became available after another pick).
@@ -513,6 +533,7 @@ def find_similar_tracks(
         remaining = sorted(
             entries,
             key=lambda entry: (
+                _star_tier(entry["cand"]),
                 entry["score"],
                 _safe_float(entry["cand"].get("stars")) or 0.0,
                 _safe_float(entry["cand"].get("final_score")) or 0.0,

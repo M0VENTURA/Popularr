@@ -53,6 +53,21 @@ def test_a_stopped_scan_leaves_the_pause(monkeypatch):
     )
 
 
+def test_album_enrich_retries_are_bounded_and_parked():
+    """Repeated 120s timeouts must not hold the scan on one album forever."""
+    import inspect
+
+    from services.popularity import scan_stage_runner as runner
+
+    assert runner._ALBUM_ENRICH_MAX_ATTEMPTS >= 2
+    source = inspect.getsource(runner.run_scan)
+    retry_at = source.index("waiting and retrying the same album")
+    window = source[retry_at: retry_at + 2500]
+    assert "_ALBUM_ENRICH_MAX_ATTEMPTS" in window
+    assert "_park_album_for_musicbrainz_retry(" in window
+    assert "raise _AlbumParkedForMusicBrainz(" in window
+
+
 def test_parking_uses_the_durable_retry_queue(monkeypatch):
     captured: dict = {}
 

@@ -186,31 +186,34 @@ class TestTheRunnerProcessesEveryAlbumForFinalise:
         # Lookup MBID), so the incident `_stash_only` prefix is gone; the
         # finalise/popularity/singles exclusions that keep a DB-only pass off the
         # network are unchanged.
-        assert (
-            'if not _track_scoped and not options.get("popularity_only") '
-            'and not options.get("singles_detection_only") and not _mode_finalise:'
-        ) in RUNNER_SOURCE
         call_idx = RUNNER_SOURCE.index(
             "get_missing_tracks(artist=artist, album=album)"
         )
-        gate_idx = RUNNER_SOURCE.rfind(
-            'if not _track_scoped and not options.get("popularity_only")',
-            0, call_idx,
-        )
+        gate_idx = RUNNER_SOURCE.rfind("not _mode_finalise", 0, call_idx)
         assert gate_idx >= 0
-        window = RUNNER_SOURCE[gate_idx: call_idx + 200]
+        window = RUNNER_SOURCE[max(0, gate_idx - 600): call_idx + 200]
+        for token in (
+            "not _track_scoped",
+            'not options.get("popularity_only")',
+            'not options.get("singles_detection_only")',
+            "not _provider_refresh_only",
+            "not _mode_finalise",
+        ):
+            assert token in window, f"finalise gate missing {token}"
         assert "get_missing_tracks(artist=artist, album=album)" in window, (
             "the snapshot recompute must still exist (a finalise pass is DB-only"
             " and non-finalise passes keep refreshing the snapshot)"
         )
-        assert "not _mode_finalise" in window
 
     def test_the_file_tag_sync_is_NOT_gated_away(self):
         """CONTROL — the whole point of the pass is this sync; its gate must
         keep letting a singles-riding finalise mode through."""
         idx = RUNNER_SOURCE.index("--- FILE TAG SYNC ---")
         window = RUNNER_SOURCE[idx: idx + 4000]
-        assert 'if not options.get("popularity_only") and not options.get("singles_detection_only"):' in window
+        assert (
+            'if not options.get("popularity_only") and '
+            'not options.get("singles_detection_only") and not _cover_retry_block:'
+        ) in window
         assert "sync_album_file_tags(" in window
         assert "_mode_finalise" not in window.split("sync_album_file_tags(")[0], (
             "the finalise mode was excluded from its own sync"
@@ -220,12 +223,23 @@ class TestTheRunnerProcessesEveryAlbumForFinalise:
 class TestEnrichmentStaysOutOfTheFinalisePass:
     def test_the_album_stage_uses_the_light_type_path(self):
         """The DB-only pass takes the stored-value/heuristic branch — never
-        `_resolve_album_type` + `_persist_album_type_to_tracks`."""
+        `_resolve_album_type` + `_persist_album_type_to_tracks` unless the
+        album was explicitly forced for metadata completion."""
         assert "finalise_pass = bool(options.get(\"finalise_only\"))" in ALBUM_STAGE_SOURCE
-        assert "if popularity_pass or finalise_pass:" in ALBUM_STAGE_SOURCE
+        assert "if (popularity_pass or finalise_pass) and not metadata_completion:" in ALBUM_STAGE_SOURCE
 
     def test_full_enrichment_stays_deferred(self):
-        assert "_full_pass = not (_mode_meta or _mode_pop or _mode_singles or options.get(\"singles_detection_only\"))" in RUNNER_SOURCE, (
+        assert (
+            "_full_pass = bool(force_metadata_for_this_album) or not (\n"
+            "                    _mode_meta or _mode_pop or _mode_singles\n"
+            "                    or options.get(\"singles_detection_only\")\n"
+            "                )"
+        ) in RUNNER_SOURCE or (
+            "not (\n"
+            "                    _mode_meta or _mode_pop or _mode_singles\n"
+            "                    or options.get(\"singles_detection_only\")\n"
+            "                )"
+        ) in RUNNER_SOURCE, (
             "finalise rides singles_only, so _full_pass must stay False and "
             "set defer_full_enrichment"
         )

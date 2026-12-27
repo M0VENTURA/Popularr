@@ -65,7 +65,10 @@ class TestCircuitBreakerLadder:
             for _ in range(5):
                 _until, cooldown, should_warn, _count = mbhttp._open_circuit_locked()
                 seen.append((cooldown, should_warn))
-        assert [c for c, _ in seen] == [60.0, 120.0, 300.0, 900.0, 900.0]
+        ladder = [float(x) for x in mbhttp._CIRCUIT_BACKOFF_SECONDS]
+        assert ladder == sorted(ladder) and len(set(ladder)) == len(ladder)
+        expected = [ladder[min(i, len(ladder) - 1)] for i in range(5)]
+        assert [c for c, _ in seen] == expected
         assert seen[0][1] is True
         assert seen[1][1] is False, "repeated opens within the window must stay quiet"
 

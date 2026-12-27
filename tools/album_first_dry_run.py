@@ -29,7 +29,6 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-logging.disable(logging.CRITICAL)
 try:  # the selector logs per-album debug lines through structlog
     import structlog
 
@@ -170,6 +169,23 @@ def dominant_family(ids):
     return sorted(f for f, n in counts.items() if n == top)[0]
 
 
+#: Entity level of each stored column for the canonical selector. Pooled album
+#: evidence is ``@album`` for track/release sources and ``@artist`` for the
+#: artist-scoped lookups; a single track's own evidence uses its real level
+#: (Discogs = release, AudioDB/Wikidata = artist).
+_ENTITY_BY_SOURCE = {"discogs": "album", "audiodb": "artist", "wikidata": "artist"}
+
+
+def selector_map(prov, *, pooled=False):
+    out = {}
+    for src, vals in (prov or {}).items():
+        entity = _ENTITY_BY_SOURCE.get(src, "track")
+        if pooled and entity == "track":
+            entity = "album"
+        out[f"{src}@{entity}"] = vals
+    return out
+
+
 def resolve(source_map, album_title="", family_majority=None):
     try:
         r = gs.select_album_or_track_genres(source_map, settings=SETTINGS, vocab=vocab,
@@ -259,6 +275,16 @@ def build_record(r):
 
 
 def main(argv=None):
+    """CLI entry point — silences logging only while the dry run executes."""
+    previous_disable = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+    try:
+        return _main(argv)
+    finally:
+        logging.disable(previous_disable)
+
+
+def _main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", default="")
     ap.add_argument(
@@ -341,7 +367,7 @@ def main(argv=None):
                 out.add(child)
         return out
 
-    album_core, album_pool = {}, {}
+    album_core, album_pool, assigned_by_album = {}, {}, {}
     for key, recs in albums.items():
         if kind[key] != "studio":
             album_core[key], album_pool[key] = None, {}
@@ -349,14 +375,16 @@ def main(argv=None):
         pooled, _broad = pool(recs)
         album_pool[key] = pooled
         album_core[key] = promote(key, core_of(resolve(
-            pooled, album_title=recs[0]["album"], family_majority=album_majority(recs))),
-            pooled) if pooled else set()
+            selector_map(pooled, pooled=True),
+            album_title=recs[0]["album"],
+            family_majority=album_majority(recs),
+        )), pooled) if pooled else set()
 
     # ---- per-track assignment -------------------------------------------
     cat = Counter()
     approval_counts = Counter()
     retention = {t: Counter() for t in TARGETS}
-    consistent = {"cur": [], "new": []}
+    consistent = {"cur": [], "new": [], "album": []}
     fam_albums = defaultdict(lambda: {"n": 0, "before": Counter(), "after": Counter(),
                                       "album": "", "artist": "", "kind": ""})
     needs_evidence = 0
@@ -445,12 +473,25 @@ def main(argv=None):
         if album_core[key] is not None and album_pool.get(key):
             record_audit(album_pool[key], album_core[key], recs[0], "album")
         assigned = []
+        album_baseline = []
         for rec in recs:
             used_fallback = False
+            # Production keeps a track's OWN evidence when it resolves and
+            # falls back to the album blend only otherwise. Assigning one
+            # pooled album_core to every track was what made the consistency
+            # gain structural rather than an accuracy measure.
+            own_core = (
+                core_of(resolve(
+                    selector_map(rec["prov"]), album_title=rec["album"]
+                ))
+                if rec["prov"] else set()
+            )
             if album_core[key] is not None:
-                core = set(album_core[key])
+                album_baseline.append(set(album_core[key]))
+                core = set(own_core) if own_core else set(album_core[key])
             else:
-                core = core_of(resolve(rec["prov"], album_title=rec["album"]))
+                album_baseline.append(set(own_core))
+                core = set(own_core)
             # rule 3: keep more-specific same-family genres with >=2 groups
             if core:
                 fam_max = defaultdict(int)
@@ -482,6 +523,7 @@ def main(argv=None):
                 record_audit(rec["prov"], core, rec, "track")
 
             assigned.append(core)
+            assigned_by_album.setdefault(key, set()).update(core)
             cur, new = rec["cur"], core
             if cur != new:
                 cf = dominant_family(cur)
@@ -523,16 +565,27 @@ def main(argv=None):
         def share(sets):
             sets = [frozenset(s) for s in sets if s]
             return Counter(sets).most_common(1)[0][1] / len(sets) if sets else None
-        c0, c1 = share([r["cur"] for r in recs]), share(assigned)
+        c0 = share([r["cur"] for r in recs])
+        c1 = share(assigned)
+        c_album = share(album_baseline)
         if c0 is not None:
             consistent["cur"].append(c0)
         if c1 is not None:
             consistent["new"].append(c1)
+        if c_album is not None:
+            consistent["album"].append(c_album)
 
     avg = lambda xs: sum(xs) / len(xs) if xs else 0.0  # noqa: E731
     print("ALBUM-FIRST + v2 — READ-ONLY DRY RUN")
     print(f"tracks {len(rows):,}  albums {len(albums):,}")
-    print(f"consistency: current {avg(consistent['cur']):.1%} -> composed {avg(consistent['new']):.1%}")
+    print(
+        f"consistency: current {avg(consistent['cur']):.1%} -> "
+        f"per-track {avg(consistent['new']):.1%}"
+    )
+    print(
+        f"consistency (album-core structural bound): "
+        f"{avg(consistent['album']):.1%}"
+    )
     print(f"NEEDS_EVIDENCE kept (rule 1): {needs_evidence:,}")
     print("\nCHANGES (NEEDS_EVIDENCE excluded)")
     total = sum(cat.values())
@@ -568,7 +621,7 @@ def main(argv=None):
     print("\nFIXTURES")
     for artist, expect in FIXTURES:
         studio = [
-            (albums[k][0]["album"], sorted(album_core[k] or set()))
+            (albums[k][0]["album"], sorted(assigned_by_album.get(k) or album_core[k] or set()))
             for k in albums
             if albums[k][0]["album_artist"].casefold() == artist
             and kind[k] == "studio"

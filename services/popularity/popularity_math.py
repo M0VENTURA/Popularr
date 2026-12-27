@@ -1144,6 +1144,7 @@ def calculate_combined_popularity_score(
     _audit = str(source_audit or "VALID")
 
     _live_lf_w, _live_lb_w, _live_age_w = resolve_weights()
+    _lf_active = _live_lf_w > 0
     _inst_penalty = max(0.0, min(1.0, instrumental_weight_penalty))
     effective_lf_weight = lastfm_weight_override
 
@@ -1153,6 +1154,9 @@ def calculate_combined_popularity_score(
             effective_lf_weight = _live_lf_w * max(0.0, min(1.0, live_weight_penalty))
         elif is_instrumental_track:
             effective_lf_weight = _live_lf_w * _inst_penalty
+    if not _lf_active:
+        effective_lf_weight = 0.0
+        lastfm_score = 0.0
 
     active_scores: list[float] = []
     active_weights: list[float] = []
@@ -1168,6 +1172,8 @@ def calculate_combined_popularity_score(
             lf_weight, lb_weight = 0.0, 1.0
         elif _audit == "REJECT_LB":
             lf_weight, lb_weight = 1.0, 0.0
+        if not _lf_active:
+            lf_weight = 0.0
 
         if is_live_track:
             lf_weight = lf_weight * max(0.0, min(1.0, live_weight_penalty))
@@ -1181,7 +1187,7 @@ def calculate_combined_popularity_score(
             active_scores.append(lb_score)
             active_weights.append(lb_weight)
     else:
-        if lastfm_score > 0:
+        if lastfm_score > 0 and effective_lf_weight > 0:
             active_scores.append(lastfm_score)
             active_weights.append(effective_lf_weight)
         if lb_score > 0:
@@ -1226,7 +1232,15 @@ def calculate_combined_popularity_score(
         # otherwise be scored against nothing -- so it is retained for that
         # case only.
         if not has_album_context:
-            absolute_components = [s for s in (lastfm_log, lb_log, age_score) if s > 0]
+            absolute_components = [
+                s
+                for s in (
+                    (lastfm_log if _lf_active else 0.0),
+                    lb_log,
+                    age_score,
+                )
+                if s > 0
+            ]
             if len(absolute_components) >= 2:
                 strongest = max(absolute_components)
                 if strongest > combined:

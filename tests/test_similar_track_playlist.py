@@ -220,6 +220,57 @@ def test_genre_specificity_outweighs_generic_overlap():
     assert by_id["specific-1"]["score"] > by_id["generic-1"]["score"]
 
 
+def test_four_and_five_star_tracks_are_prioritised_over_better_low_star_matches():
+    _seed_tracks()
+    with db_session() as session:
+        session.execute(text("DELETE FROM tracks WHERE id <> 'seed-1'"))
+        session.commit()
+    _insert_rows([
+        {
+            "id": "low-star-close",
+            "title": "Perfect Low Star Match",
+            "artist": "Band Low",
+            "album_artist": "Band Low",
+            "album": "Low Album",
+            "genres": "Rock, Alternative Rock",
+            "mood": "Energetic",
+            "mood_confidence": 0.9,
+            "bpm": 120,
+            "danceability": 0.6,
+            "year": "2000",
+            "release_year": 2000,
+            "stars": 2,
+            "final_score": 95,
+            "duration": 200,
+            "file_path": "/music/Band Low/Low/01.mp3",
+        },
+        {
+            "id": "five-star-weaker",
+            "title": "Five Star Slightly Weaker Match",
+            "artist": "Band High",
+            "album_artist": "Band High",
+            "album": "High Album",
+            "genres": "Rock, Alternative Rock",
+            "mood": "Energetic",
+            "mood_confidence": 0.9,
+            "bpm": 120,
+            "danceability": 0.6,
+            "year": "2012",
+            "release_year": 2012,
+            "stars": 5,
+            "final_score": 50,
+            "duration": 200,
+            "file_path": "/music/Band High/High/01.mp3",
+        },
+    ])
+
+    result = find_similar_tracks(["seed-1"], limit=2)
+    assert [track["id"] for track in result["tracks"]] == [
+        "five-star-weaker",
+        "low-star-close",
+    ], "4–5★ tracks must lead; lower-star matches fill only leftover slots"
+
+
 def test_bpm_half_and_double_time_are_high_similarity():
     assert _bpm_similarity(90, 180) == 1.0
     assert _bpm_similarity(90, 45) == 1.0

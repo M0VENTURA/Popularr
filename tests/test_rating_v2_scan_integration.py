@@ -35,6 +35,18 @@ def test_finalise_skips_v1_rating_fallback_when_v2_ran():
     )
 
 
+def test_album_relative_normalization_runs_before_the_v2_early_return():
+    """The legacy ``popularity`` column stays album-relative under V2."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    source = (root / "services/popularity/scan_stage_runner.py").read_text(encoding="utf-8")
+    post_at = source.index("def _post_album_stars(")
+    v2_at = source.index("if _v2_enabled:", post_at)
+    norm_at = source.index("_apply_album_relative_normalization(", post_at)
+    assert norm_at < v2_at
+
+
 def test_v1_external_rating_writes_are_suppressed_when_v2_owns_them():
     src = inspect.getsource(finalise_stage.post_album_star_ratings)
     assert "_v2_engine_owns_ratings" in src

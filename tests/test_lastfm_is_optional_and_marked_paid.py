@@ -171,6 +171,92 @@ class TestThePopularityScanHonoursIt:
         )
 
 
+class TestDisabledLastfmIsIgnoredByScoring:
+    @staticmethod
+    def _disabled_config() -> dict:
+        return {
+            "api_integrations": {
+                "lastfm": {"enabled": False, "api_key": "k"},
+            }
+        }
+
+    def test_resolve_weights_zeroes_lastfm_when_disabled(self) -> None:
+        from services.popularity.popularity_config import resolve_weights
+
+        lf, lb, age = resolve_weights(self._disabled_config())
+        assert lf == 0.0
+        assert lb > 0 and age > 0
+        assert abs(lb + age - 1.0) < 1e-9
+
+    def test_resolve_weights_keeps_lastfm_when_enabled(self) -> None:
+        from services.popularity.popularity_config import resolve_weights
+
+        cfg = {"api_integrations": {"lastfm": {"enabled": True, "api_key": "k"}}}
+        lf, lb, age = resolve_weights(cfg)
+        assert lf > 0 and abs(lf + lb + age - 1.0) < 1e-9
+
+    def test_a_legacy_key_only_config_keeps_lastfm(self) -> None:
+        """CONTROL: the pre-toggle shape has no enabled key."""
+        from services.popularity.popularity_config import resolve_weights
+
+        cfg = {"api_integrations": {"lastfm": {"api_key": "k"}}}
+        lf, _lb, _age = resolve_weights(cfg)
+        assert lf > 0
+
+    def test_cache_completeness_ignores_disabled_lastfm(self, monkeypatch) -> None:
+        import helpers.config_helpers as cfg
+        from services.popularity.popularity_cache_policy import (
+            popularity_sources_are_complete,
+        )
+
+        monkeypatch.setattr(cfg, "get_config", lambda: self._disabled_config())
+        stamp = "2026-01-01T00:00:00+00:00"
+        assert popularity_sources_are_complete({
+            "lastfm_listeners": 0,
+            "lastfm_last_updated": None,
+            "listenbrainz_listens": 0,
+            "listenbrainz_last_updated": stamp,
+        }) is True
+        assert popularity_sources_are_complete({
+            "lastfm_listeners": 0,
+            "lastfm_last_updated": None,
+            "listenbrainz_listens": 0,
+            "listenbrainz_last_updated": None,
+        }) is False
+
+    def test_combined_score_ignores_stale_lastfm_when_disabled(
+        self, monkeypatch
+    ) -> None:
+        import services.popularity.popularity_config as pcfg
+        from services.popularity.popularity_math import (
+            calculate_combined_popularity_score,
+        )
+
+        monkeypatch.setattr(pcfg, "get_config", lambda: self._disabled_config())
+        with_stale_lf = calculate_combined_popularity_score(
+            lastfm_listeners=1_000_000, listenbrainz_listens=1000,
+        )
+        without_lf = calculate_combined_popularity_score(
+            lastfm_listeners=0, listenbrainz_listens=1000,
+        )
+        assert with_stale_lf["lastfm_score"] == 0.0
+        assert with_stale_lf["combined_score"] == without_lf["combined_score"]
+
+    def test_configured_lastfm_client_returns_none_when_disabled(self, monkeypatch):
+        import helpers.config_helpers as cfg
+        from services.popularity import popularity_sources
+
+        monkeypatch.setattr(cfg, "get_config", lambda: self._disabled_config())
+        assert popularity_sources._configured_lastfm_client() is None
+
+    def test_playlist_generator_skips_disabled_lastfm(self, monkeypatch) -> None:
+        import helpers.config_helpers as cfg
+        from services.playlists import generator_service
+
+        monkeypatch.setattr(cfg, "get_config", lambda: self._disabled_config())
+        assert generator_service._collect_lastfm([{"artist": "Artist"}]) == []
+
+
 class TestOtherProvidersAreUnaffected:
     def test_turning_lastfm_off_leaves_the_others_alone(self, monkeypatch) -> None:
         """CONTROL: the toggle is scoped to Last.fm only."""

@@ -2410,9 +2410,15 @@ def process_track(
         f"({str(track_artist or '').strip()})"
     )
 
+    _lf_enabled_cfg = True
     try:
         from helpers.config_helpers import get_config
         _cfg = get_config() or {}
+        _lf_enabled_cfg = bool(
+            (((_cfg.get("api_integrations") or {}).get("lastfm") or {}).get(
+                "enabled", True
+            ))
+        )
         _features = _cfg.get("features", {})
         deep_pop_agg = bool(_features.get("deep_popularity_aggregation", False))
         deep_genre_search = bool(_features.get("deep_genre_search", False))
@@ -2786,8 +2792,11 @@ def process_track(
 
             _force = _force_popularity
             _has_credible_data = (
-                int(effective_track.get("lastfm_listeners") or 0) >= 25
-                or int(effective_track.get("listenbrainz_listens") or 0) >= 25
+                int(effective_track.get("listenbrainz_listens") or 0) >= 25
+                or (
+                    _lf_enabled_cfg
+                    and int(effective_track.get("lastfm_listeners") or 0) >= 25
+                )
             )
             # A cached score built while one of the popularity sources was
             # zero can freeze that source forever: the other source may be
@@ -2931,7 +2940,7 @@ def process_track(
                 _stored_lb_for_lf = _as_int(effective_track.get("listenbrainz_listens") or 0)
                 _stored_lf = lastfm_listeners
                 _stored_lf_play = lastfm_playcount
-                if (
+                if _lf_enabled_cfg and (
                     _force
                     or not has_fresh_lf
                     or lastfm_listeners == 0
@@ -3100,7 +3109,7 @@ def process_track(
                             lastfm_playcount = _stored_lf_play
 
                 _is_feat_variant = _is_featured(artist, raw_title, title)
-                if deep_pop_agg and _is_feat_variant and (bool(update_payload.get("_from_prefetch")) or lastfm_listeners == 0):
+                if _lf_enabled_cfg and deep_pop_agg and _is_feat_variant and (bool(update_payload.get("_from_prefetch")) or lastfm_listeners == 0):
                     try:
                         from helpers.config_helpers import get_config as _get_cfg2
                         _lf_key2 = (_get_cfg2().get("api_integrations", {}).get("lastfm", {}) or {}).get("api_key", "") or ""

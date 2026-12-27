@@ -396,19 +396,20 @@ class TestTheWordingMatchesWhatTheImportActuallyDoes:
             "it reads as the only way to rescan, which is what was wrong"
         )
 
-    def test_the_live_dashboard_import_button_warns_that_it_waits(self) -> None:
-        """The live tree's Navidrome pane has the same Import button.
+    def test_the_live_dashboard_uses_the_shared_scan_sheet(self) -> None:
+        """The old Navidrome pane is gone; the dashboard opens the shared sheet.
 
-        It carried no title at all, so the button gave the user no hint that it
-        can sit waiting on Navidrome before anything imports.
+        The sheet's Navidrome option is the single place that warns the import
+        rescans and waits on Navidrome (pinned by the SCAN_MODAL tests above).
+        A stale dashboard-only Import button must not reappear.
         """
         html = self.LIVE_DASHBOARD.read_text(encoding="utf-8")
-        idx = html.index("startNavidromeImport()")
-        button = html[html.rindex("<button", 0, idx): html.index("</button>", idx)]
 
-        assert "title=" in button, "the Import button has no tooltip"
-        assert "rescan" in button.lower(), (
-            "the Import tooltip does not mention the Navidrome rescan it triggers"
+        assert "_scan_modal.html" in html, "the dashboard must include the shared scan sheet"
+        assert "scannerStartBtn" in html
+        assert "startNavidromeImport()" not in html, (
+            "the removed dashboard Navidrome pane must not bring back a separate "
+            "Import button that bypasses the shared scan sheet"
         )
 
 

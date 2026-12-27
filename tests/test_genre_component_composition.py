@@ -216,6 +216,58 @@ def test_a_parent_with_no_source_is_marked_not_named():
     assert rows[0]["parent_named"] is False
 
 
+def test_dry_run_uses_real_entity_levels_for_evidence():
+    from tools import album_first_dry_run as dry
+
+    own = dry.selector_map({
+        "musicbrainz": ["Rock"],
+        "listenbrainz": ["Rock"],
+        "discogs": ["Rock"],
+        "audiodb": ["Rock"],
+        "wikidata": ["Rock"],
+    })
+    assert set(own) == {
+        "musicbrainz@track", "listenbrainz@track",
+        "discogs@album", "audiodb@artist", "wikidata@artist",
+    }
+    pooled = dry.selector_map(
+        {"musicbrainz": ["Rock"], "discogs": ["Rock"], "audiodb": ["Rock"]},
+        pooled=True,
+    )
+    assert set(pooled) == {"musicbrainz@album", "discogs@album", "audiodb@artist"}
+
+
+def test_dry_run_reports_per_track_and_album_bound_consistency(tmp_path, capsys):
+    import csv
+
+    from tools import album_first_dry_run as dry
+
+    path = tmp_path / "probe.csv"
+    header = [
+        "id", "artist", "album_artist", "album", "title", "is_live",
+        "genres", "musicbrainz_genres", "listenbrainz_genres", "lastfm_tags",
+        "discogs_genres", "wikidata_genres", "audiodb_genres", "manual_genres",
+    ]
+    rows = [
+        ["t1", "Probe", "Probe", "Album One", "Song A", "0",
+         "Rock", '["Rock"]', '["Rock"]', "", '["Rock"]', "", "", ""],
+        ["t2", "Probe", "Probe", "Album One", "Song B", "0",
+         "Pop", '["Pop"]', "", "", '["Pop"]', "", "", ""],
+        ["t3", "Probe", "Probe", "Album One", "Song C", "0",
+         "", "", "", "", "", "", "", ""],
+    ]
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        writer.writerows(rows)
+
+    dry.main(["--csv", str(path)])
+    out = capsys.readouterr().out
+    assert "per-track" in out
+    assert "album-core structural bound" in out
+    assert "current 50.0%" in out
+
+
 def test_dry_run_parses_stored_comma_and_json_genres():
     from tools import album_first_dry_run as dry
 

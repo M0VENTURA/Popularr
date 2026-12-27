@@ -122,7 +122,11 @@ def _collect_lastfm(artists: list[dict[str, Any]], per_artist: int = 1) -> list[
     """Top track per library artist from Last.fm (throttled to ~3 req/s)."""
     from helpers.config_helpers import get_config
     cfg = get_config() or {}
-    api_key = str((cfg.get("api_integrations", {}).get("lastfm", {}) or {}).get("api_key", "") or "")
+    lastfm_cfg = cfg.get("api_integrations", {}).get("lastfm", {}) or {}
+    if not lastfm_cfg.get("enabled", True):
+        logger.info("[GEN] Last.fm source skipped — api_integrations.lastfm.enabled is false")
+        return []
+    api_key = str(lastfm_cfg.get("api_key", "") or "")
     if not api_key:
         logger.info("[GEN] Last.fm source skipped — no api_integrations.lastfm.api_key configured")
         return []

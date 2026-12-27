@@ -148,6 +148,12 @@ def normalize_primary_release_type(album_type: str) -> str:
 
 
 def guess_album_type_from_track_count(track_count: int | None) -> str:
+    """Provisional ``releasetype`` from a local track count — only a guess.
+
+    A local track count demoted a MusicBrainz EP once (fa34e0b7), so this value
+    is only a fallback for ``releasetype``. It must never overwrite the
+    authoritative ``musicbrainz_albumtype`` resolved from MusicBrainz.
+    """
     try:
         count = int(track_count or 0)
     except (TypeError, ValueError):

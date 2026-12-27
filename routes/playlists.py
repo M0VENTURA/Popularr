@@ -830,7 +830,7 @@ def api_recommended_playlists():
         from db.engine import db_session
 
         lf_client = None
-        if api_key:
+        if api_key and lastfm_cfg.get("enabled", True):
             from api_clients.lastfm import LastFmClient
             lf_client = LastFmClient(api_key)
 
@@ -862,7 +862,7 @@ async def api_recommended_playlists_create():
         from db.engine import db_session
 
         lf_client = None
-        if api_key:
+        if api_key and lastfm_cfg.get("enabled", True):
             from api_clients.lastfm import LastFmClient
             lf_client = LastFmClient(api_key)
 

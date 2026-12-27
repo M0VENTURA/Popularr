@@ -355,7 +355,7 @@ class TestTheArtistBudgetScalesWithTrackCount:
         """Losing the count must degrade to the fixed overhead, not to a wrong
         budget — and must never crash the scan."""
         source = PIPELINE.read_text(encoding="utf-8")
-        assert "Track-count lookup failed" in source
+        assert "Track-count preload failed" in source
         # The lookup is wrapped, and a missing artist counts as 0 tracks.
         assert "_all_counts.get(artist)" in source
         assert "or 0" in source

@@ -151,6 +151,20 @@ def _recreate_test_schema():
                 completed_at TIMESTAMP, duration_seconds DOUBLE PRECISION
             )
         """,
+        # The production DDL uses PostgreSQL's ``'{}'::jsonb`` cast and
+        # ``TIMESTAMP WITH TIME ZONE``; SQLite needs plain TEXT/TIMESTAMP.
+        "scan_states": """
+            CREATE TABLE IF NOT EXISTS scan_states (
+                scan_type TEXT PRIMARY KEY,
+                is_running BOOLEAN DEFAULT 0,
+                status TEXT DEFAULT 'idle',
+                stop_requested BOOLEAN DEFAULT 0,
+                current_artist TEXT,
+                last_scanned_artist TEXT,
+                extra_data TEXT DEFAULT '{}',
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """,
     }
     with engine.begin() as conn:
         for _name in (
@@ -175,6 +189,10 @@ def _recreate_test_schema():
                       # table the helper correctly falls back to scan_history, so
                       # a test for the fast path would silently prove nothing.
                       "album_scan_state",
+                      # Navidrome import gate reads the live scan row. Its absence
+                      # raised OperationalError, which disposed the shared engine
+                      # and wiped every later table mid-test.
+                      "scan_states",
                       # Rating V2 crash-resume checkpoint (migration 046).
                       "rating_v2_progress"):
             _ddl = _sqlite_ddl_overrides.get(_name) or TABLES_TO_ENSURE.get(_name)

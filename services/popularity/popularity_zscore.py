@@ -82,18 +82,22 @@ def composite_listener_z(
         z_lb = log_listener_z(float(listenbrainz_listens or 0), album_lb_listens or [])
         if not z_lf and not z_lb:
             return 0.0
-        if not z_lb:
-            return z_lf
-        if not z_lf:
-            return z_lb
         try:
             from services.popularity.popularity_config import resolve_weights
             w_lf, w_lb, _ = resolve_weights()
         except Exception:
             w_lf, w_lb = 0.6, 0.4
+        if w_lf <= 0:
+            return z_lb
+        if w_lb <= 0:
+            return z_lf
+        if not z_lb:
+            return z_lf
+        if not z_lf:
+            return z_lb
         total = w_lf + w_lb
         if total <= 0:
-            return z_lf
+            return 0.0
         return (w_lf * z_lf + w_lb * z_lb) / total
     except Exception as exc:
         logger.debug(

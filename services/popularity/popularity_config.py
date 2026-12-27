@@ -18,26 +18,56 @@ DEFAULT_WEIGHTS = {
 }
 
 
+def lastfm_integration_enabled(config: dict | None = None) -> bool:
+    """Whether the Last.fm integration is active in config.
+
+    ``api_integrations.lastfm.enabled`` is authoritative when present. A
+    pre-toggle config that only stored an API key has no ``enabled`` key and
+    keeps working (missing means True).
+    """
+    if isinstance(config, dict):
+        cfg = config
+    else:
+        try:
+            from helpers.config_helpers import get_config
+
+            cfg = get_config() or {}
+        except Exception:
+            return True
+    try:
+        block = ((cfg or {}).get("api_integrations") or {}).get("lastfm") or {}
+    except Exception:
+        return True
+    return bool(block.get("enabled", True))
+
+
 def resolve_weights(config: dict | None = None) -> tuple[float, float, float]:
     """Resolve Last.fm, ListenBrainz and age weights from config.
 
     ``popularity.weights`` takes precedence (used by the scan pipeline's UI
-    section); falls back to the top-level ``weights`` block.
+    section); falls back to the top-level ``weights`` block. A disabled
+    Last.fm integration contributes zero weight regardless of the saved
+    number, so the remaining terms are normalised as if Last.fm were absent.
     """
     cfg = config if isinstance(config, dict) else get_config()
     weights = cfg.get("popularity", {}).get("weights") if isinstance(cfg, dict) else None
     if not isinstance(weights, dict):
         weights = cfg.get("weights") if isinstance(cfg, dict) else None
     weights = weights or {}
+    lastfm_enabled = lastfm_integration_enabled(cfg)
     try:
         lastfm = float(weights.get("lastfm", DEFAULT_WEIGHTS["lastfm"]))
         listenbrainz = float(weights.get("listenbrainz", DEFAULT_WEIGHTS["listenbrainz"]))
         age = float(weights.get("age", DEFAULT_WEIGHTS["age"]))
     except Exception:
         lastfm, listenbrainz, age = DEFAULT_WEIGHTS["lastfm"], DEFAULT_WEIGHTS["listenbrainz"], DEFAULT_WEIGHTS["age"]
+    if not lastfm_enabled:
+        lastfm = 0.0
 
     total = lastfm + listenbrainz + age
     if total <= 0:
+        if not lastfm_enabled:
+            return 0.0, 1.0, 0.0
         return DEFAULT_WEIGHTS["lastfm"], DEFAULT_WEIGHTS["listenbrainz"], DEFAULT_WEIGHTS["age"]
     return lastfm / total, listenbrainz / total, age / total
 
