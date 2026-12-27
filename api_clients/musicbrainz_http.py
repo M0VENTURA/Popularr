@@ -187,21 +187,36 @@ def _compact_params(params: dict[str, Any] | None) -> dict[str, Any]:
 def _lookup_result_count(payload: Any) -> int:
     if not isinstance(payload, dict) or not payload:
         return 0
-    for key in (
+    # A single-release response has ``media`` at the top level. Check it FIRST:
+    # release payloads can also carry an empty ``genres: []`` list, and the
+    # old loop returned that 0 before ever reaching the tracklist — every
+    # successful ``release/{id}`` fetch logged ``results=0``.
+    media = payload.get("media")
+    if isinstance(media, list):
+        total = 0
+        for medium in media:
+            if not isinstance(medium, dict):
+                continue
+            tracks = medium.get("tracks")
+            if isinstance(tracks, list):
+                total += len(tracks)
+            else:
+                try:
+                    total += int(medium.get("track-count") or 0)
+                except (TypeError, ValueError):
+                    pass
+        return total
+    search_keys = (
         "releases", "release-groups", "recordings", "artists", "works",
         "labels", "places", "events", "series", "areas", "genres",
         "instruments",
-    ):
+    )
+    for key in search_keys:
         value = payload.get(key)
-        if isinstance(value, list):
+        if isinstance(value, list) and value:
             return len(value)
-    media = payload.get("media")
-    if isinstance(media, list):
-        return sum(
-            len(medium.get("tracks") or [])
-            for medium in media
-            if isinstance(medium, dict)
-        )
+    if any(key in payload for key in search_keys):
+        return 0
     if payload.get("id"):
         return 1
     return len(payload)

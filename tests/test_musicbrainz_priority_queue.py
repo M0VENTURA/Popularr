@@ -172,6 +172,27 @@ def test_compare_does_not_fail_fast_on_a_background_opened_breaker(monkeypatch):
     assert "timed out; try again shortly" not in error
 
 
+class TestLookupResultCount:
+    def test_release_payload_counts_media_tracks_not_empty_genres(self):
+        from api_clients.musicbrainz_http import _lookup_result_count
+
+        release = {
+            "id": "rel-1",
+            "genres": [],
+            "media": [
+                {"tracks": [{"id": "t1"}, {"id": "t2"}]},
+                {"tracks": [{"id": "t3"}]},
+            ],
+        }
+        assert _lookup_result_count(release) == 3
+
+    def test_empty_search_results_still_count_zero(self):
+        from api_clients.musicbrainz_http import _lookup_result_count
+
+        assert _lookup_result_count({"releases": []}) == 0
+        assert _lookup_result_count({"release-groups": [{"id": "rg"}]}) == 1
+
+
 class TestBackgroundReleaseDiscoveryPriority:
     def test_discovery_drops_to_the_lowest_tier_only_in_background(self):
         from services.foreground_priority import (

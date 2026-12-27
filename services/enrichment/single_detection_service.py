@@ -61,6 +61,7 @@ logger = structlog.get_logger(__name__)
 _CACHE_LOCK = threading.Lock()
 _lb_artist_context_cache: dict[str, dict[str, Any]] = {}
 _mb_single_rg_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_mb_single_rg_inflight: dict[str, threading.Event] = {}
 _MB_SINGLE_RG_CACHE_MAX = 4000
 _MB_SINGLE_RG_CACHE_TTL_SECONDS = 6 * 60 * 60
 _album_track_count_cache: dict[tuple[str, str], int] = {}
@@ -365,6 +366,15 @@ def _is_promo_only_group(group: dict[str, Any]) -> bool:
     return bool(statuses) and all(s == "promotion" for s in statuses)
 
 
+def _release_group_is_single_or_ep(group: Any) -> bool:
+    if not isinstance(group, dict):
+        return False
+    primary = str(
+        group.get("primary-type") or group.get("primary_type") or ""
+    ).strip().casefold()
+    return primary in {"single", "ep"}
+
+
 def _mb_search_cache_is_clean(drops_before: int) -> bool:
     try:
         from api_clients import musicbrainz_http as _mb
@@ -387,31 +397,53 @@ def _cached_mb_release_group_search(query: str, limit: int, mb_client: Any) -> l
             if now - cached_at < _MB_SINGLE_RG_CACHE_TTL_SECONDS:
                 return [dict(item) for item in found if isinstance(item, dict)]
             _mb_single_rg_cache.pop(query, None)
+        inflight = _mb_single_rg_inflight.get(query)
+        if inflight is None:
+            inflight = threading.Event()
+            _mb_single_rg_inflight[query] = inflight
+            leader = True
+        else:
+            leader = False
 
-    try:
-        from api_clients import musicbrainz_http as _mb
-
-        drops_before = int(_mb.circuit_drop_count() or 0)
-    except Exception:
-        drops_before = 0
-
-    try:
-        found = mb_client.search_release_groups(query, limit=limit) or []
-    except Exception:
+    if not leader:
+        # Another thread/request is already asking MusicBrainz the same
+        # question; wait for its answer instead of stacking a duplicate row.
+        inflight.wait(timeout=60.0)
+        with _CACHE_LOCK:
+            cached = _mb_single_rg_cache.get(query)
+            if cached is not None:
+                return [dict(item) for item in cached[1] if isinstance(item, dict)]
         return []
 
-    if not _mb_search_cache_is_clean(drops_before):
-        return found
+    try:
+        try:
+            from api_clients import musicbrainz_http as _mb
 
-    stored = [dict(item) for item in found if isinstance(item, dict)]
-    with _CACHE_LOCK:
-        _mb_single_rg_cache[query] = (time.monotonic(), stored)
-        while len(_mb_single_rg_cache) >= _MB_SINGLE_RG_CACHE_MAX:
-            try:
-                _mb_single_rg_cache.pop(next(iter(_mb_single_rg_cache)))
-            except (StopIteration, KeyError):
-                break
-    return stored
+            drops_before = int(_mb.circuit_drop_count() or 0)
+        except Exception:
+            drops_before = 0
+
+        try:
+            found = mb_client.search_release_groups(query, limit=limit) or []
+        except Exception:
+            return []
+
+        if not _mb_search_cache_is_clean(drops_before):
+            return found
+
+        stored = [dict(item) for item in found if isinstance(item, dict)]
+        with _CACHE_LOCK:
+            _mb_single_rg_cache[query] = (time.monotonic(), stored)
+            while len(_mb_single_rg_cache) >= _MB_SINGLE_RG_CACHE_MAX:
+                try:
+                    _mb_single_rg_cache.pop(next(iter(_mb_single_rg_cache)))
+                except (StopIteration, KeyError):
+                    break
+        return stored
+    finally:
+        with _CACHE_LOCK:
+            _mb_single_rg_inflight.pop(query, None)
+        inflight.set()
 
 
 def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
@@ -433,6 +465,12 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
         import time as _time
         _MB_BUDGET_S = 45.0
         _mb_deadline = _time.monotonic() + _MB_BUDGET_S
+        try:
+            from api_clients import musicbrainz_http as _mb
+
+            _mb_drops_before = int(_mb.circuit_drop_count() or 0)
+        except Exception:
+            _mb_drops_before = 0
 
         def _within_budget() -> bool:
             return _time.monotonic() < _mb_deadline
@@ -518,22 +556,33 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
                 target = normalize_title_for_lookup(clean_title)
                 lucene_title = normalize_title_for_lucene_query(clean_title)
                 candidates: list[dict[str, Any]] = []
-                for _pt in ("single", "ep"):
-                    if not _within_budget():
-                        break
-                    _found = _cached_mb_release_group_search(
-                        f'arid:{artist_mbid} AND primarytype:{_pt} '
-                        f'AND releasegroup:"{escape_lucene_special_chars(lucene_title)}"',
-                        limit=25,
-                        mb_client=mb_client,
-                    )
-                    if not _found:
+                # One artist+title query instead of separate single/EP queries;
+                # the primary type is filtered locally. This halves release-group
+                # traffic for every non-single album track.
+                _found = _cached_mb_release_group_search(
+                    f'arid:{artist_mbid} AND releasegroup:"{escape_lucene_special_chars(lucene_title)}"',
+                    limit=25,
+                    mb_client=mb_client,
+                )
+                candidates += [
+                    group for group in _found
+                    if _release_group_is_single_or_ep(group)
+                ]
+                if not candidates and _mb_search_cache_is_clean(_mb_drops_before):
+                    for _pt in ("single", "ep"):
+                        if not _within_budget() or not _mb_search_cache_is_clean(_mb_drops_before):
+                            break
                         _found = _cached_mb_release_group_search(
                             f"arid:{artist_mbid} AND primarytype:{_pt}", limit=100,
                             mb_client=mb_client,
                         )
-                    candidates += _found
-                    
+                        candidates += [
+                            group for group in _found
+                            if _release_group_is_single_or_ep(group)
+                        ]
+                        if not candidates and not _mb_search_cache_is_clean(_mb_drops_before):
+                            break
+
                 for group in candidates:
                     rg_title = str(group.get("title") or "")
                     if not edition_annotations_compatible(title, rg_title):
@@ -552,7 +601,7 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
             except Exception as exc:
                 logger.debug("Artist-scoped MB single lookup failed", artist=artist, track=title, error=str(exc))
 
-        if not matched and _within_budget():
+        if not matched and _within_budget() and _mb_search_cache_is_clean(_mb_drops_before):
             from services.enrichment.musicbrainz_service import get_shared_mb_service
             svc = get_shared_mb_service()
             matched = bool(svc.is_single(clean_title, artist, album_track_count=album_track_count))

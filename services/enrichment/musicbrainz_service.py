@@ -2683,6 +2683,12 @@ _RELEASE_FETCH_INC = (
     "+isrcs"
 )
 
+#: Album-level identity only: no recordings, work/recording relations or ISRCs.
+#: The metadata heal needs release/group/label/format identity and years, not
+#: the full recording graph — asking for the full payload made each heal lookup
+#: heavy enough to occupy the MB queue for tens of seconds and draw 503s.
+_RELEASE_IDENTITY_INC = "artist-credits+release-groups+media+labels+genres"
+
 
 def _fetch_raw_release(release_id: str, client: Any = None) -> dict[str, Any] | None:
     client_obj = client or get_shared_mb_client()
@@ -2766,6 +2772,54 @@ def fetch_musicbrainz_release_metadata(release_id: str) -> dict[str, Any] | None
     if isinstance(flattened, dict) and flattened.get("tracks"):
         release_payload_cache.store_release_payload(release_id, flattened)
     return flattened
+
+
+def fetch_musicbrainz_release_identity(release_id: str) -> dict[str, Any] | None:
+    """Album-level release identity WITHOUT the recording graph.
+
+    Used by the queue metadata heal, which only reconciles album-scoped fields
+    (release/group ids, label, catalogue number, barcode, format, dates). A
+    cached full payload is reused when present; otherwise this issues a much
+    lighter ``release/{id}`` request and does NOT store it in the full-payload
+    cache (that cache's contract requires a tracklist).
+    """
+    release_id = str(release_id or "").strip()
+    if not release_id:
+        return None
+
+    from db.repositories import release_payload_cache
+
+    cached = release_payload_cache.get_cached_release_payload(release_id)
+    if cached is not None:
+        return cached
+    stale = release_payload_cache.get_cached_release_payload(
+        release_id, max_age_seconds=None
+    )
+    if stale is None:
+        stale = release_payload_cache.get_cached_release_payload_by_group(
+            release_id, max_age_seconds=None
+        )
+
+    try:
+        client = get_shared_mb_client()
+        raw = _call_with_heartbeat(
+            "release.fetch_identity",
+            client.get,
+            f"release/{release_id}",
+            params={"fmt": "json", "inc": _RELEASE_IDENTITY_INC},
+            log_context={"release_id": release_id},
+        )
+    except Exception as exc:
+        Logger.debug(
+            "Release identity fetch failed; using stale cache if available",
+            release_id=release_id,
+            error=_error(exc),
+        )
+        return stale
+
+    if not isinstance(raw, dict) or not raw.get("id"):
+        return stale
+    return _flatten_release(raw, release_id)
 
 
 def _join_genre_names(raw: Any) -> str:

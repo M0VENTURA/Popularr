@@ -258,6 +258,28 @@ def test_startup_heal_defers_while_a_scan_runs(monkeypatch) -> None:
     assert calls and calls[0]["limit"] == 5
 
 
+def test_background_heal_uses_the_lowest_musicbrainz_priority(monkeypatch) -> None:
+    from services.downloads import download_metadata_heal_service as heal_mod
+    from services.foreground_priority import (
+        PRIORITY_BACKGROUND_RELEASE_DISCOVERY,
+        current_priority,
+    )
+
+    seen: list[int] = []
+    monkeypatch.setattr(
+        heal_mod,
+        "heal_queue_metadata",
+        lambda **kwargs: seen.append(current_priority()) or {"healed": 0},
+    )
+    monkeypatch.setattr(
+        "services.scanning.scan_activity.scan_is_running", lambda: False
+    )
+
+    heal_mod.heal_queue_metadata_when_idle(limit=5)
+
+    assert seen == [PRIORITY_BACKGROUND_RELEASE_DISCOVERY]
+
+
 def test_startup_heal_skips_when_the_scan_outlasts_the_wait(monkeypatch) -> None:
     from services.downloads import download_metadata_heal_service as heal_mod
 

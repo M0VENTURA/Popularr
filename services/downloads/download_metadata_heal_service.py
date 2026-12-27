@@ -358,10 +358,10 @@ def _reference_identity(
     if release_mbid:
         try:
             from services.enrichment.musicbrainz_service import (
-                fetch_musicbrainz_release_metadata,
+                fetch_musicbrainz_release_identity,
             )
 
-            release = fetch_musicbrainz_release_metadata(release_mbid)
+            release = fetch_musicbrainz_release_identity(release_mbid)
         except Exception as exc:
             logger.debug(
                 "[HEAL] MusicBrainz release fetch failed — row values only",
@@ -872,12 +872,17 @@ def heal_queue_metadata_when_idle(
             )
             return None
 
-    return heal_queue_metadata(
-        dry_run=dry_run,
-        limit=limit,
-        queue_ids=queue_ids,
-        yield_to_scans=True,
-    )
+    from services.foreground_priority import lowest_priority_if_background
+
+    # Background heal must yield the single MusicBrainz slot to scans and
+    # single detection, not compete with them at the default background tier.
+    with lowest_priority_if_background():
+        return heal_queue_metadata(
+            dry_run=dry_run,
+            limit=limit,
+            queue_ids=queue_ids,
+            yield_to_scans=True,
+        )
 
 
 def heal_on_startup() -> dict[str, Any] | None:

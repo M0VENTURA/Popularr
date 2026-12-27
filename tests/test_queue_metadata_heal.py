@@ -198,7 +198,7 @@ def mb(monkeypatch):
 
     import services.enrichment.musicbrainz_service as mbs
 
-    monkeypatch.setattr(mbs, "fetch_musicbrainz_release_metadata", _fake_fetch)
+    monkeypatch.setattr(mbs, "fetch_musicbrainz_release_identity", _fake_fetch)
     return calls
 
 
@@ -346,6 +346,62 @@ def _heal(**kwargs):
 # ---------------------------------------------------------------------------
 # Dry run
 # ---------------------------------------------------------------------------
+
+def test_release_identity_fetch_skips_the_recording_graph(monkeypatch) -> None:
+    from db.repositories import release_payload_cache
+    from services.enrichment import musicbrainz_service as mbs
+
+    calls: list[tuple[str, dict]] = []
+
+    class _Client:
+        def get(self, endpoint, params=None, timeout=None):
+            calls.append((endpoint, dict(params or {})))
+            return {
+                "id": RELEASE_A,
+                "title": "Dummy",
+                "date": "1994-08-22",
+                "status": "Official",
+                "artist-credit": [
+                    {"name": "Portishead", "artist": {"id": "artist-a", "name": "Portishead"}}
+                ],
+                "release-group": {
+                    "id": GROUP_A,
+                    "primary-type": "Album",
+                    "first-release-date": "1994-08-22",
+                },
+                "media": [{"format": "CD", "track-count": 11}],
+                "label-info": [
+                    {"catalog-number": "A-CAT", "label": {"name": "Go! Beat"}}
+                ],
+                "release-events": [
+                    {"date": "1994-08-22", "area": {"name": "GB"}}
+                ],
+            }
+
+    monkeypatch.setattr(mbs, "get_shared_mb_client", lambda: _Client())
+    monkeypatch.setattr(
+        release_payload_cache, "get_cached_release_payload", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        release_payload_cache, "get_cached_release_payload_by_group",
+        lambda *a, **k: None,
+    )
+
+    payload = mbs.fetch_musicbrainz_release_identity(RELEASE_A)
+
+    assert calls and calls[0][0] == f"release/{RELEASE_A}"
+    inc = calls[0][1].get("inc", "")
+    assert "recordings" not in inc
+    assert "work-rels" not in inc
+    assert "recording-level-rels" not in inc
+    assert payload is not None
+    assert payload["release_group_mbid"] == GROUP_A
+    assert payload["catalognumber"] == "A-CAT"
+    assert payload["recordlabel"] == "Go! Beat"
+    assert payload["media"] == "CD"
+    assert payload["original_year"] == "1994"
+    assert payload["release_year"] == 1994
+
 
 def test_dry_run_reports_drift_without_writing(mb, tag_writes) -> None:
     _add_track(track_id="t1", title="Mysterons", file_path="/music/Dummy/01.mp3")
@@ -609,7 +665,7 @@ def test_an_unreachable_musicbrainz_never_relabels_the_original_year(
     def _unreachable(release_mbid):
         raise RuntimeError("MusicBrainz is down")
 
-    monkeypatch.setattr(mbs, "fetch_musicbrainz_release_metadata", _unreachable)
+    monkeypatch.setattr(mbs, "fetch_musicbrainz_release_identity", _unreachable)
 
     # The track's ORIGINAL year is 1997 in its current state; the queued row's
     # EDITION year is 1994.
@@ -713,7 +769,7 @@ def test_a_group_id_is_resolved_to_a_real_release(
     def _fake_fetch(release_mbid: str):
         return dict(MB_RELEASE_A) if release_mbid == RELEASE_A else None
 
-    monkeypatch.setattr(mbs, "fetch_musicbrainz_release_metadata", _fake_fetch)
+    monkeypatch.setattr(mbs, "fetch_musicbrainz_release_identity", _fake_fetch)
 
     result = _heal()
 
