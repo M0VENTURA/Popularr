@@ -1622,6 +1622,12 @@ def rate_library(
         result.rating_mode = (
             "VA_ABSOLUTE" if result.va_mode else choose_rating_mode(row, cfg).value
         )
+        if result.rating_mode == "ARTIST_ALBUM":
+            _row_meta = album_meta.get(key) or {}
+            if result.album_tier is None:
+                result.album_tier = _row_meta.get("tier")
+            if result.album_strength is None:
+                result.album_strength = _row_meta.get("strength")
         result.lb_sample_confidence = row.get("_v2_lb_reliability")
         result.shrunk_catalogue_percentile = row.get("_v2_catalogue_pct_shrunk")
         result.album_percentile_status = (
@@ -1671,6 +1677,38 @@ def rate_library(
             },
         )
 
+    # ── Duplicate canonical core rows ───────────────────────────────────
+    # Two rows of the same canonical song in one album group (e.g. two
+    # editions merged under the same album title) occupy ONE cap position.
+    # Mark the non-canonical copies non-core so they neither consume a 5★/4★
+    # slot nor trip DUPLICATE_CANONICAL_CAP; they inherit the canonical copy's
+    # final stars at the end.
+    duplicate_core_representatives: dict[str, str] = {}
+    for key, group in album_groups.items():
+        by_song: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for row in group:
+            rid = track_id(row)
+            result = results.get(rid)
+            if result is None or not result.is_core_track:
+                continue
+            song = str(result.canonical_song_id or canonical_song_id(row) or "").strip()
+            if song:
+                by_song[song].append(row)
+        for rows_for_song in by_song.values():
+            if len(rows_for_song) <= 1:
+                continue
+            representative = choose_canonical(rows_for_song)
+            representative_id = track_id(representative)
+            for row in rows_for_song:
+                rid = track_id(row)
+                if rid == representative_id:
+                    continue
+                duplicate = results.get(rid)
+                if duplicate is None:
+                    continue
+                duplicate.is_core_track = False
+                duplicate_core_representatives[rid] = representative_id
+
     # ── 5★ candidates and album slots ───────────────────────────────────
     for key, group in album_groups.items():
         meta = album_meta[key]
@@ -1681,6 +1719,8 @@ def rate_library(
             rid = track_id(row)
             result = results.get(rid)
             if result is None or result.preserved or not result.coverage_ok:
+                continue
+            if rid in duplicate_core_representatives:
                 continue
             if result.va_mode or result.single_artist_compilation:
                 continue
@@ -1749,6 +1789,8 @@ def rate_library(
                     result = results.get(track_id(row))
                     if result is None or result.preserved or not result.coverage_ok:
                         continue
+                    if track_id(row) in duplicate_core_representatives:
+                        continue
                     if result.va_mode or result.single_artist_compilation:
                         continue
                     _row_artist = catalogue_artist(row, cfg).casefold()
@@ -1792,6 +1834,7 @@ def rate_library(
             result.va_mode
             or result.single_artist_compilation
             or result.five_star_slot_rank is not None
+            or rid in duplicate_core_representatives
         ):
             continue
         cat = result.catalogue_percentile
@@ -1857,6 +1900,35 @@ def rate_library(
                 # The single-only path: eligible for the +0..+2 exception.
                 result.single_exception = True
             result.tokens.append("HIGH_SINGLE_FLOOR")
+
+    # ── Hysteresis (SPEC §23): V2 → V2 recalculation only ───────────────
+    # Runs BEFORE the hard album caps: it may retain/promote a star, but the
+    # album's 5★ / 4★+ ceilings must still be the final authority. Applied
+    # after the caps it could re-introduce a 5★ or 4★ beyond the ceiling.
+    for row in prepared:
+        rid = track_id(row)
+        result = results.get(rid)
+        if result is None or result.preserved or not result.coverage_ok:
+            continue
+        if rid in duplicate_core_representatives:
+            continue
+        if result.va_mode or result.single_artist_compilation:
+            continue
+        previous = _as_int(_get(row, "stars"), 0)
+        previous_version = _as_int(_get(row, "rating_engine_version"), 0)
+        if previous < 1 or previous_version != 2:
+            continue
+        adjusted = hysteresis_stars(
+            previous,
+            int(result.stars),
+            result.catalogue_percentile,
+            cfg,
+            previous_engine_version=previous_version,
+        )
+        if adjusted != result.stars:
+            result.stars = adjusted
+            result.tokens.append("HYSTERESIS")
+            result.demotion_reason = result.demotion_reason or "HYSTERESIS"
 
     # ── Album-size upper-tier caps ──────────────────────────────────────
     for key, group in album_groups.items():
@@ -1952,29 +2024,6 @@ def rate_library(
             result.upper_tier_max = cap + min(
                 sum(1 for r in fours if r.single_exception), max_exceptions
             )
-
-    # ── Hysteresis (SPEC §23): V2 → V2 recalculation only ───────────────
-    for row in prepared:
-        result = results.get(track_id(row))
-        if result is None or result.preserved or not result.coverage_ok:
-            continue
-        if result.va_mode or result.single_artist_compilation:
-            continue
-        previous = _as_int(_get(row, "stars"), 0)
-        previous_version = _as_int(_get(row, "rating_engine_version"), 0)
-        if previous < 1 or previous_version != 2:
-            continue
-        adjusted = hysteresis_stars(
-            previous,
-            int(result.stars),
-            result.catalogue_percentile,
-            cfg,
-            previous_engine_version=previous_version,
-        )
-        if adjusted != result.stars:
-            result.stars = adjusted
-            result.tokens.append("HYSTERESIS")
-            result.demotion_reason = result.demotion_reason or "HYSTERESIS"
 
     # ── Live penalty ────────────────────────────────────────────────────
     for row in prepared:
@@ -2179,6 +2228,31 @@ def rate_library(
         result = results.get(track_id(row))
         if result is not None:
             apply_short_track_cap(result, row)
+
+    # Duplicate canonical copies inherit the canonical row's final rating so
+    # both library rows show the same song verdict. A preserved (user) rating
+    # on the duplicate is not overwritten.
+    for duplicate_id, representative_id in duplicate_core_representatives.items():
+        duplicate = results.get(duplicate_id)
+        representative = results.get(representative_id)
+        if duplicate is None or representative is None or duplicate.preserved:
+            continue
+        duplicate.stars = representative.stars
+        duplicate.base_star = representative.base_star
+        duplicate.catalogue_percentile = representative.catalogue_percentile
+        duplicate.album_percentile = representative.album_percentile
+        duplicate.adjusted_score = representative.adjusted_score
+        duplicate.album_strength = representative.album_strength
+        duplicate.album_tier = representative.album_tier
+        duplicate.five_star_route = representative.five_star_route
+        duplicate.five_star_slot_rank = representative.five_star_slot_rank
+        duplicate.five_star_candidate = representative.five_star_candidate
+        duplicate.single_exception = representative.single_exception
+        duplicate.upper_tier_rank = representative.upper_tier_rank
+        duplicate.upper_tier_count = representative.upper_tier_count
+        duplicate.upper_tier_max = representative.upper_tier_max
+        duplicate.tokens = list(representative.tokens) + ["DUPLICATE_CANONICAL_COPY"]
+        duplicate.demotion_reason = representative.demotion_reason
 
     # Re-attach migration provenance AFTER every rule. The 4★/cap phases REPLACE
     # ``tokens`` rather than appending, so a token added when the row was first

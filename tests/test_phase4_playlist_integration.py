@@ -100,6 +100,20 @@ class TestSelectionAndHash:
         ids = {r["id"] for r in result["selected"]}
         assert "b1" in ids and "a5" not in ids
 
+    def test_duplicate_canonical_song_is_selected_once(self):
+        from services.playlists.playlist_integration import select_top_tracks
+
+        rows = [
+            self._row("first", 5, artist="A", canonical="song-1"),
+            self._row("duplicate", 5, artist="B", canonical="song-1"),
+            self._row("other", 4, artist="C", canonical="song-2"),
+        ]
+        result = select_top_tracks(rows, max_tracks=2)
+        ids = [r["id"] for r in result["selected"]]
+        assert len(ids) == 2
+        assert sum(1 for i in ("first", "duplicate") if i in ids) == 1
+        assert result["diagnostics"]["excluded_canonical_duplicate_count"] == 1
+
     def test_playlist_hash_is_order_independent(self):
         from services.playlists.playlist_integration import playlist_input_hash
 

@@ -4082,6 +4082,22 @@ def _sync_essential_playlist(
         )
     ]
 
+    # A track whose FINAL genres hold only performance/seasonal markers (Cover,
+    # Live, Christmas, …) has no musical genre. Keep it out of a best-of rather
+    # than letting a marker-only tag fill a slot.
+    try:
+        from services.enrichment.genre_aggregation_service import (
+            playlist_pool_genres,
+        )
+
+        rows = [
+            row for row in rows
+            if not str(row.get("genres") or "").strip()
+            or playlist_pool_genres(row.get("genres"))
+        ]
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("Essential marker filter unavailable", error=str(exc))
+
     # ⭐ STEP 2 — DROP LIVE / REMIX / ACOUSTIC / DEMO TAKES, unless the take is a
     # HIGH-CONFIDENCE SINGLE.
     #

@@ -346,6 +346,56 @@ class TestRateLibrary:
         cfg = _cfg(compilations={"actual_track_artist_catalogue": False})
         assert catalogue_artist(row, cfg) == "Michael Franti & Spearhead"
 
+    def test_hysteresis_runs_before_album_caps(self, monkeypatch):
+        from services.popularity.rating_v2 import engine
+
+        monkeypatch.setattr(
+            engine,
+            "hysteresis_stars",
+            lambda previous, proposed, cat, cfg, previous_engine_version=None: (
+                5 if previous == 5 else proposed
+            ),
+        )
+        rows = [
+            _row(
+                str(i),
+                listens=100_000 - i * 5_000,
+                users=10_000 - i * 500,
+                stars=5,
+                rating_engine_version=2,
+            )
+            for i in range(10)
+        ]
+        cfg = _cfg()
+        results = rate_library(rows, cfg)
+        five = sum(1 for result in results.values() if result.stars == 5)
+        assert five <= 4, "album caps must remain the final authority"
+        assert any("FIVE_STAR_CAP" in result.reason for result in results.values())
+
+    def test_duplicate_canonical_copies_share_one_cap_slot(self):
+        rows = [
+            _row("hit", album="LP", title="Hit", listens=900_000, users=90_000),
+            _row("hit-copy", album="LP", title="Hit", listens=900_000, users=90_000),
+            _row("two", album="LP", title="Two", listens=500_000, users=50_000),
+            _row("three", album="LP", title="Three", listens=300_000, users=30_000),
+            _row("four", album="LP", title="Four", listens=100_000, users=10_000),
+            _row("five", album="LP", title="Five", listens=50_000, users=5_000),
+        ]
+        results = rate_library(rows, _cfg())
+        core = [result for result in results.values() if result.is_core_track]
+        assert sum(1 for result in core if result.canonical_song_id == results["hit"].canonical_song_id) == 1
+        assert results["hit-copy"].stars == results["hit"].stars
+
+    def test_preserved_rows_keep_the_album_tier(self):
+        rows = [
+            _row("1", listens=0, users=0, stars=4),
+            _row("2", listens=0, users=0, stars=4),
+            _row("3", listens=0, users=0, stars=4),
+        ]
+        results = rate_library(rows, _cfg())
+        assert all(result.preserved for result in results.values())
+        assert all(result.album_tier for result in results.values())
+
     def test_upper_tier_cap_demotes_extra_fours(self):
         # 5-track album: cap is 2, but three tracks clear the 4★ percentiles.
         rows = [

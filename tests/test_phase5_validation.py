@@ -146,7 +146,7 @@ class TestPlaylistInvariants:
         db_session.execute(text("DELETE FROM playlists WHERE playlist_id = 'pl-inv'"))
         _seed(db_session, "selected-4", stars=4, genre="Metal")
         _seed(db_session, "omitted-5", stars=5, genre="Metal")
-        _seed(db_session, "marker", stars=5, genre="Metal, Live")
+        _seed(db_session, "marker", stars=5, genre="Live")
         db_session.execute(text(
             "INSERT INTO playlists (playlist_id, name, source, type, song_count,"
             " managed_type) VALUES ('pl-inv', 'Metal - Top Tracks', 'navidrome',"
@@ -162,6 +162,98 @@ class TestPlaylistInvariants:
         assert report["lower_star_selected_while_eligible_higher_star_available"]
         assert report["core_genre_marker_leakage"]
         assert report["hard_violations"] > 0
+
+    def test_a_music_track_with_a_marker_extra_is_not_marker_leakage(self, db_session):
+        """Markers are extras on ``genres``; only marker-only tracks leak."""
+        db_session.execute(text("DELETE FROM tracks"))
+        db_session.execute(text("DELETE FROM playlist_entries"))
+        db_session.execute(text("DELETE FROM playlists"))
+        _seed(db_session, "rock-cover", stars=5, genre="Metal, Live")
+        db_session.execute(text(
+            "INSERT INTO playlists (playlist_id, name, source, type, song_count,"
+            " managed_type) VALUES ('pl-mark', 'Metal - Top Tracks', 'navidrome',"
+            " 'playlist', 1, 'genre')"
+        ))
+        db_session.execute(text(
+            "INSERT INTO playlist_entries (playlist_id, track_id, position)"
+            " VALUES ('pl-mark', 'rock-cover', 1)"
+        ))
+        db_session.commit()
+        report = p5.validate_playlist_invariants()
+        assert report["core_genre_marker_leakage"] == []
+
+    def test_a_holiday_only_track_is_not_leakage_in_a_christmas_list(self, db_session):
+        db_session.execute(text("DELETE FROM tracks"))
+        db_session.execute(text("DELETE FROM playlist_entries"))
+        db_session.execute(text("DELETE FROM playlists"))
+        _seed(db_session, "noel", stars=5, genre="Christmas")
+        db_session.execute(text(
+            "INSERT INTO playlists (playlist_id, name, source, type, song_count,"
+            " managed_type) VALUES ('pl-xmas', 'Christmas - Top Tracks', 'navidrome',"
+            " 'playlist', 1, 'genre')"
+        ))
+        db_session.execute(text(
+            "INSERT INTO playlist_entries (playlist_id, track_id, position)"
+            " VALUES ('pl-xmas', 'noel', 1)"
+        ))
+        db_session.commit()
+        report = p5.validate_playlist_invariants()
+        assert report["core_genre_marker_leakage"] == []
+
+    def test_various_artists_uses_the_performer_for_the_artist_cap(
+        self, db_session, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "helpers.config_helpers.get_playlists_config",
+            lambda: {"genre_playlists_max_per_artist": 1},
+        )
+        db_session.execute(text("DELETE FROM tracks"))
+        db_session.execute(text("DELETE FROM playlist_entries"))
+        db_session.execute(text("DELETE FROM playlists"))
+        for index, artist in enumerate(("Artist One", "Artist Two")):
+            _seed(db_session, f"va-{index}", stars=5, genre="Metal")
+            db_session.execute(
+                text("UPDATE tracks SET album_artist = 'Various Artists', artist = :a"
+                     " WHERE id = :id"),
+                {"a": artist, "id": f"va-{index}"},
+            )
+        db_session.execute(text(
+            "INSERT INTO playlists (playlist_id, name, source, type, song_count,"
+            " managed_type) VALUES ('pl-va', 'Metal - Top Tracks', 'navidrome',"
+            " 'playlist', 2, 'genre')"
+        ))
+        for position, track_id in enumerate(("va-0", "va-1"), start=1):
+            db_session.execute(text(
+                "INSERT INTO playlist_entries (playlist_id, track_id, position)"
+                " VALUES ('pl-va', :id, :pos)"
+            ), {"id": track_id, "pos": position})
+        db_session.commit()
+
+        report = p5.validate_playlist_invariants()
+        assert report["artist_cap_violations"] == [], (
+            "Various Artists is not one act; cap on the performer"
+        )
+
+    def test_album_tier_uses_a_non_preserved_row(self):
+        cfg = get_rating_v2_config()
+        rows, results = [], {}
+        for index in range(8):
+            track_id = f"t{index}"
+            rows.append({"id": track_id, "artist": "A", "album": "LP",
+                         "album_artist": "A"})
+            results[track_id] = RatingV2Result(
+                track_id=track_id,
+                stars=5 if index < 3 else 3,
+                rating_mode="ARTIST_ALBUM",
+                is_core_track=True,
+                album_tier=None if index == 0 else "peak",
+                preserved=index == 0,
+            )
+        report = p5.validate_album_caps(rows, results, cfg)
+        assert not any(
+            v["violation"] == "FIVE_ABOVE_CEILING"
+            for v in report["violations"]
+        ), "peak allows 3 five-star slots; NOT_APPLICABLE would use the wrong ceiling"
 
 
 class TestDryRun:

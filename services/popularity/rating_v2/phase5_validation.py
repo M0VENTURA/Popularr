@@ -597,18 +597,41 @@ def _genre_tokens(value: Any) -> set[str]:
 def validate_playlist_invariants() -> dict[str, Any]:
     """SPEC Phase 4/4B hard invariants over generated playlist membership."""
     from services.playlists.playlist_integration import select_top_tracks
+    from services.enrichment.genre_aggregation_service import (
+        playlist_membership_genres,
+        playlist_pool_genres,
+    )
+    from services.popularity.stages.finalise_stage import (
+        _cap_artist_key,
+        _essential_percentile,
+        _essential_reach,
+        _pool_genre_key,
+        _row_artist_is_excluded,
+        _track_is_playlist_eligible,
+    )
 
     try:
-        from helpers.config_helpers import get_playlists_config
+        from helpers.config_helpers import (
+            get_excluded_playlist_artists,
+            get_playlists_config,
+        )
 
         cfg = get_playlists_config() or {}
+        excluded_artists = get_excluded_playlist_artists()
     except Exception:
         cfg = {}
+        excluded_artists = set()
     cap = int(cfg.get("genre_playlists_max_per_artist") or 0)
+
     with db_session() as session:
         rows = session.execute(text(
             "SELECT p.name, pe.track_id, COALESCE(t.stars, t.star_rating, 0) AS stars,"
-            " t.canonical_song_id, t.genres, COALESCE(t.album_artist, t.artist) AS artist"
+            " t.genres, t.artist, t.album_artist, t.title,"
+            " COALESCE(t.is_live, 0) AS is_live,"
+            " COALESCE(t.exclude_from_stats, FALSE) AS exclude_from_stats,"
+            " t.final_score, t.lastfm_listeners, t.listenbrainz_listens,"
+            " t.single_confidence, t.release_year, t.year, t.version_class,"
+            " t.canonical_song_id"
             " FROM playlist_entries pe"
             " JOIN playlists p ON p.playlist_id = pe.playlist_id"
             " LEFT JOIN tracks t ON t.id = pe.track_id"
@@ -618,22 +641,69 @@ def validate_playlist_invariants() -> dict[str, Any]:
         )).fetchall() or []
         candidates = session.execute(text(
             "SELECT id, COALESCE(stars, star_rating, 0) AS stars, genres,"
-            " COALESCE(album_artist, artist) AS artist"
+            " artist, album_artist, title, COALESCE(is_live, 0) AS is_live,"
+            " COALESCE(exclude_from_stats, FALSE) AS exclude_from_stats,"
+            " final_score, lastfm_listeners, listenbrainz_listens,"
+            " single_confidence, release_year, year, version_class,"
+            " canonical_song_id"
             " FROM tracks WHERE COALESCE(stars, star_rating, 0) >= 4"
         )).fetchall() or []
 
+    def _row_dict(record: Any) -> dict[str, Any]:
+        values = {
+            "id": str(record[0] or ""),
+            "stars": int(record[1] or 0),
+            "genres": record[2] or "",
+            "artist": record[3] or "",
+            "album_artist": record[4] or "",
+            "title": record[5] or "",
+            "is_live": bool(record[6]),
+            "exclude_from_stats": bool(record[7]),
+            "final_score": record[8],
+            "lastfm_listeners": record[9],
+            "listenbrainz_listens": record[10],
+            "single_confidence": record[11] or "",
+            "release_year": record[12],
+            "year": record[13],
+            "version_class": record[14] or "",
+            "canonical_song_id": record[15] or "",
+        }
+        values["raw_final_score"] = values["final_score"]
+        return values
+
     by_playlist: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for name, track_id, stars, canonical, genres, artist in rows:
-        by_playlist[str(name)].append({
-            "id": str(track_id), "stars": int(stars or 0),
-            "canonical_song_id": canonical, "genres": genres or "",
-            "artist": artist or "",
-        })
-    candidate_rows = [
-        {"id": str(r[0]), "stars": int(r[1] or 0), "genres": r[2] or "",
-         "artist": r[3] or ""}
-        for r in candidates
-    ]
+    for row in rows:
+        name, track_id = row[0], row[1]
+        if track_id is None:
+            by_playlist[str(name)].append({
+                "id": "", "stars": int(row[2] or 0), "canonical_song_id": None,
+                "genres": "", "artist": "", "album_artist": "",
+            })
+            continue
+        values = _row_dict((track_id, *row[2:]))
+        by_playlist[str(name)].append(values)
+    candidate_rows = [_row_dict(record) for record in candidates]
+
+    def _candidate_eligible(row: dict[str, Any]) -> bool:
+        if excluded_artists and _row_artist_is_excluded(row, excluded_artists):
+            return False
+        try:
+            return bool(_track_is_playlist_eligible(row))
+        except Exception:
+            return True
+
+    def _credit_matches(value: Any, artist_scope: str) -> bool:
+        raw = str(value or "").strip()
+        if not raw:
+            return False
+        if raw.casefold() == artist_scope:
+            return True
+        try:
+            from helpers.normalization_service import strip_guest_credit
+
+            return strip_guest_credit(raw).strip().casefold() == artist_scope
+        except Exception:
+            return False
 
     below, duplicates, cap_violations, marker_leaks, lower_star = [], [], [], [], []
     for name, members in by_playlist.items():
@@ -643,15 +713,22 @@ def validate_playlist_invariants() -> dict[str, Any]:
         seen: dict[str, list[str]] = defaultdict(list)
         artist_counts: Counter[str] = Counter()
         for member in members:
-            artist_counts[member["artist"]] += 1
+            artist_counts[_cap_artist_key(member)] += 1
             if member["canonical_song_id"]:
                 seen[str(member["canonical_song_id"])].append(member["id"])
             genre_tokens = _genre_tokens(member["genres"])
             is_decade = bool(re.match(r"^\d{4}s(?: -|$)", name))
-            leaked = set() if is_decade else (
+            is_seasonal = "christmas" in name.casefold() or "holiday" in name.casefold()
+            # Performance markers are extras on the FINAL genres value. They
+            # are leakage only when they are the track's ONLY genre (no
+            # musical pool genre remains), not when a Rock track also carries
+            # "Cover"/"Live". Seasonal lists legitimately hold holiday-only
+            # tracks, and Soundtrack/Comedy remain poolable genres.
+            core_genres = playlist_pool_genres(member["genres"])
+            leaked = set() if (is_decade or is_seasonal) else (
                 (genre_tokens & _MARKER_TOKENS) - _ALLOWED_MARKER_GENRES
             )
-            if leaked:
+            if leaked and not core_genres:
                 marker_leaks.append({
                     "playlist": name, "track_id": member["id"],
                     "markers": sorted(leaked),
@@ -665,28 +742,82 @@ def validate_playlist_invariants() -> dict[str, Any]:
                 {"playlist": name, "artist": artist, "count": count, "cap": cap}
                 for artist, count in artist_counts.items() if count > cap
             )
-        # Higher-star-first: simulate the same selection on the relevant pool.
+        # Higher-star-first: simulate the builder's relevant pool.
         member_ids = {member["id"] for member in members}
         if any(member["stars"] == 4 for member in members):
-            if name.endswith(" - Top Tracks"):
-                scope = name[: -len(" - Top Tracks")].casefold()
-                scope_candidates = [
-                    candidate for candidate in candidate_rows
-                    if scope in str(candidate["genres"] or "").casefold()
+            is_top_tracks = name.endswith(" - Top Tracks")
+            if is_top_tracks:
+                scope_name = name[: -len(" - Top Tracks")]
+                scope = scope_name.casefold()
+                scope_key = _pool_genre_key(scope_name)
+                scoped = []
+                for candidate in candidate_rows:
+                    if not _candidate_eligible(candidate):
+                        continue
+                    membership_keys = {
+                        _pool_genre_key(g) for g in playlist_membership_genres(
+                            candidate["genres"]
+                        )
+                    }
+                    if scope_key and scope_key in membership_keys:
+                        scoped.append(candidate)
+                floor = _essential_percentile(
+                    [_essential_reach(row) for row in scoped if _essential_reach(row) > 0],
+                    0.50,
+                )
+                if floor is not None:
+                    scoped = [
+                        row for row in scoped
+                        if _essential_reach(row) >= floor
+                    ]
+                pool = list(members) + [
+                    candidate for candidate in scoped
+                    if candidate["id"] not in member_ids
                 ]
+                selected = select_top_tracks(
+                    pool,
+                    max_tracks=len(members),
+                    max_per_artist=cap or None,
+                )
             else:
-                artist_scope = name[: -len(" - Essential Collection")].casefold()
-                scope_candidates = [
-                    candidate for candidate in candidate_rows
-                    if str(candidate["artist"] or "").casefold() == artist_scope
+                artist_scope = name[: -len(" - Essential Collection")].strip().casefold()
+                scoped = []
+                for candidate in candidate_rows:
+                    if not _candidate_eligible(candidate):
+                        continue
+                    if not (
+                        _credit_matches(candidate["album_artist"], artist_scope)
+                        or _credit_matches(candidate["artist"], artist_scope)
+                    ):
+                        continue
+                    scoped.append(candidate)
+                threshold = _essential_percentile(
+                    [
+                        _essential_reach(row) for row in scoped
+                        if _credit_matches(
+                            row.get("album_artist") or row.get("artist"),
+                            artist_scope,
+                        )
+                    ],
+                    0.80,
+                )
+                if threshold is not None:
+                    scoped = [
+                        row for row in scoped
+                        if str(row.get("single_confidence") or "").strip().casefold()
+                        in ("high", "user")
+                        or (_essential_reach(row) or 0.0) >= threshold
+                    ]
+                pool = list(members) + [
+                    candidate for candidate in scoped
+                    if candidate["id"] not in member_ids
                 ]
-            pool = list(members) + [
-                candidate for candidate in scope_candidates
-                if candidate["id"] not in member_ids
-            ]
-            selected = select_top_tracks(
-                pool, max_tracks=len(members), max_per_artist=cap or None,
-            )
+                # Essential Collections are one-artist best-ofs: no artist cap.
+                selected = select_top_tracks(
+                    pool,
+                    max_tracks=len(members),
+                    max_per_artist=None,
+                )
             omitted_five = [
                 row for row in selected["selected"]
                 if row["stars"] == 5 and row["id"] not in member_ids
@@ -855,7 +986,14 @@ def validate_album_caps(
         five = sum(1 for _, result in items if result.stars == 5)
         four = sum(1 for _, result in items if result.stars == 4)
         four_plus = five + four
-        tier = items[0][1].album_tier or "NOT_APPLICABLE"
+        # Preserved rows carry no album_tier of their own; take the first
+        # result that does (the group shares one album) instead of reading only
+        # items[0] and falling back to NOT_APPLICABLE, which used the wrong
+        # (normal) 5★ ceiling for every peak album whose first row was preserved.
+        tier = next(
+            (str(item[1].album_tier) for item in items if item[1].album_tier),
+            "NOT_APPLICABLE",
+        ).strip().lower()
         normal_ceiling = five_star_slots(core_count, tier, cfg)
         upper_ceiling = upper_tier_max(core_count, cfg)
         exceptions = sum(

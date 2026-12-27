@@ -57,9 +57,19 @@ def select_top_tracks(
         )
     )
     counts: dict[str, int] = {}
+    seen_canonical: set[str] = set()
     selected: list[Mapping[str, Any]] = []
     excluded: list[dict[str, Any]] = []
     for row in eligible:
+        canonical = str(_get(row, "canonical_song_id") or "").strip().casefold()
+        if canonical and canonical in seen_canonical:
+            excluded.append({
+                "id": str(_get(row, "id") or ""),
+                "reason": "CANONICAL_DUPLICATE",
+                "canonical_song_id": canonical,
+                "stars": int(_get(row, "stars") or 0),
+            })
+            continue
         artist = _artist_key(row)
         cap = int(max_per_artist or 0)
         if cap > 0 and counts.get(artist, 0) >= cap:
@@ -72,6 +82,8 @@ def select_top_tracks(
             continue
         selected.append(row)
         counts[artist] = counts.get(artist, 0) + 1
+        if canonical:
+            seen_canonical.add(canonical)
     if max_tracks:
         for row in selected[int(max_tracks):]:
             excluded.append({
@@ -101,6 +113,9 @@ def select_top_tracks(
         ),
         "excluded_artist_cap_count": sum(
             1 for entry in excluded if entry["reason"] == "ARTIST_CAP"
+        ),
+        "excluded_canonical_duplicate_count": sum(
+            1 for entry in excluded if entry["reason"] == "CANONICAL_DUPLICATE"
         ),
         "selected_ids": sorted(selected_ids),
         "exclusions": excluded,
