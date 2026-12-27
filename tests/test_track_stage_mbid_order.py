@@ -40,6 +40,42 @@ def test_a_zero_mbid_scoped_lb_count_falls_back_to_title_artist():
     assert "isrc=None" in window
 
 
+class TestLowListenBrainzFallback:
+    def test_zero_count_needs_fallback(self):
+        from services.popularity.stages.track_stage import _lb_needs_title_fallback
+
+        assert _lb_needs_title_fallback(
+            listenbrainz_listens=0, album_lb_listens=None
+        ) is True
+
+    def test_low_count_far_below_album_median_needs_fallback(self):
+        from services.popularity.stages.track_stage import _lb_needs_title_fallback
+
+        album = [36_691, 31_912, 27_392, 27_256, 22_999, 21_649, 20_943]
+        assert _lb_needs_title_fallback(
+            listenbrainz_listens=2, album_lb_listens=album
+        ) is True
+
+    def test_healthy_count_does_not_need_fallback(self):
+        from services.popularity.stages.track_stage import _lb_needs_title_fallback
+
+        album = [36_691, 31_912, 27_392, 27_256, 22_999, 21_649, 20_943]
+        assert _lb_needs_title_fallback(
+            listenbrainz_listens=22_999, album_lb_listens=album
+        ) is False
+
+    def test_single_fallback_mbid_replaces_a_wrong_one(self):
+        from services.popularity.stages.track_stage import _fallback_recording_mbid
+
+        assert _fallback_recording_mbid(
+            {"mbids": ["right-mbid"]}, "wrong-mbid"
+        ) == "right-mbid"
+        assert _fallback_recording_mbid(
+            {"mbids": ["a", "b"]}, "wrong-mbid"
+        ) == "wrong-mbid"
+        assert _fallback_recording_mbid({"mbids": []}, "wrong-mbid") == "wrong-mbid"
+
+
 def test_zero_or_forced_lb_bypasses_prefetched_counts():
     source = TRACK_STAGE.read_text(encoding="utf-8")
     block = source[source.index('_lb_source = "none"'):]

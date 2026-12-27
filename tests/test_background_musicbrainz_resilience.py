@@ -632,6 +632,28 @@ def test_album_type_stamp_only_written_when_lookup_completed(monkeypatch):
     assert "musicbrainz_albumtype_checked_at" not in tracks[0]
 
 
+def test_a_resolved_album_type_still_stamps_while_the_circuit_is_busy(monkeypatch):
+    """A lookup that returned a type IS complete, even if the circuit is open."""
+    from services.popularity.stages import album_stage
+
+    monkeypatch.setattr(
+        "services.metadata.album_lookup_skip_service.album_lookup_skip",
+        lambda *_a, **_k: False,
+    )
+    monkeypatch.setattr(
+        album_stage,
+        "_lookup_musicbrainz_album_type",
+        lambda *_a, **_k: ("album", "rg-1"),
+    )
+    import api_clients.musicbrainz_http as mb
+
+    monkeypatch.setattr(mb, "circuit_remaining_seconds", lambda: 30.0)
+    monkeypatch.setattr(mb, "circuit_drop_count", lambda: 0)
+    tracks = [{"title": "Track"}]
+    album_stage._resolve_album_type("Artist", "Album", None, None, tracks)
+    assert "musicbrainz_albumtype_checked_at" in tracks[0]
+
+
 def test_confirmed_empty_release_lookup_also_stamps_track_identity():
     from services.popularity.stages import track_stage
 

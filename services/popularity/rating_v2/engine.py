@@ -1022,10 +1022,25 @@ def rate_library(
         if is_various_artists_album(row, cfg):
             continue
         artist_groups[catalogue_artist(row, cfg).casefold()][canonical_key(row)].append(row)
-    canonical_rows: dict[tuple[str, str], dict[str, Any]] = {}
+    # ⭐ GROUP BY (CATALOGUE ARTIST, TITLE) BEFORE CHOOSING THE CANONICAL ROW.
+    #
+    # The inner keys carry the TRACK artist (``canonical_key(row)``), so a live
+    # or collaboration copy with a different credit but the same album artist
+    # lands under a second inner key. Assigning ``canonical_rows[(artist, title)]``
+    # once per inner key let the later key OVERWRITE the studio row, after which
+    # every copy resolved to the live copy's low percentile (Metallica's S&M2
+    # rows are credited "Metallica & San Francisco Symphony" with album_artist
+    # "Metallica" and plain titles). Merging all candidates for the catalogue
+    # title means ``choose_canonical`` compares them together and picks the
+    # studio copy.
+    _catalogue_candidates: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for artist, keys in artist_groups.items():
         for key, candidates in keys.items():
-            canonical_rows[(artist, key[1])] = choose_canonical(candidates)
+            _catalogue_candidates[(artist, key[1])].extend(candidates)
+    canonical_rows: dict[tuple[str, str], dict[str, Any]] = {
+        key: choose_canonical(candidates)
+        for key, candidates in _catalogue_candidates.items()
+    }
 
     # ── Age cohort medians (whole library) ───────────────────────────────
     age_cfg = cfg["age_normalisation"]
@@ -1105,8 +1120,10 @@ def rate_library(
     catalogue_pct_measured: dict[str, float] = {}
     catalogue_size_by_artist: dict[str, int] = {}
     artist_population: dict[str, list[float]] = {}
-    for artist, keys in artist_groups.items():
-        canonical = [canonical_rows[(artist, key[1])] for key in keys]
+    _canonical_by_artist: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for (artist, _title), row in canonical_rows.items():
+        _canonical_by_artist[artist].append(row)
+    for artist, canonical in _canonical_by_artist.items():
         values = [
             (track_id(row), float(row["_v2_age_signal"]))
             for row in canonical

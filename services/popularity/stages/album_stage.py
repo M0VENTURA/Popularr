@@ -2049,9 +2049,11 @@ def _resolve_album_type(
         )
     except Exception:
         _provider_outage = False
-    if not _provider_outage:
+    if not _provider_outage or mb_type:
         # A confirmed lookup that found no type/group is terminal for the
-        # completeness gate; an outage leaves the stamp untouched to retry.
+        # completeness gate; an outage leaves the stamp untouched to retry —
+        # unless this lookup actually resolved a type despite the circuit being
+        # busy, which IS a completed lookup.
         _stamp_album_lookup_checked(tracks)
     original_mb_type = mb_type
 

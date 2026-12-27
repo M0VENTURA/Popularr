@@ -124,6 +124,35 @@ class TestRateLibrary:
         assert results["1"].stars == 5
         assert "CATALOGUE_STANDOUT" in results["1"].reason
 
+    def test_live_copy_with_collab_credit_does_not_erase_catalogue_percentile(self):
+        """A different track-artist credit must not overwrite the studio copy.
+
+        S&M2 tracks are credited to "Metallica & San Francisco Symphony" while
+        album_artist is "Metallica" and their titles carry no "(Live)" marker.
+        Grouping canonical rows by (catalogue artist, title) before choosing one
+        keeps the studio track as the canonical row instead of letting the live
+        copy's low listen count overwrite its catalogue percentile.
+        """
+        rows = [
+            _row("studio", artist="Metallica", album="Master of Puppets",
+                 title="Master of Puppets", listens=2_000_000, users=100_000, stars=0,
+                 recording_mbid="rec-studio"),
+            _row("studio2", artist="Metallica", album="Master of Puppets",
+                 title="Welcome Home", listens=1_000_000, users=80_000, stars=0,
+                 recording_mbid="rec-studio2"),
+            _row("studio3", artist="Metallica", album="Master of Puppets",
+                 title="Battery", listens=800_000, users=70_000, stars=0,
+                 recording_mbid="rec-studio3"),
+            _row("live", artist="Metallica & San Francisco Symphony",
+                 album="S&M2", album_artist="Metallica",
+                 title="Master of Puppets", listens=400, users=50, stars=0,
+                 is_live=1, year=2020, recording_mbid="rec-live"),
+        ]
+        results = rate_library(rows, _cfg())
+        assert results["studio"].catalogue_percentile == 1.0
+        assert results["live"].catalogue_percentile == 1.0
+        assert results["studio"].stars == 5
+
     def test_missing_lb_preserves_existing_stars(self):
         rows = [
             _row("1", listens=0, users=0, stars=4),

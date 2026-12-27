@@ -179,3 +179,26 @@ class TestTheScanSummaryCountsItSeparately:
         )
         assert outcome == "failed"
         assert scan_log.playlist_outcome_summary()["failed"] == 1
+
+
+class TestALockRefusalIsRecordedAsFailed:
+    def test_lock_refusal_returns_failure_and_counts_it(self, monkeypatch):
+        """@locked returned None, so the body — and playlist_outcome — never ran."""
+        from contextlib import contextmanager
+
+        import services.catalogue_mutation_lock as lock
+        from helpers import scan_log
+        from services.popularity.stages import finalise_stage as fs
+
+        @contextmanager
+        def _refuse(reason, **kwargs):
+            yield False
+
+        monkeypatch.setattr(lock, "catalogue_mutation_lock", _refuse)
+        scan_log.reset_playlist_outcomes()
+
+        result = fs._sync_playlist_to_navidrome("Rock - Top Tracks", ["t1", "t2"])
+
+        assert result["failed"] == 1
+        assert result["publish_status"] == "FAILED"
+        assert scan_log.playlist_outcome_summary()["failed"] == 1

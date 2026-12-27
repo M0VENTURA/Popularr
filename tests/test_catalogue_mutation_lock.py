@@ -32,6 +32,41 @@ def test_lock_is_reentrant_in_one_thread(tmp_path, monkeypatch):
             assert outer is True and inner is True
 
 
+def test_full_navidrome_import_is_not_held_under_the_catalogue_lock():
+    """The import must lock its short writes, not the whole multi-hour run."""
+    from services.scanning.pipelines.navidrome_pipeline import (
+        run_navidrome_import_scan,
+    )
+
+    assert not hasattr(
+        run_navidrome_import_scan, "__wrapped__"
+    ), "run_navidrome_import_scan must not be wrapped by @locked"
+
+
+def test_import_write_guard_takes_and_releases_the_lock(tmp_path, monkeypatch):
+    monkeypatch.setenv("SCAN_STATE_DIR", str(tmp_path))
+    import services.catalogue_mutation_lock as lock
+    from services.scanning.navidrome_import import _import_write_guard
+
+    with _import_write_guard("write") as acquired:
+        assert acquired is True
+        assert lock.process_holds_catalogue_lock("navidrome_import")
+    assert lock.process_holds_catalogue_lock("navidrome_import") is False
+
+
+def test_import_write_guard_reports_a_busy_lock(monkeypatch):
+    from contextlib import contextmanager
+    from services.scanning import navidrome_import as ni
+
+    @contextmanager
+    def _busy(reason, **kwargs):
+        yield False
+
+    monkeypatch.setattr(ni, "catalogue_mutation_lock", _busy)
+    with ni._import_write_guard("write") as acquired:
+        assert acquired is False
+
+
 def test_two_threads_do_not_enter_together(tmp_path, monkeypatch):
     monkeypatch.setenv("SCAN_STATE_DIR", str(tmp_path))
     entered: list[str] = []

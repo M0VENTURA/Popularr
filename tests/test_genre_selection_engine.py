@@ -558,6 +558,9 @@ class TestCondensation:
         result = gs.select_album_or_track_genres({
             "lastfm@track": ["hard rock"],
             "musicbrainz@album": ["heavy metal"],
+            # Discogs is a second independent group; MusicBrainz + ListenBrainz
+            # alone are one MetaBrainz group.
+            "discogs@album": ["heavy metal"],
             "listenbrainz@track": ["hard rock", "heavy metal"],
         }, settings=pair)["genres"]
         assert result == ["Heavy Metal"], result
@@ -583,6 +586,9 @@ class TestCondensation:
         result = select({
             "lastfm@track": ["metalcore"],
             "musicbrainz@album": ["hardcore punk"],
+            # Independent group corroboration for Hardcore Punk; MusicBrainz +
+            # ListenBrainz alone are one MetaBrainz group.
+            "discogs@album": ["hardcore punk"],
             "listenbrainz@track": ["metalcore", "hardcore punk"],
         })
         assert "Metalcore" in result, result
@@ -870,7 +876,9 @@ class TestFamilyConsensus:
         result = select({
             "listenbrainz@track": tags,
             "musicbrainz@album": tags,
-            "discogs@album": ["Pop"],
+            # Independent group corroboration for the specific pop children;
+            # MusicBrainz + ListenBrainz alone are one MetaBrainz group.
+            "discogs@album": ["Pop", "Dance-Pop", "Europop", "Teen Pop"],
         })
 
         # A specific pop-family genre represents the root, so the root is gone.

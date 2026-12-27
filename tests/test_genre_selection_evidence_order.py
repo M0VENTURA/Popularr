@@ -107,6 +107,9 @@ class TestGateRunsBeforeCondensation:
         result = select({
             "musicbrainz@track": ["pop punk", "punk rock", "alternative rock"],
             "listenbrainz@track": ["punk rock", "alternative rock"],
+            # An independent group corroborates Punk; MusicBrainz + ListenBrainz
+            # alone are one source group (MetaBrainz), not two voices.
+            "discogs@track": ["Punk"],
         })
         assert "Pop Punk" not in result, result
         assert "Punk" in result, result

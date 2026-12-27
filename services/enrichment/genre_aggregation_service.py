@@ -1786,6 +1786,8 @@ def get_track_recommendations(
         for index, column in enumerate(_blend_columns)
     ]
     _genre_indices = [idx for _src, idx in column_mapping]
+    # AudioDB/Wikidata are artist-level lookups; the rest are album-pooled.
+    _entity_by_source = {"audiodb": "artist", "wikidata": "artist"}
 
     for row in rows:
         for src_key, idx in column_mapping:
@@ -1797,7 +1799,8 @@ def get_track_recommendations(
                 # ``@album``: this is a POOLED view across the album's tracks,
                 # not one recording's own tags. Declaring the level stops it
                 # being weighted as the most specific evidence available.
-                source_map.setdefault(f"{src_key}@album", []).extend(parsed_vals)
+                _entity = _entity_by_source.get(src_key, "album")
+                source_map.setdefault(f"{src_key}@{_entity}", []).extend(parsed_vals)
 
     recommended = aggregate_genres(
         source_map,
@@ -1832,7 +1835,13 @@ def get_track_recommendations(
             recommended.append(HOLIDAY_CANONICAL_TOKEN)
         recommended = merge_holiday_tokens(recommended)
 
-    return {"success": True, "artist": artist, "album": album, "genres": recommended}
+    return {
+        "success": True,
+        "artist": artist,
+        "album": album,
+        "genres": recommended,
+        "seasonal": bool(_keep_holiday),
+    }
 
 
 #: Columns feeding a VARIOUS-ARTISTS track's genre vote, and the source key

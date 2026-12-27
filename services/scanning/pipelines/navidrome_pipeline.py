@@ -369,10 +369,11 @@ def ensure_navidrome_import_freshness(checkpoint_file: str | None = None) -> boo
     )
 
 
-from services.catalogue_mutation_lock import locked
-
-
-@locked("navidrome_import")
+# ⚠️ Do NOT wrap the whole import in the catalogue mutation lock. An import can
+# run for hours; holding the lock for that long starved every concurrent scan
+# write (file tags, V2 rating apply, playlist publishing each timed out after
+# 30s). `navidrome_import._import_write_guard` takes the "navidrome_import"
+# lock briefly around each actual DB write instead.
 def run_navidrome_import_scan(
     *,
     mode: str = "all",

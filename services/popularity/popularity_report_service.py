@@ -642,9 +642,10 @@ def _score_diagnostic(row: Any) -> str:
 
     Score/popularity disagreements:
 
-    * ``popular_but_low_score`` — a widely listened studio track scored below
-      30. That shape is the signature of a bad release/recording match, a
-      missing playcount treated as zero, or a frozen incomplete scan.
+    * ``popular_but_low_score`` — a widely listened studio track (Last.fm
+      listeners or ListenBrainz listens ≥ 100k) scored below 30. That shape is
+      the signature of a bad release/recording match, a missing playcount
+      treated as zero, or a frozen incomplete scan.
     * ``high_score_low_evidence`` — a score of 90+ with almost no listeners on
       either provider: fallback inflation rather than measured popularity.
     * ``final_much_above_raw`` — the final score exceeds the raw one by 15+
@@ -682,7 +683,7 @@ def _score_diagnostic(row: Any) -> str:
         return ""
 
     problems: list[str] = []
-    if lastfm >= 100_000 and score < 30:
+    if (lastfm >= 100_000 or listenbrainz >= 100_000) and score < 30:
         problems.append("popular_but_low_score")
     if score >= 90 and lastfm < 1_000 and listenbrainz < 100:
         problems.append("high_score_low_evidence")

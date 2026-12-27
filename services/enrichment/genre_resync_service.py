@@ -82,12 +82,18 @@ def _has_value(value: Any) -> bool:
 
 
 def _source_map(row: Any) -> dict[str, Any]:
-    """The selector's ``source@track`` evidence map for one stored row."""
+    """The selector's entity-labelled evidence map for one stored row."""
+    entity_by_source = {
+        "discogs": "album",
+        "audiodb": "artist",
+        "wikidata": "artist",
+    }
     out: dict[str, Any] = {}
     for source, column in SOURCE_COLUMNS:
         value = row.get(column)
         if _has_value(value):
-            out[f"{source}@track"] = value
+            entity = entity_by_source.get(source, "track")
+            out[f"{source}@{entity}"] = value
     return out
 
 
@@ -475,17 +481,18 @@ def scan_deferral_result() -> dict[str, Any] | None:
 def _hold_review_required() -> bool:
     """Whether ``review_required`` changes are held instead of applied.
 
-    Off by default: the class is reported on every change, but a full rebuild
-    still applies the ones that are merely risky. Turn it on to stage those for
-    review.
+    Held by default: the preview states "review_required must be held", and
+    applying thousands of dominant-family rewrites automatically contradicts
+    the approval classification. Set ``genres.resync.hold_review_required:
+    false`` to apply them.
     """
     try:
         from helpers.config_helpers import get_config
 
         block = ((get_config() or {}).get("genres") or {}).get("resync") or {}
     except Exception:
-        return False
-    value = block.get("hold_review_required", False)
+        return True
+    value = block.get("hold_review_required", True)
     if isinstance(value, str):
         return value.strip().lower() in ("1", "true", "yes", "on")
     return bool(value)

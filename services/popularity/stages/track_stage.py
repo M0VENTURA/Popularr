@@ -1196,10 +1196,11 @@ LB_SECONDARY_LF_RATIO = 0.05
 
 
 def _lb_zero_fallback_enabled() -> bool:
-    """Whether a zero MBID-scoped LB count may be retried by title/artist.
+    """Whether a zero or implausibly low MBID-scoped LB count may be retried.
 
-    A compilation-only recording MBID often has no LB audience while the
-    canonical recording does; the fallback finds it. Set
+    A compilation-only or mismatched recording MBID often has no LB audience
+    (or a tiny one, far below its album) while the canonical recording does;
+    the fallback finds it. Set
     ``api_integrations.listenbrainz.zero_mbid_fallback: false`` to avoid the
     extra MusicBrainz search on large scans.
     """
@@ -1213,6 +1214,44 @@ def _lb_zero_fallback_enabled() -> bool:
         return bool(cfg.get("zero_mbid_fallback", True))
     except Exception:
         return True
+
+
+def _lb_needs_title_fallback(
+    *,
+    listenbrainz_listens: int,
+    album_lb_listens: list[int] | None,
+) -> bool:
+    """Whether the MBID-scoped LB count is zero or far below its album.
+
+    Reuses ``evaluate_listenbrainz_validity``'s album-median rule rather than
+    introducing a new threshold. A low-but-nonzero count (Seek & Destroy: 2
+    listens on an album whose other tracks have 20k+) is as suspect as zero and
+    should get the same title/artist recovery attempt.
+    """
+    count = int(listenbrainz_listens or 0)
+    if count <= 0:
+        return True
+    try:
+        _valid, reasons = evaluate_listenbrainz_validity(
+            listenbrainz_listens=count,
+            album_lb_listens=album_lb_listens,
+            is_single=False,
+        )
+        return "lb_far_below_album_median" in reasons
+    except Exception:
+        return False
+
+
+def _fallback_recording_mbid(fallback: dict[str, Any], current: str) -> str:
+    """Adopt the fallback's recording MBID only when it unambiguously names one."""
+    mbids = [
+        str(mbid).strip()
+        for mbid in ((fallback or {}).get("mbids") or [])
+        if str(mbid).strip()
+    ]
+    if len(mbids) == 1 and mbids[0] != str(current or ""):
+        return mbids[0]
+    return str(current or "")
 
 
 def _score_track_popularity(
@@ -3210,12 +3249,16 @@ def process_track(
                                 # ⚠️ A recording MBID can be a compilation-only
                                 # recording with no LB audience, while the
                                 # canonical recording of the same performance has
-                                # plenty. LF is title/artist-scoped and still
-                                # matches, so this shows up as LB=0 with a healthy
-                                # LF score. When the MBID-scoped count is zero,
-                                # resolve by title/artist as a fallback and use it
-                                # only if it finds a real count.
-                                if listenbrainz_listens == 0 and _lb_zero_fallback_enabled():
+                                # plenty. A wrong/compilation-only recording MBID
+                                # can also return a tiny count far below the
+                                # album's other tracks (Seek & Destroy: 2 listens).
+                                # When the MBID-scoped count is zero or an album
+                                # outlier, resolve by title/artist and use it only
+                                # if it finds a larger real count.
+                                if _lb_zero_fallback_enabled() and _lb_needs_title_fallback(
+                                    listenbrainz_listens=listenbrainz_listens,
+                                    album_lb_listens=album_lb_listens,
+                                ):
                                     _lb_fallback_tried = True
                                     _lb_fallback = get_aggregated_listenbrainz_popularity(
                                         str(raw_title or title or ""),
@@ -3231,14 +3274,21 @@ def process_track(
                                     _fallback_listens = _as_int(
                                         _lb_fallback.get("total_listen_count") or 0
                                     )
-                                    if _fallback_listens > 0:
+                                    if _fallback_listens > listenbrainz_listens:
                                         listenbrainz_listens = _fallback_listens
                                         listenbrainz_users = _as_int(
                                             _lb_fallback.get("total_user_count") or 0
                                         )
+                                        _fallback_mbid = _fallback_recording_mbid(
+                                            _lb_fallback, recording_mbid
+                                        )
+                                        if _fallback_mbid and _fallback_mbid != recording_mbid:
+                                            recording_mbid = _fallback_mbid
+                                            update_payload["recording_mbid"] = _fallback_mbid
+                                            update_payload["mbid"] = _fallback_mbid
                                         _lb_source = "title_fallback"
                                         logger.debug(
-                                            "[POPULARITY_MATCH] LB zero-mbid fallback",
+                                            "[POPULARITY_MATCH] LB low-mbid fallback",
                                             track_id=track_id,
                                             recording_mbid=recording_mbid,
                                             fallback_mbids=_lb_fallback.get("mbids"),
@@ -3261,10 +3311,13 @@ def process_track(
                     # artist search is exactly the fallback that finds the
                     # canonical recording for these rows.
                     if (
-                        listenbrainz_listens == 0
-                        and not _lb_fallback_tried
+                        not _lb_fallback_tried
                         and _lb_source != "error"
                         and _lb_zero_fallback_enabled()
+                        and _lb_needs_title_fallback(
+                            listenbrainz_listens=listenbrainz_listens,
+                            album_lb_listens=album_lb_listens,
+                        )
                     ):
                         _lb_fallback_tried = True
                         try:
@@ -3279,11 +3332,18 @@ def process_track(
                             _fallback_listens = _as_int(
                                 _lb_fallback.get("total_listen_count") or 0
                             )
-                            if _fallback_listens > 0:
+                            if _fallback_listens > listenbrainz_listens:
                                 listenbrainz_listens = _fallback_listens
                                 listenbrainz_users = _as_int(
                                     _lb_fallback.get("total_user_count") or 0
                                 )
+                                _fallback_mbid = _fallback_recording_mbid(
+                                    _lb_fallback, recording_mbid
+                                )
+                                if _fallback_mbid and _fallback_mbid != recording_mbid:
+                                    recording_mbid = _fallback_mbid
+                                    update_payload["recording_mbid"] = _fallback_mbid
+                                    update_payload["mbid"] = _fallback_mbid
                                 _lb_source = "title_fallback_no_mbid"
                                 logger.debug(
                                     "[POPULARITY_MATCH] LB no-mbid title fallback",
@@ -4198,7 +4258,8 @@ def process_track(
             # artist evidence instead of treating all three as equal.
             for key, source_name in [
                 ("musicbrainz_genres", "musicbrainz@track"),
-                ("discogs_genres", "discogs@track"),
+                # Discogs genres/styles belong to the RELEASE.
+                ("discogs_genres", "discogs@album"),
                 ("lastfm_tags", "lastfm@track"),
                 ("listenbrainz_genres", "listenbrainz@track"),
                 ("spotify_genres", "spotify@track"),
@@ -4207,8 +4268,9 @@ def process_track(
                 # stored Cover/Remaster (or other affiliation) marker enter the
                 # vote — those are re-derived from the track's own evidence.
                 ("navidrome_genres", "navidrome@track"),
-                ("audiodb_genres", "audiodb@track"),
-                ("wikidata_genres", "wikidata@track"),
+                # AudioDB and Wikidata lookups are artist-level.
+                ("audiodb_genres", "audiodb@artist"),
+                ("wikidata_genres", "wikidata@artist"),
                 # ⭐ LOCAL AUDIO ANALYSIS.
                 #
                 # ``essentia_genres`` was already stored and already used by the

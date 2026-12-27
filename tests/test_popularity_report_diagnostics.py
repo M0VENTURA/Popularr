@@ -262,6 +262,16 @@ class TestTheScoreDiagnostic:
             "exclude_from_stats": False,
         }) == "popular_but_low_score"
 
+    def test_a_famous_track_with_a_low_score_is_flagged_on_listenbrainz_alone(self):
+        """Last.fm is removed from scoring; ListenBrainz is the remaining signal."""
+        assert svc._score_diagnostic({
+            "final_score": 9.19,
+            "lastfm_listeners": 0,
+            "listenbrainz_listens": 163_448,
+            "is_live": 0,
+            "exclude_from_stats": False,
+        }) == "popular_but_low_score"
+
     def test_a_high_score_with_no_evidence_is_flagged(self):
         assert svc._score_diagnostic({
             "final_score": 95.0,

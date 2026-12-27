@@ -144,6 +144,20 @@ class TestStep4RankingIsGlobal:
         )
 
 
+class TestStep4StarTierLeads:
+    def test_a_five_star_compilation_track_beats_a_four_star_studio_track(self, build):
+        """The self-check requires "5★ first, then 4★" even across editions."""
+        ids = build(
+            [
+                _row("four", "Four", "A", lastfm=900_000, stars=4, is_compilation=0),
+                _row("five", "Five", "B", lastfm=800_000, stars=5, is_compilation=1),
+                *pad(2, below=1000),
+            ],
+            max_tracks=1,
+        )
+        assert ids == ["five"]
+
+
 class TestStep4TheArtistCapIsAppliedWhileWalkingDown:
     def test_each_acts_slots_go_to_their_biggest_tracks(self, build):
         """One act with three tracks and a cap of 2 must keep its TOP TWO."""

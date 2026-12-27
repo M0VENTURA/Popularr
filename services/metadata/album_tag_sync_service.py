@@ -1008,6 +1008,10 @@ def is_various_artists_album(
 _AFFILIATION_MARKERS: tuple[str, ...] = (
     "Cover", "Live", "Acoustic", "Unplugged", "Remix", "Remixed",
     "Instrumental", "Comedy", "Orchestral", "Symphonic", "Soundtrack",
+    # Seasonal markers: preserved from a track's own sources only when the
+    # album-level verdict says the release is seasonal (see
+    # _track_affiliation_markers / _album_is_seasonal).
+    "Holiday", "Christmas",
 )
 
 #: The per-track FLAGS that ARE an affiliation, and the marker each one means.
@@ -1022,7 +1026,46 @@ _AFFILIATION_FLAGS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _track_affiliation_markers(track: dict[str, Any]) -> list[str]:
+def _album_is_seasonal(tracks: list[dict[str, Any]], album: str) -> bool:
+    """Album-level holiday verdict from the same source columns the blend reads."""
+    try:
+        from services.enrichment.genre_aggregation_service import (
+            album_is_holiday_album,
+            is_holiday_family_token,
+        )
+    except Exception:
+        return False
+    track_count = len(tracks or [])
+    holiday_tracks = 0
+    for track in tracks or []:
+        found = False
+        for column in (
+            "musicbrainz_genres", "discogs_genres", "listenbrainz_genres",
+            "wikidata_genres", "audiodb_genres", "manual_genres",
+        ):
+            raw = track.get(column)
+            if not raw:
+                continue
+            for token in _genre_tokens(raw):
+                if is_holiday_family_token(token):
+                    found = True
+                    break
+            if found:
+                break
+        if found:
+            holiday_tracks += 1
+    return bool(
+        album_is_holiday_album(
+            album=str(album or ""),
+            holiday_track_count=holiday_tracks,
+            track_count=track_count,
+        )
+    )
+
+
+def _track_affiliation_markers(
+    track: dict[str, Any], *, include_holiday: bool = False
+) -> list[str]:
     """The per-TRACK markers this recording earned, from its own evidence.
 
     ⭐ REQUIRED because the album-wide genre write below replaces EVERY track's
@@ -1036,6 +1079,13 @@ def _track_affiliation_markers(track: dict[str, Any]) -> list[str]:
     detection actually decided), then from its own genre sources, so a
     hand-tagged "Live" in ``lastfm_tags`` is honoured too.
     """
+    try:
+        from services.enrichment.genre_aggregation_service import (
+            is_holiday_family_token,
+        )
+    except Exception:
+        is_holiday_family_token = lambda _value: False  # noqa: E731
+
     markers: list[str] = []
     seen: set[str] = set()
 
@@ -1084,6 +1134,13 @@ def _track_affiliation_markers(track: dict[str, Any]) -> list[str]:
                 # "Remaster" in the stored display list is previous OUTPUT (the
                 # last album blend), not fresh evidence. Keep the marker only
                 # when a provider source or the title/album context supplies it.
+                continue
+            if is_holiday_family_token(name):
+                # Seasonal markers are album properties. Preserve them from a
+                # track's own evidence only when the album itself is seasonal;
+                # on an ordinary album a stale per-row "Holiday" must be healed.
+                if include_holiday:
+                    _add(name)
                 continue
             if name and name.casefold() in {m.casefold() for m in _AFFILIATION_MARKERS}:
                 _add(name)
@@ -1160,13 +1217,16 @@ def compute_final_genres_for_album(
             album,
             allow_external_fallback=allow_external_fallback,
         )
+        _seasonal = _album_is_seasonal(tracks, album)
         for track in tracks or []:
             track_id = str(track.get("id") or "")
             own = per_track.get(track_id) or []
             if not track_id or not own:
                 continue
             base = ", ".join(own)
-            markers = _track_affiliation_markers(track)
+            markers = _track_affiliation_markers(
+                track, include_holiday=_seasonal
+            )
             out[track_id] = (
                 _merge_album_blend_with_affiliations(base, markers)
                 if markers else base
@@ -1175,6 +1235,7 @@ def compute_final_genres_for_album(
 
     rec_data = get_track_recommendations(artist, album, rows=tracks)
     blend = ", ".join(rec_data.get("genres") or []) if rec_data else ""
+    _seasonal = bool(rec_data.get("seasonal")) if rec_data else False
     own_by_id = _select_track_own_genres(tracks)
     for track in tracks or []:
         track_id = str(track.get("id") or "")
@@ -1186,7 +1247,7 @@ def compute_final_genres_for_album(
             # Neither evidence of its own nor an album blend: leave the stored
             # value alone rather than clearing it.
             continue
-        markers = _track_affiliation_markers(track)
+        markers = _track_affiliation_markers(track, include_holiday=_seasonal)
         out[track_id] = (
             _merge_album_blend_with_affiliations(base, markers)
             if markers else base
@@ -1211,13 +1272,18 @@ def _select_track_own_genres(
         Evanescence – My Immortal    Nu Metal / Prog Metal — it is a piano ballad
         Linkin Park – One More Light Euro House
 
-    This runs the SAME selector over only this track's ``@track`` columns. A
-    track whose own evidence resolves keeps that answer; a track with nothing of
-    its own returns no entry, and the caller falls back to the album blend.
+    This runs the SAME selector over only this track's own source columns, each
+    labelled with its real entity level: MusicBrainz/ListenBrainz are track-level,
+    Discogs is release-level (``@album``), AudioDB/Wikidata are artist-level
+    (``@artist``). A track whose own evidence resolves keeps that answer; a
+    track with nothing of its own returns no entry, and the caller falls back to
+    the album blend.
 
-    ⚠️ NO ``@album`` KEYS HERE. Feeding the album pool back in would reproduce
-    the bug this exists to fix: every track would resolve the same list and the
-    distinction would be lost.
+    ⚠️ NO POOLED ALBUM VIEW HERE. Feeding the album blend back in would
+    reproduce the bug this exists to fix: every track would resolve the same
+    list and the distinction would be lost. ``@album`` here is only the entity
+    level of the track's own release-scoped Discogs column, never pooled
+    evidence from other tracks.
 
     ⚠️ A TRACK WITH NO SOURCE COLUMNS OF ITS OWN IS NOT A TRACK WITH NO GENRES.
     Returning ``{}`` for it (not ``[]``) is what lets the caller tell "resolved
@@ -1231,6 +1297,15 @@ def _select_track_own_genres(
     # evidence; manual is the user override. Navidrome and the final ``genres``
     # are output (this pipeline writes them), never evidence.
     _SOURCE_COLUMNS = with_manual()
+    # Stored columns carry evidence at different entity levels. Discogs genres
+    # belong to the RELEASE; AudioDB and Wikidata are fetched for the ARTIST.
+    # Labelling all of them @track overvalued artist/album tags as recording
+    # evidence and let them fill positions they do not qualify for.
+    _ENTITY_BY_SOURCE = {
+        "discogs": "album",
+        "audiodb": "artist",
+        "wikidata": "artist",
+    }
 
     out: dict[str, list[str]] = {}
     max_genres = _genre_track_limit()
@@ -1263,7 +1338,8 @@ def _select_track_own_genres(
                 continue
             if isinstance(raw, str) and not raw.strip():
                 continue
-            source_map[f"{source}@track"] = raw
+            _entity = _ENTITY_BY_SOURCE.get(source, "track")
+            source_map[f"{source}@{_entity}"] = raw
 
         if not source_map:
             continue
@@ -1596,12 +1672,15 @@ def _sync_album_file_tags_locked(
                 # (a piano ballad on a metal album) and Linkin Park's "One More
                 # Light" — because those tracks now answer for themselves.
                 _per_track_genres = _select_track_own_genres(tracks)
+                _seasonal = bool(rec_data.get("seasonal"))
 
                 def _final_genres_for(_track: dict[str, Any]) -> str:
                     """One track's stored value: its own evidence, else the blend."""
                     _own = _per_track_genres.get(str(_track.get("id") or "")) or []
                     _base = ", ".join(_own) if _own else clean_genres
-                    _markers = _track_affiliation_markers(_track)
+                    _markers = _track_affiliation_markers(
+                        _track, include_holiday=_seasonal
+                    )
                     return (
                         _merge_album_blend_with_affiliations(_base, _markers)
                         if _markers else _base

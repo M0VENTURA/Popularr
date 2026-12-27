@@ -69,6 +69,23 @@ class TestMarkersComeFromTheTracksOwnEvidence:
     def test_a_csv_genre_column_is_parsed(self):
         assert svc._track_affiliation_markers({"genres": "Live, Rock"}) == ["Live"]
 
+    def test_seasonal_markers_survive_on_a_seasonal_album(self):
+        """Abney Park's Dark Christmas tracks keep their own Holiday marker."""
+        assert svc._track_affiliation_markers(
+            {"musicbrainz_genres": '["Holiday", "Rock"]'},
+            include_holiday=True,
+        ) == ["Holiday"]
+        assert svc._track_affiliation_markers(
+            {"genres": "Christmas, Rock"}, include_holiday=True
+        ) == ["Christmas"]
+
+    def test_seasonal_markers_are_stripped_on_an_ordinary_album(self):
+        """A stale Holiday on a non-seasonal album must be healed."""
+        assert svc._track_affiliation_markers(
+            {"musicbrainz_genres": '["Holiday", "Rock"]'}
+        ) == []
+        assert svc._track_affiliation_markers({"genres": "Christmas, Rock"}) == []
+
     def test_an_ordinary_track_has_no_markers(self):
         assert svc._track_affiliation_markers({"genres": "Rock", "is_cover": 0}) == []
 

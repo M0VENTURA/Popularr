@@ -253,27 +253,77 @@ class TestCause1_A_Track_With_Its_Own_Evidence_Keeps_It:
         ])
         assert out["3"] == ["Pop Punk"], out
 
-    def test_the_album_pool_never_feeds_a_track_that_has_its_own(self) -> None:
-        """⚠️ THE ACTUAL BUG. The helper must not receive any ``@album`` key."""
-        import inspect
+    def test_the_track_source_map_uses_its_own_columns_at_real_levels(
+        self, monkeypatch
+    ) -> None:
+        """⚠️ THE ACTUAL BUG. No pooled album pool is fed to the selector.
 
-        from services.metadata.album_tag_sync_service import (
-            _select_track_own_genres,
+        Each track's stored columns are passed with their real entity level —
+        Discogs is release-level, AudioDB/Wikidata are artist-level — never as
+        a pooled ``@album`` view across the whole release.
+        """
+        import services.enrichment.genre_selection as gs
+        from services.metadata import album_tag_sync_service as svc
+
+        captured: dict = {}
+
+        def _capture(source_map, **_kwargs):
+            captured.update(source_map)
+            return {"genres": ["Rock"]}
+
+        monkeypatch.setattr(gs, "select_album_or_track_genres", _capture)
+        svc._select_track_own_genres([{
+            "id": "1",
+            "musicbrainz_genres": '["Rock"]',
+            "listenbrainz_genres": '["Rock"]',
+            "discogs_genres": '["Rock"]',
+            "audiodb_genres": '["Rock"]',
+            "wikidata_genres": '["Rock"]',
+        }])
+
+        assert "musicbrainz@track" in captured
+        assert "listenbrainz@track" in captured
+        assert "discogs@album" in captured
+        assert "audiodb@artist" in captured
+        assert "wikidata@artist" in captured
+
+    def test_the_album_blend_labels_artist_sources_as_artist(
+        self, monkeypatch
+    ) -> None:
+        import services.enrichment.genre_aggregation_service as gas
+
+        captured: dict = {}
+
+        def _capture(source_map, **_kwargs):
+            captured.update(source_map)
+            return ["Rock"]
+
+        monkeypatch.setattr(gas, "aggregate_genres", _capture)
+        gas.get_track_recommendations(
+            "Artist",
+            "Album",
+            rows=[{
+                "musicbrainz_genres": '["Rock"]',
+                "discogs_genres": '["Rock"]',
+                "listenbrainz_genres": '["Rock"]',
+                "audiodb_genres": '["Rock"]',
+                "wikidata_genres": '["Rock"]',
+                "manual_genres": '["Rock"]',
+            }],
         )
 
-        src = inspect.getsource(_select_track_own_genres)
-        assert '"@album"' not in src and "'@album'" not in src, (
-            "feeding the album pool in would resolve every track to the same "
-            "list — the per-album bug this exists to fix"
-        )
-        assert '@track"' in src
+        assert "musicbrainz@album" in captured
+        assert "discogs@album" in captured
+        assert "listenbrainz@album" in captured
+        assert "audiodb@artist" in captured
+        assert "wikidata@artist" in captured
 
     def test_the_SYNC_actually_uses_it(self) -> None:
         """⭐ THE GUARD THE TESTS ABOVE MISS.
 
         Every test above calls ``_select_track_own_genres`` DIRECTLY, so they
         prove the helper computes the right thing — and nothing about whether
-        ``sync_album_file_tags`` USES it. Patching the call site to
+        the locked album sync USES it. Patching the call site to
         ``_per_track_genres = {}`` left them all passing, which was a real gap
         in this suite found by reverting the fix.
         """
@@ -281,7 +331,7 @@ class TestCause1_A_Track_With_Its_Own_Evidence_Keeps_It:
 
         from services.metadata import album_tag_sync_service as svc
 
-        src = inspect.getsource(svc.sync_album_file_tags)
+        src = inspect.getsource(svc._sync_album_file_tags_locked)
         assert "_select_track_own_genres(tracks)" in src, (
             "the album sync must ask for each track's OWN genres"
         )
@@ -298,7 +348,7 @@ class TestCause1_A_Track_With_Its_Own_Evidence_Keeps_It:
 
         from services.metadata import album_tag_sync_service as svc
 
-        src = inspect.getsource(svc.sync_album_file_tags)
+        src = inspect.getsource(svc._sync_album_file_tags_locked)
         own_at = src.index("_per_track_genres.get(")
         blend_at = src.index("clean_genres", own_at)
         assert own_at < blend_at, (

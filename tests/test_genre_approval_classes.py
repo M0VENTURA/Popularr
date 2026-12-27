@@ -57,3 +57,8 @@ class TestSafeChanges:
         # Same core family; the added marker must not turn it into a rejection or
         # a review case.
         assert _cls("Rock", "Rock, Live") in (AUTO_APPLY, HIGH_CONFIDENCE)
+
+    def test_seasonal_markers_do_not_count_as_core(self):
+        """Holiday/Christmas are occasion markers, not a dominant family."""
+        assert _cls("Holiday", "Rock") != REVIEW_REQUIRED
+        assert _cls("Christmas", "Rock") != REVIEW_REQUIRED

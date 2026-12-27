@@ -122,9 +122,26 @@ def _run(monkeypatch, rows, **kwargs):
     return result, updates
 
 
+def test_source_map_labels_evidence_with_its_real_entity_level():
+    out = svc._source_map({
+        "musicbrainz_genres": '["Rock"]',
+        "listenbrainz_genres": '["Rock"]',
+        "discogs_genres": '["Rock"]',
+        "audiodb_genres": '["Rock"]',
+        "wikidata_genres": '["Rock"]',
+    })
+    assert "musicbrainz@track" in out
+    assert "listenbrainz@track" in out
+    assert "discogs@album" in out
+    assert "audiodb@artist" in out
+    assert "wikidata@artist" in out
+
+
 def test_dry_run_reports_changes_and_writes_nothing(monkeypatch):
     rows = [
-        _row(id="1", musicbrainz_genres='["Punk"]'),
+        # Same-family refinement: a dominant-family change is review_required
+        # and held by default.
+        _row(id="1", genres="Punk", musicbrainz_genres='["Hardcore Punk"]'),
         _row(id="2"),  # no stored evidence
     ]
     result, updates = _run(monkeypatch, rows, dry_run=True)
@@ -138,7 +155,9 @@ def test_dry_run_reports_changes_and_writes_nothing(monkeypatch):
 
 
 def test_apply_writes_the_selected_genres(monkeypatch):
-    rows = [_row(id="1", musicbrainz_genres='["Punk"]')]
+    rows = [
+        _row(id="1", genres="Punk", musicbrainz_genres='["Hardcore Punk"]')
+    ]
     result, updates = _run(monkeypatch, rows, dry_run=False)
 
     assert result["changed"] == 1
@@ -226,7 +245,7 @@ class TestCommaSeparatedEvidenceIsRead:
         rows = [
             _row(
                 id="1",
-                genres="industrial metal; rock; metal; hard rock; punk",
+                genres="industrial metal; nu metal; rock",
                 musicbrainz_genres="Industrial Metal, Nu Metal, Heavy Metal, Rock",
                 listenbrainz_genres="Industrial Metal, Nu Metal",
                 lastfm_tags="Industrial Metal, Nu Metal, Rock",
@@ -285,14 +304,14 @@ class TestResyncMatchesTheScanFinalValue:
         rows = [
             _row(
                 id="1",
-                genres="Rock",
-                musicbrainz_genres='["Punk"]',
+                genres="Punk",
+                musicbrainz_genres='["Hardcore Punk"]',
             ),
         ]
         result, updates = _run(monkeypatch, rows, dry_run=True)
 
         assert result["changed"] == 1
-        assert result["changed_tracks"][0]["after"] == "Punk"
+        assert result["changed_tracks"][0]["after"] == "Hardcore Punk"
 
 
 class TestResyncUsesOnlyStoredEvidence:
@@ -337,7 +356,11 @@ class TestApplyProgressAndSpeed:
 
     def _rows(self, count=2):
         return [
-            _row(id=str(i), musicbrainz_genres='["Punk"]', file_path=f"/music/{i}.mp3")
+            _row(
+                id=str(i), genres="Punk",
+                musicbrainz_genres='["Hardcore Punk"]',
+                file_path=f"/music/{i}.mp3",
+            )
             for i in range(1, count + 1)
         ]
 
@@ -387,14 +410,14 @@ class TestApplyProgressAndSpeed:
         rows = [
             _row(
                 id="1",
-                genres="Rock",
-                musicbrainz_genres='["Punk"]',
+                genres="Punk",
+                musicbrainz_genres='["Hardcore Punk"]',
                 file_path="/music/1.mp3",
             ),
             _row(
                 id="2",
-                genres="Rock",
-                musicbrainz_genres='["Rock"]',
+                genres="Punk",
+                musicbrainz_genres='["Punk"]',
                 file_path="/music/2.mp3",
             ),
         ]
@@ -471,6 +494,33 @@ class TestApplyProgressAndSpeed:
             dry_run=False, write_file_tags=False, sync_navidrome=False
         )
         assert result["changed"] == 1, result
+
+
+class TestReviewRequiredIsHeldByDefault:
+    def test_default_config_holds_a_family_change(self, monkeypatch):
+        import helpers.config_helpers as ch
+
+        monkeypatch.setattr(ch, "get_config", lambda: {})
+        assert svc._hold_review_required() is True
+        rows = [_row(id="1", genres="Rock", musicbrainz_genres='["Punk"]')]
+        result, updates = _run(monkeypatch, rows, dry_run=False)
+        assert result["changed"] == 0
+        assert result["unchanged_reasons"]["held_for_review"] == 1
+        assert not any("SET genres =" in sql for sql, _params in updates), (
+            "a held review_required change must not write the genres column"
+        )
+
+    def test_explicit_false_still_applies_the_change(self, monkeypatch):
+        import helpers.config_helpers as ch
+
+        monkeypatch.setattr(
+            ch, "get_config",
+            lambda: {"genres": {"resync": {"hold_review_required": False}}},
+        )
+        assert svc._hold_review_required() is False
+        rows = [_row(id="1", genres="Rock", musicbrainz_genres='["Punk"]')]
+        result, _updates = _run(monkeypatch, rows, dry_run=False)
+        assert result["changed"] == 1
 
 
 class TestTheSaveSurvivesADatabaseRestart:

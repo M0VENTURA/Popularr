@@ -23,6 +23,9 @@ AUTO_REJECT = "auto_reject"
 _MARKERS: frozenset[str] = frozenset({
     "cover", "live", "acoustic", "unplugged", "remix", "remixed",
     "remaster", "remastered", "instrumental",
+    # Seasonal markers describe the album/occasion, not a core music genre.
+    "christmas", "holiday", "xmas", "x-mas", "noel", "yule", "yuletide",
+    "advent", "hanukkah", "chanukah",
 })
 
 #: A stored list longer than this is a stale album-level blend, not a proposal.

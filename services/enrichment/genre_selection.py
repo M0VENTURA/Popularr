@@ -52,6 +52,7 @@ from typing import Any, Iterable, Mapping
 
 import structlog
 
+from services.enrichment.genre_gates import independent_source_groups
 from services.enrichment.genre_vocabulary import (
     KIND_GENRE,
     Vocabulary,
@@ -2386,13 +2387,15 @@ def require_source_corroboration(
             for candidate in named
         )
 
-    provider_sources = {
-        source
-        for candidate in candidates
-        for source in candidate.sources
-        if source not in ("navidrome", "essentia", "manual", "context", "library")
-        and not _is_holiday_only_source(source)
-    }
+    provider_sources: set[str] = set()
+    for candidate in candidates:
+        for source in candidate.sources:
+            base = str(source or "").split("@", 1)[0].strip().casefold()
+            if base in ("navidrome", "essentia", "manual", "context", "library"):
+                continue
+            if _is_holiday_only_source(source):
+                continue
+            provider_sources.update(independent_source_groups([source]))
     if len(provider_sources) < 2:
         return candidates
 
@@ -2404,19 +2407,16 @@ def require_source_corroboration(
     # That support lives on the parent/family candidates, not on this one, so it
     # cannot be read off the candidate being judged.
     try:
-        from services.enrichment.genre_gates import independent_source_groups
-
         # ⚠️ THE CALLER'S VOCABULARY, not ``get_vocabulary()``. Reading the global
         # here would ignore the ``vocab=`` the caller passed and make the rule
         # impossible to test — the first version did exactly that, and a
         # before/after measurement compared the exemption against itself.
         by_id = (vocab or get_vocabulary()).genres
     except Exception:  # pragma: no cover - defensive
-        independent_source_groups = None  # type: ignore[assignment]
         by_id = {}
 
     supported_genres: dict[str, set[str]] = {}
-    if independent_source_groups is not None and any(
+    if any(
         by_id.get(c.genre_id) and by_id[c.genre_id].single_source_ok
         for c in candidates
     ):
@@ -2446,7 +2446,7 @@ def require_source_corroboration(
         revived Pagan Metal, which it says nothing about. The support must name
         the genre's parent or a broader genre of the same branch.
         """
-        if independent_source_groups is None or not by_id:
+        if not by_id:
             return False
         entry = by_id.get(candidate.genre_id)
         if entry is None or not entry.single_source_ok:
@@ -2471,7 +2471,7 @@ def require_source_corroboration(
         independent source groups, so a lone sibling or a same-group echo does
         not qualify.
         """
-        if independent_source_groups is None or not by_id:
+        if not by_id:
             return False
         entry = by_id.get(candidate.genre_id)
         if entry is None or entry.specificity < 3:
@@ -2503,7 +2503,7 @@ def require_source_corroboration(
         ):
             kept.append(candidate)
             continue
-        if len(candidate.sources) >= minimum:
+        if len(independent_source_groups(candidate.sources)) >= minimum:
             kept.append(candidate)
             continue
         # ⭐ POSITION-3 CONCESSION: MusicBrainz AND ListenBrainz, both at TRACK
@@ -2851,10 +2851,30 @@ def remove_redundant_ancestors(
             if settings.prefer_specific_descendant:
                 _parent_score = float(candidate.score or 0.0)
                 _child_score = float(other.score or 0.0)
+                _child_entry = vocab.genres.get(other.genre_id)
+                _narrow_enough = bool(
+                    _child_entry is not None
+                    and (
+                        _child_entry.single_source_ok
+                        or _child_entry.specificity >= 3
+                    )
+                )
+                # A narrow child whose ancestor is corroborated by ANOTHER
+                # independent group is a refinement of accepted evidence, not a
+                # stray tag — it may absorb the weaker ancestor regardless.
+                _ancestry_corroborated = bool(
+                    _narrow_enough
+                    and other.has_entity(ENTITY_TRACK)
+                    and (
+                        independent_source_groups(candidate.sources)
+                        - independent_source_groups(other.sources)
+                    )
+                )
                 if (
                     _parent_score > 0
                     and _child_score
                     < settings.minimum_child_score_ratio * _parent_score
+                    and not _ancestry_corroborated
                 ):
                     continue
             # ⚠️ THE RATIO DOES NOT APPLY TO A TRUE ANCESTOR/DESCENDANT PAIR.
@@ -3446,20 +3466,37 @@ def rescue_specific_evidence(
             continue
         # ⚠️ DO NOT BYPASS CORROBORATION. A lone provider tag must not delete a
         # corroborated parent (the reported "pop punk from one source removes
-        # punk from two"). A single-group child is rescued only when it is at
-        # least AS STRONG as the parent it would replace — a lower bar let the
-        # parent's own support push the child over the cut and delete the parent.
-        try:
-            from services.enrichment.genre_gates import independent_source_groups
-
-            _groups = independent_source_groups(candidate.sources)
-        except Exception:
-            _groups = set(candidate.sources or ())
+        # punk from two"). A single-group child is rescued when it is at least
+        # AS STRONG as the parent it would replace, OR when it is a narrow
+        # (specificity 3+ / single_source_ok) genre and ANOTHER independent
+        # group corroborates the ancestor being replaced.
+        _groups = independent_source_groups(candidate.sources)
         if len(_groups) < max(1, int(settings.min_independent_sources)):
             _parent_max = max(float(c.score or 0.0) for c in covered)
-            if float(candidate.score or 0.0) < _parent_max:
+            # A single-group child may still replace a broader ancestor when
+            # ANOTHER independent group names that ancestor: the narrow genre
+            # is the only specific name, and the parent's cross-group support
+            # corroborates the same branch. A lone tag with no such support
+            # still has to beat the parent on score.
+            _entry = vocab.genres.get(candidate.genre_id)
+            _corroborated_ancestry = bool(
+                _entry is not None
+                and (
+                    _entry.single_source_ok
+                    or _entry.specificity >= 3
+                )
+                and any(
+                    independent_source_groups(c.sources) - _groups
+                    for c in covered
+                )
+            )
+            if not _corroborated_ancestry and float(candidate.score or 0.0) < _parent_max:
                 continue
-            _route = "STRONG_SINGLE_GROUP"
+            _route = (
+                "CORROBORATED_ANCESTRY"
+                if _corroborated_ancestry
+                else "STRONG_SINGLE_GROUP"
+            )
         else:
             _route = "MULTI_GROUP"
         candidate.rescue_route = _route

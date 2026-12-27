@@ -174,8 +174,10 @@ def test_a_weak_component_still_composes_into_the_hybrid():
         {
             "musicbrainz@track": ["Death Metal"],
             "discogs@album": ["Death Metal"],
+            # Two truly independent groups (MusicBrainz + ListenBrainz are one
+            # MetaBrainz group and cannot corroborate each other).
             "musicbrainz@artist": ["Progressive Metal"],
-            "listenbrainz@artist": ["Progressive Metal"],
+            "discogs@artist": ["Progressive Metal"],
         },
         vocab=vocab,
     )

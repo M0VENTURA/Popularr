@@ -23,6 +23,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from typing import Any
 
 import structlog
@@ -31,6 +32,7 @@ logger = structlog.get_logger(__name__)
 
 from api_clients.navidrome import NavidromeClient
 from db.repositories.tracks import upsert_track_payload, upsert_tracks_bulk
+from services.catalogue_mutation_lock import catalogue_mutation_lock
 from sqlalchemy import bindparam, text
 from db.engine import DatabaseUnavailable, db_session
 from helpers.logging_config import log_navidrome_import
@@ -76,6 +78,28 @@ from services.metadata.disc_number import disc_number_int
 # Compatibility name for tests/older callers: the emit target is the split
 # Navidrome import log, not the unified scan log.
 log_unified = log_navidrome_import
+
+
+@contextmanager
+def _import_write_guard(operation: str, *, artist: str = "", album: str = ""):
+    """Hold the catalogue mutation lock only for the import's short DB write.
+
+    ⚠️ The import used to hold ``navidrome_import`` for the ENTIRE multi-hour
+    run, so the concurrent popularity scan's file-tag writes, V2 rating apply
+    and playlist publishing each timed out after 30 seconds and failed. The
+    lock is needed to serialise the actual catalogue mutation, not the HTTP
+    fetches and metadata prep that dominate an import, so each write takes it
+    briefly and releases it immediately.
+    """
+    with catalogue_mutation_lock("navidrome_import") as acquired:
+        if not acquired:
+            logger.warning(
+                "Navidrome import write skipped — catalogue mutation lock unavailable",
+                operation=operation,
+                artist=artist or None,
+                album=album or None,
+            )
+        yield acquired
 
 VA_ALBUM_ARTIST_VARIANTS = frozenset({
     "various artists", "various", "v/a", "va", "compilation", "original soundtrack",
@@ -501,7 +525,9 @@ def fetch_album_tracks(album_id: str, client: NavidromeClient | None = None) -> 
 
 def save_to_db(track_payload: dict[str, Any]) -> None:
     """Persist a track payload through the PostgreSQL-safe tracks repository."""
-    upsert_track_payload(track_payload)
+    with _import_write_guard("track_upsert") as _lock_ok:
+        if _lock_ok:
+            upsert_track_payload(track_payload)
 
 
 def detect_live_album(album_name: str) -> dict[str, bool]:
@@ -1096,11 +1122,15 @@ def scan_artist_to_db(
         )
 
         _phase_started = time.monotonic()
-        normalize_existing_artist_rows_safe(
-            artist_name=artist_name,
-            canonical_artist_name=canonical_artist_name,
-        )
-        sanitize_artist_rows_safe(canonical_artist_name=canonical_artist_name)
+        with _import_write_guard(
+            "artist_row_normalisation", artist=artist_name
+        ) as _lock_ok:
+            if _lock_ok:
+                normalize_existing_artist_rows_safe(
+                    artist_name=artist_name,
+                    canonical_artist_name=canonical_artist_name,
+                )
+                sanitize_artist_rows_safe(canonical_artist_name=canonical_artist_name)
         log_unified(
             f"[NAVIDROME_IMPORT] Normalised local rows for '{artist_name}' in "
             f"{time.monotonic() - _phase_started:.1f}s"
@@ -1505,7 +1535,13 @@ def scan_artist_to_db(
                             _ambiguous_old_ids.update(_mbid_candidates)
                     continue
                 old_id, match_reason = match
-                if not adopt_navidrome_track_id(old_id, new_id):
+                with _import_write_guard(
+                    "track_id_adoption", artist=artist_name, album=album_name
+                ) as _lock_ok:
+                    _adopted_ok = bool(
+                        _lock_ok and adopt_navidrome_track_id(old_id, new_id)
+                    )
+                if not _adopted_ok:
                     # Adoption failed (e.g. the new ID already exists). Do not
                     # let stale cleanup delete a row we could not reconcile.
                     _ambiguous_old_ids.add(str(old_id))
@@ -1630,15 +1666,19 @@ def scan_artist_to_db(
                 album_metadata_dirty=existing_album_dirty.get(album_name, False),
                 album_identity_changed=_album_identity_changed,
             ):
-                save_album_state(
-                    album=album,
-                    album_key=album_name,
-                    track_ids=[
-                        track.get("id") for track in tracks if track.get("id")
-                    ],
-                    metadata_fingerprint=_incoming_fingerprint,
-                    scan_marker=scan_marker,
-                )
+                with _import_write_guard(
+                    "album_state", artist=artist_name, album=album_name
+                ) as _lock_ok:
+                    if _lock_ok:
+                        save_album_state(
+                            album=album,
+                            album_key=album_name,
+                            track_ids=[
+                                track.get("id") for track in tracks if track.get("id")
+                            ],
+                            metadata_fingerprint=_incoming_fingerprint,
+                            scan_marker=scan_marker,
+                        )
                 _cached_skip_count += 1
                 continue
 
@@ -1780,55 +1820,62 @@ def scan_artist_to_db(
             _bulk_ok = False
             if _album_payloads:
                 try:
-                    # ⚠️ The return value is CHECKED — see the note in
-                    # scan_stage_runner. A refused batch must not pass silently.
-                    _bulk_ok = bool(upsert_tracks_bulk(_album_payloads))
-                    if not _bulk_ok:
-                        logger.warning(
-                            "[NAVIDROME_SCAN] Bulk track persist reported FAILURES — "
-                            "some rows were refused by the database",
-                            artist=artist_name,
-                            album=album_name,
-                            count=len(_album_payloads),
-                        )
-                    else:
-                        # Only after the transaction committed: rows whose
-                        # incoming values agreed with the local correction are
-                        # no longer dirty; ordinary rows record the verified
-                        # import time. Conflicting dirty rows keep their
-                        # authority (and their old navidrome_imported_at).
-                        if _confirmed_ids:
-                            mark_navidrome_import_confirmed(_confirmed_ids)
-                        if _seen_ids:
-                            mark_navidrome_import_seen(_seen_ids)
-                        _normalise_va_album_artist(
-                            _album_payloads, album_artist_value
-                        )
-                        # ⚠️ THE OTHER DIRECTION. A row left as "Various
-                        # Artists" by the old artist-keyed slot is a protected
-                        # local-authority value, so the upsert will NOT correct
-                        # it — it has to be healed explicitly. Safe because it
-                        # only fires when every track artist on the album agrees
-                        # with the resolved specific album artist, which a real
-                        # compilation can never satisfy.
-                        _heal_contaminated_va_album_artist(
-                            _album_payloads, album_artist_value
-                        )
-                        save_album_state(
-                            album=album,
-                            album_key=album_name,
-                            track_ids=[
-                                track.get("id")
-                                for track in tracks
-                                if track.get("id")
-                            ],
-                            metadata_fingerprint=_incoming_fingerprint,
-                            scan_marker=scan_marker,
-                        )
-                        for _tid in _confirmed_ids:
-                            _row = known_rows_by_id.get(_tid)
-                            if _row is not None:
-                                _row["metadata_dirty_for_navidrome"] = False
+                    with _import_write_guard(
+                        "album_upsert", artist=artist_name, album=album_name
+                    ) as _lock_ok:
+                        if not _lock_ok:
+                            raise RuntimeError(
+                                "catalogue mutation lock unavailable"
+                            )
+                        # ⚠️ The return value is CHECKED — see the note in
+                        # scan_stage_runner. A refused batch must not pass silently.
+                        _bulk_ok = bool(upsert_tracks_bulk(_album_payloads))
+                        if not _bulk_ok:
+                            logger.warning(
+                                "[NAVIDROME_SCAN] Bulk track persist reported FAILURES — "
+                                "some rows were refused by the database",
+                                artist=artist_name,
+                                album=album_name,
+                                count=len(_album_payloads),
+                            )
+                        else:
+                            # Only after the transaction committed: rows whose
+                            # incoming values agreed with the local correction are
+                            # no longer dirty; ordinary rows record the verified
+                            # import time. Conflicting dirty rows keep their
+                            # authority (and their old navidrome_imported_at).
+                            if _confirmed_ids:
+                                mark_navidrome_import_confirmed(_confirmed_ids)
+                            if _seen_ids:
+                                mark_navidrome_import_seen(_seen_ids)
+                            _normalise_va_album_artist(
+                                _album_payloads, album_artist_value
+                            )
+                            # ⚠️ THE OTHER DIRECTION. A row left as "Various
+                            # Artists" by the old artist-keyed slot is a protected
+                            # local-authority value, so the upsert will NOT correct
+                            # it — it has to be healed explicitly. Safe because it
+                            # only fires when every track artist on the album agrees
+                            # with the resolved specific album artist, which a real
+                            # compilation can never satisfy.
+                            _heal_contaminated_va_album_artist(
+                                _album_payloads, album_artist_value
+                            )
+                            save_album_state(
+                                album=album,
+                                album_key=album_name,
+                                track_ids=[
+                                    track.get("id")
+                                    for track in tracks
+                                    if track.get("id")
+                                ],
+                                metadata_fingerprint=_incoming_fingerprint,
+                                scan_marker=scan_marker,
+                            )
+                            for _tid in _confirmed_ids:
+                                _row = known_rows_by_id.get(_tid)
+                                if _row is not None:
+                                    _row["metadata_dirty_for_navidrome"] = False
                 except DatabaseUnavailable:
                     raise
                 except Exception as exc:
@@ -1894,11 +1941,15 @@ def scan_artist_to_db(
                     if _groups and (
                         len(_release_ids) > 1 or bool(_release_ids & _groups)
                     ):
-                        unify_album_release_identity(
-                            album_artist_value or artist_name,
-                            album_name,
-                            release_group_mbid=next(iter(_groups)),
-                        )
+                        with _import_write_guard(
+                            "release_unify", artist=artist_name, album=album_name
+                        ) as _lock_ok:
+                            if _lock_ok:
+                                unify_album_release_identity(
+                                    album_artist_value or artist_name,
+                                    album_name,
+                                    release_group_mbid=next(iter(_groups)),
+                                )
                 except Exception as exc:
                     logger.debug(
                         "[NAVIDROME_SCAN] Release identity unify skipped",
@@ -1914,14 +1965,18 @@ def scan_artist_to_db(
                 )
 
             if diff_mode and album_name not in duplicate_album_names:
-                cleanup_stale_album_tracks_if_needed(
-                    artist_name=artist_name,
-                    album_name=album_name,
-                    cached_ids_for_album=cached_ids_for_album,
-                    navidrome_tracks=tracks,
-                    live_track_ids=_ambiguous_old_ids or None,
-                    allow_cleanup=allow_cleanup,
-                )
+                with _import_write_guard(
+                    "album_cleanup", artist=artist_name, album=album_name
+                ) as _lock_ok:
+                    if _lock_ok:
+                        cleanup_stale_album_tracks_if_needed(
+                            artist_name=artist_name,
+                            album_name=album_name,
+                            cached_ids_for_album=cached_ids_for_album,
+                            navidrome_tracks=tracks,
+                            live_track_ids=_ambiguous_old_ids or None,
+                            allow_cleanup=allow_cleanup,
+                        )
 
         # Explain any album index that had no "Importing album" line. Fast/
         # fingerprint skips are the normal case for an unchanged library, so a
@@ -1948,17 +2003,21 @@ def scan_artist_to_db(
                         total=duplicate_entry_totals.get(_dup_name, 0),
                     )
                     continue
-                cleanup_stale_album_tracks_if_needed(
-                    artist_name=artist_name,
-                    album_name=_dup_name,
-                    cached_ids_for_album=duplicate_cached_ids.get(_dup_name, set()),
-                    navidrome_tracks=[
-                        {"id": track_id}
-                        for track_id in duplicate_nav_ids.get(_dup_name, set())
-                    ],
-                    live_track_ids=_ambiguous_old_ids or None,
-                    allow_cleanup=allow_cleanup,
-                )
+                with _import_write_guard(
+                    "duplicate_album_cleanup", artist=artist_name, album=_dup_name
+                ) as _lock_ok:
+                    if _lock_ok:
+                        cleanup_stale_album_tracks_if_needed(
+                            artist_name=artist_name,
+                            album_name=_dup_name,
+                            cached_ids_for_album=duplicate_cached_ids.get(_dup_name, set()),
+                            navidrome_tracks=[
+                                {"id": track_id}
+                                for track_id in duplicate_nav_ids.get(_dup_name, set())
+                            ],
+                            live_track_ids=_ambiguous_old_ids or None,
+                            allow_cleanup=allow_cleanup,
+                        )
 
         # An album_filter that matches nothing used to return silently, so the
         # callers (album pipeline step 1/3) moved on to the popularity scan
@@ -1997,27 +2056,35 @@ def scan_artist_to_db(
 
         if not filter_missing and not album_filter and not diff_mode:
             if navidrome_track_ids:
-                cleanup_stale_artist_tracks_if_needed(
-                    artist_name=artist_name,
-                    # Only rows this artist OWNS may be pruned. The prefetch also
-                    # loads rows where the artist is merely a guest contributor on
-                    # a compilation or collaboration; passing those as "existing"
-                    # deleted them whenever the artist's own view lacked them, and
-                    # the compilation re-imported them on the next pass.
-                    existing_track_ids=existing_owned_track_ids,
-                    navidrome_track_ids=navidrome_track_ids | _ambiguous_old_ids,
-                    allow_cleanup=allow_cleanup,
-                )
+                with _import_write_guard(
+                    "artist_cleanup", artist=artist_name
+                ) as _lock_ok:
+                    if _lock_ok:
+                        cleanup_stale_artist_tracks_if_needed(
+                            artist_name=artist_name,
+                            # Only rows this artist OWNS may be pruned. The prefetch also
+                            # loads rows where the artist is merely a guest contributor on
+                            # a compilation or collaboration; passing those as "existing"
+                            # deleted them whenever the artist's own view lacked them, and
+                            # the compilation re-imported them on the next pass.
+                            existing_track_ids=existing_owned_track_ids,
+                            navidrome_track_ids=navidrome_track_ids | _ambiguous_old_ids,
+                            allow_cleanup=allow_cleanup,
+                        )
             else:
                 log_unified(
                     f"Navidrome Import - {artist_name}: no tracks returned for any "
                     "album — skipping stale-track cleanup (existing local tracks "
                     "preserved). Check Navidrome connectivity."
                 )
-            cleanup_empty_artist_dirs(
-                artist_name=artist_name,
-                canonical_artist_name=canonical_artist_name,
-            )
+            with _import_write_guard(
+                "empty_artist_dirs_cleanup", artist=artist_name
+            ) as _lock_ok:
+                if _lock_ok:
+                    cleanup_empty_artist_dirs(
+                        artist_name=artist_name,
+                        canonical_artist_name=canonical_artist_name,
+                    )
 
         if diff_mode and _album_loop_completed:
             for removed_album in removed_album_names:
@@ -2025,17 +2092,21 @@ def scan_artist_to_db(
                     removed_album, set()
                 )
                 if removed_cached_ids:
-                    cleanup_stale_album_tracks_if_needed(
-                        artist_name=artist_name,
-                        album_name=removed_album,
-                        cached_ids_for_album=removed_cached_ids,
-                        navidrome_tracks=[],
-                        # A renamed album keeps its track ids under the NEW
-                        # name; they are alive, so they must not be deleted
-                        # just because the old NAME is gone.
-                        live_track_ids=navidrome_track_ids | _ambiguous_old_ids,
-                        allow_cleanup=allow_cleanup,
-                    )
+                    with _import_write_guard(
+                        "removed_album_cleanup", artist=artist_name, album=removed_album
+                    ) as _lock_ok:
+                        if _lock_ok:
+                            cleanup_stale_album_tracks_if_needed(
+                                artist_name=artist_name,
+                                album_name=removed_album,
+                                cached_ids_for_album=removed_cached_ids,
+                                navidrome_tracks=[],
+                                # A renamed album keeps its track ids under the NEW
+                                # name; they are alive, so they must not be deleted
+                                # just because the old NAME is gone.
+                                live_track_ids=navidrome_track_ids | _ambiguous_old_ids,
+                                allow_cleanup=allow_cleanup,
+                            )
 
         # ⚠️ THIS IMPORT MAY HAVE JUST REWRITTEN ``tracks.id`` — the id IS the
         # Navidrome song id, so a 0.64 re-encoding or a re-adopted row changes

@@ -5597,7 +5597,7 @@ from services.catalogue_mutation_lock import locked
 
 
 @locked("playlist_publish")
-def _sync_playlist_to_navidrome(
+def _sync_playlist_to_navidrome_locked(
     playlist_name: str,
     song_ids: list[str],
     rows: list[dict[str, Any]] | None = None,
@@ -5858,6 +5858,66 @@ def _sync_playlist_to_navidrome(
     except Exception as exc:
         logger.debug("Playlist outcome log failed", name=playlist_name, error=str(exc))
 
+    return synced
+
+
+def _sync_playlist_to_navidrome(
+    playlist_name: str,
+    song_ids: list[str],
+    rows: list[dict[str, Any]] | None = None,
+    existing_playlist_id: str | None = None,
+    *,
+    server_confirmed_exists: bool | None = None,
+    create_if_missing: bool = True,
+    playlist_listing: dict[int, list[dict[str, Any]]] | None = None,
+    name_key: Any = None,
+) -> dict[str, Any]:
+    """Lock-guarded playlist push that reports a lock refusal as a FAILED sync.
+
+    ``@locked`` returns ``None`` when the catalogue mutation lock is busy, which
+    skipped the whole body — including ``playlist_outcome`` — so scan summaries
+    reported ``0 failed`` while every genre sync had in fact been refused. Turn
+    that refusal into a normal failure result and record it.
+    """
+    synced = _sync_playlist_to_navidrome_locked(
+        playlist_name,
+        song_ids,
+        rows=rows,
+        existing_playlist_id=existing_playlist_id,
+        server_confirmed_exists=server_confirmed_exists,
+        create_if_missing=create_if_missing,
+        playlist_listing=playlist_listing,
+        name_key=name_key,
+    )
+    if synced is not None:
+        return synced
+
+    synced = {
+        "updated": 0,
+        "created": 0,
+        "unchanged": 0,
+        "deduped": 0,
+        "failed": 1,
+        "partial": 0,
+        "clients": 0,
+        "skipped": 0,
+        "needs_navidrome_import": False,
+        "unresolved_ids": [],
+        "playlist_id": str(existing_playlist_id or ""),
+        "input_hash": "",
+        "stored_song_ids": None,
+        "verification": None,
+        "publish_status": "FAILED",
+        "failure_reason": "catalogue_mutation_lock_unavailable",
+    }
+    try:
+        from helpers import scan_log as _scan_log
+
+        _scan_log.playlist_outcome(
+            playlist_name, synced, track_count=len(list(song_ids or []))
+        )
+    except Exception as exc:
+        logger.debug("Playlist failure outcome log failed", name=playlist_name, error=str(exc))
     return synced
 
 
@@ -7234,11 +7294,12 @@ def _create_genre_top_track_playlists(
         winners = sorted(
             winners,
             key=lambda r: (
-                0 if int(r.get("is_compilation") or 0) == 0 else 1,
-                # ⭐ TIER BEFORE REACH. This key used reach first, so a
-                # higher-reach 4★ could outrank an eligible 5★ and the final
-                # playlist violated "5★ first, then 4★" (LOWER_STAR_USED).
+                # ⭐ TIER BEFORE EVERYTHING. Reach and the studio-over-compilation
+                # preference only order tracks WITHIN a star tier; either one
+                # leading let a 4★ outrank an eligible 5★, producing the
+                # LOWER_STAR_USED self-check failure.
                 -int(r.get("stars") or 0),
+                0 if int(r.get("is_compilation") or 0) == 0 else 1,
                 -_essential_reach(r),
                 str(r.get("title") or "").casefold(),
                 str(r.get("id") or ""),
@@ -11509,27 +11570,37 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
         total_star_ratings = sum(1 for r in results if (r.get("stars") or 0) > 0)
 
     if _v2_active:
-        _v2_files = _v2_result.get("file_tags") or {}
-        _v2_hist = (_v2_result.get("star_histogram") or {}).get("after") or {}
-        _v2_diag = _v2_result.get("diagnostic_counts") or {}
-        _v2_preserved = sum(
-            int(_v2_diag.get(_key, 0) or 0)
-            for _key in (
-                "NO_LB_DATA", "LOW_LB_COVERAGE", "LB_VERSION_COLLISION",
-                "OVERRIDE_MANUAL",
+        if _v2_result.get("ok") is False:
+            log_unified(
+                "[FINALISE_STAGE] Rating V2 summary — SKIPPED: "
+                f"{_v2_result.get('error') or 'unknown error'}"
             )
-        )
-        log_unified(
-            "[FINALISE_STAGE] Rating V2 summary — "
-            f"changed={_v2_result.get('changed', 0)}, "
-            f"tracks={_v2_result.get('tracks', 0)}, "
-            f"preserved={_v2_preserved}, "
-            f"5★: {_v2_hist.get(5, 0)}, 4★: {_v2_hist.get(4, 0)}, "
-            f"3★: {_v2_hist.get(3, 0)}, 2★: {_v2_hist.get(2, 0)}, "
-            f"1★: {_v2_hist.get(1, 0)}, "
-            f"files={_v2_files.get('files', 0)}, "
-            f"navidrome={_v2_files.get('navidrome', 0)}"
-        )
+        elif not _v2_result:
+            log_unified(
+                "[FINALISE_STAGE] Rating V2 summary — not run (no rating work this pass)"
+            )
+        else:
+            _v2_files = _v2_result.get("file_tags") or {}
+            _v2_hist = (_v2_result.get("star_histogram") or {}).get("after") or {}
+            _v2_diag = _v2_result.get("diagnostic_counts") or {}
+            _v2_preserved = sum(
+                int(_v2_diag.get(_key, 0) or 0)
+                for _key in (
+                    "NO_LB_DATA", "LOW_LB_COVERAGE", "LB_VERSION_COLLISION",
+                    "OVERRIDE_MANUAL",
+                )
+            )
+            log_unified(
+                "[FINALISE_STAGE] Rating V2 summary — "
+                f"changed={_v2_result.get('changed', 0)}, "
+                f"tracks={_v2_result.get('tracks', 0)}, "
+                f"preserved={_v2_preserved}, "
+                f"5★: {_v2_hist.get(5, 0)}, 4★: {_v2_hist.get(4, 0)}, "
+                f"3★: {_v2_hist.get(3, 0)}, 2★: {_v2_hist.get(2, 0)}, "
+                f"1★: {_v2_hist.get(1, 0)}, "
+                f"files={_v2_files.get('files', 0)}, "
+                f"navidrome={_v2_files.get('navidrome', 0)}"
+            )
     else:
         log_unified(f"[FINALISE_STAGE] Star ratings assigned: {total_star_ratings}")
         log_unified(f"[FINALISE_STAGE] Navidrome syncs: {navidrome_synced}")

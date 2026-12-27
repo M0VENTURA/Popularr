@@ -77,6 +77,9 @@ def test_punk_album_with_horror_punk_selects_horror_punk_not_horror_rock(vocab):
         {
             "musicbrainz@track": ["punk", "hardcore punk", "horror punk"],
             "listenbrainz@track": ["punk", "hardcore punk", "horror punk"],
+            # Independent group corroboration for Horror Punk; MusicBrainz +
+            # ListenBrainz alone are one MetaBrainz group.
+            "wikidata@album": ["Horror Punk"],
             "discogs@album": ["Rock", "Punk", "Hardcore"],
         },
         vocab=vocab,
