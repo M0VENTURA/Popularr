@@ -5612,7 +5612,7 @@ def _verify_playlist_membership(
 from services.catalogue_mutation_lock import locked
 
 
-@locked("playlist_publish")
+@locked("playlist_publish", timeout=120.0)
 def _sync_playlist_to_navidrome_locked(
     playlist_name: str,
     song_ids: list[str],

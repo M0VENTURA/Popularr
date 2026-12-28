@@ -16,6 +16,7 @@ import os
 import threading
 import time
 import traceback
+import uuid
 from contextlib import contextmanager
 from functools import wraps
 from typing import Any, Callable, Iterator
@@ -30,6 +31,177 @@ _FG_WAITERS = 0
 _FG_HOLDERS = 0
 _HELD_BY_PROCESS = ""
 _HELD_BY_PROCESS_LOCK = threading.Lock()
+
+# Waiters are served strictly in arrival order so a repeatedly re-acquiring
+# writer (Navidrome import) cannot starve a waiting playlist publish or rating
+# apply, and vice versa. Interactive foreground work is the one exception: it
+# may jump ahead of background waiters. These tiers record intent and decide
+# that foreground distinction; they do not let late arrivals barge the queue.
+PRIORITY_LOW = 10
+PRIORITY_NORMAL = 50
+PRIORITY_HIGH = 80
+PRIORITY_FOREGROUND = 1000
+
+_REASON_PRIORITIES: dict[str, int] = {
+    "navidrome_import": PRIORITY_LOW,
+    "destructive_cleanup": PRIORITY_LOW,
+    "playlist_publish": PRIORITY_HIGH,
+    "rating_v2_apply": PRIORITY_HIGH,
+    "genre_playlist_apply": PRIORITY_HIGH,
+    "file_tag_write": PRIORITY_HIGH,
+}
+
+# Polling cadence while queued. The queue intent files are refreshed so a
+# crashed waiter cannot wedge the queue, and are treated as abandoned once
+# their mtime is older than _INTENT_STALE_SECONDS.
+_POLL_SECONDS = 0.05
+_INTENT_REFRESH_SECONDS = 1.0
+_INTENT_STALE_SECONDS = 8.0
+
+
+def _effective_priority(reason: str, explicit: int | None) -> int:
+    if explicit is None:
+        priority = _REASON_PRIORITIES.get(str(reason or ""), PRIORITY_NORMAL)
+    else:
+        priority = int(explicit)
+    if is_foreground():
+        priority = max(priority, PRIORITY_FOREGROUND)
+    return priority
+
+
+def _intents_dir() -> str:
+    return f"{_lock_path()}.waiters"
+
+
+def _new_intent_token() -> str:
+    return f"{os.getpid()}-{threading.get_ident()}-{uuid.uuid4().hex}"
+
+
+def _intent_rank(priority: int, requested_at: int, token: str) -> tuple[int, int, str]:
+    """Sort key: head of the queue sorts first.
+
+    Waiters are served strictly in arrival order (no barging) so neither the
+    Navidrome import nor the scan can starve the other. Interactive foreground
+    work is the one exception: it may jump ahead of background waiters.
+    """
+    bucket = 0 if int(priority) >= PRIORITY_FOREGROUND else 1
+    return (bucket, int(requested_at), str(token))
+
+
+def _read_intents(*, exclude_token: str = "") -> list[dict[str, Any]]:
+    """Live waiter intents, pruning abandoned or unreadable entries."""
+    directory = _intents_dir()
+    now = time.time()
+    rows: list[dict[str, Any]] = []
+    try:
+        entries = list(os.scandir(directory))
+    except (FileNotFoundError, NotADirectoryError):
+        return rows
+    except OSError:
+        return rows
+    for entry in entries:
+        try:
+            if not entry.is_file():
+                continue
+            mtime = entry.stat().st_mtime
+        except OSError:
+            continue
+        path = entry.path
+        if not entry.name.endswith(".json"):
+            if now - mtime > _INTENT_STALE_SECONDS:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            continue
+        if now - mtime > _INTENT_STALE_SECONDS:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (FileNotFoundError, OSError):
+            continue
+        except Exception:
+            continue
+        token = str(payload.get("token") or "")
+        if not token or token == exclude_token:
+            continue
+        try:
+            priority = int(payload.get("priority"))
+            requested_at = int(payload.get("requested_at"))
+        except (TypeError, ValueError):
+            continue
+        rows.append({
+            "path": path,
+            "token": token,
+            "priority": priority,
+            "requested_at": requested_at,
+        })
+    return rows
+
+
+def _register_intent(reason: str, priority: int, token: str) -> dict[str, Any] | None:
+    try:
+        directory = _intents_dir()
+        os.makedirs(directory, exist_ok=True)
+        payload = {
+            "token": token,
+            "priority": int(priority),
+            "requested_at": time.time_ns(),
+            "pid": os.getpid(),
+            "thread": threading.current_thread().name,
+            "reason": str(reason or ""),
+        }
+        path = os.path.join(directory, f"{token}.json")
+        tmp = f"{path}.{uuid.uuid4().hex}.tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+        os.replace(tmp, path)
+        return {**payload, "path": path}
+    except Exception:
+        return None
+
+
+def _remove_intent(intent: dict[str, Any] | None) -> None:
+    if not intent:
+        return
+    try:
+        os.unlink(str(intent.get("path") or ""))
+    except OSError:
+        pass
+
+
+def _touch_intent(intent: dict[str, Any]) -> None:
+    try:
+        os.utime(str(intent.get("path") or ""), None)
+    except OSError:
+        pass
+
+
+def _has_ahead_waiter(
+    priority: int,
+    token: str,
+    my_rank: tuple[int, int, str] | None,
+) -> bool:
+    """True when another live waiter should acquire the lock before us.
+
+    Newcomers queue behind any existing waiter (foreground aside) — that is
+    what stops a fresh acquirer from barging in front of a waiter every time
+    the lock is released. Queued callers compare full arrival rank.
+    """
+    my_bucket = 0 if int(priority) >= PRIORITY_FOREGROUND else 1
+    for row in _read_intents(exclude_token=token):
+        other_bucket = 0 if row["priority"] >= PRIORITY_FOREGROUND else 1
+        if my_rank is None:
+            if other_bucket <= my_bucket:
+                return True
+        elif _intent_rank(row["priority"], row["requested_at"], row["token"]) < my_rank:
+            return True
+    return False
 
 
 def process_holds_catalogue_lock(reason: str | None = None) -> bool:
@@ -191,10 +363,13 @@ def catalogue_lock_status() -> dict[str, Any]:
         "pid": pid,
         "job": job or None,
         "held_since": payload.get("held_since"),
+        "caller": payload.get("caller"),
+        "operation": payload.get("operation"),
+        "thread": payload.get("thread"),
     }
 
 
-def _write_meta(reason: str) -> None:
+def _write_meta(reason: str, *, operation: str = "") -> None:
     caller = ""
     try:
         stack = traceback.extract_stack(limit=5)
@@ -212,6 +387,7 @@ def _write_meta(reason: str) -> None:
                 "thread": threading.current_thread().name,
                 "thread_id": threading.get_ident(),
                 "caller": caller,
+                "operation": operation or "",
             }, handle)
     except Exception:
         pass
@@ -276,8 +452,17 @@ def catalogue_mutation_lock(
     *,
     nonblocking: bool = False,
     timeout: float | None = 30.0,
+    priority: int | None = None,
+    operation: str = "",
 ) -> Iterator[bool]:
-    """Acquire the cross-process catalogue lock with bounded waiting.
+    """Acquire the cross-process catalogue lock with bounded, fair waiting.
+
+    Waiters publish an intent file (arrival order) in ``<lock>.waiters/``.
+    Every acquirer — including one that has just released the lock — yields to
+    the queued head instead of barging, so a continuously writing Navidrome
+    import cannot starve a waiting playlist publish or rating apply, and the
+    scan cannot starve the import's queued writes either. Foreground page work
+    may jump ahead of background waiters.
 
     Lock-acquisition polling sleeps happen OUTSIDE ``_priority_process_lock`` so
     a blocked background mutation never starves page/foreground work. Once the
@@ -299,6 +484,10 @@ def catalogue_mutation_lock(
 
     deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
     wait_started = time.monotonic()
+    effective_priority = _effective_priority(reason, priority)
+    intent_token = _new_intent_token()
+    intent: dict[str, Any] | None = None
+    last_intent_touch = 0.0
     handle = None
     acquired = False
     try:
@@ -308,70 +497,127 @@ def catalogue_mutation_lock(
     except Exception:
         handle = None
 
-    while True:
-        remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
-        if nonblocking:
-            proc_timeout = 0.0
-        elif remaining is None:
-            proc_timeout = None
-        else:
-            if remaining <= 0:
-                break
-            proc_timeout = remaining
-        with _priority_process_lock(timeout=proc_timeout) as got_proc:
-            if not got_proc:
-                break
-            if handle is None:
-                # Filesystem unavailable: keep the in-process guard semantics.
-                acquired = True
+    def _refresh_intent() -> None:
+        nonlocal last_intent_touch
+        if intent is None:
+            return
+        now = time.monotonic()
+        if now - last_intent_touch < _INTENT_REFRESH_SECONDS:
+            return
+        _touch_intent(intent)
+        last_intent_touch = now
+
+    try:
+        while True:
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            if not nonblocking:
+                if intent is None:
+                    if _has_ahead_waiter(effective_priority, intent_token, None):
+                        intent = _register_intent(reason, effective_priority, intent_token)
+                        last_intent_touch = time.monotonic()
+                        if intent is not None:
+                            if remaining is not None and remaining <= 0:
+                                break
+                            continue
+                else:
+                    _refresh_intent()
+                    my_rank = _intent_rank(
+                        intent["priority"], intent["requested_at"], intent["token"]
+                    )
+                    if _has_ahead_waiter(effective_priority, intent_token, my_rank):
+                        if remaining is not None and remaining <= 0:
+                            break
+                        delay = _POLL_SECONDS * 2
+                        if remaining is not None:
+                            delay = min(delay, max(0.01, remaining))
+                        time.sleep(delay)
+                        continue
+
+            if nonblocking:
+                proc_timeout = 0.0
+            elif remaining is None:
+                proc_timeout = _POLL_SECONDS * 5
             else:
-                acquired = _try_exclusive_file_lock(handle)
-            if acquired:
-                waited = time.monotonic() - wait_started
-                if waited >= 5.0:
-                    try:
-                        import structlog
+                if remaining <= 0:
+                    break
+                proc_timeout = min(_POLL_SECONDS * 5, remaining)
+            with _priority_process_lock(timeout=proc_timeout) as got_proc:
+                if got_proc:
+                    if handle is None:
+                        # Filesystem unavailable: keep the in-process guard semantics.
+                        acquired = True
+                    else:
+                        acquired = _try_exclusive_file_lock(handle)
+                    if acquired:
+                        if intent is not None:
+                            _remove_intent(intent)
+                            intent = None
+                        waited = time.monotonic() - wait_started
+                        if waited >= 5.0:
+                            try:
+                                import structlog
 
-                        structlog.get_logger(__name__).warning(
-                            "Catalogue mutation lock acquisition was slow",
-                            reason=reason,
-                            waited_seconds=round(waited, 1),
-                            holder=catalogue_lock_status(),
-                        )
-                    except Exception:
-                        pass
-                _write_meta(reason)
-                _STATE.depth = 1
-                _set_process_lock_reason(reason)
-                try:
-                    yield True
-                finally:
-                    _STATE.depth = 0
-                    _clear_process_lock_reason(reason)
-                    try:
-                        os.unlink(_meta_path())
-                    except OSError:
-                        pass
-                    if handle is not None:
-                        _unlock_file(handle)
-                return
-        # File lock is held by another process. Sleep OUTSIDE the process lock
-        # so foreground page work can proceed while we wait.
-        if nonblocking:
-            break
-        if deadline is not None:
-            left = deadline - time.monotonic()
-            if left <= 0:
+                                structlog.get_logger(__name__).warning(
+                                    "Catalogue mutation lock acquisition was slow",
+                                    reason=reason,
+                                    waited_seconds=round(waited, 1),
+                                    holder=catalogue_lock_status(),
+                                )
+                            except Exception:
+                                pass
+                        _write_meta(reason, operation=operation)
+                        _STATE.depth = 1
+                        _set_process_lock_reason(reason)
+                        held_started = time.monotonic()
+                        try:
+                            yield True
+                        finally:
+                            held_for = time.monotonic() - held_started
+                            _STATE.depth = 0
+                            _clear_process_lock_reason(reason)
+                            try:
+                                os.unlink(_meta_path())
+                            except OSError:
+                                pass
+                            if handle is not None:
+                                _unlock_file(handle)
+                            if held_for >= 30.0:
+                                try:
+                                    import structlog
+
+                                    structlog.get_logger(__name__).warning(
+                                        "Catalogue mutation lock held for a long time",
+                                        reason=reason,
+                                        operation=operation or None,
+                                        held_seconds=round(held_for, 1),
+                                    )
+                                except Exception:
+                                    pass
+                        return
+            # File lock is held by another process. Register our place, then
+            # sleep OUTSIDE the process lock so foreground work can proceed.
+            if nonblocking:
                 break
-            time.sleep(min(0.2, max(0.01, left)))
-        else:
-            time.sleep(0.2)
+            if intent is None:
+                intent = _register_intent(reason, effective_priority, intent_token)
+                last_intent_touch = time.monotonic()
+            if deadline is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                time.sleep(min(_POLL_SECONDS, max(0.01, left)))
+            else:
+                time.sleep(_POLL_SECONDS)
+    finally:
+        if intent is not None:
+            _remove_intent(intent)
+            intent = None
+        if handle is not None and not acquired:
+            try:
+                handle.close()
+            except Exception:
+                pass
 
-    if handle is not None:
-        try:
-            handle.close()
-        except Exception:
-            pass
     try:
         import structlog
 
@@ -394,11 +640,18 @@ def catalogue_mutation_lock(
     yield False
 
 
-def locked(reason: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def locked(
+    reason: str,
+    *,
+    timeout: float | None = 30.0,
+    priority: int | None = None,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            with catalogue_mutation_lock(reason) as acquired:
+            with catalogue_mutation_lock(
+                reason, timeout=timeout, priority=priority
+            ) as acquired:
                 if not acquired:
                     try:
                         import structlog

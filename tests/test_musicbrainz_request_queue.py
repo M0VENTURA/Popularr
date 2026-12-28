@@ -566,3 +566,52 @@ def test_foreground_request_bypasses_queue_while_background_is_pending():
     pending = repo.peek_next_pending()
     assert pending is not None and pending["request_id"] == "bg"
     assert pending["priority"] == 3, "the background row must keep its own priority"
+
+
+def test_non_leader_process_does_not_poll_or_claim(monkeypatch):
+    import threading
+    import time
+
+    calls: list[int] = []
+    stop = threading.Event()
+    monkeypatch.setattr(mq, "queue_available", lambda: True)
+    monkeypatch.setattr(mq, "_try_become_dispatcher_leader", lambda: False)
+    monkeypatch.setattr(
+        mq, "process_next_request", lambda client=None: calls.append(1) or False
+    )
+    monkeypatch.setattr(mq, "_STOP", stop)
+
+    thread = threading.Thread(target=mq._run_dispatcher, daemon=True)
+    thread.start()
+    time.sleep(0.15)
+    stop.set()
+    thread.join(2.0)
+    assert not thread.is_alive()
+    assert calls == [], "a non-leader process must not poll or claim MusicBrainz rows"
+
+
+def test_leader_process_polls_the_queue(monkeypatch):
+    import threading
+
+    calls: list[int] = []
+    polled = threading.Event()
+    stop = threading.Event()
+
+    def _process(client=None):
+        calls.append(1)
+        polled.set()
+        return False
+
+    monkeypatch.setattr(mq, "queue_available", lambda: True)
+    monkeypatch.setattr(mq, "_try_become_dispatcher_leader", lambda: True)
+    monkeypatch.setattr(mq, "_cleanup_if_due", lambda: None)
+    monkeypatch.setattr(mq, "process_next_request", _process)
+    monkeypatch.setattr(mq, "_STOP", stop)
+
+    thread = threading.Thread(target=mq._run_dispatcher, daemon=True)
+    thread.start()
+    assert polled.wait(2.0), "the leader dispatcher never polled the queue"
+    stop.set()
+    thread.join(2.0)
+    assert not thread.is_alive()
+    assert calls

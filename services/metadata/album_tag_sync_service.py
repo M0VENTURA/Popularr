@@ -1488,7 +1488,7 @@ def sync_album_file_tags(
     except Exception:
         release_prefetch = ("", {}, 0)
 
-    with catalogue_mutation_lock("file_tag_write", timeout=30.0) as _acquired:
+    with catalogue_mutation_lock("file_tag_write", timeout=90.0) as _acquired:
         if not _acquired:
             return {
                 "artist": artist,

@@ -91,7 +91,9 @@ def _import_write_guard(operation: str, *, artist: str = "", album: str = ""):
     fetches and metadata prep that dominate an import, so each write takes it
     briefly and releases it immediately.
     """
-    with catalogue_mutation_lock("navidrome_import") as acquired:
+    with catalogue_mutation_lock(
+        "navidrome_import", timeout=90.0, operation=operation
+    ) as acquired:
         if not acquired:
             logger.warning(
                 "Navidrome import write skipped — catalogue mutation lock unavailable",

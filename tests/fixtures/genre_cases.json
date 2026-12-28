@@ -40,7 +40,7 @@
     }
   },
   "finntroll": {
-    "expected": "Folk Metal",
+    "expected": "Viking Metal",
     "source_map": {
       "musicbrainz@track": ["Folk Metal", "Viking Metal", "Black Metal"],
       "listenbrainz@track": ["Folk Metal", "Viking Metal"],

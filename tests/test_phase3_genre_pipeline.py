@@ -19,6 +19,12 @@ def _cases() -> dict:
 
 class TestFrozenFixtures:
     def test_suppressed_specific_genres_survive(self):
+        """Each evidential fixture's specific identity must reach the core.
+
+        Finntroll's expectation is Viking Metal: the narrow child is named by
+        MusicBrainz + ListenBrainz and parent-support lets it replace the
+        broader Folk Metal parent, matching the album-first dry-run fixture.
+        """
         failures = []
         for name, case in _cases().items():
             result = run_genre_pipeline(case["source_map"])

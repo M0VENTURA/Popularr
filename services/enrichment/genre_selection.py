@@ -2506,19 +2506,15 @@ def require_source_corroboration(
         if len(independent_source_groups(candidate.sources)) >= minimum:
             kept.append(candidate)
             continue
-        # ⭐ POSITION-3 CONCESSION: MusicBrainz AND ListenBrainz, both at TRACK
-        # level, is a real second voice — they simply share a source GROUP, so the
-        # ordinary two-group test cannot see them as two. Rescuing the candidate
-        # here lets the selection place it at position 3 under its own rule (see
-        # ``select_genres``), which is the only position this may fill.
-        if settings.position3_new_family and _named_by_metabrainz_at_track(candidate):
-            candidate.metabrainz_pair = True
-            kept.append(candidate)
-            continue
         # ⭐ A NARROW GENRE WITH CORROBORATED ANCESTRY — see ``single_source_ok``.
-        # Checked LAST so every ordinary route above keeps its own reason string,
-        # and so the exemption can never mask a candidate the gate would have
-        # kept for a stronger reason.
+        #
+        # Checked BEFORE the position-3 MetaBrainz concession: a child named by
+        # MusicBrainz + ListenBrainz at track level but whose parent another
+        # group also corroborates is a normal specific candidate, not a
+        # last-slot-only pair. The old order marked it ``metabrainz_pair`` and
+        # ``select_genres`` then refused it at position 1, so condensation had
+        # already dropped the parent and the parent was restored as the answer
+        # (Melodic Metalcore -> Metalcore, Traditional Doom Metal -> Doom Metal).
         if _exempt(candidate):
             logger.debug(
                 "Genre kept on single-source exemption — its parent or family "
@@ -2537,6 +2533,15 @@ def require_source_corroboration(
                 sources=sorted(candidate.sources),
             )
             candidate.rescue_route = "SINGLE_SOURCE_ANCESTOR"
+            kept.append(candidate)
+            continue
+        # ⭐ POSITION-3 CONCESSION: MusicBrainz AND ListenBrainz, both at TRACK
+        # level, is a real second voice — they simply share a source GROUP, so the
+        # ordinary two-group test cannot see them as two. Rescuing the candidate
+        # here lets the selection place it at position 3 under its own rule (see
+        # ``select_genres``), which is the only position this may fill.
+        if settings.position3_new_family and _named_by_metabrainz_at_track(candidate):
+            candidate.metabrainz_pair = True
             kept.append(candidate)
             continue
         if reasons is not None:

@@ -19,6 +19,17 @@ import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta
+from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows development/tests
+    fcntl = None  # type: ignore[assignment]
+
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None  # type: ignore[assignment]
 
 from db.repositories import musicbrainz_request_queue as repo
 
@@ -33,6 +44,15 @@ _AVAILABLE: bool | None = None
 _AVAILABLE_AT = 0.0
 _AVAILABLE_TTL_SECONDS = 1.0
 _LAST_CLEANUP_AT = 0.0
+_LEADER_HANDLE: Any = None
+#: How long a non-leader process waits before re-checking the dispatcher lock.
+#: Only ONE process may claim/execute queue rows: every process used to run a
+#: dispatcher that polled `peek_next_pending` + `claim_request` every 100ms,
+#: multiplying the DB load (and the advisory-lock contention behind the
+#: "MusicBrainz queue claim was slow" warnings) by the worker count.
+_LEADER_RETRY_SECONDS = 0.5
+#: Idle poll interval once this process owns the dispatcher slot.
+_IDLE_POLL_SECONDS = 0.25
 #: True while the dispatcher is executing a request it has already claimed.
 #: The queue claim is the deployment-wide execution slot, so the HTTP client
 #: must not block inside that slot waiting for the shared priority turn or a
@@ -91,9 +111,79 @@ def reset_for_tests() -> None:
         _THREAD = None
     with _WAITERS_LOCK:
         _WAITERS.clear()
+    _release_dispatcher_leader()
     _AVAILABLE = None
     _AVAILABLE_AT = 0.0
     _LAST_CLEANUP_AT = 0.0
+
+
+def _dispatcher_lock_path() -> str:
+    try:
+        from helpers.config_helpers import get_state_directory
+
+        base = get_state_directory()
+    except Exception:
+        base = os.environ.get("SCAN_STATE_DIR", "/state")
+    return os.path.join(base, "musicbrainz_dispatcher.lock")
+
+
+def _try_become_dispatcher_leader() -> bool:
+    """Return True when this process owns the single queue-dispatch slot.
+
+    An advisory file lock in the shared state directory; the kernel releases it
+    when a crashed process exits so another worker can take over. If the lock
+    file cannot be used (read-only state dir), fail open and let this process
+    dispatch exactly as before.
+    """
+    global _LEADER_HANDLE
+    if _LEADER_HANDLE is not None:
+        return True
+    path = _dispatcher_lock_path()
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        handle = open(path, "a+b")
+    except Exception:
+        return True
+    try:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        elif msvcrt is not None:  # pragma: no cover - Windows
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        try:
+            handle.close()
+        except Exception:
+            pass
+        return False
+    try:
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"{os.getpid()}\n".encode("ascii"))
+        handle.flush()
+    except Exception:
+        pass
+    _LEADER_HANDLE = handle
+    return True
+
+
+def _release_dispatcher_leader() -> None:
+    global _LEADER_HANDLE
+    handle, _LEADER_HANDLE = _LEADER_HANDLE, None
+    if handle is None:
+        return
+    try:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        elif msvcrt is not None:  # pragma: no cover - Windows
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    except Exception:
+        pass
+    try:
+        handle.close()
+    except Exception:
+        pass
 
 
 def stop_dispatcher(timeout: float = 2.0) -> None:
@@ -160,7 +250,7 @@ def _watch_cancelled_row(request_id: str, stop: threading.Event, token) -> None:
                 return
         except Exception:
             pass
-        stop.wait(0.5)
+        stop.wait(1.0)
 
 
 def process_next_request(client=None) -> bool:
@@ -274,18 +364,24 @@ def process_next_request(client=None) -> bool:
 
 
 def _run_dispatcher() -> None:
-    while not _STOP.is_set():
-        try:
-            if not queue_available():
+    try:
+        while not _STOP.is_set():
+            try:
+                if not queue_available():
+                    _STOP.wait(0.25)
+                    continue
+                if not _try_become_dispatcher_leader():
+                    _STOP.wait(_LEADER_RETRY_SECONDS)
+                    continue
+                _cleanup_if_due()
+                did_work = process_next_request()
+                if not did_work:
+                    _STOP.wait(_IDLE_POLL_SECONDS)
+            except Exception as exc:
+                logger.debug("MusicBrainz dispatcher loop error: %s", exc)
                 _STOP.wait(0.25)
-                continue
-            _cleanup_if_due()
-            did_work = process_next_request()
-            if not did_work:
-                _STOP.wait(0.1)
-        except Exception as exc:
-            logger.debug("MusicBrainz dispatcher loop error: %s", exc)
-            _STOP.wait(0.25)
+    finally:
+        _release_dispatcher_leader()
 
 
 def _max_wait_seconds(timeout: float | None) -> float:
@@ -496,7 +592,11 @@ def submit_and_wait(
                     )
                 except Exception:
                     pass
-            event.wait(min(0.5, max(0.01, deadline - now)))
+            # Cross-process waiters poll the request row; keep this at 1s so
+            # dozens of queued lookups do not add hundreds of reads per second
+            # to an already-busy database. Same-process waiters are woken
+            # immediately by _signal().
+            event.wait(min(1.0, max(0.01, deadline - now)))
     except ScanWorkCancelled:
         if owns_request:
             repo.cancel_request(request_id)

@@ -723,10 +723,9 @@ def _histogram(rows: Iterable[dict[str, Any]], results: dict[str, RatingV2Result
     return counts
 
 
-from services.catalogue_mutation_lock import locked
+from services.catalogue_mutation_lock import catalogue_mutation_lock
 
 
-@locked("rating_v2_apply")
 def apply_v2_stars(
     rows: list[dict[str, Any]],
     results: dict[str, RatingV2Result],
@@ -783,13 +782,18 @@ def apply_v2_stars(
             ),
         )
     )
-    _execute_batched_update(
-        stmt, params, label="stars", on_batch=(
-            (lambda written, _last: on_stars_progress(written, len(params)))
-            if on_stars_progress is not None
-            else None
-        ),
-    )
+    with catalogue_mutation_lock(
+        "rating_v2_apply", timeout=60.0, operation="stars"
+    ) as acquired:
+        if not acquired:
+            return None
+        _execute_batched_update(
+            stmt, params, label="stars", on_batch=(
+                (lambda written, _last: on_stars_progress(written, len(params)))
+                if on_stars_progress is not None
+                else None
+            ),
+        )
 
     file_ok: list[str] = []
     file_failures = 0
@@ -813,19 +817,44 @@ def apply_v2_stars(
                 logger.debug("V2 rating file write failed", track_id=rid, error=str(exc))
                 return rid, False
 
+        # File writes can take minutes for a large library. Take the catalogue
+        # lock per batch instead of for the whole run so the Navidrome import
+        # and other mutations can interleave between batches.
+        file_batch_size = 25
         with ThreadPoolExecutor(
             max_workers=_apply_workers(), thread_name_prefix="rating-v2-tags"
         ) as pool:
-            for rid, ok in pool.map(_write, to_write):
-                if ok:
-                    file_ok.append(rid)
-                else:
-                    file_failures += 1
+            for start in range(0, len(to_write), file_batch_size):
+                batch = to_write[start:start + file_batch_size]
+                with catalogue_mutation_lock(
+                    "rating_v2_apply", timeout=60.0, operation="file_tags"
+                ) as batch_acquired:
+                    if not batch_acquired:
+                        logger.warning(
+                            "V2 rating file tag batch skipped — catalogue mutation lock unavailable",
+                            count=len(batch),
+                        )
+                        file_failures += len(batch)
+                        continue
+                    for rid, ok in pool.map(_write, batch):
+                        if ok:
+                            file_ok.append(rid)
+                        else:
+                            file_failures += 1
         if file_ok:
             try:
                 from services.scanning.reconciliation import confirm_local_writes
 
-                confirm_local_writes(file_ok)
+                with catalogue_mutation_lock(
+                    "rating_v2_apply", timeout=60.0, operation="confirm_local_writes"
+                ) as confirm_acquired:
+                    if confirm_acquired:
+                        confirm_local_writes(file_ok)
+                    else:
+                        logger.warning(
+                            "V2 local-write confirmation skipped — catalogue mutation lock unavailable",
+                            count=len(file_ok),
+                        )
             except Exception as exc:
                 logger.debug("V2 pending-clear failed", error=str(exc))
 
