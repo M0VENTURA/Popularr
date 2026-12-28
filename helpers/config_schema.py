@@ -2585,8 +2585,17 @@ _FEATURE_FIELDS = _FEATURE_FIELDS + (
         min=0, max=300, step=1, group="daily_mb", section="features",
         layout="row",
         help="Upcoming releases found from ANY artist (not just your collection). "
-             "Split across albums, EPs and singles, nearest release first. Set 0 to "
-             "disable.",
+             "Searched in date buckets and split across albums and EPs, nearest release "
+             "first. Set 0 to disable.",
+    ),
+    ConfigField(
+        key="daily_musicbrainz_release_include_singles",
+        id="daily_musicbrainz_release_include_singles",
+        label="Include Singles in Upcoming Discovery", kind="bool",
+        default=False, group="daily_mb", section="features",
+        layout="row-switch",
+        help="Include Single release groups alongside Albums and EPs. Off by "
+             "default because singles outnumber albums and dominate the table.",
     ),
 )
 

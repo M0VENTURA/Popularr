@@ -701,12 +701,23 @@ def _serialise_release_group(
     return item
 
 
+def _include_singles() -> bool:
+    """Whether upcoming discovery should include Single release groups.
+
+    Singles are far more numerous than albums on MusicBrainz and dominated the
+    Upcoming table. They are opt-in; albums and EPs are the default.
+    """
+    return _feature_bool("daily_musicbrainz_release_include_singles", False)
+
+
 def _fetch_artist_release_groups(
     client: MusicBrainzHttpClient,
     artist: str,
     limit: int,
     minimum_date: date,
     maximum_date: date,
+    *,
+    include_singles: bool = True,
 ) -> list[dict[str, Any]]:
     """Fetch release groups belonging to a collection artist.
 
@@ -720,11 +731,14 @@ def _fetch_artist_release_groups(
         maximum_date,
     )
 
+    type_clause = (
+        "(primarytype:album OR primarytype:ep OR primarytype:single)"
+        if include_singles
+        else "(primarytype:album OR primarytype:ep)"
+    )
     query = (
         f'artist:"{escaped_artist}" '
-        "AND (primarytype:album "
-        "OR primarytype:ep "
-        "OR primarytype:single) "
+        f"AND {type_clause} "
         f"AND firstreleasedate:{query_range}"
     )
 
@@ -798,33 +812,51 @@ def _fetch_artist_release_groups(
 #: looked like it "found nothing new" while it had silently skipped two
 #: thirds of the catalogue.
 _GLOBAL_TYPE_SHARES: tuple[tuple[str, float], ...] = (
-    ("album", 0.50),
-    ("ep", 0.20),
-    ("single", 0.30),
+    ("album", 0.75),
+    ("ep", 0.25),
 )
 
-#: How many results to request per type before the local sort.
+_GLOBAL_TYPE_SHARES_WITH_SINGLES: tuple[tuple[str, float], ...] = (
+    ("album", 0.60),
+    ("ep", 0.20),
+    ("single", 0.20),
+)
+
+#: How many results to request per date bucket before the local sort.
 #:
 #: MusicBrainz's release-group SEARCH has no sort parameter — results come back
-#: in relevance order, which is unrelated to the release date. Asking for only
-#: the type's share therefore returns an arbitrary slice of tens of thousands
-#: of rows, and a release next month is as likely as one in 2031. Each type is
-#: fetched at the API maximum and then sorted locally by date, nearest first.
+#: in relevance order, unrelated to release date. A single query spanning the
+#: whole lookahead therefore returns an arbitrary slice of tens of thousands of
+#: rows. Split the window into bounded date buckets so every week/period is
+#: represented, then sort locally by date, nearest first.
 _GLOBAL_POOL_PER_TYPE = 100
+_GLOBAL_MAX_DATE_BUCKETS = 24
 
 
-def _type_share_counts(limit: int) -> dict[str, int]:
+def _global_type_shares(include_singles: bool) -> tuple[tuple[str, float], ...]:
+    return (
+        _GLOBAL_TYPE_SHARES_WITH_SINGLES
+        if include_singles
+        else _GLOBAL_TYPE_SHARES
+    )
+
+
+def _type_share_counts(
+    limit: int,
+    shares: tuple[tuple[str, float], ...] | None = None,
+) -> dict[str, int]:
     """Split ``limit`` across the primary types, largest-remainder style.
 
     Every type with a non-zero share gets at least ONE slot when the budget
     allows it: "no EPs at all" was the reported behaviour.
     """
+    active_shares = shares or _GLOBAL_TYPE_SHARES
     safe_limit = max(1, int(limit))
     counts: dict[str, int] = {}
     assigned = 0
 
-    for index, (ptype, share) in enumerate(_GLOBAL_TYPE_SHARES):
-        if index == len(_GLOBAL_TYPE_SHARES) - 1:
+    for index, (ptype, share) in enumerate(active_shares):
+        if index == len(active_shares) - 1:
             # The last type absorbs the rounding remainder so the total matches.
             counts[ptype] = max(0, safe_limit - assigned)
             break
@@ -833,8 +865,8 @@ def _type_share_counts(limit: int) -> dict[str, int]:
         assigned += take
 
     # A tiny budget must still cover every type it can.
-    if safe_limit >= len(_GLOBAL_TYPE_SHARES):
-        for ptype, _share in _GLOBAL_TYPE_SHARES:
+    if safe_limit >= len(active_shares):
+        for ptype, _share in active_shares:
             if counts.get(ptype, 0) <= 0:
                 donor = max(counts, key=lambda k: counts[k])
                 if counts[donor] > 1:
@@ -844,19 +876,44 @@ def _type_share_counts(limit: int) -> dict[str, int]:
     return counts
 
 
+def _date_buckets(
+    minimum_date: date,
+    maximum_date: date,
+    *,
+    max_buckets: int = _GLOBAL_MAX_DATE_BUCKETS,
+) -> list[tuple[date, date]]:
+    """Split an inclusive date window into bounded contiguous buckets."""
+    total_days = max(1, (maximum_date - minimum_date).days + 1)
+    span = max(
+        7,
+        (total_days + max(1, int(max_buckets)) - 1) // max(1, int(max_buckets)),
+    )
+    buckets: list[tuple[date, date]] = []
+    cursor = minimum_date
+    while cursor <= maximum_date:
+        end = min(cursor + timedelta(days=span - 1), maximum_date)
+        buckets.append((cursor, end))
+        cursor = end + timedelta(days=1)
+    return buckets
+
+
 def _fetch_global_upcoming_release_groups(
     client: MusicBrainzHttpClient,
     limit: int,
     minimum_date: date,
     maximum_date: date,
+    *,
+    include_singles: bool | None = None,
 ) -> list[dict[str, Any]]:
-    """Fetch globally discovered albums, EPs, and singles.
+    """Fetch globally discovered albums, EPs, and optionally singles.
 
-    Each primary type gets a fixed share of the budget and its own request.
-    Because MusicBrainz's search cannot be sorted by date, every type is
-    fetched at the API maximum and then sorted locally so the NEAREST releases
-    win the budget rather than whichever ones relevance happened to rank.
+    Each primary type gets a fixed share of the budget. Each date bucket is
+    queried separately because MusicBrainz's search cannot sort by date; the
+    collected rows are then sorted locally so the NEAREST releases win the
+    budget instead of whichever slice relevance happened to return.
     """
+    if include_singles is None:
+        include_singles = _include_singles()
     safe_limit = max(
         1,
         min(
@@ -865,66 +922,54 @@ def _fetch_global_upcoming_release_groups(
         ),
     )
 
-    query_range = _build_date_query_range(
-        minimum_date,
-        maximum_date,
-    )
-
-    shares = _type_share_counts(safe_limit)
+    shares = _type_share_counts(safe_limit, _global_type_shares(include_singles))
+    buckets = _date_buckets(minimum_date, maximum_date)
     pool: dict[str, list[dict[str, Any]]] = {}
 
-    for primary_type, take in shares.items():
-        if take <= 0:
-            continue
+    from services.foreground_priority import lowest_priority_if_background
 
-        query = (
-            f"primarytype:{primary_type} "
-            f"AND firstreleasedate:{query_range}"
-        )
-
-        from services.foreground_priority import lowest_priority_if_background
-
-        with lowest_priority_if_background():
-            raw_release_groups = client.search_release_groups(
-                query,
-                limit=max(take, _GLOBAL_POOL_PER_TYPE),
-            )
-
-        type_items: list[dict[str, Any]] = []
-        seen_in_type: set[str] = set()
-        for release_group in raw_release_groups or []:
-            item = _serialise_release_group(
-                release_group,
-                minimum_date,
-                maximum_date,
-                include_artist=True,
-            )
-
-            if not item:
+    with lowest_priority_if_background():
+        for primary_type, take in shares.items():
+            if take <= 0:
                 continue
+            type_items: list[dict[str, Any]] = []
+            seen_in_type: set[str] = set()
+            for bucket_start, bucket_end in buckets:
+                query = (
+                    f"primarytype:{primary_type} "
+                    f"AND firstreleasedate:[{bucket_start.isoformat()} "
+                    f"TO {bucket_end.isoformat()}]"
+                )
+                raw_release_groups = client.search_release_groups(
+                    query,
+                    limit=_GLOBAL_POOL_PER_TYPE,
+                )
+                for release_group in raw_release_groups or []:
+                    item = _serialise_release_group(
+                        release_group,
+                        minimum_date,
+                        maximum_date,
+                        include_artist=True,
+                    )
+                    if not item or not item.get("artist"):
+                        continue
+                    release_group_mbid = item["id"]
+                    if release_group_mbid in seen_in_type:
+                        continue
+                    seen_in_type.add(release_group_mbid)
+                    type_items.append(item)
 
-            if not item.get("artist"):
-                continue
-
-            release_group_mbid = item["id"]
-            if release_group_mbid in seen_in_type:
-                continue
-            seen_in_type.add(release_group_mbid)
-            type_items.append(item)
-
-        # Neatest first. A year-only date ("2026") sorts before a dated release
-        # in the same year so it is not starved by rows with exact days.
-        type_items.sort(
-            key=lambda item: (
-                str(item.get("first_release_date") or ""),
+            type_items.sort(
+                key=lambda item: (
+                    str(item.get("first_release_date") or ""),
+                )
             )
-        )
-        pool[primary_type] = type_items[:take]
+            pool[primary_type] = type_items[:take]
 
     # Interleave the types in their declared order, dropping cross-type dupes.
     results: list[dict[str, Any]] = []
     seen_mbids: set[str] = set()
-    for primary_type, _share in _GLOBAL_TYPE_SHARES:
+    for primary_type, _share in shares.items():
         for item in pool.get(primary_type, []):
             release_group_mbid = item["id"]
             if release_group_mbid in seen_mbids:
@@ -1796,6 +1841,8 @@ def fetch_musicbrainz_upcoming_releases(
     }
 
     client = _get_mb_client()
+    include_singles = _include_singles()
+    stats["include_singles"] = include_singles
 
     _set_status(
         status="starting",
@@ -1823,6 +1870,7 @@ def fetch_musicbrainz_upcoming_releases(
                     global_limit,
                     minimum_date,
                     maximum_date,
+                    include_singles=include_singles,
                 )
             )
 
@@ -1913,6 +1961,7 @@ def fetch_musicbrainz_upcoming_releases(
                         safe_per_artist_limit,
                         minimum_date,
                         maximum_date,
+                        include_singles=include_singles,
                     )
                 )
 

@@ -165,6 +165,98 @@ def test_global_persist_marks_non_collection_artist(mb_fetcher_env):
         assert by_album["New Album From Collection Artist"][2] == 1  # in collection
 
 
+class _RecordingMBClient:
+    def __init__(self, results=None):
+        self.queries = []
+        self.results = results or []
+
+    def search_release_groups(self, query, limit=25):
+        self.queries.append(query)
+        return self.results
+
+
+def test_global_discovery_uses_date_buckets_and_skips_singles_by_default():
+    from datetime import date
+
+    from services.upcoming_releases.musicbrainz_fetcher_service import (
+        _fetch_global_upcoming_release_groups,
+    )
+
+    client = _RecordingMBClient()
+    _fetch_global_upcoming_release_groups(
+        client,
+        limit=30,
+        minimum_date=date(2026, 12, 1),
+        maximum_date=date(2027, 2, 15),
+        include_singles=False,
+    )
+
+    assert len(client.queries) > 2, "the window must be split into date buckets"
+    assert all("primarytype:single" not in q for q in client.queries)
+    assert any("primarytype:album" in q for q in client.queries)
+    assert any("primarytype:ep" in q for q in client.queries)
+    assert all("firstreleasedate:[" in q for q in client.queries)
+
+
+def test_global_discovery_queries_singles_when_enabled():
+    from datetime import date
+
+    from services.upcoming_releases.musicbrainz_fetcher_service import (
+        _fetch_global_upcoming_release_groups,
+    )
+
+    client = _RecordingMBClient()
+    _fetch_global_upcoming_release_groups(
+        client,
+        limit=30,
+        minimum_date=date(2026, 12, 1),
+        maximum_date=date(2027, 2, 15),
+        include_singles=True,
+    )
+
+    assert any("primarytype:single" in q for q in client.queries)
+
+
+def test_collection_discovery_hides_singles_when_disabled():
+    from datetime import date
+
+    from services.upcoming_releases.musicbrainz_fetcher_service import (
+        _fetch_artist_release_groups,
+    )
+
+    client = _RecordingMBClient()
+    _fetch_artist_release_groups(
+        client,
+        "Artist",
+        50,
+        date(2026, 12, 1),
+        date(2027, 2, 15),
+        include_singles=False,
+    )
+    assert len(client.queries) == 1
+    assert "primarytype:album" in client.queries[0]
+    assert "primarytype:ep" in client.queries[0]
+    assert "primarytype:single" not in client.queries[0]
+
+    client2 = _RecordingMBClient()
+    _fetch_artist_release_groups(
+        client2,
+        "Artist",
+        50,
+        date(2026, 12, 1),
+        date(2027, 2, 15),
+        include_singles=True,
+    )
+    assert "primarytype:single" in client2.queries[0]
+
+
+def test_config_toggle_default_excludes_singles(monkeypatch):
+    from services.upcoming_releases import musicbrainz_fetcher_service as mf
+
+    monkeypatch.setattr(mf, "_feature_bool", lambda key, default: default)
+    assert mf._include_singles() is False
+
+
 def test_global_persist_upserts_duplicate(mb_fetcher_env):
     """The same artist/album persists once (upsert), not duplicated."""
     from services.upcoming_releases.musicbrainz_fetcher_service import _persist_global_releases
