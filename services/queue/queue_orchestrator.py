@@ -107,6 +107,15 @@ MAINTENANCE_CANDIDATES: tuple[MaintenanceCandidate, ...] = (
         "services.downloads.download_scan_service",
         "check_completed_downloads",
     ),
+    # The reaper must see the row while it is still 'downloading' — it records
+    # the rejected (peer, file) candidate and the no-progress reason on that row
+    # before failing it. Running it after ``cleanup_stuck_items`` meant the blind
+    # reset had already hidden the owning row, so the same dead peer could be
+    # selected again on the retry search.
+    MaintenanceCandidate(
+        "services.downloads.slskd_reaper_service",
+        "reap_stalled_transfers",
+    ),
     # ⚠️ BEFORE ``cleanup_stale_downloads``, not after.
     #
     # That hook walks the downloads tree and reads every audio file's tags; the
@@ -123,10 +132,6 @@ MAINTENANCE_CANDIDATES: tuple[MaintenanceCandidate, ...] = (
         "services.downloads.cleanup_engine_service",
         "cleanup_stale_downloads",
     ),
-    MaintenanceCandidate(
-        "services.downloads.slskd_reaper_service",
-        "reap_stalled_transfers",
-    ),
     # Adds landed tracks to the playlist they were queued for ("Download Missing"
     # stores metadata.playlist_target). Runs here — OUTSIDE the Navidrome import —
     # because a playlist write is deferred while an import runs.
@@ -142,6 +147,7 @@ MAINTENANCE_CANDIDATES: tuple[MaintenanceCandidate, ...] = (
 #: running every hook into the same error.
 _DB_OUTAGE_MARKERS: tuple[str, ...] = (
     "operationalerror",
+    "database unavailable",
     "could not translate host name",
     "connection refused",
     "the database system is",
@@ -433,6 +439,21 @@ def process_queue_item(
 
     claimed = _claim_item(raw_item)
     if not claimed:
+        # During a database restart the breaker is open: end the batch with the
+        # outage signal instead of reporting 50 "not_claimable" skips while each
+        # repository call logs its own failure.
+        try:
+            from db.engine import is_db_outage_active
+
+            if is_db_outage_active():
+                return _fail(
+                    "Database unavailable",
+                    503,
+                    queue_id=queue_id,
+                    db_outage=True,
+                )
+        except Exception:
+            pass
         # Another driver took it, or its retry time has not arrived yet. Not a
         # failure: reporting it as one (409) made a batch that started nothing
         # look like real work, and it used up a slot.
@@ -516,6 +537,21 @@ def process_next_batch(
             )
 
         def _run_batch() -> tuple[dict[str, Any], int]:
+            try:
+                from db.engine import is_db_outage_active
+
+                if is_db_outage_active():
+                    return _fail(
+                        "Database unavailable",
+                        503,
+                        db_outage=True,
+                        throttled=True,
+                        more_ready=False,
+                        elapsed_seconds=round(time.time() - started_at, 3),
+                    )
+            except Exception:
+                pass
+
             available_slots = _available_in_flight_slots(max_in_flight)
             if available_slots <= 0:
                 # Every slot is busy: do not even fetch. Waiting is correct —

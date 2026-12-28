@@ -1218,6 +1218,7 @@ def _run_rating_push_drain_job() -> None:
                 "Drained the Navidrome rating push queue",
                 pushed=stats.get("pushed", 0),
                 retry=stats.get("retry", 0),
+                deferred=stats.get("deferred", 0),
                 failed=stats.get("failed", 0),
                 backlog=stats.get("backlog", 0),
             )

@@ -318,6 +318,29 @@ def _meta_path() -> str:
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
+    if os.name == "nt":
+        # ⚠️ os.kill(pid, 0) on Windows sends CTRL_C_EVENT to the process
+        # group, which raises KeyboardInterrupt in the waiter/main thread —
+        # not a liveness check. Query the process handle instead.
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            process_query_limited_information = 0x1000
+            handle = kernel32.OpenProcess(
+                process_query_limited_information, False, int(pid)
+            )
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_ulong()
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return True
+                return int(exit_code.value) == 259  # STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return True
     try:
         os.kill(pid, 0)
         return True
@@ -325,7 +348,7 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
-def catalogue_lock_status() -> dict[str, Any]:
+def catalogue_lock_status(*, validate_liveness: bool = True) -> dict[str, Any]:
     """Holder metadata for the UI, with dead-process cleanup."""
     try:
         with open(_meta_path(), "r", encoding="utf-8") as handle:
@@ -333,7 +356,7 @@ def catalogue_lock_status() -> dict[str, Any]:
     except Exception:
         return {"held": False}
     pid = int(payload.get("pid") or 0)
-    if pid and not _pid_alive(pid):
+    if validate_liveness and pid and not _pid_alive(pid):
         try:
             os.unlink(_meta_path())
         except OSError:
@@ -342,7 +365,7 @@ def catalogue_lock_status() -> dict[str, Any]:
     job = str(payload.get("job") or "")
     # A stopped/failed import leaves metadata behind even though its thread is
     # gone. The import gate is the authoritative liveness signal.
-    if job == "navidrome_import":
+    if validate_liveness and job == "navidrome_import":
         try:
             from services.navidrome.import_gate import (
                 clear_stale_import_state,
@@ -488,6 +511,8 @@ def catalogue_mutation_lock(
     intent_token = _new_intent_token()
     intent: dict[str, Any] | None = None
     last_intent_touch = 0.0
+    last_holder_seen: dict[str, Any] | None = None
+    last_holder_sample = 0.0
     handle = None
     acquired = False
     try:
@@ -535,6 +560,15 @@ def catalogue_mutation_lock(
 
             if nonblocking:
                 proc_timeout = 0.0
+            elif intent is None:
+                # ⚠️ NEVER BLOCK BEFORE REGISTERING INTENT. Waiting on the
+                # process RLock for 0.25s first left a window where this caller
+                # was invisible to later arrivals: they passed the queue check,
+                # queued on the same RLock, and raced past this waiter (the
+                # log's 5-30s slow acquisitions with a "missing" holder). A
+                # non-blocking first attempt either wins immediately or
+                # registers its place on the very next iteration.
+                proc_timeout = 0.0
             elif remaining is None:
                 proc_timeout = _POLL_SECONDS * 5
             else:
@@ -557,11 +591,16 @@ def catalogue_mutation_lock(
                             try:
                                 import structlog
 
+                                # The previous holder usually unlinks its metadata
+                                # just before this acquisition succeeds, so asking
+                                # right now always says held=False. Report the
+                                # holder we actually observed while waiting.
+                                _holder = last_holder_seen or catalogue_lock_status()
                                 structlog.get_logger(__name__).warning(
                                     "Catalogue mutation lock acquisition was slow",
                                     reason=reason,
                                     waited_seconds=round(waited, 1),
-                                    holder=catalogue_lock_status(),
+                                    holder=_holder,
                                 )
                             except Exception:
                                 pass
@@ -598,6 +637,15 @@ def catalogue_mutation_lock(
             # sleep OUTSIDE the process lock so foreground work can proceed.
             if nonblocking:
                 break
+            now_mono = time.monotonic()
+            if now_mono - last_holder_sample >= 1.0:
+                last_holder_sample = now_mono
+                try:
+                    _status = catalogue_lock_status(validate_liveness=False)
+                    if _status.get("held"):
+                        last_holder_seen = _status
+                except Exception:
+                    pass
             if intent is None:
                 intent = _register_intent(reason, effective_priority, intent_token)
                 last_intent_touch = time.monotonic()
@@ -633,7 +681,7 @@ def catalogue_mutation_lock(
                 reason=reason,
                 waited_seconds=round(time.monotonic() - wait_started, 1),
                 nonblocking=False,
-                holder=catalogue_lock_status(),
+                holder=last_holder_seen or catalogue_lock_status(),
             )
     except Exception:
         pass

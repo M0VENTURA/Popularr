@@ -2360,6 +2360,15 @@ def process_queue_item(item: dict, slskd: SlskdService) -> dict:
             _schedule_search_retry(queue_id, item, f"no_results ({elapsed:.0f}s)")
             return {"success": False, "status": "no_results"}
 
+        # ⚠️ ANY non-empty response proves the search path is alive — reset the
+        # zero-result streak and its health pause here. ``_bump_empty_streak(True)``
+        # was never called by the pipeline, so after the first 10 empty tracks the
+        # streak stayed >= limit for ever even while searches were returning
+        # hundreds of candidates; every later miss re-armed the 900 s pause and
+        # parked the whole ready queue behind it (the log's repeated
+        # "slskd health pause after consecutive empty searches" lines).
+        _bump_empty_streak(True)
+
         if not best:
             logger.info("No qualifying result for queue item", queue_id=queue_id, artist=expected_artist, title=expected_title)
             _best_miss = _warn_closest_search_miss(

@@ -10,10 +10,22 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any, Dict
 
 from helpers.config_helpers import get_metadata_config
+
+
+#: (absolute path, mtime_ns, size) -> parsed metadata dict.
+#:
+#: The queue's completion pass, fuzzy matcher and discovery scan re-read the
+#: same files' tags repeatedly; on the reported downloads volume each read took
+#: ~1 s and dominated the 120s maintenance budget. The key includes mtime/size
+#: so a tag write invalidates its own entry.
+_METADATA_CACHE_LOCK = threading.Lock()
+_METADATA_CACHE: Dict[tuple[str, int, int], Dict[str, Any]] = {}
+_METADATA_CACHE_MAX_ENTRIES = 4096
 
 
 # =============================================================================
@@ -188,7 +200,7 @@ def _read_mp3_duration(file_path: str) -> Dict[str, Any]:
 def read_mp3_metadata(file_path: str) -> Dict[str, Any]:
     """
     Read metadata from MP3 or FLAC file.
-    Returns consistent dict of fields.
+    Returns consistent dict of fields (cached per path+mtime+size).
     """
 
     metadata: Dict[str, Any] = {}
@@ -203,6 +215,18 @@ def read_mp3_metadata(file_path: str) -> Dict[str, Any]:
 
     if not _MUTAGEN_AVAILABLE:
         return metadata
+
+    cache_key: tuple[str, int, int] | None = None
+    try:
+        _stat = os.stat(file_path)
+        cache_key = (os.path.abspath(file_path), int(_stat.st_mtime_ns), int(_stat.st_size))
+    except Exception:
+        cache_key = None
+    if cache_key is not None:
+        with _METADATA_CACHE_LOCK:
+            cached = _METADATA_CACHE.get(cache_key)
+        if cached is not None:
+            return dict(cached)
 
     ext = Path(file_path).suffix.lower()
 
@@ -236,6 +260,13 @@ def read_mp3_metadata(file_path: str) -> Dict[str, Any]:
         metadata["file_path"] = file_path
     except Exception:
         pass
+
+    if cache_key is not None:
+        with _METADATA_CACHE_LOCK:
+            if len(_METADATA_CACHE) >= _METADATA_CACHE_MAX_ENTRIES:
+                for old_key in list(_METADATA_CACHE)[: _METADATA_CACHE_MAX_ENTRIES // 10]:
+                    _METADATA_CACHE.pop(old_key, None)
+            _METADATA_CACHE[cache_key] = dict(metadata)
 
     return metadata
 

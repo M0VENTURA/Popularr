@@ -106,6 +106,44 @@ def _wait_for_waiter_count(lock, count: int, timeout: float = 2.0) -> None:
         time.sleep(0.01)
 
 
+def test_waiter_registers_intent_without_blocking_on_process_lock(
+    tmp_path, monkeypatch
+):
+    import services.catalogue_mutation_lock as lock
+
+    monkeypatch.setenv("SCAN_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(lock, "_lock_path", lambda: str(tmp_path / "catalogue.lock"))
+    holding = threading.Event()
+    release = threading.Event()
+
+    def holder() -> None:
+        with lock.catalogue_mutation_lock("playlist_publish", timeout=2.0):
+            holding.set()
+            release.wait(5.0)
+
+    def waiter() -> None:
+        with lock.catalogue_mutation_lock("navidrome_import", timeout=2.0):
+            pass
+
+    holder_thread = threading.Thread(target=holder)
+    waiter_thread = threading.Thread(target=waiter)
+    try:
+        holder_thread.start()
+        assert holding.wait(2.0)
+        waiter_thread.start()
+        deadline = time.monotonic() + 0.4
+        while time.monotonic() < deadline and not lock._read_intents():
+            time.sleep(0.01)
+        assert lock._read_intents(), (
+            "a waiter must publish its queue intent before blocking on the "
+            "in-process lock, or later arrivals can barge past it"
+        )
+    finally:
+        release.set()
+        holder_thread.join(5.0)
+        waiter_thread.join(5.0)
+
+
 def test_import_reacquiring_cannot_starve_a_waiting_playlist_publish(
     tmp_path, monkeypatch
 ):

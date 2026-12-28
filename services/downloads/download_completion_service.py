@@ -119,6 +119,11 @@ _COMPLETION_PASS_BUDGET_SECONDS = float(
     os.getenv("DOWNLOAD_COMPLETION_PASS_BUDGET_SECONDS", "60")
 )
 
+#: queue_id -> monotonic time this pass last attempted the row. Rows are
+#: attempted least-recently-checked first so a pass that spends its budget on
+#: the first couple of rows does not leave the same tail permanently deferred.
+_LAST_COMPLETION_CHECKED_AT: dict[int, float] = {}
+
 
 def _refresh_downloading_item(queue_id: int) -> dict[str, Any] | None:
     try:
@@ -300,7 +305,13 @@ _FILE_ARRIVAL_POLLS = 1
 _FILE_ARRIVAL_POLL_SECONDS = 0
 
 
-def _wait_for_transfer_file(found_filename: str, local_file_path: str) -> Optional[str]:
+def _wait_for_transfer_file(
+    found_filename: str,
+    local_file_path: str,
+    *,
+    fs_files: list[dict[str, Any]] | None = None,
+    fs_index: dict[str, Any] | None = None,
+) -> Optional[str]:
     import time as _time
 
     monitored = _monitored_downloads_dir()
@@ -338,6 +349,38 @@ def _wait_for_transfer_file(found_filename: str, local_file_path: str) -> Option
     if found:
         return found
 
+    _base_key = ""
+    _base_punct = ""
+    _base_pfx = ""
+    if base:
+        def _norm_key(name: str) -> str:
+            n = _ud.normalize("NFC", name)
+            stripped = _ud.normalize("NFKD", n)
+            stripped = "".join(c for c in stripped if not _ud.combining(c))
+            return stripped.lower()
+
+        _base_key = _norm_key(base)
+        _base_punct = _punctuation_stripped_key(base)
+        _base_pfx = _track_prefix_stripped_key(base)
+
+        if fs_index:
+            matched_from_index: list[dict[str, Any]] = []
+            by_basename = fs_index.get("by_basename") or {}
+            for _key in {base.lower(), _base_key, _accent_stripped_key(base)}:
+                matched_from_index.extend(by_basename.get(_key, []) or [])
+            if _base_punct:
+                matched_from_index.extend(
+                    (fs_index.get("by_punct") or {}).get(_base_punct, []) or []
+                )
+            if _base_pfx:
+                matched_from_index.extend(
+                    (fs_index.get("by_prefix") or {}).get(_base_pfx, []) or []
+                )
+            for _f in matched_from_index:
+                _p = _f.get("full_path") if isinstance(_f, dict) else str(_f)
+                if _p:
+                    candidates.append(_p)
+
     try:
         from services.infrastructure.filesystem_service import resolve_original_archive_dir
         _archive_root = resolve_original_archive_dir()
@@ -353,41 +396,36 @@ def _wait_for_transfer_file(found_filename: str, local_file_path: str) -> Option
     if found:
         return found
 
-    def _norm_key(name: str) -> str:
-        n = _ud.normalize("NFC", name)
-        stripped = _ud.normalize("NFKD", n)
-        stripped = "".join(c for c in stripped if not _ud.combining(c))
-        return stripped.lower()
+    # When the caller already built the per-pass filesystem index, the roots it
+    # covers have been searched above. Walking them again per item is what made
+    # a 15-item completion pass spend minutes in os.walk.
+    if fs_files is None and fs_index is None:
+        search_roots = _resolve_walk_roots(monitored)
 
-    _base_key = _norm_key(base)
-    _base_punct = _punctuation_stripped_key(base)
-    _base_pfx = _track_prefix_stripped_key(base)
-    search_roots = _resolve_walk_roots(monitored)
-
-    if search_roots and base:
-        _DEPTH_LIMIT = 8
-        for _root_dir in search_roots:
-            try:
-                for _root, _dirs, _files in os.walk(_root_dir):
-                    _rel_depth = _root.count(os.sep) - _root_dir.count(os.sep)
-                    if _rel_depth >= _DEPTH_LIMIT:
-                        _dirs[:] = []
-                        continue
-                    _dirs[:] = [
-                        d for d in _dirs
-                        if not d.startswith(".") and not d.startswith("__")
-                        and d.lower() != "original"
-                    ]
-                    for _fname in _files:
-                        if (
-                            _norm_key(_fname) == _base_key
-                            or (_base_punct and _punctuation_stripped_key(_fname) == _base_punct)
-                            or (_base_pfx and _track_prefix_stripped_key(_fname) == _base_pfx)
-                        ):
-                            candidates.append(os.path.join(_root, _fname))
-                            break
-            except Exception:
-                pass
+        if search_roots and base:
+            _DEPTH_LIMIT = 8
+            for _root_dir in search_roots:
+                try:
+                    for _root, _dirs, _files in os.walk(_root_dir):
+                        _rel_depth = _root.count(os.sep) - _root_dir.count(os.sep)
+                        if _rel_depth >= _DEPTH_LIMIT:
+                            _dirs[:] = []
+                            continue
+                        _dirs[:] = [
+                            d for d in _dirs
+                            if not d.startswith(".") and not d.startswith("__")
+                            and d.lower() != "original"
+                        ]
+                        for _fname in _files:
+                            if (
+                                _norm_key(_fname) == _base_key
+                                or (_base_punct and _punctuation_stripped_key(_fname) == _base_punct)
+                                or (_base_pfx and _track_prefix_stripped_key(_fname) == _base_pfx)
+                            ):
+                                candidates.append(os.path.join(_root, _fname))
+                                break
+                except Exception:
+                    pass
 
     if not candidates:
         return None
@@ -481,6 +519,7 @@ def _build_download_index(fs_files: list[dict[str, Any]]) -> dict[str, Any]:
     by_rel_norm: dict[str, dict[str, Any]] = {}
     by_basename: dict[str, list[dict[str, Any]]] = {}
     by_punct: dict[str, list[dict[str, Any]]] = {}
+    by_prefix: dict[str, list[dict[str, Any]]] = {}
     by_token: dict[str, list[dict[str, Any]]] = {}
 
     try:
@@ -501,6 +540,9 @@ def _build_download_index(fs_files: list[dict[str, Any]]) -> dict[str, Any]:
         _punct = _punctuation_stripped_key(base)
         if _punct:
             by_punct.setdefault(_punct, []).append(f)
+        _pfx = _track_prefix_stripped_key(base)
+        if _pfx:
+            by_prefix.setdefault(_pfx, []).append(f)
         if _tokenize_meaningful is not None:
             for token in set(_tokenize_meaningful(base)):
                 by_token.setdefault(token, []).append(f)
@@ -509,6 +551,7 @@ def _build_download_index(fs_files: list[dict[str, Any]]) -> dict[str, Any]:
         "by_rel_norm": by_rel_norm,
         "by_basename": by_basename,
         "by_punct": by_punct,
+        "by_prefix": by_prefix,
         "by_token": by_token,
     }
 
@@ -2860,6 +2903,9 @@ def _reconcile_transfer_state(
     slskd: Any,
     active: list[dict[str, Any]] | None = None,
     now: datetime | None = None,
+    *,
+    fs_files: list[dict[str, Any]] | None = None,
+    fs_index: dict[str, Any] | None = None,
 ) -> bool | str:
     queue_id = item.get("id")
     found_fn = (item.get("found_filename") or "").strip()
@@ -2905,7 +2951,9 @@ def _reconcile_transfer_state(
 
     if slskd.is_success_state(state):
         local = str(transfer.get("localFilePath") or "")
-        landed = _wait_for_transfer_file(found_fn, local)
+        landed = _wait_for_transfer_file(
+            found_fn, local, fs_files=fs_files, fs_index=fs_index
+        )
         if landed:
             _clear_cycle_counter(_SUCCEEDED_NOT_FOUND_CYCLES, queue_id)
             return landed
@@ -3001,8 +3049,14 @@ def _collect_slskd_completed_map(
     slskd: Any,
     downloads_dir: str,
     fs_files: list[dict[str, Any]] | None = None,
+    *,
+    transfers: list[dict[str, Any]] | None = None,
 ) -> dict[str, str]:
-    """Build a lookup map of normalized remote/local keys -> resolved on-disk path."""
+    """Build a lookup map of normalized remote/local keys -> resolved on-disk path.
+
+    ``transfers`` lets the completion pass reuse its single active-download
+    snapshot instead of requesting ``transfers/downloads`` a second time.
+    """
     slskd_completed: dict[str, str] = {}
     if slskd is None:
         return slskd_completed
@@ -3012,7 +3066,8 @@ def _collect_slskd_completed_map(
     exact_index, punct_index, prefix_index = _basename_lookup_index(fs_files)
 
     try:
-        for transfer in slskd.get_completed_transfers():
+        completed = transfers if transfers is not None else slskd.get_completed_transfers()
+        for transfer in completed:
             local = str(transfer.get("localFilePath") or "").replace("\\", "/").strip()
             remote = str(transfer.get("filename") or "").replace("\\", "/").strip()
             remote_norm = _normalize_transfer_key(remote)
@@ -3365,6 +3420,9 @@ def _try_reconcile_active_slskd(
     claimed_files: set[str],
     downloads_dir: str,
     db_now: datetime,
+    *,
+    fs_files: list[dict[str, Any]] | None = None,
+    fs_index: dict[str, Any] | None = None,
 ) -> tuple[str, str | None, str | None, str]:
     """Reconcile against active slskd transfers when no local file matched initially."""
     if slskd is None:
@@ -3373,7 +3431,14 @@ def _try_reconcile_active_slskd(
     queue_id = item.get("id")
     from db.repositories.queue import mark_failed
 
-    _reconciled = _reconcile_transfer_state(item, slskd, active=active_transfers, now=db_now)
+    _reconciled = _reconcile_transfer_state(
+        item,
+        slskd,
+        active=active_transfers,
+        now=db_now,
+        fs_files=fs_files,
+        fs_index=fs_index,
+    )
     if _reconciled is True:
         return "failed", None, None, ""
 
@@ -3486,7 +3551,15 @@ def _process_single_downloading_item(
     # 5. Reconcile active slskd transfers or stale items if still unmatched
     if match_found is None or abs_path is None:
         status, match_found, abs_path, match_source = _try_reconcile_active_slskd(
-            item, found_fn, slskd, active_transfers, claimed_files, downloads_dir, db_now
+            item,
+            found_fn,
+            slskd,
+            active_transfers,
+            claimed_files,
+            downloads_dir,
+            db_now,
+            fs_files=fs_files,
+            fs_index=fs_index,
         )
         if status == "failed":
             stats["failed"] += 1
@@ -3616,33 +3689,7 @@ def check_completed_downloads() -> dict[str, Any]:
         from services.downloads.download_scan_service import resolve_downloads_dir
         from services.downloads.slskd_service import SlskdService
 
-        slskd_client = get_slskd_client()
-        slskd = SlskdService(http_client=slskd_client) if slskd_client is not None else None
-        downloads_dir = resolve_downloads_dir()
-
-        # ⚠️ ONE filesystem walk per pass, then index it. The completed-transfer
-        # map used to walk the tree again for every transfer.
-        t = _time.monotonic()
-        fs_files = _scan_download_filesystem(downloads_dir)
-        _mark("fs_scan", t)
-
-        t = _time.monotonic()
-        fs_index = _build_download_index(fs_files) if fs_files else {
-            "by_rel_norm": {},
-            "by_basename": {},
-            "by_punct": {},
-            "by_token": {},
-        }
-        _mark("fs_index", t)
-
-        t = _time.monotonic()
-        slskd_completed = _collect_slskd_completed_map(slskd, downloads_dir, fs_files)
-        _mark("slskd_completed_map", t)
-
-        t = _time.monotonic()
-        claimed_files = _load_claimed_files()
-        _mark("claimed_files", t)
-
+        # ── Rows first: every later stage is per-downloading-row work ─────
         t = _time.monotonic()
         try:
             with db_session() as session:
@@ -3655,16 +3702,98 @@ def check_completed_downloads() -> dict[str, Any]:
             return _finalize()
         _mark("queue_rows", t)
 
+        if not downloading:
+            return _finalize()
+
+        slskd_client = get_slskd_client()
+        slskd = SlskdService(http_client=slskd_client) if slskd_client is not None else None
+        downloads_dir = resolve_downloads_dir()
+
+        # ── ONE slskd transfers call per pass, THEN sync progress ────────
+        # ``get_completed_transfers`` is just a filtered view of the same
+        # ``transfers/downloads`` response. Calling both (plus the reaper)
+        # made one pass pay that slow endpoint's latency 2-3 times, and the
+        # progress marker was only refreshed after the filesystem walk — so a
+        # timed-out pass left every live transfer looking "no byte progress for
+        # 20m" and ``cleanup_stuck_items`` reset them mid-download. Progress
+        # now lands before any expensive stage, and the completed map reuses
+        # this exact snapshot.
         t = _time.monotonic()
         active_transfers: list[dict[str, Any]] = []
-        if slskd is not None and downloading:
+        if slskd is not None:
+            _transfer_timeout = max(
+                5.0, float(_COMPLETION_PASS_BUDGET_SECONDS or 60.0) / 2.0
+            )
             try:
-                active_transfers = slskd.get_active_downloads()
+                try:
+                    active_transfers = slskd.get_active_downloads(
+                        timeout=_transfer_timeout
+                    )
+                except TypeError:
+                    active_transfers = slskd.get_active_downloads()
             except Exception:
-                pass
+                active_transfers = []
             if active_transfers:
                 _sync_download_progress(active_transfers, downloading)
         _mark("active_transfers", t)
+
+        # ⚠️ ONE filesystem walk per pass, then index it. The completed-transfer
+        # map used to walk the tree again for every transfer.
+        t = _time.monotonic()
+        fs_files = _scan_download_filesystem(downloads_dir)
+        _mark("fs_scan", t)
+
+        t = _time.monotonic()
+        fs_index = _build_download_index(fs_files) if fs_files else {
+            "by_rel_norm": {},
+            "by_basename": {},
+            "by_punct": {},
+            "by_prefix": {},
+            "by_token": {},
+        }
+        _mark("fs_index", t)
+
+        t = _time.monotonic()
+        completed_transfers: list[dict[str, Any]] = []
+        if slskd is not None and active_transfers:
+            try:
+                completed_transfers = [
+                    transfer
+                    for transfer in active_transfers
+                    if slskd.is_success_state(transfer.get("state"))
+                ]
+            except Exception:
+                completed_transfers = []
+        slskd_completed = _collect_slskd_completed_map(
+            slskd,
+            downloads_dir,
+            fs_files,
+            transfers=completed_transfers,
+        )
+        _mark("slskd_completed_map", t)
+
+        t = _time.monotonic()
+        claimed_files = _load_claimed_files()
+        _mark("claimed_files", t)
+
+        present_ids: set[int] = set()
+        for _row in downloading:
+            try:
+                present_ids.add(int(_row.get("id")))
+            except (TypeError, ValueError):
+                continue
+        for _stale_id in list(_LAST_COMPLETION_CHECKED_AT):
+            if _stale_id not in present_ids:
+                _LAST_COMPLETION_CHECKED_AT.pop(_stale_id, None)
+
+        def _check_order(item: dict[str, Any]) -> tuple[float, int]:
+            try:
+                _qid = int(item.get("id"))
+            except (TypeError, ValueError):
+                return (0.0, 0)
+            return (_LAST_COMPLETION_CHECKED_AT.get(_qid, 0.0), _qid)
+
+        downloading.sort(key=_check_order)
 
         t = _time.monotonic()
         for index, item in enumerate(downloading):
@@ -3681,6 +3810,10 @@ def check_completed_downloads() -> dict[str, Any]:
                     budget_seconds=_COMPLETION_PASS_BUDGET_SECONDS,
                 )
                 break
+            try:
+                _LAST_COMPLETION_CHECKED_AT[int(item.get("id"))] = _time.monotonic()
+            except (TypeError, ValueError):
+                pass
             try:
                 _process_single_downloading_item(
                     item,

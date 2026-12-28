@@ -75,7 +75,37 @@ def cleanup_stale_downloads() -> dict[str, Any]:
     queued = 0
     already_in_queue = 0
 
-    if now - _discovery_last_run_at >= _CLEANUP_DISCOVERY_MIN_INTERVAL_SECONDS:
+    try:
+        from db.engine import is_db_outage_active
+
+        if is_db_outage_active():
+            return {
+                "scanned": 0,
+                "folders_deleted": 0,
+                "queued": 0,
+                "already_in_queue": 0,
+                "skipped": "database unavailable",
+                "timings_ms": {"total_ms": 0.0},
+            }
+    except Exception:
+        pass
+
+    discovery_due = (
+        now - _discovery_last_run_at >= _CLEANUP_DISCOVERY_MIN_INTERVAL_SECONDS
+    )
+    auto_delete_due = (
+        time.time() - _auto_delete_last_run_at >= _CLEANUP_DISCOVERY_MIN_INTERVAL_SECONDS
+    )
+
+    # Both stages walk the downloads tree on a slow volume and each can take
+    # over the 120 s hook timeout on its own. When both intervals elapse in the
+    # same pass, run discovery now and let auto-delete take the NEXT pass so the
+    # hook does one filesystem-wide scan per invocation instead of two back to
+    # back (the log's 200-600 s cleanup runs sandwiched both together).
+    run_discovery = discovery_due
+    run_auto_delete = auto_delete_due and not discovery_due
+
+    if run_discovery:
         _discovery_last_run_at = now
         _t = time.monotonic()
         from services.downloads.download_scan_service import discover_files
@@ -93,13 +123,25 @@ def cleanup_stale_downloads() -> dict[str, Any]:
 
     auto_deleted = 0
     _t = time.monotonic()
-    if time.time() - _auto_delete_last_run_at >= _CLEANUP_DISCOVERY_MIN_INTERVAL_SECONDS:
-        _auto_delete_last_run_at = time.time()
+    if run_auto_delete:
+        _defer_auto_delete = False
         try:
-            from services.downloads.download_folder_service import auto_delete_imported_folders
-            auto_deleted = auto_delete_imported_folders()
-        except Exception as exc:
-            logger.debug("Auto-delete imported folders failed", error=str(exc))
+            from services.navidrome.import_gate import is_import_running
+
+            _defer_auto_delete = bool(is_import_running())
+        except Exception:
+            _defer_auto_delete = False
+        if _defer_auto_delete:
+            logger.debug(
+                "Auto-delete deferred while a Navidrome import is running",
+            )
+        else:
+            _auto_delete_last_run_at = time.time()
+            try:
+                from services.downloads.download_folder_service import auto_delete_imported_folders
+                auto_deleted = auto_delete_imported_folders()
+            except Exception as exc:
+                logger.debug("Auto-delete imported folders failed", error=str(exc))
     timings["auto_delete_ms"] = round((time.monotonic() - _t) * 1000.0, 1)
     timings["total_ms"] = round((time.monotonic() - started) * 1000.0, 1)
 

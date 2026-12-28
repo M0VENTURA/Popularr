@@ -199,6 +199,17 @@ def record_verified_membership(
 ) -> bool:
     """Persist reverse membership from STORED ids, never requested ids."""
     status = verification.get("status")
+    if status == STATUS_UNVERIFIED:
+        # Not a failure: the write was sent but could not be read back (often
+        # the import gate deferred the read). Keep the last verified reverse
+        # membership, but do not log hundreds of WARNINGs for one deferred pass.
+        logger.info(
+            "Playlist membership not verified; retaining last verified reverse "
+            "membership (playlist=%s status=%s)",
+            playlist_name,
+            status,
+        )
+        return False
     if status not in {"SUCCESS", "PARTIAL"}:
         # ⚠️ UNVERIFIED IS REFUSED TOO, AND THAT IS THE POINT. The readback
         # failed, so the playlist's REAL contents are unknown; recording the

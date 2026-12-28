@@ -69,6 +69,24 @@ def _retry_delay(attempts: int, error: str) -> timedelta:
 def drain(limit: int = 200, workers: int = 4) -> dict[str, int]:
     """Push due ratings; never raises for a per-track server failure."""
     _ensure_table()
+    # The import gate answers "deferred" for every non-import Navidrome call
+    # while a Navidrome import runs. Draining then is pure churn: every row
+    # would be rewritten as a failed retry (and burn its attempt counter and
+    # backoff) even though nothing was rejected. Leave them pending and try
+    # again after the import finishes.
+    try:
+        from services.navidrome.import_gate import is_import_running
+
+        if is_import_running():
+            return {
+                "pushed": 0,
+                "retry": 0,
+                "failed": 0,
+                "deferred": 0,
+                "backlog": backlog_count(),
+            }
+    except Exception:
+        pass
     now = datetime.now()
     with db_session() as session:
         rows = session.execute(
@@ -81,7 +99,13 @@ def drain(limit: int = 200, workers: int = 4) -> dict[str, int]:
             {"now": now, "limit": int(limit)},
         ).fetchall() or []
     if not rows:
-        return {"pushed": 0, "retry": 0, "failed": 0, "backlog": backlog_count()}
+        return {
+            "pushed": 0,
+            "retry": 0,
+            "failed": 0,
+            "deferred": 0,
+            "backlog": backlog_count(),
+        }
     try:
         from services.navidrome.rating_sync_service import (
             get_rating_sync_clients,
@@ -111,7 +135,7 @@ def drain(limit: int = 200, workers: int = 4) -> dict[str, int]:
     ) as pool:
         outcomes = list(pool.map(_one, rows))
 
-    pushed = retry = failed = 0
+    pushed = retry = failed = deferred = 0
     with db_session() as session:
         for track_id, stars, attempts, status, error in outcomes:
             if status == "ok":
@@ -129,6 +153,23 @@ def drain(limit: int = 200, workers: int = 4) -> dict[str, int]:
                     {"id": track_id, "err": "not_found", "now": datetime.now()},
                 )
                 failed += 1
+            elif status == "deferred":
+                # The import gate skipped the request — not a failure. Do not
+                # increment attempts or raise the backoff; check again shortly.
+                next_attempt = datetime.now() + timedelta(seconds=30)
+                session.execute(
+                    text(
+                        f"UPDATE {TABLE} SET status = 'pending', last_error = :err,"
+                        " next_attempt_at = :next, updated_at = :now WHERE track_id = :id"
+                    ),
+                    {
+                        "id": track_id,
+                        "err": "deferred: Navidrome import in progress",
+                        "next": next_attempt,
+                        "now": datetime.now(),
+                    },
+                )
+                deferred += 1
             else:
                 next_attempt = datetime.now() + _retry_delay(int(attempts or 0), error)
                 session.execute(
@@ -145,7 +186,10 @@ def drain(limit: int = 200, workers: int = 4) -> dict[str, int]:
                 retry += 1
         session.commit()
     return {
-        "pushed": pushed, "retry": retry, "failed": failed,
+        "pushed": pushed,
+        "retry": retry,
+        "failed": failed,
+        "deferred": deferred,
         "backlog": backlog_count(),
     }
 
