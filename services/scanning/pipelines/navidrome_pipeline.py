@@ -435,6 +435,30 @@ def run_navidrome_import_scan(
         except Exception:
             pass  # fail open only for the guard read; the import itself still runs
 
+        # A full-library Rating V2 preview/apply rewrites the same tracks table
+        # in batches. Running both at once saturates the DB pool and stretches
+        # every import write guard into 30-45s lock holds, while the import can
+        # change IDs mid-preview. Let the rating job finish; the next scheduled
+        # import will pick up the same Navidrome scan marker.
+        try:
+            from services.popularity.rating_v2.jobs import is_rating_v2_running
+
+            if is_rating_v2_running():
+                logger.warning(
+                    "Rating V2 job is running — deferring Navidrome import"
+                )
+                log_unified(
+                    "Navidrome Import - skipped (Rating V2 preview/apply is running)"
+                )
+                record_scan(
+                    "navidrome",
+                    "skipped",
+                    message="Navidrome import deferred: Rating V2 job is running",
+                )
+                return
+        except Exception:
+            pass
+
         os.environ["SPTNR_SKIP_SINGLES"] = "1"
 
         if restart_requested:

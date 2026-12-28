@@ -103,6 +103,30 @@ def _import_write_guard(operation: str, *, artist: str = "", album: str = ""):
             )
         yield acquired
 
+def _navidrome_song_is_live(client: Any, song_id: str) -> bool:
+    """True when Navidrome still serves this song ID.
+
+    A per-album ``live_ids`` set cannot see an old ID that is still live under
+    another album/artist spelling, which let two parallel artist workers adopt
+    the same pair in opposite directions (``7lIS ↔ 2amJ``). Probe the old ID
+    before adopting: if Navidrome still has it, the new ID is a duplicate view,
+    not a renamed/re-encoded successor.
+    """
+    if client is None or not str(song_id or "").strip():
+        return False
+    get_song = getattr(client, "get_song", None)
+    if not callable(get_song):
+        return False
+    try:
+        data = get_song(str(song_id)) or {}
+        return bool(
+            isinstance(data, dict)
+            and (data.get("id") or data.get("songId"))
+        )
+    except Exception:
+        return False
+
+
 VA_ALBUM_ARTIST_VARIANTS = frozenset({
     "various artists", "various", "v/a", "va", "compilation", "original soundtrack",
     # A bare ``soundtrack`` is album-artist-like on dozens of OST rips, and
@@ -1537,6 +1561,17 @@ def scan_artist_to_db(
                             _ambiguous_old_ids.update(_mbid_candidates)
                     continue
                 old_id, match_reason = match
+                if _navidrome_song_is_live(navi_client, old_id):
+                    _ambiguous_old_ids.add(str(old_id))
+                    logger.info(
+                        "[NAVIDROME_IMPORT] Refused Navidrome ID adoption — old ID is still live in Navidrome",
+                        old_id=old_id,
+                        new_id=new_id,
+                        match_reason=match_reason,
+                        album=album_name,
+                        artist=artist_name,
+                    )
+                    continue
                 with _import_write_guard(
                     "track_id_adoption", artist=artist_name, album=album_name
                 ) as _lock_ok:
@@ -1668,19 +1703,20 @@ def scan_artist_to_db(
                 album_metadata_dirty=existing_album_dirty.get(album_name, False),
                 album_identity_changed=_album_identity_changed,
             ):
-                with _import_write_guard(
-                    "album_state", artist=artist_name, album=album_name
-                ) as _lock_ok:
-                    if _lock_ok:
-                        save_album_state(
-                            album=album,
-                            album_key=album_name,
-                            track_ids=[
-                                track.get("id") for track in tracks if track.get("id")
-                            ],
-                            metadata_fingerprint=_incoming_fingerprint,
-                            scan_marker=scan_marker,
-                        )
+                # ``navidrome_album_state`` is import bookkeeping, not catalogue
+                # identity: it is read/written only by this import and nobody
+                # else. Holding the catalogue lock for it made a slow DB insert
+                # block every other mutation for 30-40s (the reported
+                # ``album_state`` long-hold warnings).
+                save_album_state(
+                    album=album,
+                    album_key=album_name,
+                    track_ids=[
+                        track.get("id") for track in tracks if track.get("id")
+                    ],
+                    metadata_fingerprint=_incoming_fingerprint,
+                    scan_marker=scan_marker,
+                )
                 _cached_skip_count += 1
                 continue
 
@@ -1848,8 +1884,6 @@ def scan_artist_to_db(
                             # authority (and their old navidrome_imported_at).
                             if _confirmed_ids:
                                 mark_navidrome_import_confirmed(_confirmed_ids)
-                            if _seen_ids:
-                                mark_navidrome_import_seen(_seen_ids)
                             _normalise_va_album_artist(
                                 _album_payloads, album_artist_value
                             )
@@ -1863,17 +1897,6 @@ def scan_artist_to_db(
                             _heal_contaminated_va_album_artist(
                                 _album_payloads, album_artist_value
                             )
-                            save_album_state(
-                                album=album,
-                                album_key=album_name,
-                                track_ids=[
-                                    track.get("id")
-                                    for track in tracks
-                                    if track.get("id")
-                                ],
-                                metadata_fingerprint=_incoming_fingerprint,
-                                scan_marker=scan_marker,
-                            )
                             for _tid in _confirmed_ids:
                                 _row = known_rows_by_id.get(_tid)
                                 if _row is not None:
@@ -1886,6 +1909,31 @@ def scan_artist_to_db(
                         artist=artist_name,
                         album=album_name,
                         error=str(exc),
+                    )
+                if _bulk_ok:
+                    # Bookkeeping after the catalogue write lock: these are not
+                    # identity mutations and each opens its own DB session. Keeping
+                    # them inside stretched the lock by another connection wait.
+                    if _seen_ids:
+                        try:
+                            mark_navidrome_import_seen(_seen_ids)
+                        except Exception as exc:
+                            logger.debug(
+                                "Navidrome import seen stamp skipped",
+                                artist=artist_name,
+                                album=album_name,
+                                error=str(exc),
+                            )
+                    save_album_state(
+                        album=album,
+                        album_key=album_name,
+                        track_ids=[
+                            track.get("id")
+                            for track in tracks
+                            if track.get("id")
+                        ],
+                        metadata_fingerprint=_incoming_fingerprint,
+                        scan_marker=scan_marker,
                     )
 
             # ⭐ SAY WHAT WAS ACTUALLY WRITTEN, NOT JUST WHAT WAS ATTEMPTED.

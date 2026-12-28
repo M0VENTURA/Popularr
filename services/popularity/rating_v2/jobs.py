@@ -198,6 +198,23 @@ def start_rating_v2(
     if not cfg.get("enabled") and preview is False:
         return {"ok": False, "error": "Rating Engine V2 is disabled (V1 rollback is active)."}
 
+    # A Navidrome import can change track IDs and metadata while Rating V2 is
+    # reading the catalogue; running both at once also saturates the DB pool.
+    # Refuse rather than persist diagnostics against a catalogue that is moving.
+    try:
+        from services.navidrome.import_gate import is_import_running
+
+        if is_import_running():
+            return {
+                "ok": False,
+                "error": (
+                    "A Navidrome import is running — wait for it to finish before "
+                    "running Rating V2."
+                ),
+            }
+    except Exception:
+        pass
+
     scan_type = SCAN_TYPE_PREVIEW if preview else SCAN_TYPE_APPLY
     progress_file = PROGRESS_PREVIEW if preview else PROGRESS_APPLY
     if not _claim(scan_type):
