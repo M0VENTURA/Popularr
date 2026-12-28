@@ -1972,8 +1972,55 @@ form .form-check-input[name="force"] + .form-check-label {
 .playlists-page-header { gap: var(--playlist-header-gap); }
 .playlists-header-actions { justify-content: flex-end; }
 .manual-rules-header-actions { justify-content: flex-end; }
+#manualRulesList {
+    max-height: 180px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
 
 .playlist-panel-card { overflow: hidden; }
+@media (min-width: 992px) {
+    .playlist-workspace {
+        display: grid;
+        grid-template-columns: clamp(340px, 27vw, 460px) minmax(0, 1fr);
+        gap: 1rem;
+        margin-left: 0;
+        margin-right: 0;
+        align-items: stretch;
+    }
+    .playlist-workspace > .col-12 {
+        width: auto;
+        max-width: none;
+        flex: none;
+        min-width: 0;
+        padding-left: 0;
+        padding-right: 0;
+        display: flex;
+        flex-direction: column;
+    }
+    .playlist-workspace .playlist-panel-card {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+    }
+    .playlist-workspace .playlist-panel-card > .card-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+    }
+    .playlist-list-scroll,
+    .playlist-tracks-scroll {
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+    #detailTracksWrap {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+}
 .playlist-list-scroll {
     max-height: calc(100dvh - var(--playlist-list-pane-offset));
     min-height: var(--playlist-list-min-height);

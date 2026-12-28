@@ -34,6 +34,9 @@
       <button type="button" class="btn btn-sm btn-outline-primary" data-action="playlists-import-csv" title="Import a playlist from an Exportify CSV export">
         <i class="bi bi-upload"></i> Import CSV
       </button>
+      <a href="/api/playlists/export/csv" class="btn btn-sm btn-outline-primary" title="Download a CSV of every playlist and its tracks">
+        <i class="bi bi-filetype-csv"></i> Export All CSV
+      </a>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="playlists-refresh" title="Refresh">
         <i class="bi bi-arrow-clockwise"></i> Refresh
       </button>
@@ -106,8 +109,11 @@
           <div id="playlistSelectionBar" class="playlist-selection-bar align-items-center justify-content-between gap-2 flex-wrap mb-2" role="status" aria-live="polite">
             <span id="playlistSelectionSummary" class="small text-muted"></span>
             <div class="d-flex align-items-center gap-1 flex-wrap">
-              <button type="button" class="btn btn-sm btn-success text-nowrap" id="playlistDownloadSelectedBtn" data-action="playlists-download-selected" title="Select exactly one playlist to download it and all tracks as a ZIP file">
+              <button type="button" class="btn btn-sm btn-outline-success text-nowrap" id="playlistDownloadSelectedBtn" data-action="playlists-download-selected" title="Select exactly one playlist to download it and all tracks as a ZIP file">
                 <i class="bi bi-file-earmark-zip"></i> Download ZIP
+              </button>
+              <button type="button" class="btn btn-sm btn-outline-primary text-nowrap" id="playlistCsvSelectedBtn" data-action="playlists-export-selected-csv" title="Select exactly one playlist to export its track list as a CSV" disabled>
+                <i class="bi bi-filetype-csv"></i> Track CSV
               </button>
               <button type="button" class="btn btn-sm btn-danger text-nowrap d-none" id="playlistDeleteSelectedBtn" data-action="navidrome-delete-selected" title="Delete selected playlists from Navidrome or the local Playlists folder">
                 <i class="bi bi-trash3"></i> Delete selected
@@ -157,9 +163,13 @@
                       data-action="playlists-regenerate-cover" title="Generate new AI cover art with Gemini">
                 <i class="bi bi-magic"></i> <span class="d-none d-sm-inline">New Cover</span>
               </button>
-              <button type="button" class="btn btn-sm btn-outline-success text-nowrap" data-action="playlists-export" aria-label="Download playlist and all tracks as a ZIP file" title="Download playlist and all tracks as a ZIP file">
+              <button type="button" class="btn btn-sm btn-outline-success text-nowrap" id="detailExportZipBtn" data-action="playlists-export" aria-label="Download playlist and all tracks as a ZIP file" title="Download playlist and all tracks as a ZIP file">
                 <i class="bi bi-file-earmark-zip"></i>
                 <span class="d-none d-md-inline">Download ZIP</span><span class="d-md-none">ZIP</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-outline-primary text-nowrap" id="detailExportCsvBtn" data-action="playlists-export-csv" aria-label="Export this playlist's track list as a CSV" title="Export this playlist's track list as a CSV">
+                <i class="bi bi-filetype-csv"></i>
+                <span class="d-none d-md-inline">Export CSV</span><span class="d-md-none">CSV</span>
               </button>
               <button type="button" class="btn btn-sm btn-outline-primary text-nowrap" data-action="playlists-rename">
                 <i class="bi bi-pencil"></i> Rename

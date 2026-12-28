@@ -1598,6 +1598,236 @@ def _all_entries() -> list[dict]:
 # PLAYLIST EXPORT (zip + progress)
 # -----------------------------------------------------------------------------
 
+def _csv_duration_fields(value: Any) -> tuple[str, str]:
+    try:
+        seconds = max(0, int(float(value or 0)))
+    except (TypeError, ValueError):
+        return "", ""
+    if not seconds:
+        return "", ""
+    return f"{seconds // 60}:{seconds % 60:02d}", str(seconds)
+
+
+def _normalise_export_track(track: Any) -> dict[str, Any] | None:
+    if not isinstance(track, dict):
+        return None
+    rating = track.get("rating")
+    if rating is None:
+        rating = track.get("userRating")
+    return {
+        "id": str(track.get("id") or ""),
+        "title": str(track.get("title") or track.get("name") or ""),
+        "artist": str(track.get("artist") or ""),
+        "album": str(track.get("album") or ""),
+        "duration": track.get("duration"),
+        "rating": rating,
+    }
+
+
+def _collect_playlist_export_entries(
+    file_playlists: list[dict[str, Any]],
+    nav_playlists: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The same file-wins merged inventory as ``/api/playlists/all``."""
+    file_names = {
+        str(entry.get("name") or "").strip().lower(): entry
+        for entry in file_playlists
+    }
+    merged: list[dict[str, Any]] = []
+    for entry in file_playlists:
+        is_m3u = entry.get("kind") == "m3u"
+        merged.append({
+            "id": f"file::{entry.get('file_name') or ''}",
+            "source": "file",
+            "type": "regular" if is_m3u else "smart",
+            "name": str(entry.get("name") or ""),
+            "file_name": entry.get("file_name"),
+            "file_path": entry.get("file_path"),
+            "comment": entry.get("comment") or "",
+            "track_count": entry.get("track_count") or 0,
+            "rule_based": bool(entry.get("rule_based")),
+            "kind": entry.get("kind", "nsp"),
+        })
+    for nav in nav_playlists:
+        name = str(nav.get("name") or "").strip()
+        if not name or name.strip().lower() in file_names:
+            continue
+        nav_type = nav.get("type")
+        merged.append({
+            "id": str(nav.get("id") or ""),
+            "source": "navidrome",
+            "type": nav_type if nav_type in ("smart", "regular") else "regular",
+            "name": name,
+            "file_name": None,
+            "file_path": None,
+            "comment": str(nav.get("comment") or ""),
+            "track_count": int(nav.get("songCount") or 0) or len(nav.get("entry") or []),
+            "rule_based": bool(nav.get("criteria")),
+            "kind": "navidrome",
+        })
+    merged.sort(key=lambda item: (item.get("type") != "smart", item.get("name", "").lower()))
+    return merged
+
+
+def _tracks_for_playlist_export(
+    entry: dict[str, Any],
+    client: Any,
+    nav_by_name: dict[str, dict[str, Any]],
+) -> tuple[list[dict[str, Any]], str]:
+    from services.playlists.playlist_service import (
+        is_safe_playlist_path,
+        read_m3u_file,
+        read_nsp_playlist,
+    )
+
+    tracks: list[dict[str, Any]] = []
+    error = ""
+    try:
+        if entry.get("source") == "file":
+            file_path = str(entry.get("file_path") or "")
+            if not file_path or not _os.path.exists(file_path):
+                return [], "Playlist file not found"
+            if not is_safe_playlist_path(file_path):
+                return [], "Invalid playlist file path"
+            if file_path.lower().endswith((".m3u", ".m3u8")):
+                tracks = read_m3u_file(file_path)
+            else:
+                playlist = read_nsp_playlist(file_path) or {}
+                tracks = playlist.get("_tracks") or []
+                if not tracks and client:
+                    nav = nav_by_name.get(str(entry.get("name") or "").strip().lower())
+                    if nav and nav.get("id"):
+                        detail = client.fetch_playlist(str(nav.get("id"))) or {}
+                        tracks = detail.get("tracks") or []
+        elif entry.get("source") == "navidrome":
+            if not client:
+                return [], "Navidrome is not configured"
+            detail = client.fetch_playlist(str(entry.get("id") or "")) or {}
+            if not detail:
+                return [], "Could not fetch playlist from Navidrome"
+            tracks = detail.get("tracks") or []
+        else:
+            return [], "Unknown playlist source"
+    except Exception as exc:
+        return [], str(exc)
+
+    normalised = [
+        item for item in (_normalise_export_track(track) for track in tracks)
+        if item is not None
+    ]
+    return normalised, error
+
+
+def _build_playlists_csv(
+    entries: list[dict[str, Any]],
+    client: Any = None,
+) -> tuple[bytes, dict[str, int]]:
+    """Build one CSV row per track (or one metadata row for an empty playlist)."""
+    import csv
+    import io
+
+    columns = [
+        "Playlist", "Playlist Type", "Playlist Source", "Rule Based",
+        "Playlist Track Count", "Position", "Title", "Artist", "Album",
+        "Duration", "Duration (seconds)", "Rating", "Track ID", "Fetch Error",
+    ]
+    nav_by_name = {
+        str(entry.get("name") or "").strip().lower(): entry
+        for entry in entries
+        if entry.get("source") == "navidrome"
+    }
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, lineterminator="\r\n")
+    writer.writerow(columns)
+
+    playlist_count = 0
+    track_row_count = 0
+    error_count = 0
+    for entry in entries:
+        playlist_count += 1
+        tracks, error = _tracks_for_playlist_export(entry, client, nav_by_name)
+        if error:
+            error_count += 1
+        base = [
+            str(entry.get("name") or ""),
+            "smart" if entry.get("type") == "smart" else "regular",
+            str(entry.get("source") or ""),
+            "true" if entry.get("rule_based") else "false",
+            str(len(tracks) if tracks else (entry.get("track_count") or 0)),
+        ]
+        if not tracks:
+            writer.writerow(base + ["", "", "", "", "", "", "", "", "", error])
+            continue
+        for index, track in enumerate(tracks, start=1):
+            duration_text, seconds_text = _csv_duration_fields(track.get("duration"))
+            rating = track.get("rating")
+            writer.writerow(base + [
+                str(index),
+                str(track.get("title") or ""),
+                str(track.get("artist") or ""),
+                str(track.get("album") or ""),
+                duration_text,
+                seconds_text,
+                "" if rating is None else str(rating),
+                str(track.get("id") or ""),
+                error,
+            ])
+            track_row_count += 1
+
+    payload = ("\ufeff" + output.getvalue()).encode("utf-8")
+    return payload, {
+        "playlists": playlist_count,
+        "tracks": track_row_count,
+        "errors": error_count,
+    }
+
+
+def _build_all_playlists_csv(source_filter: str = "all") -> tuple[bytes, dict[str, int]]:
+    from routes.navidrome import get_navidrome_client
+    from services.playlists.playlist_service import list_nsp_playlists
+
+    wanted = source_filter if source_filter in ("file", "navidrome") else "all"
+    client = get_navidrome_client()
+    file_playlists = list_nsp_playlists() if wanted in ("all", "file") else []
+    nav_playlists: list[dict[str, Any]] = []
+    if client:
+        try:
+            nav_playlists = client.fetch_all_playlists() or []
+        except Exception as exc:
+            logging.warning("Playlist CSV export could not list Navidrome playlists: %s", exc)
+    merged = _collect_playlist_export_entries(
+        file_playlists,
+        nav_playlists if wanted in ("all", "navidrome") else [],
+    )
+    if wanted != "all":
+        merged = [entry for entry in merged if entry.get("source") == wanted]
+    return _build_playlists_csv(merged, client)
+
+
+@playlists_bp.route("/api/playlists/export/csv", methods=["GET"])
+async def api_playlists_export_all_csv():
+    """Download every playlist and its tracks as a single CSV file."""
+    try:
+        source_filter = str(request.args.get("source") or "all").strip().lower()
+        payload, stats = await asyncio.to_thread(
+            _build_all_playlists_csv, source_filter
+        )
+        stamp = _datetime.now().strftime("%Y%m%d-%H%M%S")
+        response = await send_file(
+            io.BytesIO(payload),
+            mimetype="text/csv",
+            as_attachment=True,
+            attachment_filename=f"popularr-playlists-{stamp}.csv",
+        )
+        response.headers["X-Playlist-Count"] = str(stats["playlists"])
+        response.headers["X-Track-Row-Count"] = str(stats["tracks"])
+        response.headers["X-Export-Error-Count"] = str(stats["errors"])
+        return response
+    except Exception as exc:
+        logging.error("Playlist CSV export error: %s", exc, exc_info=True)
+        return jsonify({"error": str(exc)}), 500
+
+
 @playlists_bp.route("/api/playlists/export", methods=["POST"])
 async def api_playlists_export():
     """Start a background job that zips a playlist's local audio files."""

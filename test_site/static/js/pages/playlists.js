@@ -67,6 +67,7 @@
   let playlists = [];
   let currentPlaylist = null;
   let currentTracks = [];
+  let tracksLoadedKey = null;
   let playlistFilter = '';
   let csvImportData = null;
   let exportJobId = null;
@@ -174,6 +175,7 @@
     const bar = document.getElementById('playlistSelectionBar');
     const summary = document.getElementById('playlistSelectionSummary');
     const downloadBtn = document.getElementById('playlistDownloadSelectedBtn');
+    const csvBtn = document.getElementById('playlistCsvSelectedBtn');
     const deleteBtn = document.getElementById('playlistDeleteSelectedBtn');
     const cancelLabel = document.getElementById('playlistSelectionCancelLabel');
     const manageBtn = document.querySelector('[data-action="navidrome-manage"]');
@@ -193,6 +195,13 @@
       downloadBtn.title = count === 1
         ? 'Download the selected playlist and all its tracks as a ZIP file'
         : 'Select exactly one playlist to download as a ZIP file';
+    }
+    if (csvBtn) {
+      csvBtn.classList.toggle('d-none', navidromeManageMode);
+      csvBtn.disabled = count !== 1;
+      csvBtn.title = count === 1
+        ? 'Export the selected playlist track list as a CSV'
+        : 'Select exactly one playlist to export its track list as a CSV';
     }
     if (deleteBtn) {
       deleteBtn.classList.toggle('d-none', !navidromeManageMode);
@@ -219,6 +228,124 @@
     updateSelectionUI();
   }
 
+  // ── Track-list CSV export (one playlist or all playlists) ───────────────
+
+  const TRACK_CSV_COLUMNS = [
+    'Playlist', 'Playlist Type', 'Playlist Source', 'Rule Based',
+    'Playlist Track Count', 'Position', 'Title', 'Artist', 'Album',
+    'Duration', 'Duration (seconds)', 'Rating', 'Track ID',
+  ];
+
+  function csvCell(value) {
+    const text = value == null ? '' : String(value);
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  }
+
+  function csvLine(values) {
+    return values.map(csvCell).join(',');
+  }
+
+  function safeDownloadName(name, fallback) {
+    const cleaned = String(name || '').trim()
+      .replace(/[\\/:*?"<>|]+/g, '_')
+      .replace(/\s+/g, ' ')
+      .slice(0, 120);
+    return cleaned || fallback;
+  }
+
+  function secondsValue(value) {
+    const seconds = Number(value);
+    return Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  }
+
+  function buildTrackListCsv(playlist, tracks) {
+    const playlistRows = [
+      playlist.name || '',
+      playlist.type === 'smart' ? 'smart' : 'regular',
+      playlist.source || '',
+      playlist.rule_based ? 'true' : 'false',
+      playlist.track_count != null ? playlist.track_count : (tracks || []).length,
+    ];
+    const rows = [csvLine(TRACK_CSV_COLUMNS)];
+    (tracks || []).forEach((track, index) => {
+      const seconds = secondsValue(track.duration);
+      const rating = track.rating != null && track.rating !== '' ? track.rating : '';
+      rows.push(csvLine([
+        ...playlistRows,
+        index + 1,
+        track.title || '',
+        track.artist || '',
+        track.album || '',
+        seconds ? formatDuration(seconds) : '',
+        seconds || '',
+        rating,
+        track.id || '',
+      ]));
+    });
+    return `\ufeff${rows.join('\r\n')}\r\n`;
+  }
+
+  function downloadCsvText(filename, text) {
+    const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function tracksForCsvExport(playlist) {
+    const key = playlistKey(playlist);
+    if (currentPlaylist && playlistKey(currentPlaylist) === key && tracksLoadedKey === key) {
+      return currentTracks;
+    }
+    const data = await global.api.postJson('/api/playlists/tracks', {
+      id: playlist.id,
+      source: playlist.source,
+      file_path: playlist.file_path || null,
+    }, { timeoutMs: TRACKS_TIMEOUT_MS });
+    return data.tracks || [];
+  }
+
+  async function exportTrackListCsvFor(playlist, btn) {
+    if (!playlist) {
+      showAlert('Select a playlist first', true);
+      return;
+    }
+    const actionBtn = btn || document.getElementById('detailExportCsvBtn');
+    return global.buttonState.withBusy(actionBtn, 'Exporting…', async () => {
+      try {
+        const tracks = await tracksForCsvExport(playlist);
+        const filename = `${safeDownloadName(playlist.name, 'Playlist')} - tracks.csv`;
+        downloadCsvText(filename, buildTrackListCsv(playlist, tracks));
+        showAlert(`Exported ${tracks.length} track(s) from "${playlist.name}"`, false);
+      } catch (error) {
+        console.error('exportTrackListCsvFor:', error);
+        showAlert(error.message || 'Could not export the track list', true);
+      }
+    });
+  }
+
+  function exportCurrentTrackListCsv(btn) {
+    if (!currentPlaylist) {
+      showAlert('Select a playlist first', true);
+      return;
+    }
+    return exportTrackListCsvFor(currentPlaylist, btn);
+  }
+
+  function exportSelectedTrackListCsv(btn) {
+    const selected = selectedPlaylists();
+    if (selected.length !== 1) {
+      showAlert('Select exactly one playlist to export its track list as a CSV', true);
+      return;
+    }
+    return exportTrackListCsvFor(selected[0], btn);
+  }
+
   function toggleNavidromeManageMode() {
     navidromeManageMode = !navidromeManageMode;
     updateSelectionUI();
@@ -234,15 +361,38 @@
 
   // ── Mobile panel switching (one panel at a time below 992px) ────────────
 
+  function isMobilePlaylistLayout() {
+    return global.innerWidth < 992;
+  }
+
   function switchToDetail() {
-    if (global.innerWidth >= 992) return;
-    document.getElementById('playlistListPanel').classList.add('d-none');
-    document.getElementById('playlistDetailPanel').classList.remove('d-none');
+    const list = document.getElementById('playlistListPanel');
+    const detail = document.getElementById('playlistDetailPanel');
+    if (!list || !detail) return;
+    list.classList.toggle('d-none', isMobilePlaylistLayout());
+    detail.classList.remove('d-none');
   }
 
   function showPlaylistList() {
-    document.getElementById('playlistListPanel').classList.remove('d-none');
-    document.getElementById('playlistDetailPanel').classList.add('d-none');
+    const list = document.getElementById('playlistListPanel');
+    const detail = document.getElementById('playlistDetailPanel');
+    if (!list || !detail) return;
+    list.classList.remove('d-none');
+    detail.classList.toggle('d-none', isMobilePlaylistLayout());
+  }
+
+  function syncPlaylistPanels() {
+    const list = document.getElementById('playlistListPanel');
+    const detail = document.getElementById('playlistDetailPanel');
+    if (!list || !detail) return;
+    if (!isMobilePlaylistLayout()) {
+      list.classList.remove('d-none');
+      detail.classList.remove('d-none');
+      return;
+    }
+    const showDetail = Boolean(currentPlaylist);
+    list.classList.toggle('d-none', showDetail);
+    detail.classList.toggle('d-none', !showDetail);
   }
 
   // ── Listing ─────────────────────────────────────────────────────────────
@@ -441,6 +591,7 @@
     }
 
     renderTracks([]);
+    tracksLoadedKey = null;
     document.getElementById('detailTracks').innerHTML =
       '<tr><td colspan="6" class="text-center text-muted py-4">Loading tracks…</td></tr>';
     document.getElementById('detailStacked').innerHTML =
@@ -455,6 +606,7 @@
         file_path: playlist.file_path || null,
       }, { timeoutMs: TRACKS_TIMEOUT_MS });
       renderTracks(data.tracks || []);
+      tracksLoadedKey = playlistKey(playlist);
     } catch (error) {
       console.error('selectPlaylist:', error);
       const message = /timed out/i.test(error.message)
@@ -618,6 +770,7 @@
       cover.classList.add('d-none');
     }
     currentTracks = [];
+    tracksLoadedKey = null;
   }
 
   // ── Copy path ───────────────────────────────────────────────────────────
@@ -1406,20 +1559,24 @@
   }
 
   async function loadManualRules() {
+    const container = document.getElementById('manualRulesList');
+    let rulesData;
     try {
-      const [rulesData, optionsData] = await Promise.all([
-        global.api.getJson('/api/playlist-rules'),
-        global.api.getJson('/api/playlist-rules/options'),
-      ]);
-      manualRules = rulesData.rules || [];
-      ruleOptions = optionsData || ruleOptions;
-      renderManualRules();
+      rulesData = await global.api.getJson('/api/playlist-rules');
     } catch (error) {
       console.error('loadManualRules:', error);
-      const container = document.getElementById('manualRulesList');
       if (container) {
-        container.innerHTML = '<p class="text-danger small mb-0 px-1">Could not load manual rules.</p>';
+        container.innerHTML = `<p class="text-danger small mb-0 px-1">Could not load manual rules: ${esc(error.message || 'request failed')}</p>`;
       }
+      return;
+    }
+    manualRules = rulesData.rules || [];
+    renderManualRules();
+    try {
+      const optionsData = await global.api.getJson('/api/playlist-rules/options');
+      if (optionsData && !optionsData.error) ruleOptions = optionsData;
+    } catch (error) {
+      console.warn('loadManualRules options:', error);
     }
   }
 
@@ -1661,13 +1818,21 @@
 
   // ── Init ────────────────────────────────────────────────────────────────
 
-  // Re-render tracks in the right layout when crossing the mobile breakpoint.
+  // Re-render tracks and sync panels when crossing the responsive breakpoint.
   compactView.addEventListener('change', () => {
     if (currentPlaylist) renderTracks(currentTracks);
+    syncPlaylistPanels();
+  });
+
+  let playlistResizeTimer = null;
+  global.addEventListener('resize', () => {
+    if (playlistResizeTimer) clearTimeout(playlistResizeTimer);
+    playlistResizeTimer = setTimeout(syncPlaylistPanels, 80);
   });
 
   document.addEventListener('DOMContentLoaded', function () {
     bindActions();
+    syncPlaylistPanels();
     loadPlaylists();
     loadManualRules();
 
@@ -1707,6 +1872,8 @@
     'playlists-delete': () => openDeleteModal(),
     'playlists-submit-delete': () => submitDelete(),
     'playlists-export': () => openExportModal(),
+    'playlists-export-csv': (el) => exportCurrentTrackListCsv(el),
+    'playlists-export-selected-csv': (el) => exportSelectedTrackListCsv(el),
     'playlists-download-selected': () => downloadSelectedPlaylist(),
     'playlists-clear-selection': () => clearPlaylistSelection(),
     'playlists-generate': () => openGeneratorModal(),
