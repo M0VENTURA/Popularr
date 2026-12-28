@@ -4799,12 +4799,6 @@ def run_scan(
                             except Exception as exc:
                                 logger.warning("Popularity cache prefetch failed", artist=artist, error=str(exc))
 
-                        if _album_scoped_scan:
-                            # Nothing below is album-scoped: similar artists,
-                            # artist bio/metadata, the Discogs discography and
-                            # missing-release tracklists are all artist-level.
-                            return
-
                         if not _singles_pass:
                             try:
                                 # Artist-level similar-artists refresh: the
@@ -4838,37 +4832,53 @@ def run_scan(
                             except Exception as exc:
                                 logger.warning("Artist-metadata prefetch failed", artist=artist, error=str(exc))
 
-                        try:
-                            _discogs_id = ""
-                            for _t in artist_all_tracks.get(artist) or track_dicts:
-                                _discogs_id = str(_t.get("discogs_artist_id") or "").strip()
-                                if _discogs_id:
-                                    break
-                            if not _discogs_id:
-                                try:
-                                    _tok = ((get_config().get("api_integrations") or {}).get("discogs") or {}).get("token") or ""
-                                    if _tok and _tok.lower() not in ("your_discogs_token", "your_token", "placeholder"):
-                                        # The artist's OWN album titles, already in
-                                        # memory: they are what tells two same-named
-                                        # Discogs artists apart, so the lookup picks
-                                        # the one with these albums instead of
-                                        # whichever Discogs ranks first.
-                                        _artist_albums = [
-                                            str(_t.get("album") or "").strip()
-                                            for _t in (artist_all_tracks.get(artist) or track_dicts)
-                                            if str(_t.get("album") or "").strip()
-                                        ]
-                                        _discogs_id = str(
-                                            DiscogsClient(token=_tok).get_artist_id(
-                                                artist, albums=_artist_albums
-                                            ) or ""
-                                        ).strip()
-                                except Exception as exc:
-                                    logger.debug("Discogs artist id resolution failed", artist=artist, error=str(exc))
+                        # Release cache prefetch is needed by single detection
+                        # on BOTH full and album-scoped scans. It is only two
+                        # MusicBrainz release-group searches plus one Discogs
+                        # artist-releases call per artist (cached for
+                        # prefetch_cache_days), far cheaper than per-track
+                        # provider searches when a single album is scanned.
+                        if not _album_scoped_scan or _runs_singles:
+                            try:
+                                _discogs_id = ""
+                                for _t in artist_all_tracks.get(artist) or track_dicts:
+                                    _discogs_id = str(_t.get("discogs_artist_id") or "").strip()
+                                    if _discogs_id:
+                                        break
+                                if not _discogs_id:
+                                    try:
+                                        _tok = ((get_config().get("api_integrations") or {}).get("discogs") or {}).get("token") or ""
+                                        if _tok and _tok.lower() not in ("your_discogs_token", "your_token", "placeholder"):
+                                            # The artist's OWN album titles, already in
+                                            # memory: they are what tells two same-named
+                                            # Discogs artists apart, so the lookup picks
+                                            # the one with these albums instead of
+                                            # whichever Discogs ranks first.
+                                            _artist_albums = [
+                                                str(_t.get("album") or "").strip()
+                                                for _t in (artist_all_tracks.get(artist) or track_dicts)
+                                                if str(_t.get("album") or "").strip()
+                                            ]
+                                            _discogs_id = str(
+                                                DiscogsClient(token=_tok).get_artist_id(
+                                                    artist, albums=_artist_albums
+                                                ) or ""
+                                            ).strip()
+                                    except Exception as exc:
+                                        logger.debug("Discogs artist id resolution failed", artist=artist, error=str(exc))
 
-                            prefetch_artist_releases(artist, _discogs_id)
-                        except Exception as exc:
-                            logger.warning("Release cache prefetch failed", artist=artist, error=str(exc))
+                                _release_cache_rows = prefetch_artist_releases(
+                                    artist, _discogs_id
+                                )
+                                _prefetch_state["release_rows"] = _release_cache_rows
+                            except Exception as exc:
+                                logger.warning("Release cache prefetch failed", artist=artist, error=str(exc))
+
+                        if _album_scoped_scan:
+                            # Nothing below is album-scoped: similar artists,
+                            # artist bio/metadata and missing-release
+                            # tracklists are all artist-level.
+                            return
 
                         if not _is_compilation_artist and not _singles_pass:
                             try:
@@ -4891,6 +4901,22 @@ def run_scan(
 
                     _prefetch_elapsed = time.monotonic() - _prefetch_start
                     prefetched_popularity = _prefetch_state["prefetched_popularity"]
+                    # The single-title caches were loaded BEFORE the prefetch
+                    # above. If the release cache just gained rows, refresh them
+                    # so the current album's single detection sees the new
+                    # titles instead of paying per-track provider searches.
+                    _release_rows = _prefetch_state.get("release_rows") or {}
+                    if isinstance(_release_rows, dict) and any(
+                        int(_release_rows.get(_src) or 0) > 0
+                        for _src in ("musicbrainz", "discogs")
+                    ):
+                        if artist and not _is_compilation_artist:
+                            artist_mb_singles_cache[artist] = _load_mb_single_titles(artist)
+                            mb_cached_singles = artist_mb_singles_cache.get(artist) or set()
+                            artist_discogs_singles_cache[artist] = _load_discogs_single_titles(artist)
+                            discogs_cached_singles = artist_discogs_singles_cache.get(artist) or set()
+                            artist_discogs_promo_cache[artist] = _load_discogs_promo_titles(artist)
+                            discogs_cached_promos = artist_discogs_promo_cache.get(artist) or set()
                     log_scan_detail(f"[POPULARITY] Prefetch complete for '{artist}' in {_prefetch_elapsed:.1f}s ({len(prefetched_popularity or {})} tracks pre-loaded)")
 
                 # -------------------------------------------------------------
@@ -5435,6 +5461,22 @@ def run_scan(
                     )
                     _album_prefetched = prefetched_popularity
 
+                _album_popularity_override = None
+                try:
+                    from services.popularity.popularity_stats_service import (
+                        calculate_album_stats as _calculate_album_stats_once,
+                    )
+
+                    _, _, _album_pop_values = _calculate_album_stats_once(None, artist, album)
+                    _album_popularity_override = list(_album_pop_values or [])
+                except Exception as _album_stats_exc:
+                    logger.debug(
+                        "Album popularity stats pre-load failed",
+                        artist=artist,
+                        album=album,
+                        error=str(_album_stats_exc),
+                    )
+
                 _skipped_non_target = 0
                 for track_context in track_contexts:
                     if _track_scoped:
@@ -5479,6 +5521,7 @@ def run_scan(
                     _track_options["album_context"] = album_context
                     _track_options["album_result"] = album_result
                     _track_options["album_lb_listens"] = album_lb_listens if album_lb_listens else None
+                    _track_options["album_popularity_override"] = _album_popularity_override
                     _track_options["artist_max_lf_listeners"] = artist_max_lf
                     _track_options["artist_lf_context"] = artist_lf_context
                     _track_options["album_tracks"] = track_dicts
@@ -6690,6 +6733,18 @@ def run_scan(
             logger.debug("Album checkpoint clear failed", error=str(exc))
 
     update(stage="finalising", progress=98, message="Finalising popularity scan...", processed=total_albums, total_items=total_albums)
+
+    try:
+        from services.enrichment.single_detection_service import (
+            flush_negative_single_verdict_cache,
+        )
+
+        flush_negative_single_verdict_cache(force=True)
+    except Exception as _verdict_flush_exc:
+        logger.debug(
+            "Negative single verdict cache flush failed",
+            error=str(_verdict_flush_exc),
+        )
 
     if not options.get("metadata_only"):
         if _per_album_posted_keys:

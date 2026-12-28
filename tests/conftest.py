@@ -71,6 +71,16 @@ def _reset_db_outage_breaker():
     reset_db_outage()
 
 
+@pytest.fixture(autouse=True)
+def _reset_single_verdict_cache():
+    """Keep recording-scoped single-verdict cache state isolated per test."""
+    from services.enrichment import single_detection_service as sds
+
+    sds.reset_negative_single_verdict_cache()
+    yield
+    sds.reset_negative_single_verdict_cache()
+
+
 def register_sqlite_regexp_replace(engine) -> None:
     """Register a ``REGEXP_REPLACE`` function on a SQLite engine.
 

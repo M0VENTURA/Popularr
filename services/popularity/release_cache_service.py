@@ -390,7 +390,7 @@ def _fetch_musicbrainz_releases(artist: str) -> list[dict[str, Any]]:
             "album": f'artist:"{escaped}" AND primarytype:album',
         }
         for query in queries.values():
-            for rg in client.search_release_groups(query, limit=25) or []:
+            for rg in client.search_release_groups(query, limit=100) or []:
                 title = str(rg.get("title") or "").strip()
                 primary = str(rg.get("primary-type") or "").lower()
                 if not title or primary not in ("album", "ep", "single"):

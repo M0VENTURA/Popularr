@@ -3637,6 +3637,7 @@ def process_track(
                     lastfm_listeners=int(lastfm_listeners or 0),
                     album_lf_listeners=_sd_album_lf,
                     album_lb_listens=_sd_album_lb,
+                    album_popularity_override=options.get("album_popularity_override"),
                     discogs_token=sd_discogs_token or None,
                     lastfm_client=sd_lastfm_client,
                     mb_client=get_shared_mb_client(),

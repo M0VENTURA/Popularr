@@ -281,6 +281,12 @@ TABLES_TO_ENSURE: dict[str, str] = {
             CONSTRAINT uq_artist_release_artist_title_source UNIQUE (artist, title, source)
         )
     """,
+    "single_verdict_cache": """
+        CREATE TABLE IF NOT EXISTS single_verdict_cache (
+            cache_key TEXT PRIMARY KEY,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
     "slskd_search_logs": """
         CREATE TABLE IF NOT EXISTS slskd_search_logs (
             id BIGSERIAL PRIMARY KEY, created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP, 

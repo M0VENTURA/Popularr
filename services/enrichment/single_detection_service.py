@@ -22,7 +22,7 @@ import os
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from statistics import median as stat_median
 from typing import Any
 
@@ -69,6 +69,16 @@ _album_title_track_cache: dict[tuple[str, str], bool] = {}
 # Per (artist, album) memo for the release-year SELECT, which otherwise runs
 # once per TRACK in the release-date check (audit G4).
 _album_year_memo: dict[tuple[str, str], int | None] = {}
+
+# Recording/ISRC-scoped NEGATIVE verdict cache. A negative single verdict is
+# metadata-derived (a recording that is not on a single release does not become
+# one because it appears on another album), so duplicate copies across
+# compilations can reuse it instead of re-querying Discogs/MusicBrainz.
+_NEGATIVE_VERDICT_CACHE: dict[str, float] = {}
+_NEGATIVE_VERDICT_PENDING: set[str] = set()
+_NEGATIVE_VERDICT_LOADED = False
+_NEGATIVE_VERDICT_FLUSH_THRESHOLD = 200
+_NEGATIVE_VERDICT_CACHE_MAX = 100_000
 
 # ── Constants ──────────────────────────────────────────────────────────────
 
@@ -371,6 +381,206 @@ def _persist_single_result(track_repo: Any, track_id: str, result: dict[str, Any
         )
     except Exception as exc:
         logger.debug("Persistence failed", track_id=track_id, error=str(exc))
+
+
+def _negative_verdict_cache_keys(
+    recording_mbid: str | None, isrc: str | None
+) -> list[str]:
+    keys: list[str] = []
+    mbid = str(recording_mbid or "").strip().lower()
+    if mbid:
+        keys.append(f"mbid:{mbid}")
+    code = re.sub(r"\s+", "", str(isrc or "")).upper()
+    if code:
+        keys.append(f"isrc:{code}")
+    return keys
+
+
+def _negative_verdict_ttl_seconds() -> float:
+    """Freshness window for persisted negative verdicts.
+
+    Uses the shared prefetch cache window with the same 3x extension as the
+    per-track negative single verdict cache — a recording's single-release
+    history does not change quickly.
+    """
+    try:
+        from helpers.config_helpers import get_feature
+
+        days = float(get_feature("prefetch_cache_days", 7) or 0)
+    except Exception:
+        days = 7.0
+    if days <= 0:
+        return 0.0
+    return days * 24.0 * 3600.0 * 3.0
+
+
+def _parse_cache_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        try:
+            parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+def _ensure_negative_verdict_cache_loaded() -> None:
+    global _NEGATIVE_VERDICT_LOADED
+    if _NEGATIVE_VERDICT_LOADED:
+        return
+    with _CACHE_LOCK:
+        if _NEGATIVE_VERDICT_LOADED:
+            return
+        _NEGATIVE_VERDICT_LOADED = True
+    ttl = _negative_verdict_ttl_seconds()
+    if ttl <= 0:
+        return
+    try:
+        from sqlalchemy import text as _text
+        from db.engine import db_session
+
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=ttl)
+        with db_session() as session:
+            rows = session.execute(
+                _text("SELECT cache_key, updated_at FROM single_verdict_cache")
+            ).fetchall() or []
+        fresh: dict[str, float] = {}
+        for row in rows:
+            key = str(row[0] or "")
+            ts = _parse_cache_timestamp(row[1])
+            if key and ts is not None and ts >= cutoff:
+                fresh[key] = ts.timestamp() + ttl
+        if fresh:
+            with _CACHE_LOCK:
+                _NEGATIVE_VERDICT_CACHE.update(fresh)
+                while len(_NEGATIVE_VERDICT_CACHE) > _NEGATIVE_VERDICT_CACHE_MAX:
+                    _NEGATIVE_VERDICT_CACHE.pop(next(iter(_NEGATIVE_VERDICT_CACHE)))
+    except Exception as exc:
+        # Table missing in a minimal test DB or transient outage: cache misses
+        # simply fall through to normal detection.
+        logger.debug("Negative single verdict cache load skipped", error=str(exc))
+
+
+def _cached_negative_single_result(
+    recording_mbid: str | None, isrc: str | None
+) -> dict[str, Any] | None:
+    keys = _negative_verdict_cache_keys(recording_mbid, isrc)
+    ttl = _negative_verdict_ttl_seconds()
+    if not keys or ttl <= 0:
+        return None
+    _ensure_negative_verdict_cache_loaded()
+    now = time.time()
+    with _CACHE_LOCK:
+        if not any(
+            _NEGATIVE_VERDICT_CACHE.get(key, 0.0) > now for key in keys
+        ):
+            return None
+    mbid = str(recording_mbid or "").strip()
+    return {
+        "is_single": False,
+        "confidence": "low",
+        "confidence_score": 0.0,
+        "sources": [],
+        "reasons": ["cached_negative_single_verdict"],
+        "single_status": "none",
+        "single_identity_confidence": 0.2,
+        "single_campaign_confidence": 0.0,
+        "single_timing_class": "UNKNOWN",
+        "single_confidence_class": "LOW",
+        "single_match_type": "",
+        "single_release_date": "",
+        **({"recording_mbid": mbid} if mbid else {}),
+        "decision": {
+            "album_z": 0.0,
+            "artist_z": 0.0,
+            "z_composite": 0.0,
+            "z_low": False,
+            "high_sources": 0,
+            "medium_sources": 0,
+            "is_title_track": False,
+            "z_standout": False,
+            "source_levels": {},
+        },
+    }
+
+
+def flush_negative_single_verdict_cache(*, force: bool = False) -> int:
+    """Write pending negative verdict keys to the shared cache table.
+
+    Batched so a full-library first pass does not issue one INSERT per track;
+    called automatically once the pending buffer fills and at scan end.
+    """
+    with _CACHE_LOCK:
+        if not _NEGATIVE_VERDICT_PENDING:
+            return 0
+        if not force and len(_NEGATIVE_VERDICT_PENDING) < _NEGATIVE_VERDICT_FLUSH_THRESHOLD:
+            return 0
+        batch = list(_NEGATIVE_VERDICT_PENDING)
+        _NEGATIVE_VERDICT_PENDING.clear()
+    if not batch:
+        return 0
+    try:
+        from sqlalchemy import text as _text
+        from db.engine import db_session
+
+        with db_session() as session:
+            session.execute(
+                _text(
+                    "INSERT INTO single_verdict_cache (cache_key, updated_at) "
+                    "VALUES (:cache_key, CURRENT_TIMESTAMP) "
+                    "ON CONFLICT (cache_key) DO UPDATE SET updated_at = CURRENT_TIMESTAMP"
+                ),
+                [{"cache_key": key} for key in batch],
+            )
+            session.commit()
+        return len(batch)
+    except Exception as exc:
+        logger.debug(
+            "Negative single verdict cache write failed",
+            count=len(batch),
+            error=str(exc),
+        )
+        return 0
+
+
+def _remember_negative_single_verdict(
+    recording_mbid: str | None, isrc: str | None
+) -> None:
+    keys = _negative_verdict_cache_keys(recording_mbid, isrc)
+    ttl = _negative_verdict_ttl_seconds()
+    if not keys or ttl <= 0:
+        return
+    expires = time.time() + ttl
+    with _CACHE_LOCK:
+        _NEGATIVE_VERDICT_CACHE.update({key: expires for key in keys})
+        _NEGATIVE_VERDICT_PENDING.update(keys)
+        while len(_NEGATIVE_VERDICT_CACHE) > _NEGATIVE_VERDICT_CACHE_MAX:
+            _NEGATIVE_VERDICT_CACHE.pop(next(iter(_NEGATIVE_VERDICT_CACHE)))
+    flush_negative_single_verdict_cache(force=False)
+
+
+def reset_negative_single_verdict_cache() -> None:
+    """Clear in-process verdict cache state (tests / cache refresh)."""
+    global _NEGATIVE_VERDICT_LOADED
+    with _CACHE_LOCK:
+        _NEGATIVE_VERDICT_CACHE.clear()
+        _NEGATIVE_VERDICT_PENDING.clear()
+        _NEGATIVE_VERDICT_LOADED = False
+
+
+def _is_negative_verdict_cacheable(result: dict[str, Any]) -> bool:
+    if result.get("is_single"):
+        return False
+    reasons = [str(r or "") for r in (result.get("reasons") or [])]
+    if any("unavailable" in reason for reason in reasons):
+        return False
+    for source in result.get("sources") or []:
+        if isinstance(source, dict) and source.get("matched"):
+            return False
+    return True
 
 
 # ── Stage 2: Z-score calculation (median + MAD) ───────────────────────────
@@ -709,6 +919,7 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
             except Exception as exc:
                 logger.debug("Recording release-group single check failed", recording_mbid=recording_mbid, error=str(exc))
                 
+        _artist_scoped_search_done = False
         if artist_mbid and hasattr(mb_client, "search_release_groups") and _within_budget() and not matched:
             try:
                 from difflib import SequenceMatcher as _SM
@@ -757,10 +968,17 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
                         match_quality = "exact" if norm_rg == target else "fuzzy"
                         promo_only = _is_promo_only_group(group)
                         break
+                if _mb_search_cache_is_clean(_mb_drops_before):
+                    _artist_scoped_search_done = True
             except Exception as exc:
                 logger.debug("Artist-scoped MB single lookup failed", artist=artist, track=title, error=str(exc))
 
-        if not matched and _within_budget() and _mb_search_cache_is_clean(_mb_drops_before):
+        if (
+            not matched
+            and not _artist_scoped_search_done
+            and _within_budget()
+            and _mb_search_cache_is_clean(_mb_drops_before)
+        ):
             from services.enrichment.musicbrainz_service import get_shared_mb_service
             svc = get_shared_mb_service()
             matched = bool(svc.is_single(clean_title, artist, album_track_count=album_track_count))
@@ -1049,6 +1267,7 @@ def detect_single_for_track(
     lastfm_listeners: int | None = None,
     album_lf_listeners: list[float] | None = None,
     album_lb_listens: list[float] | None = None,
+    album_popularity_override: list[float] | None = None,
     artist_stats_override: list[float] | None = None,
     artist_listen_override: list[float] | None = None,
     is_va_compilation: bool | None = None,
@@ -1064,6 +1283,12 @@ def detect_single_for_track(
 
     if not title or not artist:
         return {"is_single": False, "confidence": "low", "confidence_score": 0.0, "sources": [], "reasons": ["missing_title_or_artist"]}
+
+    cached_negative = _cached_negative_single_result(recording_mbid, isrc)
+    if cached_negative is not None:
+        if persist_result and track_repo and track_id:
+            _persist_single_result(track_repo, track_id, cached_negative)
+        return cached_negative
 
     if should_skip_single_detection(title, album_type=album_type):
         if _is_live_single_candidate(title, album_type):
@@ -1132,8 +1357,11 @@ def detect_single_for_track(
                     artist_z = (popularity - art_med) / art_spread if art_spread > 0 else 0
 
             if album:
-                from services.popularity.popularity_stats_service import calculate_album_stats
-                _, _, album_vals = calculate_album_stats(None, _stats_artist, album)
+                if album_popularity_override is not None:
+                    album_vals = [float(v) for v in album_popularity_override if float(v or 0) > 0]
+                else:
+                    from services.popularity.popularity_stats_service import calculate_album_stats
+                    _, _, album_vals = calculate_album_stats(None, _stats_artist, album)
                 if album_vals:
                     alb_med = stat_median(album_vals)
                     alb_mad = stat_median([abs(v - alb_med) for v in album_vals]) if album_vals else 0
@@ -1234,19 +1462,6 @@ def detect_single_for_track(
     if dr.get("error"):
         reasons.append("discogs_unavailable")
 
-    if use_advanced_detection and not discogs_confirmed and (
-        not musicbrainz_confirmed
-        or _always_check_discogs_video()
-    ):
-        dv = _detect_discogs_video(lookup_title, artist, discogs_token)
-        if dv.get("matched"):
-            discogs_video_confirmed = True
-            # The service exposes a matched official video for this exact
-            # artist/title; record the corroboration detail for scoring.
-            discogs_video_meta = {
-                "exact_title": True, "official": True, "similarity": 1.0,
-            }
-            reasons.append("discogs_video")
     lb_top10 = False
     if listenbrainz_listens is not None and listenbrainz_listens > 0 and artist_mbid:
         _lb_ctx = _get_lb_artist_context_cached(artist_mbid)
@@ -1271,6 +1486,28 @@ def detect_single_for_track(
     if has_single_or_radio_edit_marker(title):
         radio_edit_found = True
         reasons.append("radio_edit_marker")
+
+    # Official-video detection is expensive (search + up to five master detail
+    # requests) and is supporting evidence only. Skip it unless another
+    # corroborating signal exists (or the operator explicitly forces it).
+    _video_worth_checking = bool(
+        z_standout or lb_top10 or radio_edit_found
+    )
+    if (
+        use_advanced_detection
+        and not discogs_confirmed
+        and (not musicbrainz_confirmed or _always_check_discogs_video())
+        and (_video_worth_checking or _always_check_discogs_video())
+    ):
+        dv = _detect_discogs_video(lookup_title, artist, discogs_token)
+        if dv.get("matched"):
+            discogs_video_confirmed = True
+            # The service exposes a matched official video for this exact
+            # artist/title; record the corroboration detail for scoring.
+            discogs_video_meta = {
+                "exact_title": True, "official": True, "similarity": 1.0,
+            }
+            reasons.append("discogs_video")
 
     if lastfm_client and not _discogs_full_confidence:
         lastfm_confirmed = _detect_lastfm(artist, album or "", lookup_title, lastfm_client)
@@ -1522,5 +1759,7 @@ def detect_single_for_track(
 
     if persist_result and track_repo and track_id:
         _persist_single_result(track_repo, track_id, result)
+    if _is_negative_verdict_cacheable(result):
+        _remember_negative_single_verdict(recording_mbid, isrc)
 
     return result

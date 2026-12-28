@@ -1177,6 +1177,11 @@ class DiscogsService:
             for rel in results[:5]:
                 if not isinstance(rel, dict):
                     continue
+                # Skip master records whose title has nothing to do with the
+                # track before paying a detail request for their video list.
+                rel_title = str(rel.get("title") or "").strip()
+                if rel_title and _discogs_title_similarity(title, rel_title) < MIN_DISCOGS_SIMILARITY:
+                    continue
                 master_id = rel.get("id")
                 if not master_id:
                     continue
