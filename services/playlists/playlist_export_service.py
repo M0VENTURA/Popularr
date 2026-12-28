@@ -173,6 +173,27 @@ def _persist(job: dict, *, min_interval: float = 0.0) -> None:
     )
 
 
+def _manifest_arcname_and_content(job: dict) -> tuple[str, str]:
+    """Relative .m3u manifest for the ZIP root folder.
+
+    Paths are relative to the manifest itself (inside ``Playlist/``), so a
+    player extracting the archive can open the playlist and find the audio
+    files beside it. The audio entries already carry the folder prefix; strip
+    it from the manifest lines.
+    """
+    folder = safe_arcname(str(job.get("name") or "Playlist"))
+    prefix = f"{folder}/"
+    lines = ["#EXTM3U", f"#PLAYLIST:{folder}"]
+    for entry in job.get("entries") or []:
+        arcname = str(entry.get("arcname") or "").replace("\\", "/")
+        if not arcname:
+            continue
+        if arcname.lower().startswith(prefix.lower()):
+            arcname = arcname[len(prefix):]
+        lines.append(arcname)
+    return f"{folder}/{folder}.m3u", "\n".join(lines) + "\n"
+
+
 def _export_worker(job: dict) -> None:
     zip_path = job["zip_path"]
     try:
@@ -186,6 +207,8 @@ def _export_worker(job: dict) -> None:
                     archive.write(entry["file_path"], entry["arcname"])
                 except Exception as exc:
                     job["skipped"].append({"title": entry["arcname"], "reason": str(exc)})
+            manifest_name, manifest_text = _manifest_arcname_and_content(job)
+            archive.writestr(manifest_name, manifest_text)
         job["status"] = "done"
         job["done"] = len(job["entries"])
     except Exception as exc:

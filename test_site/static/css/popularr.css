@@ -1943,3 +1943,158 @@ form .form-check-input[name="force"] + .form-check-label {
         flex: 0 0 44px;
     }
 }
+
+/* --------------------------------------------------------------------------
+   PLAYLISTS PAGE — workspace, selection and responsive layout
+
+   Desktop: the list and detail panes each own a scroll region so selecting
+   a playlist never jumps the page. Mobile: the page scrolls naturally and
+   only one panel is shown (pages/playlists.js switches them).
+   -------------------------------------------------------------------------- */
+.playlists-page {
+    --playlist-list-pane-offset: 340px;
+    --playlist-tracks-pane-offset: 360px;
+    --playlist-list-min-height: 220px;
+    --playlist-scroll-gutter: 0.15rem;
+    --playlist-select-hit: 2rem;
+    --playlist-select-size: 1.05rem;
+    --playlist-select-offset: -0.25rem;
+    --playlist-selection-pad-y: 0.4rem;
+    --playlist-selection-pad-x: 0.5rem;
+    --playlist-header-gap: 1rem;
+    --playlist-card-transition: 0.12s;
+    --playlist-focus-width: 2px;
+    --playlist-focus-offset: 2px;
+    --playlist-mobile-target: 44px;
+}
+.playlists-page .min-w-0 { min-width: 0; }
+
+.playlists-page-header { gap: var(--playlist-header-gap); }
+.playlists-header-actions { justify-content: flex-end; }
+.manual-rules-header-actions { justify-content: flex-end; }
+
+.playlist-panel-card { overflow: hidden; }
+.playlist-list-scroll {
+    max-height: calc(100dvh - var(--playlist-list-pane-offset));
+    min-height: var(--playlist-list-min-height);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: var(--playlist-scroll-gutter);
+}
+.playlist-tracks-scroll {
+    max-height: calc(100dvh - var(--playlist-tracks-pane-offset));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.playlist-selection-bar {
+    display: none;
+    padding: var(--playlist-selection-pad-y) var(--playlist-selection-pad-x);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-control);
+    background: var(--tertiary-bg);
+}
+.playlist-selection-bar.is-visible { display: flex; }
+.playlist-selection-bar.is-managing {
+    border-color: color-mix(in srgb, var(--status-danger) 55%, transparent);
+    background: color-mix(in srgb, var(--status-danger) 8%, var(--tertiary-bg));
+}
+
+.playlist-card {
+    transition: border-color var(--playlist-card-transition) ease,
+                background-color var(--playlist-card-transition) ease;
+}
+.playlist-card:hover {
+    border-color: color-mix(in srgb, var(--text-primary) 22%, transparent);
+    background: color-mix(in srgb, var(--tertiary-bg) 42%, transparent);
+}
+.playlist-card.is-selected {
+    border-color: var(--accent-color);
+    background: color-mix(in srgb, var(--accent-color) 8%, var(--secondary-bg));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-color) 30%, transparent);
+}
+
+.playlist-select-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 var(--playlist-select-hit);
+    width: var(--playlist-select-hit);
+    height: var(--playlist-select-hit);
+    margin-left: var(--playlist-select-offset);
+    cursor: pointer;
+}
+.playlist-select-wrap .form-check-input {
+    width: var(--playlist-select-size);
+    height: var(--playlist-select-size);
+    margin: 0;
+    cursor: pointer;
+}
+.playlist-select-wrap .form-check-input:checked {
+    background-color: var(--accent-color);
+    border-color: var(--accent-color);
+}
+.playlist-select-wrap .form-check-input:focus-visible {
+    outline: var(--playlist-focus-width) solid var(--accent-color);
+    outline-offset: var(--playlist-focus-offset);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .playlist-card { transition: none; }
+}
+
+@media (max-width: 991.98px) {
+    /* Nested scroll areas on a phone steal momentum from the page and leave
+       a tiny list window below the header and rules card. Let the document
+       scroll instead. */
+    .playlist-list-scroll,
+    .playlist-tracks-scroll {
+        max-height: none;
+        min-height: 0;
+        overflow-y: visible;
+        padding-right: 0;
+    }
+}
+
+@media (max-width: 575.98px) {
+    .playlists-page {
+        --playlist-select-hit: 2.75rem;
+        --playlist-select-offset: -0.5rem;
+    }
+    .playlists-page-header {
+        flex-direction: column;
+        align-items: stretch !important;
+    }
+    .playlists-header-actions {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        width: 100%;
+    }
+    .playlists-header-actions .btn { width: 100%; justify-content: center; }
+    .playlist-primary-action { grid-column: 1 / -1; }
+
+    .manual-rules-header-actions {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        width: 100%;
+    }
+    .manual-rules-header-actions .btn { width: 100%; }
+
+    .playlist-detail-header-row {
+        flex-wrap: wrap;
+        align-items: flex-start !important;
+    }
+    .playlist-detail-actions {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        width: 100%;
+    }
+    .playlist-detail-actions .btn { width: 100%; }
+
+    /* The visual checkbox stays small; the label expands the touch target. */
+    .playlist-selection-bar .btn { min-height: var(--playlist-mobile-target); }
+    .playlist-card .btn-sm {
+        min-height: var(--playlist-mobile-target);
+        min-width: var(--playlist-mobile-target);
+    }
+}

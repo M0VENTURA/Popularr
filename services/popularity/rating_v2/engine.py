@@ -545,7 +545,14 @@ def _album_is_ranked(rows: list[Mapping[str, Any]], patterns: list[str]) -> bool
 
 
 def _album_core(rows: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """One canonical, non-version row per title for the album curve."""
+    """One canonical, non-version row per title for the album curve.
+
+    A live-only / acoustic-only album has no non-version rows at all. Returning
+    an empty list made every track in it report ``album_percentile = 0.0``,
+    ``album_tier = weak`` and ``album_strength = None`` — then DEEP_CUT_2
+    demoted well-known live tracks to 2★. Fall back to one canonical rendition
+    per title from the album itself so the album still has a meaningful curve.
+    """
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in rows:
         if is_protected_version(row):
@@ -556,7 +563,19 @@ def _album_core(rows: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
             canonical_song_id(row)
             or canonical_title(str(_get(row, "title") or ""))
         ].append(row)
-    return [choose_canonical(candidates) for candidates in grouped.values()]
+    core = [choose_canonical(candidates) for candidates in grouped.values()]
+    if core:
+        return core
+
+    fallback: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for row in rows:
+        if _flag(row, "alternate_take"):
+            continue
+        fallback[
+            canonical_song_id(row)
+            or canonical_title(str(_get(row, "title") or ""))
+        ].append(row)
+    return [choose_canonical(candidates) for candidates in fallback.values()]
 
 
 def _age_bucket(age: int, windows: list[int]) -> int:
@@ -2275,7 +2294,13 @@ def rate_library(
         if result.preserved and not result.reason:
             result.reason = result.diagnostic or "PRESERVED"
         # Every 5★ must be explainable from its route, not a blank cell.
-        if result.stars == 5 and not result.five_star_route:
-            result.five_star_route = _five_star_route(result)
+        # Conversely a row that was capped/demoted below 5★ must not keep a
+        # stale route claiming it is a 5★ (the comparison CSV read
+        # "5★ Route" on 171 four-star rows).
+        if int(result.stars or 0) == 5:
+            if not result.five_star_route:
+                result.five_star_route = _five_star_route(result)
+        else:
+            result.five_star_route = None
 
     return results

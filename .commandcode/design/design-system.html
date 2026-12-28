@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Popularr Design System</title>
+  <link rel="stylesheet" href="../../test_site/static/css/popularr.css">
+  <style>
+    body { background: var(--primary-bg); color: var(--text-primary); padding: 24px; }
+    .preview-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .swatch { border: 1px solid var(--border-color); border-radius: var(--radius-control); padding: 12px; background: var(--secondary-bg); }
+    .swatch-chip { height: 48px; border-radius: var(--radius-sm); margin-bottom: 8px; border: 1px solid var(--border-color); }
+    .specimen { background: var(--secondary-bg); border: 1px solid var(--border-color); border-radius: var(--radius-card); padding: 16px; margin-top: 16px; }
+  </style>
+</head>
+<body class="playlists-page">
+  <h1 class="h3">Popularr Design System</h1>
+  <p class="text-muted">Product register. Tokens are read live from <code>test_site/static/css/popularr.css</code>.</p>
+
+  <h2 class="h5 mt-4">Surfaces and accents</h2>
+  <div class="preview-grid">
+    <div class="swatch"><div class="swatch-chip" style="background: var(--primary-bg)"></div>--primary-bg</div>
+    <div class="swatch"><div class="swatch-chip" style="background: var(--secondary-bg)"></div>--secondary-bg</div>
+    <div class="swatch"><div class="swatch-chip" style="background: var(--tertiary-bg)"></div>--tertiary-bg</div>
+    <div class="swatch"><div class="swatch-chip" style="background: var(--accent-color)"></div>--accent-color</div>
+    <div class="swatch"><div class="swatch-chip" style="background: var(--status-danger)"></div>--status-danger</div>
+    <div class="swatch"><div class="swatch-chip" style="background: var(--accent-info)"></div>--accent-info</div>
+  </div>
+
+  <div class="specimen">
+    <h2 class="h5">Type specimen</h2>
+    <p class="mb-1">Body copy uses the app’s Bootstrap dark type scale.</p>
+    <p class="small text-muted mb-0">Muted metadata uses <code>--text-tertiary</code>.</p>
+  </div>
+
+  <div class="specimen">
+    <h2 class="h5">Buttons and selection</h2>
+    <div class="d-flex gap-2 flex-wrap mb-3">
+      <button class="btn btn-sm btn-success">Download ZIP</button>
+      <button class="btn btn-sm btn-outline-secondary">Rename</button>
+      <button class="btn btn-sm btn-outline-danger">Delete selected</button>
+    </div>
+    <div class="playlist-selection-bar is-visible is-managing" style="max-width: 520px;">
+      <span class="small text-muted">1 selected for deletion</span>
+      <button class="btn btn-sm btn-danger">Delete selected</button>
+    </div>
+    <div class="card playlist-card is-selected mt-3" style="max-width: 520px;">
+      <div class="card-body py-2 d-flex align-items-center gap-2">
+        <label class="playlist-select-wrap" title="Select playlist">
+          <input class="form-check-input m-0" type="checkbox" checked aria-label="Selected playlist">
+        </label>
+        <span class="playlist-cover rounded d-flex align-items-center justify-content-center">
+          <i class="bi bi-collection-play"></i>
+        </span>
+        <span class="fw-semibold text-truncate">Selected playlist row</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

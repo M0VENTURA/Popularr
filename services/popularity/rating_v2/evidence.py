@@ -288,6 +288,19 @@ def material_evidence_change(
     row: Mapping[str, Any] | Any, result: Any
 ) -> bool:
     """SPEC §22 material-change test for a delta >= 2 migration."""
+    # Preview writes diagnostic columns (including rating_input_hash) without
+    # applying stars. Only trust that stored snapshot as "prior evidence" when
+    # the stored V2 proposal has actually been applied to the current stars;
+    # otherwise a preview would poison the next run into answering "no material
+    # change" against its own unapplied output.
+    prior_stars = _get(row, "stars")
+    prior_v2_stars = _get(row, "v2_stars")
+    if prior_stars is not None and prior_v2_stars is not None:
+        try:
+            if int(prior_stars) != int(prior_v2_stars):
+                return True
+        except (TypeError, ValueError):
+            pass
     # A legacy row with no V2 record has no prior evidence to preserve.
     if not str(_get(row, "rating_input_hash") or "").strip():
         return True

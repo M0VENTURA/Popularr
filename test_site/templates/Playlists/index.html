@@ -3,10 +3,10 @@
 {% block title %}Playlists – Popularr{% endblock %}
 
 {% block content %}
-<div class="container-fluid mt-4">
+<div class="container-fluid mt-3 mt-md-4 playlists-page">
   <!-- Header -->
-  <div class="d-flex justify-content-between align-items-center mb-3">
-    <div>
+  <div class="playlists-page-header d-flex justify-content-between align-items-center mb-3">
+    <div class="min-w-0">
       <h4 class="mb-1">
         <i class="bi bi-collection-play"></i> Playlists
         <a href="/help/FEATURES_PLAYLISTS" class="btn btn-sm btn-outline-success ms-2 py-0" title="Help">
@@ -15,14 +15,14 @@
       </h4>
       <p class="text-muted small mb-0">Build, view, rename and import smart and regular playlists</p>
     </div>
-    <div class="d-flex gap-2 flex-wrap">
+    <div class="playlists-header-actions d-flex gap-2 flex-wrap">
       {#
         Every onclick in this template became a data-action button. The
         handlers are the same functions — pages/playlists.js binds them
         through one delegated listener instead of requiring the template to
         reach thirteen window globals.
       #}
-      <button type="button" class="btn btn-sm btn-success" data-action="playlists-similar-open" title="Search your library for up to 5 songs and build a playlist of similar tracks">
+      <button type="button" class="btn btn-sm btn-success playlist-primary-action" data-action="playlists-similar-open" title="Search your library for up to 5 songs and build a playlist of similar tracks">
         <i class="bi bi-diagram-3"></i> Build Similar Playlist
       </button>
       <button type="button" class="btn btn-sm btn-outline-success" data-action="playlists-generate" title="Generate a recommended-tracks playlist from Last.fm / ListenBrainz; missing tracks are queued to Soulseek">
@@ -45,11 +45,11 @@
   <!-- ======================= MANUAL PLAYLIST RULES ======================= -->
   <div class="card shadow-sm mb-3" id="manualRulesCard">
     <div class="card-header py-2 d-flex justify-content-between align-items-center gap-2 flex-wrap">
-      <div>
+      <div class="min-w-0">
         <span class="fw-semibold"><i class="bi bi-sliders text-info"></i> Manual Playlist Rules</span>
         <small class="text-muted ms-2">Create playlist families from genres, ratings, country, cover and year rules</small>
       </div>
-      <div class="d-flex align-items-center gap-2 flex-wrap">
+      <div class="manual-rules-header-actions d-flex align-items-center gap-2 flex-wrap">
         <button type="button" class="btn btn-sm btn-outline-success" data-action="rules-new" title="Create a new manual playlist rule">
           <i class="bi bi-plus-lg"></i> New Rule
         </button>
@@ -62,9 +62,6 @@
         <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rules-backfill-countries" title="Fill track artist-country values from cached artist metadata">
           <i class="bi bi-globe2"></i> Fill Countries
         </button>
-        <button type="button" class="btn btn-sm btn-outline-danger" data-action="navidrome-manage" title="Select current playlists and delete them from Navidrome">
-          <i class="bi bi-trash3"></i> Manage Navidrome
-        </button>
       </div>
     </div>
     <div class="card-body p-2">
@@ -74,20 +71,29 @@
     </div>
   </div>
 
-  <div class="row g-3">
+  <div class="row g-3 playlist-workspace">
     <!-- ======================= LEFT: PLAYLIST LIST ======================= -->
     <div class="col-12 col-lg-4" id="playlistListPanel">
-      <div class="card shadow-sm">
+      <div class="card shadow-sm playlist-panel-card">
         <div class="card-header py-2">
-          <div class="d-flex justify-content-between align-items-center gap-2">
-            <div>
-              <span class="fw-semibold"><i class="bi bi-stars text-warning"></i> Smart Playlists</span>
-              <span class="badge bg-warning text-dark ms-1" id="smartCount">0</span>
+          <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <span class="d-inline-flex align-items-center gap-1">
+                <i class="bi bi-stars text-warning"></i>
+                <span class="fw-semibold">Smart</span>
+                <span class="badge bg-warning text-dark" id="smartCount">0</span>
+              </span>
+              <span class="d-inline-flex align-items-center gap-1">
+                <i class="bi bi-collection-play text-primary"></i>
+                <span class="fw-semibold">Regular</span>
+                <span class="badge bg-primary" id="regularCount">0</span>
+              </span>
             </div>
-            <div class="d-flex align-items-center gap-2">
-              <span class="fw-semibold"><i class="bi bi-collection-play text-primary"></i> Regular</span>
-              <span class="badge bg-primary ms-1" id="regularCount">0</span>
-            </div>
+            <button type="button" class="btn btn-sm btn-outline-danger" data-action="navidrome-manage" aria-pressed="false" title="Select playlists in the list below and delete them from Navidrome">
+              <i class="bi bi-trash3"></i>
+              <span class="d-none d-sm-inline">Manage Navidrome</span>
+              <span class="d-sm-none">Manage</span>
+            </button>
           </div>
         </div>
         <div class="card-body p-2">
@@ -97,9 +103,23 @@
             <input type="text" id="playlistFilterInput" class="form-control form-control-sm bg-dark text-light border-secondary shadow-none"
                    placeholder="Filter playlists…" autocomplete="off" data-playlist-filter>
           </div>
-          {# 100dvh, not 100vh: on mobile `vh` is the LARGEST viewport, so calc()
-             against it overflows behind the URL bar. #}
-          <div id="playlistList" class="d-flex flex-column gap-2" style="max-height: calc(100dvh - 320px); overflow-y: auto;">
+          <div id="playlistSelectionBar" class="playlist-selection-bar align-items-center justify-content-between gap-2 flex-wrap mb-2" role="status" aria-live="polite">
+            <span id="playlistSelectionSummary" class="small text-muted"></span>
+            <div class="d-flex align-items-center gap-1 flex-wrap">
+              <button type="button" class="btn btn-sm btn-success text-nowrap" id="playlistDownloadSelectedBtn" data-action="playlists-download-selected" title="Select exactly one playlist to download it and all tracks as a ZIP file">
+                <i class="bi bi-file-earmark-zip"></i> Download ZIP
+              </button>
+              <button type="button" class="btn btn-sm btn-danger text-nowrap d-none" id="playlistDeleteSelectedBtn" data-action="navidrome-delete-selected" title="Delete selected playlists from Navidrome or the local Playlists folder">
+                <i class="bi bi-trash3"></i> Delete selected
+              </button>
+              <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" id="playlistSelectionCancelBtn" data-action="playlists-clear-selection" title="Clear selection">
+                <i class="bi bi-x-lg"></i> <span id="playlistSelectionCancelLabel">Clear</span>
+              </button>
+            </div>
+          </div>
+          {# On mobile the page scrolls naturally; desktop keeps the list in its
+             own pane so the detail panel never jumps. #}
+          <div id="playlistList" class="playlist-list-scroll d-flex flex-column gap-2">
             <p class="text-center text-muted py-4 small">Loading playlists…</p>
           </div>
         </div>
@@ -108,17 +128,17 @@
 
     <!-- ======================= RIGHT: PLAYLIST DETAIL ======================= -->
     <div class="col-12 col-lg-8" id="playlistDetailPanel">
-      <div class="card shadow-sm h-100">
+      <div class="card shadow-sm h-100 playlist-panel-card">
         <div class="card-header py-2 d-none" id="detailHeader">
-          <div class="d-flex justify-content-between align-items-center gap-2">
-            <div class="d-flex align-items-center gap-2" style="min-width:0">
+          <div class="playlist-detail-header-row d-flex justify-content-between align-items-center gap-2">
+            <div class="d-flex align-items-center gap-2 min-w-0">
               <button type="button" class="btn btn-sm btn-outline-secondary d-lg-none" data-action="playlists-back" title="Back to playlists">
                 <i class="bi bi-arrow-left"></i> Back
               </button>
               {# The playlist's cover, fetched through the server (the browser has
                  no Navidrome session). Falls back to the placeholder tile. #}
               <img id="detailCover" class="playlist-detail-cover rounded" alt="" loading="lazy">
-              <div style="min-width:0">
+              <div class="min-w-0">
                 <h6 class="mb-0 text-truncate" id="detailName"></h6>
                 <small class="text-muted" id="detailMeta"></small>
                 <div class="d-none align-items-center gap-1 mt-1" id="detailPathRow">
@@ -129,7 +149,7 @@
                 </div>
               </div>
             </div>
-            <div class="d-flex align-items-center gap-2">
+            <div class="playlist-detail-actions d-flex align-items-center gap-2">
               {# Hidden unless BOTH the Gemini integration and the cover toggle
                  are configured — an action that can only fail is worse than
                  none. The server re-checks the gate on the request. #}
@@ -137,8 +157,9 @@
                       data-action="playlists-regenerate-cover" title="Generate new AI cover art with Gemini">
                 <i class="bi bi-magic"></i> <span class="d-none d-sm-inline">New Cover</span>
               </button>
-              <button type="button" class="btn btn-sm btn-outline-success text-nowrap" data-action="playlists-export" title="Download all playlist tracks as a ZIP file">
-                <i class="bi bi-download"></i> Export
+              <button type="button" class="btn btn-sm btn-outline-success text-nowrap" data-action="playlists-export" aria-label="Download playlist and all tracks as a ZIP file" title="Download playlist and all tracks as a ZIP file">
+                <i class="bi bi-file-earmark-zip"></i>
+                <span class="d-none d-md-inline">Download ZIP</span><span class="d-md-none">ZIP</span>
               </button>
               <button type="button" class="btn btn-sm btn-outline-primary text-nowrap" data-action="playlists-rename">
                 <i class="bi bi-pencil"></i> Rename
@@ -152,11 +173,12 @@
         <div class="card-body" id="detailBody">
           <div class="text-center text-muted py-5" id="detailEmpty">
             <i class="bi bi-music-note-list display-6 d-block mb-2"></i>
-            Select a playlist to view its tracks
+            <p class="mb-1">Select a playlist to view its tracks</p>
+            <p class="small mb-0">Tick a checkbox in the list to download one playlist and its tracks as a ZIP, or to manage it in Navidrome.</p>
           </div>
           <div class="d-none" id="detailTracksWrap">
             <div class="mb-2 small text-muted" id="detailComment"></div>
-            <div class="table-responsive" id="detailTableWrap" style="max-height: calc(100dvh - 340px); overflow-y: auto;">
+            <div class="table-responsive playlist-tracks-scroll" id="detailTableWrap">
               <table class="table table-sm table-hover align-middle mb-0">
                 <thead class="table-light sticky-top">
                   <tr>
@@ -174,7 +196,7 @@
             <!-- Mobile: stacked compact cards instead of the table.
                  The breakpoint is matchMedia('(max-width: 767.98px)') in
                  pages/playlists.js — renderTracks() picks the wrapper. -->
-            <div class="d-none" id="detailStackedWrap" style="max-height: calc(100dvh - 340px); overflow-y: auto;">
+            <div class="d-none playlist-tracks-scroll" id="detailStackedWrap">
               <div id="detailStacked" class="d-flex flex-column gap-2"></div>
             </div>
           </div>
@@ -207,6 +229,9 @@
           </a>
           <div class="small text-muted mt-2" id="exportSkippedNote"></div>
         </div>
+      </div>
+      <div class="modal-footer py-2">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
       </div>
     </div>
   </div>
@@ -485,30 +510,6 @@
         <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
         <button type="button" class="btn btn-sm btn-primary" data-action="rules-save">
           <i class="bi bi-check-lg"></i> Save Rule
-        </button>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- ======================= NAVIDROME PLAYLIST MANAGER MODAL ======================= -->
-<div class="modal fade" id="navidromeManageModal" tabindex="-1" aria-hidden="true">
-  <div class="modal-dialog modal-lg">
-    <div class="modal-content">
-      <div class="modal-header">
-        <h6 class="modal-title text-danger"><i class="bi bi-trash3"></i> Manage Current Playlists</h6>
-        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-      </div>
-      <div class="modal-body">
-        <p class="small text-muted mb-2">Select the playlists you want to delete. This removes them from Navidrome or the local Playlists folder and cannot be undone.</p>
-        <div id="navidromeManageList" class="d-flex flex-column gap-2" style="max-height: 55vh; overflow-y: auto;">
-          <p class="text-muted small mb-0">Loading playlists…</p>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-        <button type="button" class="btn btn-sm btn-danger" data-action="navidrome-delete-selected">
-          <i class="bi bi-trash3"></i> Delete Selected
         </button>
       </div>
     </div>

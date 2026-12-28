@@ -72,6 +72,7 @@
   let exportJobId = null;
   let exportPoller = null;
   let exportTransientRetries = 0;
+  let exportPlaylist = null;
   let similarSeeds = [];
   let similarSearchResults = [];
   let similarTracks = [];
@@ -86,7 +87,8 @@
     bpm_min: null, bpm_max: null,
     danceability_min: null, danceability_max: null,
   };
-  let navidromeManagePlaylists = [];
+  const selectedPlaylistKeys = new Set();
+  let navidromeManageMode = false;
   const RULE_PRIORITY_FIELDS = {
     genres: 'rulePriorityGenres',
     min_stars: 'rulePriorityStars',
@@ -156,6 +158,80 @@
     return playlist.source === 'file' && !isM3u(playlist);
   }
 
+  // ── Selection (shared by ZIP download and Manage Navidrome) ─────────────
+
+  function playlistKey(playlist) {
+    return `${playlist.source}:${playlist.id}`;
+  }
+
+  function selectedPlaylists() {
+    return playlists.filter((playlist) => selectedPlaylistKeys.has(playlistKey(playlist)));
+  }
+
+  function updateSelectionUI() {
+    const selected = selectedPlaylists();
+    const count = selected.length;
+    const bar = document.getElementById('playlistSelectionBar');
+    const summary = document.getElementById('playlistSelectionSummary');
+    const downloadBtn = document.getElementById('playlistDownloadSelectedBtn');
+    const deleteBtn = document.getElementById('playlistDeleteSelectedBtn');
+    const cancelLabel = document.getElementById('playlistSelectionCancelLabel');
+    const manageBtn = document.querySelector('[data-action="navidrome-manage"]');
+
+    if (bar) bar.classList.toggle('is-visible', navidromeManageMode || count > 0);
+    if (bar) bar.classList.toggle('is-managing', navidromeManageMode);
+    if (summary) {
+      summary.textContent = navidromeManageMode
+        ? (count
+            ? `${count} selected for deletion`
+            : 'Select playlists in the list to delete them from Navidrome or the local Playlists folder')
+        : `${count} selected`;
+    }
+    if (downloadBtn) {
+      downloadBtn.classList.toggle('d-none', navidromeManageMode);
+      downloadBtn.disabled = count !== 1;
+      downloadBtn.title = count === 1
+        ? 'Download the selected playlist and all its tracks as a ZIP file'
+        : 'Select exactly one playlist to download as a ZIP file';
+    }
+    if (deleteBtn) {
+      deleteBtn.classList.toggle('d-none', !navidromeManageMode);
+      deleteBtn.disabled = count === 0;
+    }
+    if (cancelLabel) cancelLabel.textContent = navidromeManageMode ? 'Cancel' : 'Clear';
+    if (manageBtn) {
+      manageBtn.classList.toggle('active', navidromeManageMode);
+      manageBtn.setAttribute('aria-pressed', String(navidromeManageMode));
+    }
+  }
+
+  function togglePlaylistSelection(key, checked, card) {
+    if (checked) selectedPlaylistKeys.add(key);
+    else selectedPlaylistKeys.delete(key);
+    if (card) card.classList.toggle('is-selected', Boolean(checked));
+    updateSelectionUI();
+  }
+
+  function clearPlaylistSelection() {
+    selectedPlaylistKeys.clear();
+    navidromeManageMode = false;
+    renderList();
+    updateSelectionUI();
+  }
+
+  function toggleNavidromeManageMode() {
+    navidromeManageMode = !navidromeManageMode;
+    updateSelectionUI();
+    if (navidromeManageMode) {
+      const panel = document.getElementById('playlistListPanel');
+      if (panel && typeof panel.scrollIntoView === 'function') {
+        panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      const firstCheckbox = document.querySelector('[data-playlist-select]');
+      if (firstCheckbox) firstCheckbox.focus({ preventScroll: true });
+    }
+  }
+
   // ── Mobile panel switching (one panel at a time below 992px) ────────────
 
   function switchToDetail() {
@@ -183,7 +259,13 @@
       const data = await global.api.getJson('/api/playlists/all');
       playlists = data.playlists || [];
       aiCoverAvailable = Boolean(data.ai_cover_available);
+      const validKeys = new Set(playlists.map(playlistKey));
+      for (const key of Array.from(selectedPlaylistKeys)) {
+        if (!validKeys.has(key)) selectedPlaylistKeys.delete(key);
+      }
+      if (!playlists.length) navidromeManageMode = false;
       renderList();
+      updateSelectionUI();
       showPlaylistList();
     } catch (error) {
       console.error('loadPlaylists:', error);
@@ -227,6 +309,7 @@
 
     renderGroup('Smart Playlists', smart);
     renderGroup('Regular Playlists', regular);
+    updateSelectionUI();
   }
 
   function applyPlaylistFilter(value) {
@@ -236,6 +319,8 @@
 
   function playlistCard(playlist) {
     const card = document.createElement('div');
+    const key = playlistKey(playlist);
+    const isSelected = selectedPlaylistKeys.has(key);
     const isActive = currentPlaylist
       && currentPlaylist.id === playlist.id
       && currentPlaylist.source === playlist.source;
@@ -256,10 +341,15 @@
               onerror="this.replaceWith(playlistCoverFallback('${esc(playlistIcon(playlist))}'))">`
       : `<span class="playlist-cover rounded d-flex align-items-center justify-content-center"><i class="bi ${playlistIcon(playlist)}"></i></span>`;
 
-    card.className = `card playlist-card ${isActive ? 'border-primary' : ''}`;
+    card.className = `card playlist-card ${isActive ? 'border-primary' : ''} ${isSelected ? 'is-selected' : ''}`;
+    card.dataset.playlistKey = key;
     card.style.cursor = 'pointer';
     card.innerHTML = `
       <div class="card-body py-2 d-flex align-items-center gap-2">
+        <label class="playlist-select-wrap" title="Select playlist">
+          <input type="checkbox" class="form-check-input m-0" data-playlist-select="${esc(key)}"
+                 aria-label="Select ${esc(playlist.name)}"${isSelected ? ' checked' : ''}>
+        </label>
         ${cover}
         <div class="flex-grow-1" style="min-width:0">
           <div class="d-flex align-items-center gap-2">
@@ -276,11 +366,21 @@
         </div>
       </div>`;
 
+    const selectInput = card.querySelector('[data-playlist-select]');
+    if (selectInput) {
+      selectInput.addEventListener('change', (event) => {
+        event.stopPropagation();
+        togglePlaylistSelection(key, event.target.checked, card);
+      });
+    }
     card.querySelector('button').addEventListener('click', (event) => {
       event.stopPropagation();
       openRenameModal(playlist.id, playlist.source);
     });
-    card.addEventListener('click', () => selectPlaylist(playlist));
+    card.addEventListener('click', (event) => {
+      if (event.target.closest && event.target.closest('.playlist-select-wrap')) return;
+      selectPlaylist(playlist);
+    });
     return card;
   }
 
@@ -968,12 +1068,17 @@
     }
   }
 
-  function openExportModal() {
-    if (!currentPlaylist) return;
+  function openExportModal(targetPlaylist) {
+    const target = targetPlaylist || currentPlaylist;
+    if (!target) {
+      showAlert('Select a playlist first', true);
+      return;
+    }
+    exportPlaylist = target;
 
     document.getElementById('exportInfo').textContent =
-      `"${currentPlaylist.name}" — zipping the local audio files of its ` +
-      `${currentPlaylist.track_count || 0} track(s). Missing files are skipped.`;
+      `"${target.name}" — zipping the local audio files of its ` +
+      `${target.track_count || 0} track(s), plus a .m3u playlist file. Missing files are skipped.`;
     document.getElementById('exportError').classList.add('d-none');
     document.getElementById('exportDoneWrap').classList.add('d-none');
     document.getElementById('exportProgressWrap').classList.remove('d-none');
@@ -985,14 +1090,15 @@
   }
 
   async function startExport() {
+    if (!exportPlaylist) return;
     stopExportPoll();
     exportTransientRetries = 0;
 
     try {
       const data = await global.api.postJson('/api/playlists/export', {
-        id: currentPlaylist.id,
-        source: currentPlaylist.source,
-        file_path: currentPlaylist.file_path || null,
+        id: exportPlaylist.id,
+        source: exportPlaylist.source,
+        file_path: exportPlaylist.file_path || null,
       });
 
       if (data.status === 'error') {
@@ -1068,6 +1174,15 @@
       onTimeout: () => exportShowError('Export timed out — please try again.'),
     });
     exportPoller.start();
+  }
+
+  function downloadSelectedPlaylist() {
+    const selected = selectedPlaylists();
+    if (selected.length !== 1) {
+      showAlert('Select exactly one playlist to download as a ZIP file', true);
+      return;
+    }
+    openExportModal(selected[0]);
   }
 
   // ── CSV import ──────────────────────────────────────────────────────────
@@ -1498,42 +1613,14 @@
     });
   }
 
-  async function openNavidromeManageModal() {
-    const listEl = document.getElementById('navidromeManageList');
-    if (listEl) listEl.innerHTML = '<p class="text-muted small mb-0">Loading playlists…</p>';
-    const modalEl = document.getElementById('navidromeManageModal');
-    if (modalEl && global.modal) global.modal.show(modalEl);
-    try {
-      const data = await global.api.getJson('/api/playlists/all');
-      navidromeManagePlaylists = data.playlists || [];
-      if (!listEl) return;
-      if (!navidromeManagePlaylists.length) {
-        listEl.innerHTML = '<p class="text-muted small mb-0">No playlists found.</p>';
-        return;
-      }
-      listEl.innerHTML = navidromeManagePlaylists.map((playlist, index) => `
-        <div class="form-check border rounded p-2 ps-4">
-          <input class="form-check-input" type="checkbox" id="navManage${index}" data-nav-manage-index="${index}">
-          <label class="form-check-label d-flex justify-content-between gap-2" for="navManage${index}">
-            <span><i class="bi ${playlistIcon(playlist)}"></i> ${esc(playlist.name)}</span>
-            <span class="small text-muted text-nowrap">${esc(playlist.source === 'navidrome' ? 'Navidrome' : 'File')}</span>
-          </label>
-        </div>`).join('');
-    } catch (error) {
-      console.error('openNavidromeManageModal:', error);
-      if (listEl) listEl.innerHTML = `<p class="text-danger small mb-0">${esc(error.message || 'Could not load playlists')}</p>`;
-    }
-  }
-
   async function deleteSelectedNavidromePlaylists(btn) {
-    const checked = Array.from(document.querySelectorAll('[data-nav-manage-index]:checked'))
-      .map((el) => navidromeManagePlaylists[parseInt(el.dataset.navManageIndex, 10)])
-      .filter(Boolean);
+    if (!navidromeManageMode) return;
+    const checked = selectedPlaylists();
     if (!checked.length) {
       showAlert('Select at least one playlist to delete', true);
       return;
     }
-    const ok = await confirmRuleAction(`Delete ${checked.length} selected playlist(s)? This cannot be undone.`);
+    const ok = await confirmRuleAction(`Delete ${checked.length} selected playlist(s)? This removes them from Navidrome or the local Playlists folder and cannot be undone.`);
     if (!ok) return;
     return global.buttonState.withBusy(btn, 'Deleting…', async () => {
       try {
@@ -1557,8 +1644,8 @@
             failed += 1;
           }
         }
-        const modalEl = document.getElementById('navidromeManageModal');
-        if (modalEl && global.modal) global.modal.hide(modalEl);
+        selectedPlaylistKeys.clear();
+        navidromeManageMode = false;
         showAlert(
           `Deleted ${checked.length - failed} playlist(s)` + (failed ? `; ${failed} failed.` : '.'),
           failed > 0
@@ -1620,6 +1707,8 @@
     'playlists-delete': () => openDeleteModal(),
     'playlists-submit-delete': () => submitDelete(),
     'playlists-export': () => openExportModal(),
+    'playlists-download-selected': () => downloadSelectedPlaylist(),
+    'playlists-clear-selection': () => clearPlaylistSelection(),
     'playlists-generate': () => openGeneratorModal(),
     'playlists-submit-generate': () => submitGenerator(),
     'playlists-similar-open': () => openSimilarModal(),
@@ -1638,7 +1727,7 @@
     'rules-resync-all': (el) => resyncAllManualRules(el),
     'playlists-rebuild-all': () => rebuildManagedPlaylists(),
     'rules-backfill-countries': (el) => backfillTrackCountries(el),
-    'navidrome-manage': () => openNavidromeManageModal(),
+    'navidrome-manage': () => toggleNavidromeManageMode(),
     'navidrome-delete-selected': (el) => deleteSelectedNavidromePlaylists(el),
   };
 

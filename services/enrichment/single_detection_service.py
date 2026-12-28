@@ -214,6 +214,165 @@ def should_skip_single_detection(title: str, album_type: str | None = None) -> b
     return False
 
 
+def _is_live_single_candidate(title: str, album_type: str | None) -> bool:
+    """True for a live title/album that may be an original live single.
+
+    ``should_skip_single_detection`` still skips ordinary live cuts; this only
+    unlocks the narrow recording-scoped check for tracks such as Metallica's
+    "No Leaf Clover (Live)" (released as a single from the live album S&M).
+    """
+    t = (title or "").lower()
+    at = (album_type or "").lower()
+    if "live" in at:
+        return True
+    return bool(
+        re.search(r"[\(\[]\s*live\b", t)
+        or re.search(r"\s[-–—]\s*live\b", t)
+    )
+
+
+def _live_recording_single_result(
+    *,
+    title: str,
+    artist: str,
+    recording_mbid: str | None,
+    isrc: str | None,
+    album_release_date: str | None,
+    mb_client: Any,
+) -> dict[str, Any] | None:
+    """Confirm a live recording is itself issued on a MusicBrainz single/EP.
+
+    ONLY the recording's own release list is consulted (recording MBID or
+    ISRC). A title lookup would match the studio single for a live rendition
+    of a studio song; that is exactly the false positive this path must avoid.
+    """
+    rec_mbid = str(recording_mbid or "").strip()
+    isrc_value = str(isrc or "").strip()
+    if not rec_mbid and not isrc_value:
+        return None
+    if mb_client is None:
+        try:
+            from services.enrichment.musicbrainz_service import get_shared_mb_client
+            mb_client = get_shared_mb_client()
+        except Exception:
+            return None
+
+    recordings: list[dict[str, Any]] = []
+    if isrc_value and hasattr(mb_client, "lookup_by_isrc"):
+        try:
+            recordings = list(mb_client.lookup_by_isrc(isrc_value, inc="releases") or [])
+        except Exception as exc:
+            logger.debug("Live single ISRC lookup failed", isrc=isrc_value, error=str(exc))
+    if not recordings and rec_mbid and hasattr(mb_client, "get_recording"):
+        try:
+            recording = mb_client.get_recording(rec_mbid)
+            if recording:
+                recordings = [recording]
+        except Exception as exc:
+            logger.debug("Live single recording lookup failed", recording_mbid=rec_mbid, error=str(exc))
+
+    matched = False
+    resolved_mbid = rec_mbid
+    release_date: str | None = None
+    for recording in recordings:
+        if not isinstance(recording, dict):
+            continue
+        for release in recording.get("releases") or []:
+            if not isinstance(release, dict):
+                continue
+            group = release.get("release-group") or {}
+            primary = str(
+                group.get("primary-type") or group.get("primary_type") or ""
+            ).strip().lower()
+            if primary not in ("single", "ep"):
+                continue
+            matched = True
+            resolved_mbid = str(recording.get("id") or resolved_mbid).strip()
+            release_date = str(
+                release.get("date") or group.get("first-release-date") or ""
+            ).strip() or None
+            break
+        if matched:
+            break
+
+    if not matched:
+        return None
+
+    try:
+        from helpers.config_helpers import get_rating_v2_config
+        from services.enrichment.single_evidence import score_single_evidence
+        from services.popularity.rating_v2.evidence import (
+            campaign_confidence,
+            single_class,
+            single_timing_class,
+        )
+
+        v2cfg = get_rating_v2_config()
+        evidence = score_single_evidence(
+            musicbrainz_exact_single_rg=True,
+            same_recording_mbid=bool(resolved_mbid),
+            cfg=v2cfg,
+        )
+        timing = single_timing_class(release_date, album_release_date, v2cfg)
+        campaign = campaign_confidence(timing)
+        klass = single_class(
+            evidence["identity_confidence"],
+            campaign,
+            timing,
+            v2cfg,
+            legacy_confidence="high",
+        )
+        return {
+            "is_single": True,
+            "confidence": "high",
+            "confidence_score": 1.0,
+            "sources": [
+                {
+                    "source": "musicbrainz",
+                    "matched": True,
+                    "confidence": 0.9,
+                    "metadata": {
+                        "match_quality": "recording_single_release",
+                        "recording_mbid": resolved_mbid,
+                    },
+                }
+            ],
+            "reasons": ["live_recording_single"],
+            "single_status": "high",
+            "single_identity_confidence": evidence["identity_confidence"],
+            "single_campaign_confidence": campaign,
+            "single_timing_class": timing.value,
+            "single_confidence_class": klass.value,
+            "single_match_type": evidence["match_type"],
+            "single_release_date": release_date or "",
+            **({"recording_mbid": resolved_mbid} if resolved_mbid else {}),
+        }
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("Live single evidence scoring failed", error=str(exc))
+        return None
+
+
+def _persist_single_result(track_repo: Any, track_id: str, result: dict[str, Any]) -> None:
+    if not track_repo or not track_id:
+        return
+    try:
+        track_repo.update_track_single_status(
+            track_id,
+            result["is_single"],
+            result["confidence"],
+            extra={
+                "single_identity_confidence": result.get("single_identity_confidence"),
+                "single_campaign_confidence": result.get("single_campaign_confidence"),
+                "single_timing_class": result.get("single_timing_class"),
+                "single_confidence_class": result.get("single_confidence_class"),
+                "single_match_type": result.get("single_match_type"),
+                "single_release_date": result.get("single_release_date"),
+            },
+        )
+    except Exception as exc:
+        logger.debug("Persistence failed", track_id=track_id, error=str(exc))
+
+
 # ── Stage 2: Z-score calculation (median + MAD) ───────────────────────────
 
 def calculate_z_score_strict(popularity: float, pop_median: float, pop_mad_scaled: float) -> float:
@@ -907,6 +1066,19 @@ def detect_single_for_track(
         return {"is_single": False, "confidence": "low", "confidence_score": 0.0, "sources": [], "reasons": ["missing_title_or_artist"]}
 
     if should_skip_single_detection(title, album_type=album_type):
+        if _is_live_single_candidate(title, album_type):
+            live_result = _live_recording_single_result(
+                title=title,
+                artist=artist,
+                recording_mbid=recording_mbid,
+                isrc=isrc,
+                album_release_date=album_release_date,
+                mb_client=mb_client,
+            )
+            if live_result is not None:
+                if persist_result and track_repo and track_id:
+                    _persist_single_result(track_repo, track_id, live_result)
+                return live_result
         return {"is_single": False, "confidence": "low", "confidence_score": 0.0, "sources": [], "reasons": ["alternate_or_live_version"]}
 
     if is_va_compilation is not None:
@@ -1349,21 +1521,6 @@ def detect_single_for_track(
     }
 
     if persist_result and track_repo and track_id:
-        try:
-            track_repo.update_track_single_status(
-                track_id,
-                is_single,
-                result["confidence"],
-                extra={
-                    "single_identity_confidence": result["single_identity_confidence"],
-                    "single_campaign_confidence": result["single_campaign_confidence"],
-                    "single_timing_class": result["single_timing_class"],
-                    "single_confidence_class": result["single_confidence_class"],
-                    "single_match_type": result["single_match_type"],
-                    "single_release_date": result["single_release_date"],
-                },
-            )
-        except Exception as exc:
-            logger.debug("Persistence failed", track_id=track_id, error=str(exc))
+        _persist_single_result(track_repo, track_id, result)
 
     return result
