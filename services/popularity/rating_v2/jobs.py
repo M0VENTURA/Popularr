@@ -334,13 +334,17 @@ def start_rating_v2(
                     )
                     continue
 
+            _held_note = ""
+            _held = int(result.get("confidence_held", 0) or 0)
+            if _held:
+                _held_note = f" ({_held:,} held by confidence gate)"
             try:
                 from helpers.logging_config import log_unified
 
                 log_unified(
                     f"[RATING_V2] {'Preview' if preview else 'Apply'} complete — "
                     f"changed={result.get('changed', 0)}, "
-                    f"tracks={result.get('tracks', 0)}"
+                    f"tracks={result.get('tracks', 0)}{_held_note}"
                 )
             except Exception:
                 pass
@@ -353,6 +357,7 @@ def start_rating_v2(
                     f"{result.get('changed', 0)} rating(s) "
                     + ("would change" if preview else "changed")
                     + f" across {result.get('tracks', 0)} track(s)"
+                    + _held_note
                 ),
                 status="complete",
                 result={**result, "dry_run": bool(preview)},

@@ -1121,8 +1121,12 @@ def run_rating_v2(
         if not target_ids or rid in target_ids
     }
     # ── Rating-confidence apply gate (SPEC §22) ─────────────────────────
-    # Only an APPLY is gated; a preview must report the proposed value.
-    if apply and scoped_results:
+    # Preview must predict Apply: run the same confidence/hysteresis gate and
+    # persist the gated diagnostics, otherwise the preview's "changed" count
+    # and comparison CSV show raw proposals that Apply will immediately hold
+    # (the previous run showed 882 deltas while 857 were REVIEW_LOW_CONFIDENCE).
+    confidence_held = 0
+    if scoped_results:
         try:
             from services.popularity.rating_v2.evidence import (
                 confidence_gate,
@@ -1154,6 +1158,7 @@ def run_rating_v2(
                         _result.five_star_route = None
                         _result.five_star_slot_rank = None
                         _result.five_star_candidate = False
+                    confidence_held += 1
         except Exception as _gate_exc:  # pragma: no cover - defensive
             logger.warning("Rating confidence gate failed", error=str(_gate_exc))
 
@@ -1184,6 +1189,7 @@ def run_rating_v2(
     _stage_items(
         80.0,
         f"{len(changed):,} rating(s) would change; "
+        + (f"{confidence_held:,} proposed change(s) held by confidence gate; " if confidence_held else "")
         + ("applying stars/files/Navidrome…" if apply else "preview complete in memory"),
         len(scoped_results),
     )
@@ -1249,6 +1255,7 @@ def run_rating_v2(
         "tracks": len(rows),
         "diagnostics_persisted": persisted,
         "changed": len(changed),
+        "confidence_held": confidence_held,
         "changed_tracks": changed[:500],
         "star_histogram": {
             "before": _histogram(rows, results, "before"),

@@ -31,10 +31,14 @@
       '<span class="me-3">' + n + '★ ' + (before[n] || 0) + ' → <strong>' + (after[n] || 0) + '</strong></span>'
     ).join('');
 
+    const held = Number(data.confidence_held || 0);
     return '<div class="alert alert-info py-2 mb-2"><strong>'
-      + (data.apply ? 'V2 applied.' : 'V2 preview only — stars and files were not changed.')
+      + (data.apply ? 'V2 applied.' : 'V2 preview — nothing was written; this is what Apply would change.')
       + '</strong> ' + (data.albums || 0) + ' albums, ' + (data.tracks || 0)
-      + ' tracks, <strong>' + (data.changed || 0) + '</strong> changed.</div>'
+      + ' tracks, <strong>' + (data.changed || 0) + '</strong>'
+      + (data.apply ? ' changed.' : ' would change.')
+      + (held ? ' <span class="ms-2">' + held + ' proposed change(s) held by the confidence gate.</span>' : '')
+      + '</div>'
       + '<div class="small mb-2">' + histHtml + '</div>'
       + (rows
         ? '<div style="max-height:26rem;overflow:auto"><table class="table table-sm table-striped mb-0">'

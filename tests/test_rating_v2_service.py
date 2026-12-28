@@ -64,6 +64,51 @@ def test_preview_persists_diagnostics_but_not_stars(db_session):
     assert row[3] is None
 
 
+def test_preview_confidence_gate_matches_apply(db_session, monkeypatch):
+    from services.popularity.rating_v2 import service as v2_service
+    from services.popularity.rating_v2.engine import RatingV2Result
+
+    _seed(db_session)
+
+    def _low_confidence_proposals(rows, cfg):
+        return {
+            r["track_id"]: RatingV2Result(
+                track_id=r["track_id"],
+                stars=5,
+                base_star=5,
+                rating_confidence=0.2,
+                reason="BASE_CURVE",
+            )
+            for r in rows
+        }
+
+    monkeypatch.setattr(v2_service, "rate_library", _low_confidence_proposals)
+
+    preview = run_rating_v2(apply=False, config=_cfg())
+    assert preview["changed"] == 0
+    assert preview["confidence_held"] == 3
+    row = db_session.execute(text(
+        "SELECT stars, v2_stars, v2_demotion_reason "
+        "FROM tracks WHERE id='v2a'"
+    )).fetchone()
+    assert row[0] == 1, "preview must not change production stars"
+    assert row[1] == 1, "preview must show the gated result Apply would write"
+    assert row[2] == "REVIEW_LOW_CONFIDENCE"
+
+    applied = run_rating_v2(
+        apply=True,
+        write_file_tags=False,
+        sync_navidrome=False,
+        config=_cfg(),
+    )
+    assert applied["changed"] == 0
+    assert applied["confidence_held"] == 3
+    after = db_session.execute(text(
+        "SELECT stars, v2_stars FROM tracks WHERE id='v2a'"
+    )).fetchone()
+    assert after[0] == 1 and after[1] == 1
+
+
 def test_preview_reports_progress_stages(db_session):
     _seed(db_session)
     stages: list[tuple[float, str]] = []
