@@ -18,6 +18,7 @@ thread, and every scheduled job stops with it.
 from __future__ import annotations
 
 import inspect
+from datetime import datetime
 
 from sqlalchemy.exc import OperationalError
 
@@ -62,8 +63,10 @@ class TestGetNextRunTimeNeverRaises:
             raise _operational_error()
 
         monkeypatch.setattr(ResilientSQLAlchemyJobStore, "_execute", lambda *a, **k: _boom())
-        # Must return, not propagate.
-        assert store.get_next_run_time() is None
+        # Must return a usable next-run time, not propagate or return None.
+        retry_at = store.get_next_run_time()
+        assert retry_at is not None
+        assert retry_at > datetime.now(retry_at.tzinfo)
 
     def test_the_last_known_value_is_served(self, monkeypatch):
         """A transient outage must not silently make every job unscheduled."""

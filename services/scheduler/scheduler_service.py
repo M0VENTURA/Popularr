@@ -27,7 +27,7 @@ import os
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import structlog
@@ -270,15 +270,10 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
             # A cached datetime already in the past makes APScheduler spin
             # immediately while the jobstore is down. Delay the retry briefly;
             # keep historical/string test values untouched.
-            try:
-                from datetime import datetime, timezone
-
-                if isinstance(value, datetime):
-                    now = datetime.now(value.tzinfo or timezone.utc)
-                    if value <= now:
-                        return now + timedelta(seconds=5)
-            except Exception:
-                pass
+            if isinstance(value, datetime):
+                now = datetime.now(value.tzinfo or timezone.utc)
+                if value <= now:
+                    return now + timedelta(seconds=5)
             return value
         except Exception as exc:
             if not self._is_transient(exc):
@@ -291,6 +286,10 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
                 using_last_known=self._last_next_run_time is not None,
             )
             last = self._last_next_run_time
+            if last is None:
+                # Returning None can make APScheduler block/sleep indefinitely
+                # after the jobstore recovers; return a short retry deadline.
+                return datetime.now(timezone.utc) + timedelta(seconds=5)
             try:
                 from datetime import datetime as _dt, timezone as _tz
 
