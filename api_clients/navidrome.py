@@ -375,6 +375,7 @@ class NavidromeClient:
         use_token_auth: bool = True,
         is_import: bool = False,
         music_folder_id: str | None = None,
+        bypass_import_gate: bool = False,
     ):
         self.base_url = str(base_url or "").rstrip("/")
         if self.base_url and not re.match(r"^https?://", self.base_url, re.IGNORECASE):
@@ -392,6 +393,10 @@ class NavidromeClient:
         #: construction is what separates the two, rather than trying to infer
         #: intent from the endpoint name alone.
         self.is_import = bool(is_import)
+        #: Explicit user-facing reads (e.g. opening the Playlists page) should
+        #: not silently come back empty just because a scheduled import is
+        #: running; those callers set this to skip the deferral.
+        self.bypass_import_gate = bool(bypass_import_gate)
         #: Restrict enumeration/search to ONE Navidrome library. Empty means
         #: "whatever the account can see", which is right for single-library
         #: servers. Multi-library installations need the id from getMusicFolders,
@@ -463,7 +468,7 @@ class NavidromeClient:
         deferred — the import's own client is exempt (``self.is_import``) so it
         can never wait on itself.
         """
-        if self.is_import:
+        if self.is_import or self.bypass_import_gate:
             return False
         try:
             from services.navidrome.import_gate import defer_reason, should_defer
@@ -840,7 +845,9 @@ class NavidromeClient:
     # Playlist endpoints
     # ------------------------------------------------------------------
     @staticmethod
-    def _is_smart_playlist(playlist: dict[str, Any]) -> bool:
+    def _is_smart_playlist(
+        playlist: dict[str, Any], *, current_username: str = ""
+    ) -> bool:
         if not isinstance(playlist, dict):
             return False
         if playlist.get("smart") in (True, "true", "True", 1, "1"):
@@ -849,15 +856,51 @@ class NavidromeClient:
             return True
         if playlist.get("criteria"):
             return True
-        return str(playlist.get("type") or "").strip().lower() == "smart"
+        if str(playlist.get("type") or "").strip().lower() == "smart":
+            return True
+        # Navidrome's Subsonic ``getPlaylists`` does NOT send smart/isSmart/
+        # criteria. OpenSubsonic's ``readonly`` is the available signal: a smart
+        # playlist is always read-only, and once evaluated carries
+        # ``validUntil``. (``readonly`` is also true for another user's
+        # non-editable playlist, so only treat that as smart when owner matches
+        # or no username is known.)
+        if playlist.get("validUntil") or playlist.get("valid_until"):
+            return True
+        readonly = (
+            playlist.get("readonly")
+            if playlist.get("readonly") is not None
+            else playlist.get("readOnly")
+        )
+        if readonly in (True, "true", "True", 1, "1"):
+            owner = str(playlist.get("owner") or "").strip().casefold()
+            current = str(current_username or "").strip().casefold()
+            if not current or not owner or owner == current:
+                return True
+        return False
 
     def fetch_all_playlists(self) -> list[dict[str, Any]]:
         try:
             data = self._get_subsonic_response("getPlaylists", timeout=30)
-            playlists = data.get("playlists", {}).get("playlist", []) or []
+            container = data.get("playlists")
+            if isinstance(container, dict):
+                playlists = container.get("playlist", []) or []
+            elif isinstance(container, list):
+                playlists = container
+            else:
+                playlists = []
+            if isinstance(playlists, dict):
+                playlists = [playlists]
             for playlist in playlists:
-                playlist["type"] = "smart" if self._is_smart_playlist(playlist) else "regular"
-            return playlists
+                if not isinstance(playlist, dict):
+                    continue
+                playlist["type"] = (
+                    "smart"
+                    if self._is_smart_playlist(
+                        playlist, current_username=self.username
+                    )
+                    else "regular"
+                )
+            return [p for p in playlists if isinstance(p, dict)]
         except Exception as exc:
             logger.error("Failed to fetch playlists", error=str(exc))
             return []
@@ -879,7 +922,13 @@ class NavidromeClient:
             playlist = data.get("playlist", {}) or {}
             if not playlist:
                 return {}
-            playlist["type"] = "smart" if self._is_smart_playlist(playlist) else "regular"
+            playlist["type"] = (
+                "smart"
+                if self._is_smart_playlist(
+                    playlist, current_username=self.username
+                )
+                else "regular"
+            )
             playlist["tracks"] = playlist.pop("entry", []) or []
             return playlist
         except Exception as exc:

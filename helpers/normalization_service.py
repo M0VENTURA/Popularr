@@ -1702,6 +1702,45 @@ def append_annotation_once(name: str, label: str) -> str:
     return dedupe_annotations(f"{raw} ({label})")
 
 
+def live_title_label_for_album_type(album_type: Any) -> str:
+    """The performance label a live-state album type requires, or ``""``."""
+    lower = str(album_type or "").lower()
+    if not re.search(r"\b(?:live|acoustic|unplugged)\b", lower):
+        return ""
+    if re.search(r"\b(?:acoustic|unplugged)\b", lower):
+        return "Acoustic"
+    return "Live"
+
+
+def ensure_live_annotation_at_end(name: str, label: str) -> str:
+    """Make a live/acoustic album title END with ``(<label>)``.
+
+    Existing exact ``(Live)`` / ``[Live]`` annotations are moved to the end
+    rather than duplicated (``Song (Live) (Cover)`` becomes
+    ``Song (Cover) (Live)``), a trailing ``- Live`` dash form becomes
+    ``(Live)``, and plain titles gain the suffix.
+    """
+    raw = dedupe_annotations(str(name or "").strip())
+    label = str(label or "").strip()
+    if not raw or not label:
+        return raw
+    escaped = re.escape(label)
+    exact = re.compile(rf"[\(\[]\s*{escaped}\s*[\)\]]", re.IGNORECASE)
+    if exact.search(raw):
+        stripped = exact.sub("", raw)
+        stripped = re.sub(r"\s+", " ", stripped).strip().strip(" -–—,;:")
+        if not stripped:
+            return f"({label})"
+        return dedupe_annotations(f"{stripped} ({label})")
+    dash_tail = re.compile(rf"\s*[-–—]\s*{escaped}\s*$", re.IGNORECASE)
+    if dash_tail.search(raw):
+        base = dash_tail.sub("", raw).strip()
+        if not base:
+            return f"({label})"
+        return dedupe_annotations(f"{base} ({label})")
+    return dedupe_annotations(f"{raw} ({label})")
+
+
 def strip_search_keywords(value: str) -> str:
     """Remove parenthetical edition markers for *same-song different-cut* variants.
 

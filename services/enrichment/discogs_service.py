@@ -629,6 +629,7 @@ class DiscogsService:
                 "appears_on_ep": bool(is_ep_format),
                 "is_ep_lead": False,
                 "is_promo": is_promo,
+                "release_title": str(rel.get("title") or ""),
                 "release_year": rel.get("year") if isinstance(rel.get("year"), int) else None,
                 "release_id": str(rel.get("id") or "") or None,
                 "format": formats,
@@ -883,6 +884,22 @@ class DiscogsService:
 
         return tracks
 
+    def _is_ep_title_track(self, title: str, ep_title: str) -> bool:
+        """True when the track is the EP's own title track.
+
+        The title track of an EP is a lead/single candidate just like the
+        opening track — often it is not positioned first on the tracklist.
+        """
+        if not title or not ep_title:
+            return False
+        if not edition_annotations_compatible(title, ep_title):
+            return False
+        left = _clean_title_for_comparison(title)
+        right = _clean_title_for_comparison(ep_title)
+        if left and right and left == right:
+            return True
+        return _discogs_title_similarity(title, ep_title) >= 0.95
+
     def _is_ep_lead_track(self, release_id: str, title: str) -> bool:
         """True when ``title`` is the opening track of an EP-sized release.
 
@@ -932,6 +949,7 @@ class DiscogsService:
             "appears_on_ep": False,
             "is_ep_lead": False,
             "is_promo": False,
+            "release_title": "",
             "release_year": None,
             "release_id": None,
             "format": "",
@@ -1067,18 +1085,22 @@ class DiscogsService:
             status["error"] = True
 
         # An EP-only match is promoted to a single when the track opens the
-        # EP, since lead tracks are commonly issued as singles. Confidence is
-        # capped in the medium band by calculate_discogs_confidence().
+        # EP OR is the EP's title track, since both are commonly issued as
+        # singles. Confidence is capped in the medium band by
+        # calculate_discogs_confidence().
         if (
             status.get("appears_on_ep")
             and not status.get("is_single")
             and status.get("release_id")
         ):
-            if self._is_ep_lead_track(str(status["release_id"]), title):
+            ep_title = str(status.get("release_title") or "")
+            if self._is_ep_title_track(title, ep_title) or self._is_ep_lead_track(
+                str(status["release_id"]), title
+            ):
                 status["is_single"] = True
                 status["is_ep_lead"] = True
                 logger.debug(
-                    "EP lead track accepted as single",
+                    "EP lead/title track accepted as single",
                     artist=artist,
                     track=title,
                     release_id=status.get("release_id"),

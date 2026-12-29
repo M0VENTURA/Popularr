@@ -1199,13 +1199,38 @@ def _detect_lastfm(artist: str, album: str, title: str, lastfm_client: Any = Non
                 )
                 for alb in lastfm_client.search_album(title, artist=artist, limit=30) or []:
                     alb_name = str(alb.get("name") or "").strip()
-                    if not alb_name or not single_marker.search(alb_name):
+                    if not alb_name:
                         continue
-                    base = single_marker.sub("", alb_name).strip()
-                    if not edition_annotations_compatible(title, base):
+                    if single_marker.search(alb_name):
+                        base = single_marker.sub("", alb_name).strip()
+                        if not edition_annotations_compatible(title, base):
+                            continue
+                        if normalize_title_for_lookup(base) == target:
+                            return True
                         continue
-                    if normalize_title_for_lookup(base) == target:
+                    alb_target = normalize_title_for_lookup(
+                        strip_featured_guest_suffix(alb_name) or alb_name
+                    )
+                    if alb_target != target:
+                        continue
+                    if not edition_annotations_compatible(title, alb_name):
+                        continue
+                    try:
+                        candidate_count = lastfm_client.get_album_track_count(
+                            artist, alb_name
+                        )
+                    except Exception:
+                        candidate_count = 0
+                    if 1 <= int(candidate_count or 0) <= 3:
                         return True
+                    if 4 <= int(candidate_count or 0) <= 6 and hasattr(
+                        lastfm_client, "has_title_track"
+                    ):
+                        try:
+                            if lastfm_client.has_title_track(artist, alb_name):
+                                return True
+                        except Exception:
+                            pass
         except Exception:
             pass
             

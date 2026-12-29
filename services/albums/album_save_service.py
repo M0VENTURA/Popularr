@@ -57,6 +57,10 @@ from db.repositories.tracks import upsert_tracks_bulk
 
 from services.albums.album_save_contract import AlbumSaveInput, AlbumSaveResult
 from services.catalog.album_classification_service import normalize_primary_release_type
+from helpers.normalization_service import (
+    ensure_live_annotation_at_end,
+    live_title_label_for_album_type,
+)
 from services.metadata.album_save_service import (
     apply_album_track_genres_batch,
     persist_album_track_payloads,
@@ -221,6 +225,31 @@ class AlbumSaveService:
         tracks = context.tracks
         form_fields = context.form_fields
         release_values = context.release_values
+
+        # The album type this save is settling on: a live/acoustic album must
+        # leave every track title ending with "(Live)"/"(Acoustic)" — a
+        # Lookup-MBID save otherwise writes the bare MusicBrainz release titles
+        # and strips the suffix the scan would have added.
+        _saved_live_label = ""
+        for _type_candidate in (context.album_type, context.mb_albumtype):
+            _type_text = str(_type_candidate or "").strip()
+            if _type_text:
+                _saved_live_label = live_title_label_for_album_type(_type_text)
+                break
+        if not _saved_live_label:
+            for _track in tracks or []:
+                _stored_type_candidate = str(
+                    _track.get("musicbrainz_albumtype")
+                    or _track.get("spotify_album_type")
+                    or _track.get("album_type")
+                    or _track.get("releasetype")
+                    or ""
+                ).strip()
+                if _stored_type_candidate:
+                    _saved_live_label = live_title_label_for_album_type(
+                        _stored_type_candidate
+                    )
+                    break
 
         # Genres are written through a dedicated repository call rather than
         # through ``payload``, so the loop below never counted them.  Saving an
@@ -539,6 +568,20 @@ class AlbumSaveService:
                 ).strip()
                 if not _cur_disc or _cur_disc == "0":
                     payload["disc_number"] = "1"
+
+            if _saved_live_label:
+                _title_for_live_label = str(
+                    payload.get("title") or track.get("title") or ""
+                ).strip()
+                if _title_for_live_label:
+                    _normalized_live_title = ensure_live_annotation_at_end(
+                        _title_for_live_label, _saved_live_label
+                    )
+                    if (
+                        _normalized_live_title
+                        and _normalized_live_title != _title_for_live_label
+                    ):
+                        payload["title"] = _normalized_live_title
 
             if context.genres_str:
                 # Phase 1 — genres: the DATABASE columns only. The file's

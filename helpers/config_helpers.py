@@ -3626,7 +3626,7 @@ def get_navidrome_users_normalized() -> list[dict[str, str]]:
         if not isinstance(u, dict):
             continue
         entry = {
-            "base_url": str(u.get("base_url", "") or "").rstrip("/"),
+            "base_url": str(u.get("base_url", "") or u.get("url", "") or "").rstrip("/"),
             "user": str(u.get("user", u.get("username", "")) or ""),
             "pass": str(u.get("pass", u.get("password", "")) or ""),
             # Optional: restrict this account to one Navidrome library

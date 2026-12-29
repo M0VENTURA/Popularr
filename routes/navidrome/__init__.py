@@ -18,44 +18,52 @@ def get_navidrome_client() -> NavidromeClient | None:
 
     Resolution order:
     1. Multi-user config (``navidrome_users``) + active session username.
-    2. Multi-user config — first user (when no session is active).
-    3. Legacy single-user ``navidrome`` config key.
+    2. Multi-user config — first usable user (when no session matches).
+    3. Env/config fallback via ``get_navidrome_first_user``.
+
+    Uses the shared normalized config so stub rows (empty base_url) and
+    username/password aliases cannot make this resolver return ``None`` while
+    the rest of the app can still reach Navidrome.
     """
+    from helpers.config_helpers import get_navidrome_first_user, get_navidrome_users_normalized
+
     cfg = get_config() or {}
-    nav_users = cfg.get("navidrome_users", []) or []
     current_user = session.get("username")
 
-    # 1. Multi-user with session match
-    if nav_users and current_user:
-        match = next((item for item in nav_users if item.get("user") == current_user), None)
+    def _client_from(user: dict) -> NavidromeClient:
+        return NavidromeClient(
+            base_url=str(user.get("base_url") or user.get("url") or ""),
+            username=str(user.get("user") or user.get("username") or ""),
+            password=str(user.get("pass") or user.get("password") or ""),
+            music_folder_id=str(user.get("music_folder_id") or ""),
+        )
+
+    users = get_navidrome_users_normalized()
+    # 1. Multi-user with session match (case-insensitive account names).
+    if users and current_user:
+        wanted = str(current_user).strip().casefold()
+        match = next(
+            (
+                item for item in users
+                if str(item.get("user") or "").strip().casefold() == wanted
+            ),
+            None,
+        )
         if match:
-            return NavidromeClient(
-                base_url=match.get("base_url", ""),
-                username=match.get("user", match.get("username", "")),
-                password=match.get("pass", match.get("password", "")),
-                music_folder_id=match.get("music_folder_id", ""),
-            )
+            return _client_from(match)
 
-    # 2. Multi-user — first user as fallback (no session)
-    if nav_users:
-        first = nav_users[0]
-        base_url = first.get("base_url", "") or first.get("url", "")
-        if base_url:
-            return NavidromeClient(
-                base_url=base_url,
-                username=first.get("user", first.get("username", "")),
-                password=first.get("pass", first.get("password", "")),
-                music_folder_id=first.get("music_folder_id", ""),
-            )
+    # 2. Multi-user — first usable user.
+    if users:
+        return _client_from(users[0])
 
-    # 3. Legacy single-user config
+    # 3. Legacy/env fallback (also reads legacy ``navidrome`` config).
+    first = get_navidrome_first_user()
+    if first and (first.get("base_url") or first.get("url")):
+        return _client_from(first)
+
     nav_cfg = cfg.get("navidrome", {}) if isinstance(cfg.get("navidrome"), dict) else {}
     if nav_cfg.get("base_url") or nav_cfg.get("url"):
-        return NavidromeClient(
-            base_url=nav_cfg.get("base_url", nav_cfg.get("url", "")),
-            username=nav_cfg.get("user", nav_cfg.get("username", "")),
-            password=nav_cfg.get("pass", nav_cfg.get("password", "")),
-        )
+        return _client_from(nav_cfg)
 
     return None
 

@@ -231,11 +231,17 @@ def _enumerate(clients: list[Any]) -> tuple[list[dict[str, Any]], int, list[list
             if name.casefold() in seen_names:
                 continue  # already provided by the file-backed copy
             nav_type = nav.get("type")
+            if nav_type not in ("smart", "regular"):
+                from api_clients.navidrome import NavidromeClient
+
+                nav_type = (
+                    "smart" if NavidromeClient._is_smart_playlist(nav) else "regular"
+                )
             entries.append({
                 "playlist_id": playlist_id,
                 "source": _SOURCE_NAVIDROME,
                 "name": name,
-                "playlist_type": nav_type if nav_type in ("smart", "regular") else "regular",
+                "playlist_type": nav_type,
                 "owner": str(nav.get("owner") or "") or None,
                 "is_public": nav.get("public") if isinstance(nav.get("public"), bool) else None,
                 "song_count": int(nav.get("songCount") or 0) or len(nav.get("entry") or []),

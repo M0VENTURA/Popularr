@@ -81,6 +81,8 @@ from services.enrichment.musicbrainz_service import (
 )
 from helpers.normalization_service import (
     append_annotation_once,
+    ensure_live_annotation_at_end,
+    live_title_label_for_album_type,
     strip_ep_marker,
     strip_live_acoustic_suffix,
 )
@@ -2954,13 +2956,17 @@ def _apply_live_remix_album_tagging(
     album: str,
     album_type: str,
     tracks: list[dict[str, Any]],
-) -> None:
+) -> dict[str, str]:
     lower = (album_type or "").casefold()
-    is_live_album = "+live" in lower or "(live)" in lower or "+acoustic" in lower
+    label = live_title_label_for_album_type(album_type)
+    is_live_album = bool(label)
     is_remix_album = "+remix" in lower or "(remix)" in lower
+    updated_titles: dict[str, str] = {}
 
     if is_live_album:
-        live_type = detect_live_album_type(album, album_type) or "live"
+        live_type = detect_live_album_type(album, album_type) or (
+            "acoustic" if label == "Acoustic" else "live"
+        )
         label = "Acoustic" if live_type == "acoustic" else "Live"
         with db_session() as session:
             for track in tracks or []:
@@ -2972,12 +2978,14 @@ def _apply_live_remix_album_tagging(
                     (label == "Live" and bool(track.get("is_live")))
                     or (label == "Acoustic" and bool(track.get("is_acoustic")))
                 )
-                if already_tagged:
-                    continue
                 if is_live_or_unplugged_track_title(title):
-                    new_title = title
+                    base_title = title
                 else:
-                    new_title = append_annotation_once(title, label)
+                    base_title = append_annotation_once(title, label)
+                new_title = ensure_live_annotation_at_end(base_title, label)
+                title_changed = new_title != title
+                if already_tagged and not title_changed:
+                    continue
                 try:
                     with _row_savepoint(session):
                         result = session.execute(
@@ -3008,6 +3016,8 @@ def _apply_live_remix_album_tagging(
                         track["is_acoustic"] = 1 if label == "Acoustic" else 0
                         track["album_context_live"] = 1
                         track["title"] = new_title
+                        if title_changed:
+                            updated_titles[str(track_id)] = new_title
                         mb_json, genres_csv = _genre_values(label, track.get("musicbrainz_genres"), track.get("genres"))
                         track["musicbrainz_genres"] = mb_json
                         track["genres"] = genres_csv
@@ -3040,6 +3050,78 @@ def _apply_live_remix_album_tagging(
                         track["genres"] = genres_csv
                 except Exception:
                     pass
+
+    return updated_titles
+
+
+def repair_live_album_track_titles(
+    artist: str,
+    album: str,
+    *,
+    fallback_album_type: str | None = None,
+) -> dict[str, str]:
+    """Re-apply the live/acoustic title suffix AFTER metadata lookup.
+
+    The album stage runs before per-track metadata lookup. That lookup
+    overwrites a live album's titles with MusicBrainz release titles, many of
+    which carry no "(Live)" suffix, so the titles must be repaired again once
+    the lookup and metadata review have finished.
+
+    Returns ``{track_id: new_title}`` for every row whose title changed.
+    """
+    rows: list[dict[str, Any]] = []
+    try:
+        with db_session() as session:
+            result = session.execute(
+                text("""
+                    SELECT CAST(id AS TEXT) AS id,
+                           title,
+                           musicbrainz_albumtype,
+                           spotify_album_type,
+                           releasetype,
+                           musicbrainz_genres,
+                           genres
+                    FROM tracks
+                    WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist)
+                      AND LOWER(COALESCE(album, '')) = LOWER(:album)
+                    ORDER BY COALESCE(disc_number, '1'), track_number, title
+                """),
+                {"artist": artist, "album": album},
+            )
+            rows = [dict(r._mapping) for r in result.fetchall()]
+    except Exception:
+        return {}
+    if not rows:
+        return {}
+
+    album_type = ""
+    row_types = [
+        str(
+            row.get("musicbrainz_albumtype")
+            or row.get("spotify_album_type")
+            or row.get("releasetype")
+            or ""
+        ).strip()
+        for row in rows
+    ]
+    row_types = [value for value in row_types if value]
+    if row_types:
+        for value in row_types:
+            if live_title_label_for_album_type(value):
+                album_type = value
+                break
+        if not album_type:
+            return {}
+    elif fallback_album_type:
+        album_type = str(fallback_album_type).strip()
+    if not live_title_label_for_album_type(album_type):
+        return {}
+    try:
+        return _apply_live_remix_album_tagging(
+            artist, album, album_type, rows
+        ) or {}
+    except Exception:
+        return {}
 
 
 def _persist_alternate_takes(album_context: dict[str, Any]) -> None:

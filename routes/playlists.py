@@ -927,6 +927,13 @@ def api_playlists_all():
         nav_playlists = []
         if client:
             try:
+                # Opening the Playlists page is an explicit user read; do not
+                # let a running Navidrome import silently defer getPlaylists
+                # and render the page with only the local file playlists.
+                try:
+                    client.bypass_import_gate = True
+                except Exception:
+                    pass
                 nav_playlists = client.fetch_all_playlists() or []
             except Exception as exc:
                 logging.error("Failed to fetch Navidrome playlists: %s", exc, exc_info=True)
@@ -956,10 +963,16 @@ def api_playlists_all():
             if not name or name.strip().lower() in file_names:
                 continue  # already shown as a file-backed smart playlist
             nav_type = nav.get("type")
+            if nav_type not in ("smart", "regular"):
+                from api_clients.navidrome import NavidromeClient
+
+                nav_type = (
+                    "smart" if NavidromeClient._is_smart_playlist(nav) else "regular"
+                )
             merged.append({
                 "id": str(nav.get("id") or ""),
                 "source": "navidrome",
-                "type": nav_type if nav_type in ("smart", "regular") else "regular",
+                "type": nav_type,
                 "name": name,
                 "file_name": None,
                 "file_path": None,
@@ -1169,6 +1182,10 @@ def _fetch_playlist_tracks(source: str, playlist_id: str, file_path: str) -> tup
         client = get_navidrome_client()
         if not client:
             raise _PlaylistTracksError("Navidrome not configured", 400)
+        try:
+            client.bypass_import_gate = True
+        except Exception:
+            pass
         playlist = client.fetch_playlist(playlist_id)
         if not playlist:
             raise _PlaylistTracksError("Playlist not found", 404)
@@ -1653,10 +1670,14 @@ def _collect_playlist_export_entries(
         if not name or name.strip().lower() in file_names:
             continue
         nav_type = nav.get("type")
+        if nav_type not in ("smart", "regular"):
+            from api_clients.navidrome import NavidromeClient
+
+            nav_type = "smart" if NavidromeClient._is_smart_playlist(nav) else "regular"
         merged.append({
             "id": str(nav.get("id") or ""),
             "source": "navidrome",
-            "type": nav_type if nav_type in ("smart", "regular") else "regular",
+            "type": nav_type,
             "name": name,
             "file_name": None,
             "file_path": None,

@@ -6359,6 +6359,65 @@ def run_scan(
                             artist=artist, album=album, error=str(exc),
                         )
 
+                # --- LIVE ALBUM TITLE REPAIR (AFTER METADATA LOOKUP) ---
+                # The album stage tags live titles BEFORE the per-track
+                # metadata lookup, which then overwrites them with
+                # MusicBrainz release titles that often lack "(Live)". Re-apply
+                # the suffix now that lookup + review-apply have settled the
+                # final titles and album type, and feed the ids to tag-sync so
+                # the files follow.
+                if (
+                    not _provider_refresh_only
+                    and not options.get("popularity_only")
+                    and not options.get("singles_detection_only")
+                    and not _mode_finalise
+                ):
+                    try:
+                        from services.popularity.stages.album_stage import (
+                            repair_live_album_track_titles,
+                        )
+
+                        _live_title_updates = repair_live_album_track_titles(
+                            artist,
+                            album,
+                            fallback_album_type=(
+                                (album_result or {}).get("detected_album_type")
+                                or (
+                                    album_result or {}
+                                ).get("musicbrainz_secondary_type_raw")
+                            ),
+                        )
+                        if _live_title_updates:
+                            _corrected_title_ids.update(_live_title_updates.keys())
+                            for _ctx in track_contexts or []:
+                                _row = (
+                                    _ctx.get("track")
+                                    if isinstance(_ctx, dict)
+                                    else None
+                                )
+                                _tid = (
+                                    str((_row or {}).get("id") or "")
+                                    if isinstance(_row, dict)
+                                    else ""
+                                )
+                                if _tid in _live_title_updates and isinstance(_row, dict):
+                                    _row["title"] = _live_title_updates[_tid]
+                            for _result_row in _track_results_ordered or []:
+                                if not isinstance(_result_row, dict):
+                                    continue
+                                _rid = str(
+                                    _result_row.get("track_id")
+                                    or _result_row.get("id")
+                                    or ""
+                                )
+                                if _rid in _live_title_updates:
+                                    _result_row["title"] = _live_title_updates[_rid]
+                    except Exception as _live_title_exc:
+                        logger.debug(
+                            "Live album title repair failed",
+                            artist=artist, album=album, error=str(_live_title_exc),
+                        )
+
                 # --- FILE TAG SYNC ---
                 _cover_pass_state = options.get("_last_cover_pass_state") or {}
                 _cover_retry_block = bool(
