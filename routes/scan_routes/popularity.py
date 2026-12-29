@@ -83,87 +83,67 @@ def _resolve_letter_artists(letter: str) -> list[str]:
 async def scan_popularity_route():
     """Run popularity, metadata, or singles scan modes."""
     mode = request.args.get("mode", "all")
-    force_start = form_bool(request.args.get("force_start"))
 
-    with runtime_state.scan_lock:
-        pop_alive = (
-            is_process_alive(runtime_state.scan_process_popularity)
-            or runtime_state.is_runtime_running("popularity")
-        )
-        if pop_alive and not force_start:
-            return jsonify({"scan_running": True, "message": "A popularity scan is already running."}), 409
+    force_rescan = mode in {
+        "force",
+        "resume_force",
+        "metadata_force",
+        "genres_force",
+        "singles_resume_force",
+        "singles_detection_force",
+    }
 
-        force_rescan = mode in {
-            "force",
-            "resume_force",
-            "metadata_force",
-            "genres_force",
-            "singles_resume_force",
-            "singles_detection_force",
-        }
+    if mode in {"metadata", "metadata_force"}:
+        scan_mode = "metadata"
+        progress_file = progress_path("metadata_lookup_scan_progress.json")
+    elif mode in {"genres", "genres_force"}:
+        scan_mode = "genres"
+        progress_file = progress_path("genre_scan_progress.json")
+    elif mode in {"singles", "singles_resume", "singles_resume_force"}:
+        scan_mode = "singles"
+        progress_file = progress_path("singles_scan_progress.json")
+    elif mode in {"singles_detection", "singles_detection_force"}:
+        scan_mode = "singles_detection"
+        progress_file = progress_path("singles_scan_progress.json")
+    elif mode in {"popularity", "missing"}:
+        # True popularity-only scan (score + rate on popularity alone).
+        scan_mode = "popularity"
+        progress_file = progress_path("popularity_scan_progress.json")
+    else:
+        scan_mode = "all"
+        progress_file = progress_path("popularity_scan_progress.json")
 
-        if mode in {"metadata", "metadata_force"}:
-            scan_mode = "metadata"
-            progress_file = progress_path("metadata_lookup_scan_progress.json")
-        elif mode in {"genres", "genres_force"}:
-            scan_mode = "genres"
-            progress_file = progress_path("genre_scan_progress.json")
-        elif mode in {"singles", "singles_resume", "singles_resume_force"}:
-            scan_mode = "singles"
-            progress_file = progress_path("singles_scan_progress.json")
-        elif mode in {"singles_detection", "singles_detection_force"}:
-            scan_mode = "singles_detection"
-            progress_file = progress_path("singles_scan_progress.json")
-        elif mode in {"popularity", "missing"}:
-            # True popularity-only scan (score + rate on popularity alone).
-            scan_mode = "popularity"
-            progress_file = progress_path("popularity_scan_progress.json")
-        else:
-            scan_mode = "all"
-            progress_file = progress_path("popularity_scan_progress.json")
+    scan_kwargs: dict[str, Any] = {
+        "force": force_rescan,
+        "progress_file": progress_file,
+    }
+    if scan_mode == "metadata":
+        scan_kwargs["metadata_only"] = True
+    elif scan_mode == "genres":
+        scan_kwargs["genres_only"] = True
+        scan_kwargs["metadata_only"] = True
+    elif scan_mode == "singles":
+        scan_kwargs["singles_only"] = True
+    elif scan_mode == "singles_detection":
+        scan_kwargs["singles_with_missing_popularity"] = True
+    elif scan_mode == "popularity":
+        scan_kwargs["popularity_only"] = True
 
-        write_progress_file(progress_file, "popularity_scan", True, {"status": "starting"})
+    # Shared guard acquires the cross-process lock BEFORE the runner writes its
+    # progress row; a rejected start no longer leaves an orphaned running row.
+    from routes.scan_routes._common import guard_and_launch_popularity_scan
 
-        # Build kwargs for the new orchestrator directly
-        scan_kwargs: dict[str, Any] = {
-            "force": force_rescan,
-            "progress_file": progress_file,
-        }
-        if scan_mode == "metadata":
-            scan_kwargs["metadata_only"] = True
-        elif scan_mode == "genres":
-            scan_kwargs["genres_only"] = True
-            scan_kwargs["metadata_only"] = True
-        elif scan_mode == "singles":
-            scan_kwargs["singles_only"] = True
-        elif scan_mode == "singles_detection":
-            scan_kwargs["singles_with_missing_popularity"] = True
-        elif scan_mode == "popularity":
-            scan_kwargs["popularity_only"] = True
+    started = guard_and_launch_popularity_scan(
+        run_popularity_scan,
+        **scan_kwargs,
+        scan_type=scan_mode,
+    )
+    if not started:
+        return jsonify({
+            "scan_running": True,
+            "message": "A popularity scan is already running.",
+        }), 409
 
-        from services.scanning.scan_start_lock import (
-            release_scan_start_lock,
-            try_acquire_scan_start_lock,
-        )
-
-        if not try_acquire_scan_start_lock():
-            return jsonify({
-                "scan_running": True,
-                "message": "A scan is already running.",
-            }), 409
-
-        def _worker() -> None:
-            try:
-                run_popularity_scan(**scan_kwargs)
-            finally:
-                release_scan_start_lock()
-
-        try:
-            thread = run_async(_worker, daemon=False)
-        except Exception:
-            release_scan_start_lock()
-            raise
-        runtime_state.scan_process_popularity = {"thread": thread, "type": "popularity"}
     await flash("✅ Popularity-related scan started", "success")
     return redirect(url_for("ui.dashboard"))
 
@@ -171,19 +151,18 @@ async def scan_popularity_route():
 @scans_bp.route("/scan/singles", methods=["POST"])
 async def scan_singles():
     """Run single detection only."""
-    with runtime_state.scan_lock:
-        if is_process_alive(runtime_state.scan_process_singles):
-            await flash("Single detection scan is already running", "warning")
-            return redirect(url_for("ui.dashboard"))
+    progress_file = progress_path("singles_scan_progress.json")
+    from routes.scan_routes._common import guard_and_launch_popularity_scan
 
-        progress_file = progress_path("singles_scan_progress.json")
-        thread = run_async(
-            run_popularity_scan,
-            singles_only=True,
-            progress_file=progress_file,
-            daemon=False,
-        )
-        runtime_state.scan_process_singles = {"thread": thread, "type": "singles"}
+    started = guard_and_launch_popularity_scan(
+        run_popularity_scan,
+        singles_only=True,
+        progress_file=progress_file,
+        scan_type="singles",
+    )
+    if not started:
+        await flash("A popularity scan is already running", "warning")
+        return redirect(url_for("ui.dashboard"))
 
     await flash("✅ Singles detection scan started", "success")
     return redirect(url_for("ui.dashboard"))

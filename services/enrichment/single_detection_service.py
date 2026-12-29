@@ -587,7 +587,9 @@ def _is_negative_verdict_cacheable(result: dict[str, Any]) -> bool:
     if any("unavailable" in reason for reason in reasons):
         return False
     for source in result.get("sources") or []:
-        if isinstance(source, dict) and source.get("matched"):
+        if not isinstance(source, dict):
+            continue
+        if source.get("error") or source.get("matched"):
             return False
     return True
 
@@ -610,6 +612,9 @@ def _parse_release_year(value: Any) -> int | None:
         return None
 
 
+_ALBUM_YEAR_MEMO_TTL_SECONDS = 6 * 60 * 60
+
+
 def _album_release_year(artist: str, album: str | None) -> int | None:
     """MIN(release_year) of the album's tracks — memoised per album per process.
 
@@ -619,9 +624,15 @@ def _album_release_year(artist: str, album: str | None) -> int | None:
     if not album:
         return None
     memo_key = (str(artist or "").casefold().strip(), str(album).casefold().strip())
+    now = time.monotonic()
     with _CACHE_LOCK:
         if memo_key in _album_year_memo:
-            return _album_year_memo[memo_key]
+            cached = _album_year_memo[memo_key]
+            if isinstance(cached, tuple) and len(cached) == 2:
+                cached_at, cached_year = cached
+                if now - float(cached_at or 0.0) < _ALBUM_YEAR_MEMO_TTL_SECONDS:
+                    return cached_year
+            _album_year_memo.pop(memo_key, None)
     year: int | None = None
     try:
         from sqlalchemy import text as _text
@@ -639,10 +650,15 @@ def _album_release_year(artist: str, album: str | None) -> int | None:
         year = int(raw_year) if raw_year else None
     except Exception:
         year = None
-    # The NEGATIVE answer is memoised too: an album without a stored year
-    # would otherwise re-query for every track, every pass.
+    # The NEGATIVE answer is memoised with a TTL so a stale missing year does
+    # not live forever.
     with _CACHE_LOCK:
-        _album_year_memo[memo_key] = year
+        _album_year_memo[memo_key] = (time.monotonic(), year)
+        while len(_album_year_memo) > 20000:
+            try:
+                _album_year_memo.pop(next(iter(_album_year_memo)))
+            except (StopIteration, KeyError):
+                break
     return year
 
 
@@ -726,11 +742,14 @@ def _get_lb_artist_context_cached(artist_mbid: str) -> dict[str, Any]:
     try:
         from services.enrichment.single_detection_context_service import get_artist_listenbrainz_context
         ctx = get_artist_listenbrainz_context(artist_mbid)
+        cacheable = isinstance(ctx, dict) and ("threshold" in ctx or "total" in ctx)
     except Exception:
         ctx = {"threshold": 0, "total": 0}
+        cacheable = False
         
-    with _CACHE_LOCK:
-        _lb_artist_context_cache[artist_mbid] = ctx
+    if cacheable:
+        with _CACHE_LOCK:
+            _lb_artist_context_cache[artist_mbid] = ctx
     return ctx
 
 
@@ -1014,8 +1033,16 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
         if matched and promo_only:
             metadata["is_promo"] = True
             
-        return {"source": "musicbrainz", "matched": matched, "confidence": 0.9 if matched else 0.0,
-                "metadata": metadata}
+        # A breaker drop / HTTP failure is not evidence that the track is not
+        # a single. Mark it as an error so the persisted negative cache skips it.
+        _mb_failed = not _mb_search_cache_is_clean(_mb_drops_before)
+        return {
+            "source": "musicbrainz",
+            "matched": matched,
+            "confidence": 0.9 if matched else 0.0,
+            "metadata": metadata,
+            **({"error": True} if _mb_failed else {}),
+        }
                 
     except Exception as exc:
         logger.debug("MusicBrainz single detection failed", artist=artist, track=title, error=str(exc))
@@ -1060,6 +1087,9 @@ def _detect_discogs(title: str, artist: str, album: str | None,
         
         if hasattr(svc, "get_single_status"):
             st = svc.get_single_status(title, artist, album_context=ctx)
+            if st.get("error"):
+                return {"source": "discogs", "matched": False, "confidence": 0.0,
+                        "metadata": {}, "error": True}
             matched_raw = bool(st.get("is_single"))
             is_promo = bool(st.get("is_promo"))
             year = st.get("release_year")

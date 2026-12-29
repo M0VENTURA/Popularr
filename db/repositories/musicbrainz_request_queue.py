@@ -267,7 +267,8 @@ def promote_request_priority(request_id: str, priority: int) -> bool:
                 text(
                     "UPDATE musicbrainz_request_queue "
                     "SET priority = :priority "
-                    "WHERE request_id = :request_id AND status = 'pending' "
+                    "WHERE request_id = :request_id "
+                    "  AND status IN ('pending', 'running') "
                     "  AND priority > :priority"
                 ),
                 {"request_id": request_id, "priority": int(priority)},

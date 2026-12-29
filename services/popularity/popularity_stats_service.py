@@ -17,7 +17,7 @@ from services.popularity.popularity_math import (
 logger = structlog.get_logger(__name__)
 
 
-def _filter_bonus_rows(rows) -> list:
+def _filter_bonus_rows(rows, *, duration_index: int = 3) -> list:
     """Drop bonus/live/alternate track rows (by title) from a DB result set.
 
     A deluxe/expanded album carries extra live/acoustic/remix cuts whose low
@@ -46,7 +46,7 @@ def _filter_bonus_rows(rows) -> list:
             continue
         if floor > 0:
             try:
-                _dur = float(row[3] if len(row) > 3 else 0)
+                _dur = float(row[duration_index] if len(row) > duration_index else 0)
             except (TypeError, ValueError):
                 _dur = 0.0
             if 0 < _dur < floor:
@@ -55,7 +55,12 @@ def _filter_bonus_rows(rows) -> list:
     return out
 
 
-def calculate_album_stats(conn, artist: str, album: str) -> tuple[float, float, list[float]]:
+def calculate_album_stats(
+    conn,
+    artist: str,
+    album: str,
+    track_rows: list[dict] | None = None,
+) -> tuple[float, float, list[float]]:
     """Return (mean, stdev, values) of popularity scores for an album.
 
     Bonus/alternate/live tracks (flagged by title pattern) are excluded from
@@ -67,21 +72,35 @@ def calculate_album_stats(conn, artist: str, album: str) -> tuple[float, float, 
     scored against itself.
 
     ``conn`` is kept for backward compatibility — the query runs on its own
-    SQLAlchemy session.
+    SQLAlchemy session unless the caller supplies already-loaded ``track_rows``.
     """
     from sqlalchemy import text as _text
     from db.engine import db_session as _db_session
     try:
-        with _db_session() as session:
-            rows = session.execute(
-                _text("""
-                    SELECT title, final_score, duration FROM tracks
-                    WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist
-                      AND album = :album
-                      AND final_score > 0
-                """),
-                {"artist": artist, "album": album},
-            ).fetchall() or []
+        if track_rows is not None:
+            rows = [
+                (
+                    row.get("title"),
+                    row.get("final_score")
+                    if row.get("final_score") is not None
+                    else row.get("popularity_score", row.get("popularity")),
+                    None,
+                    row.get("duration"),
+                )
+                for row in track_rows
+                if row.get("title") is not None
+            ]
+        else:
+            with _db_session() as session:
+                rows = session.execute(
+                    _text("""
+                        SELECT title, final_score, NULL, duration FROM tracks
+                        WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist
+                          AND album = :album
+                          AND final_score > 0
+                    """),
+                    {"artist": artist, "album": album},
+                ).fetchall() or []
     except Exception as exc:
         logger.debug(
             "[POPULARITY_STATS] Album stats session error",
@@ -91,7 +110,8 @@ def calculate_album_stats(conn, artist: str, album: str) -> tuple[float, float, 
         )
         return 0.0, 0.0, []
 
-    values = [float(row[1] or 0) for row in rows if float(row[1] or 0) > 0]
+    rows = [row for row in rows if float(row[1] or 0) > 0]
+    values = [float(row[1] or 0) for row in rows]
     core_values = [float(row[1] or 0) for row in _filter_bonus_rows(rows) if float(row[1] or 0) > 0]
     if len(core_values) >= ALBUM_RELATIVE_MIN_ALBUM_TRACKS:
         values = core_values
@@ -134,7 +154,7 @@ def calculate_artist_stats(conn, artist: str) -> tuple[float, float, list[float]
         with _db_session() as session:
             result = session.execute(
                 _text("""
-                    SELECT title, final_score, duration FROM tracks
+                    SELECT title, final_score, NULL, duration FROM tracks
                     WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist
                       AND final_score > 0
                 """),
@@ -206,7 +226,7 @@ def calculate_album_listener_stats(conn, artist: str, album: str) -> tuple[list[
 
     lf_listeners: list[float] = []
     lb_listens: list[float] = []
-    source_rows = _filter_bonus_rows(rows)
+    source_rows = _filter_bonus_rows(rows, duration_index=3)
 
     for row in source_rows:
         _lf = float(row[1] or 0)

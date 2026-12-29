@@ -199,21 +199,21 @@ def _write_files(rows: list[dict[str, Any]], tags: dict[str, Any]) -> int:
     return written
 
 
-def unify_album_release_identity(
+def plan_album_release_identity(
     artist: str,
     album: str,
     *,
     release_group_mbid: str | None = None,
     preferred_release_mbid: str | None = None,
-    write_files: bool = True,
 ) -> dict[str, Any]:
-    """Collapse mixed release ids in one artist+album onto ONE release.
+    """Resolve the canonical release WITHOUT taking the mutation lock.
 
-    Returns ``{"rows_updated", "files_updated", "release_id", "skipped"}``.
-    ``skipped`` is a reason string and the call is a no-op otherwise.
+    The plan may perform MusicBrainz lookups, which are network I/O and must
+    run outside the catalogue write lock. Pass the returned plan to
+    :func:`apply_album_release_identity` while holding the lock.
     """
     if not _norm(artist) or not _norm(album):
-        return {"rows_updated": 0, "files_updated": 0, "skipped": "missing_album"}
+        return {"skipped": "missing_album", "rows_updated": 0, "files_updated": 0}
 
     # A "Do not search album release" album is a custom collection. Re-picking a
     # release from its (possibly stale) group is exactly what the flag forbids,
@@ -223,31 +223,31 @@ def unify_album_release_identity(
 
         if album_lookup_skip(artist, album):
             return {
+                "skipped": "lookup_skipped",
                 "rows_updated": 0,
                 "files_updated": 0,
-                "skipped": "lookup_skipped",
             }
     except Exception:
         pass
 
     rows = _load_rows(artist, album)
     if len(rows) < 2:
-        return {"rows_updated": 0, "files_updated": 0, "skipped": "too_few_tracks"}
+        return {"skipped": "too_few_tracks", "rows_updated": 0, "files_updated": 0}
 
     groups = {_key(row.get("musicbrainz_releasegroupid")) for row in rows}
     groups.discard("")
     if len(groups) > 1:
         # Two release families sharing a name: do NOT merge them.
-        return {"rows_updated": 0, "files_updated": 0, "skipped": "multiple_groups"}
+        return {"skipped": "multiple_groups", "rows_updated": 0, "files_updated": 0}
     group_mbid = next(iter(groups), "") or _norm(release_group_mbid)
     if not group_mbid:
-        return {"rows_updated": 0, "files_updated": 0, "skipped": "no_group"}
+        return {"skipped": "no_group", "rows_updated": 0, "files_updated": 0}
 
     canonical_id = _canonical_release_id(
         rows, group_mbid, _norm(preferred_release_mbid),
     )
     if not canonical_id:
-        return {"rows_updated": 0, "files_updated": 0, "skipped": "no_canonical"}
+        return {"skipped": "no_canonical", "rows_updated": 0, "files_updated": 0}
 
     distinct = {
         _key(rid) for rid in (_row_release_id(row) for row in rows)
@@ -255,11 +255,48 @@ def unify_album_release_identity(
     }
     if not distinct:
         return {
-            "rows_updated": 0, "files_updated": 0,
-            "release_id": canonical_id, "skipped": "already_consistent",
+            "rows_updated": 0,
+            "files_updated": 0,
+            "release_id": canonical_id,
+            "skipped": "already_consistent",
         }
 
     release_values = _release_values(rows, canonical_id)
+    return {
+        "artist": artist,
+        "album": album,
+        "rows": rows,
+        "group_mbid": group_mbid,
+        "canonical_id": canonical_id,
+        "release_values": release_values,
+        "skipped": "",
+    }
+
+
+def apply_album_release_identity(
+    plan: dict[str, Any],
+    *,
+    write_files: bool = True,
+) -> dict[str, Any]:
+    """Apply a plan produced by :func:`plan_album_release_identity`."""
+    skipped = str(plan.get("skipped") or "")
+    if skipped:
+        result: dict[str, Any] = {
+            "rows_updated": 0,
+            "files_updated": 0,
+            "skipped": skipped,
+        }
+        if plan.get("release_id"):
+            result["release_id"] = plan["release_id"]
+        return result
+
+    artist = _norm(plan.get("artist"))
+    album = _norm(plan.get("album"))
+    rows = list(plan.get("rows") or [])
+    group_mbid = _norm(plan.get("group_mbid"))
+    canonical_id = _norm(plan.get("canonical_id"))
+    release_values = dict(plan.get("release_values") or {})
+
     set_parts = [
         "musicbrainz_album_mbid = :release_id",
         "musicbrainz_albumid = :release_id",
@@ -300,16 +337,34 @@ def unify_album_release_identity(
     files_updated = _write_files(rows, tags) if write_files else 0
 
     # This is a deliberate local correction: a stale import must not undo it.
+    track_ids = [str(row.get("id") or "") for row in rows if row.get("id")]
     try:
         from services.scanning.reconciliation import (
             mark_local_tags_written_for_track_ids,
         )
 
-        mark_local_tags_written_for_track_ids(
-            [str(row.get("id") or "") for row in rows if row.get("id")]
-        )
+        mark_local_tags_written_for_track_ids(track_ids)
     except Exception as exc:
         logger.debug("Release unify: stamp failed", error=str(exc))
+
+    # The import just confirmed these rows; re-writing their release identity
+    # must not leave them permanently dirty when the file writes succeeded.
+    if write_files and files_updated:
+        try:
+            from services.metadata.tag_file_service import resolve_music_file_path
+
+            file_track_ids = [
+                str(row.get("id") or "")
+                for row in rows
+                if row.get("id")
+                and resolve_music_file_path(_norm(row.get("file_path")))
+            ]
+            if file_track_ids and files_updated >= len(file_track_ids):
+                from services.scanning.reconciliation import confirm_local_writes
+
+                confirm_local_writes(file_track_ids)
+        except Exception as exc:
+            logger.debug("Release unify: confirmation failed", error=str(exc))
 
     logger.info(
         "Album release identity unified",
@@ -323,3 +378,25 @@ def unify_album_release_identity(
         "release_id": canonical_id,
         "skipped": "",
     }
+
+
+def unify_album_release_identity(
+    artist: str,
+    album: str,
+    *,
+    release_group_mbid: str | None = None,
+    preferred_release_mbid: str | None = None,
+    write_files: bool = True,
+) -> dict[str, Any]:
+    """Collapse mixed release ids in one artist+album onto ONE release.
+
+    Returns ``{"rows_updated", "files_updated", "release_id", "skipped"}``.
+    ``skipped`` is a reason string and the call is a no-op otherwise.
+    """
+    plan = plan_album_release_identity(
+        artist,
+        album,
+        release_group_mbid=release_group_mbid,
+        preferred_release_mbid=preferred_release_mbid,
+    )
+    return apply_album_release_identity(plan, write_files=write_files)

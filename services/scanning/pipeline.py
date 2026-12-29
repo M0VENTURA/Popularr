@@ -215,12 +215,6 @@ def _run_artist_scan_pipeline_inner(
         logger.debug("Failed to record scan start (DB may be offline)", error=str(e))
     
     try:
-        try:
-            for _st in ("navidrome_scan", "popularity_scan"):
-                clear_stop_request(_st)
-        except Exception as _clear_exc:
-            logger.debug("[SCAN_PIPELINE] Stop-flag clear failed", artist=artist_name, error=str(_clear_exc))
-
         from db.repositories.scan_repository import lookup_artist_id
         artist_id = lookup_artist_id(artist_name)
         
@@ -270,6 +264,7 @@ def _run_artist_scan_pipeline_inner(
             progress_file=popularity_progress_file,
             stop_progress_file=stop_progress_file,
             progress_callback=_stage_band_cb,
+            clear_stop=False,
             **(scan_options or {}),
         )
         # The popularity pass catches per-album errors internally; if the
@@ -388,7 +383,16 @@ def run_full_library_scan(force: bool = False, restart: bool = False):
     checkpoint_path = get_library_checkpoint_path()
 
     try:
-        clear_stop_request(progress)
+        from services.scanning.scan_state import clear_stop_request
+
+        for _top_level_st in (
+            "library",
+            "full_scan",
+            "navidrome_scan",
+            "popularity_scan",
+            "singles_scan",
+        ):
+            clear_stop_request(_top_level_st)
     except Exception as exc:
         logger.debug("[SCAN_PIPELINE] Stop-flag clear failed", error=str(exc))
 
@@ -403,14 +407,17 @@ def run_full_library_scan(force: bool = False, restart: bool = False):
     # listing per playlist, per artist). Defer it to the end, exactly like the
     # dashboard "All" scan.
     try:
-        from services.popularity.scan_scope import defer_global_playlists
+        from services.popularity.scan_scope import defer_global_playlists, defer_rating_v2
 
         defer_global_playlists()
+        defer_rating_v2()
     except Exception as exc:
-        logger.debug("[SCAN_PIPELINE] Could not defer global playlists", error=str(exc))
+        logger.debug("[SCAN_PIPELINE] Could not defer global playlists/V2", error=str(exc))
 
     _completed = False
     _stopped = False
+    _aborted = False
+    _failure_message: str | None = None
 
     # Same one-shot freshness proof as the dashboard "All" scan: without it
     # every artist import in this loop verified Navidrome again (and, while any
@@ -451,10 +458,6 @@ def run_full_library_scan(force: bool = False, restart: bool = False):
             if is_stop_requested(progress):
                 log_unified("Scan stopped by user")
                 _stopped = True
-                try:
-                    record_scan("full", "failed", message="Scan stopped by user")
-                except Exception:
-                    pass
                 break
 
             try:
@@ -481,6 +484,8 @@ def run_full_library_scan(force: bool = False, restart: bool = False):
                     if not wait_for_db_available(timeout_seconds=_DB_OUTAGE_MAX_WAIT_SECONDS):
                         log_unified("🛑 Database did not recover — aborting full library scan")
                         _stopped = True
+                        _aborted = True
+                        _failure_message = "Database unavailable"
                         break
                 try:
                     run_artist_scan_pipeline(
@@ -494,6 +499,8 @@ def run_full_library_scan(force: bool = False, restart: bool = False):
                         if not wait_for_db_available(timeout_seconds=_DB_OUTAGE_MAX_WAIT_SECONDS):
                             log_unified("🛑 Database did not recover — aborting full library scan")
                             _stopped = True
+                            _aborted = True
+                            _failure_message = "Database unavailable"
                             break
                         continue
                     break
@@ -505,6 +512,8 @@ def run_full_library_scan(force: bool = False, restart: bool = False):
                     if not wait_for_db_available(timeout_seconds=_DB_OUTAGE_MAX_WAIT_SECONDS):
                         log_unified("🛑 Database did not recover — aborting full library scan")
                         _stopped = True
+                        _aborted = True
+                        _failure_message = "Database unavailable"
                         break
                     continue
                 except Exception as exc:
@@ -517,6 +526,9 @@ def run_full_library_scan(force: bool = False, restart: bool = False):
                     ):
                         log_unified("🛑 CRITICAL: Database connection lost. Aborting full library scan to protect checkpoint data.")
                         logger.exception("Database offline. Aborting full scan.")
+                        _stopped = True
+                        _aborted = True
+                        _failure_message = "Database connection lost"
                         break
 
                     logger.exception("[SCAN_PIPELINE] Artist scan crashed (continuing)", artist=name, error=str(exc))
@@ -531,29 +543,63 @@ def run_full_library_scan(force: bool = False, restart: bool = False):
             # Brief inter-artist pacing guard to clear socket connection pools and avoid rate locks
             time.sleep(0.25)
 
-        # ⚠️ ONLY a completed scan clears its checkpoint. A stop or a database
-        # outage used to fall through here and clear it too, so the next run
-        # started from the top and the interrupted scan could never resume.
-        if not _stopped:
+        if _aborted:
+            _final_status = "error"
+            _final_message = f"Full library scan aborted: {_failure_message or 'database unavailable'}"
+        elif _stopped:
+            _final_status = "stopped"
+            _final_message = "Full library scan stopped by user"
+        else:
+            _final_status = "complete"
+            _final_message = "Full library scan complete"
+
+        # ⚠️ ONLY a completed scan clears its checkpoint. A stop, a database
+        # outage or a failure keeps it for the next resume.
+        if _final_status == "complete":
             clear_scan_checkpoint(checkpoint_path)
         else:
             log_unified(
-                "Full library scan stopped — keeping the artist checkpoint "
+                "Full library scan did not complete — keeping the artist checkpoint "
                 "for the next resume"
             )
-        write_progress_with_current_artist(progress, "library_scan", False)
-        log_unified("Full library scan complete")
-        _completed = not _stopped
+        _completed = _final_status == "complete"
+        write_progress_with_current_artist(
+            progress,
+            "library",
+            False,
+            extra={
+                "status": _final_status,
+                "message": _final_message,
+                "exit_code": 0 if _completed else 1,
+                "percent_complete": 100 if _completed else 0,
+            },
+        )
+        log_unified(_final_message)
         try:
-            record_scan("full", "completed", message="Full library scan complete")
+            record_scan(
+                "full",
+                "completed" if _completed else "failed",
+                message=_final_message,
+            )
         except Exception:
             pass
 
     except Exception as exc:
-        log_unified(f"Full scan failed: {exc}")
-        write_progress_with_current_artist(progress, "library_scan", False)
+        _failure_message = f"Full scan failed: {exc}"
+        log_unified(_failure_message)
+        write_progress_with_current_artist(
+            progress,
+            "library",
+            False,
+            extra={
+                "status": "error",
+                "message": _failure_message,
+                "error": str(exc),
+                "exit_code": 1,
+            },
+        )
         try:
-            record_scan("full", "failed", message=f"Full scan failed: {exc}")
+            record_scan("full", "failed", message=_failure_message)
         except Exception:
             pass
 
@@ -563,7 +609,81 @@ def run_full_library_scan(force: bool = False, restart: bool = False):
         # completed scan; a stopped/failed scan's playlists are caught up next
         # run, matching the dashboard "All" scan.
         try:
-            from services.popularity.scan_scope import resume_global_playlists
+            from services.popularity.scan_scope import (
+                resume_global_playlists,
+                resume_rating_v2,
+            )
+
+            try:
+                _v2_had_pending = resume_rating_v2()
+            except Exception:
+                _v2_had_pending = False
+            if _completed and _v2_had_pending:
+                try:
+                    import time as _v2_time
+
+                    from helpers.config_helpers import (
+                        get_rating_v2_config,
+                        get_star_resync_config,
+                    )
+                    from services.popularity.rating_v2.service import run_rating_v2
+
+                    _v2_cfg = get_rating_v2_config()
+                    if _v2_cfg.get("enabled"):
+                        _apply_cfg = _v2_cfg.get("apply") or {}
+                        _sr_cfg = get_star_resync_config()
+                        _v2_kwargs = {
+                            "apply": True,
+                            "write_file_tags": bool(
+                                _apply_cfg.get(
+                                    "write_file_tags",
+                                    _sr_cfg.get("write_file_tags"),
+                                )
+                            ),
+                            "sync_navidrome": bool(
+                                _apply_cfg.get(
+                                    "sync_navidrome",
+                                    _sr_cfg.get("sync_navidrome"),
+                                )
+                            ),
+                            "config": _v2_cfg,
+                            "persist_diagnostics": bool(
+                                _apply_cfg.get("persist_diagnostics", True)
+                            ),
+                        }
+                        _v2_result: dict[str, Any] = {}
+                        for _attempt in range(3):
+                            _v2_result = run_rating_v2(**_v2_kwargs)
+                            _err = str(
+                                (_v2_result or {}).get("error")
+                                if isinstance(_v2_result, dict)
+                                else ""
+                            )
+                            if not (
+                                isinstance(_v2_result, dict)
+                                and _v2_result.get("ok") is False
+                                and any(
+                                    marker in _err.lower()
+                                    for marker in (
+                                        "another rating writer",
+                                        "catalogue mutation",
+                                        "lock",
+                                    )
+                                )
+                            ):
+                                break
+                            if _attempt < 2:
+                                _v2_time.sleep(1.0 * (_attempt + 1))
+                        logger.info(
+                            "[SCAN_PIPELINE] Deferred Rating V2 whole-library pass finished",
+                            ok=bool((_v2_result or {}).get("ok", True)),
+                            changed=(_v2_result or {}).get("changed", 0),
+                        )
+                except Exception as _v2_exc:
+                    logger.warning(
+                        "[SCAN_PIPELINE] Deferred Rating V2 pass failed",
+                        error=str(_v2_exc),
+                    )
 
             if _completed:
                 # ⚠️ THE ISRC SYNC WAS MISSING ON THIS PATH ENTIRELY.

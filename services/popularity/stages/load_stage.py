@@ -106,7 +106,27 @@ def load_candidates(options: dict[str, Any]) -> list[dict[str, Any]]:
         # ⭐ THE TRACK ID IS THE SCOPE. An artist/album filter here would make a
         # guest or Various Artists track unfindable (its filing artist differs
         # from its track artist), which is what broke the single-track rescan.
-        rows = get_scan_tracks(track_id=track_id_filter)
+        # Load the target's WHOLE ALBUM as context: the runner marks siblings
+        # read-only and uses their stored scores for album/artist distributions.
+        target_rows = get_scan_tracks(track_id=track_id_filter)
+        rows = target_rows
+        if target_rows:
+            _target = target_rows[0]
+            _target_artist = str(
+                _target.get("album_artist") or _target.get("artist") or ""
+            ).strip()
+            if _target_artist:
+                _artist_rows = get_scan_tracks(artist=_target_artist)
+                _target_identity = album_identity(_target)
+                _siblings = [
+                    row for row in _artist_rows
+                    if album_identity(row) == _target_identity
+                ]
+                if _siblings:
+                    _seen_ids = {str(r.get("id") or "") for r in _siblings}
+                    if str(_target.get("id") or "") not in _seen_ids:
+                        _siblings.insert(0, _target)
+                    rows = _siblings
         if not rows:
             log_unified(
                 f"Popularity Scan - Track filter '{track_id_filter}' matched no "

@@ -24,8 +24,11 @@ from datetime import datetime, timedelta, timezone
 #: deliberately absent.
 SCAN_TYPES = (
     "full_scan",
+    "library",
     "library_scan",
     "popularity_scan",
+    "metadata_lookup_scan",
+    "genre_scan",
     "navidrome_scan",
     "singles_scan",
     "combined_scan",

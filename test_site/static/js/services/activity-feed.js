@@ -58,7 +58,9 @@
     // (services/scanning/pipelines/popularity_pipeline.py). Without this key
     // the panel fell through to the raw scan_type.
     full_scan: 'Full Scan',
+    library: 'Library Scan',
     library_scan: 'Library Scan',
+    genre_scan: 'Genre Scan',
     missing_releases_scan: 'Missing Releases Scan',
     star_resync: 'Star Rating Resync',
     rating_v2_preview: 'Rating V2 Preview',

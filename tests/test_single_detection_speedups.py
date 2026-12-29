@@ -116,6 +116,19 @@ def test_negative_verdict_persists_by_recording_and_short_circuits(db_session, m
     db_session.commit()
     sds.reset_negative_single_verdict_cache()
 
+    class _EmptyMB:
+        def lookup_by_isrc(self, *args, **kwargs):
+            return []
+
+    monkeypatch.setattr(
+        sds,
+        "_detect_musicbrainz",
+        lambda *args, **kwargs: {
+            "source": "musicbrainz", "matched": False,
+            "confidence": 0.0, "metadata": {},
+        },
+    )
+
     first = sds.detect_single_for_track(
         title="Deep Cut",
         artist="Cache Test Artist",
@@ -127,6 +140,7 @@ def test_negative_verdict_persists_by_recording_and_short_circuits(db_session, m
         isrc="CACHE0000001",
         use_advanced_detection=False,
         persist_result=False,
+        mb_client=_EmptyMB(),
     )
     assert first["is_single"] is False
     assert sds.flush_negative_single_verdict_cache(force=True) >= 1

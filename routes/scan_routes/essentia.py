@@ -124,6 +124,6 @@ async def scan_stop_essentia_mood():
         "essentia_mood_scan",
     )
 
-    clear_runtime("essentia_mood")
+    # Runtime ownership clears in the worker's finally block after it exits.
 
     return await stop_response("Essentia mood scan stop requested")

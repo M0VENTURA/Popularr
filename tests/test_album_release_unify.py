@@ -98,7 +98,7 @@ class TestTheRepairIsWiredIn:
         import services.scanning.navidrome_import as imp
 
         source = inspect.getsource(imp)
-        assert "unify_album_release_identity" in source
+        assert "plan_album_release_identity" in source and "apply_album_release_identity" in source
         assert "_bulk_ok" in source
 
     def test_the_album_save_repairs_a_malformed_release_id(self):

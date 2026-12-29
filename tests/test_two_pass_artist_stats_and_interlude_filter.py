@@ -134,6 +134,7 @@ class TestIntroTitleExclusion:
     def test_empty_regex_disables(self):
         assert should_exclude_track_from_stats(
             "Dig Intro", "Album", duration=42,
+            exclude_below_seconds=0,
             exclude_title_regex="",
         ) is False
 

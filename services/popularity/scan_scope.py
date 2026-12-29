@@ -54,6 +54,11 @@ __all__ = [
     "defer_global_playlists",
     "resume_global_playlists",
     "global_playlists_deferred",
+    "defer_rating_v2",
+    "resume_rating_v2",
+    "rating_v2_deferred",
+    "mark_rating_v2_pending",
+    "rating_v2_has_pending",
     "reset",
 ]
 
@@ -71,6 +76,42 @@ _LOCK = threading.Lock()
 #: it must not run a second global rebuild after the orchestrator has already
 #: done it.
 _deferred: bool = False
+_v2_deferred: bool = False
+_v2_pending: set[tuple[str, str]] = set()
+
+
+def defer_rating_v2() -> None:
+    """Defer Rating V2's whole-library apply to the end of a full scan."""
+    global _v2_deferred
+    with _LOCK:
+        _v2_deferred = True
+        _v2_pending.clear()
+
+
+def mark_rating_v2_pending(artist: str, album: str = "") -> None:
+    """Record that this deferred full scan has albums awaiting V2 rating."""
+    with _LOCK:
+        _v2_pending.add((str(artist or ""), str(album or "")))
+
+
+def rating_v2_deferred() -> bool:
+    with _LOCK:
+        return _v2_deferred
+
+
+def rating_v2_has_pending() -> bool:
+    with _LOCK:
+        return bool(_v2_pending)
+
+
+def resume_rating_v2() -> bool:
+    """Clear the V2 deferral and return whether any album was pending."""
+    global _v2_deferred
+    with _LOCK:
+        had_pending = bool(_v2_pending)
+        _v2_deferred = False
+        _v2_pending.clear()
+    return had_pending
 
 
 def defer_global_playlists() -> None:
@@ -99,3 +140,4 @@ def global_playlists_deferred() -> bool:
 def reset() -> None:
     """Drop the deferral. For tests and for a clean start of a new scan."""
     resume_global_playlists()
+    resume_rating_v2()

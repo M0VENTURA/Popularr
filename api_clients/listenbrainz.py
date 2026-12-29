@@ -135,7 +135,12 @@ class ListenBrainzClient:
         response.raise_for_status()
         return response.json()
 
-    def get_recording_popularity_batch(self, recording_mbids: list[str]) -> dict[str, dict[str, int | None]]:
+    def get_recording_popularity_batch(
+        self,
+        recording_mbids: list[str],
+        *,
+        raise_on_error: bool = False,
+    ) -> dict[str, dict[str, int | None]]:
         mbids = [m for m in recording_mbids if m]
         result: dict[str, dict[str, int | None]] = {}
 
@@ -170,12 +175,21 @@ class ListenBrainzClient:
                         }
         except Exception as exc:
             logger.debug("Failed to fetch recording popularity batch", error=str(exc))
+            if raise_on_error:
+                raise ListenBrainzError(
+                    f"ListenBrainz popularity fetch failed: {exc}"
+                ) from exc
         return result
 
     def get_recording_popularity(self, recording_mbid: str) -> dict[str, int | None]:
         if not recording_mbid:
             return {"total_listen_count": None, "total_user_count": None}
-        return self.get_recording_popularity_batch([recording_mbid]).get(
+        # The single-recording path is used by scoring and persists the result
+        # into a TTL cache. Raise on provider/transport failure so callers keep
+        # the stored counts and do NOT stamp a fresh update time.
+        return self.get_recording_popularity_batch(
+            [recording_mbid], raise_on_error=True
+        ).get(
             recording_mbid, {"total_listen_count": None, "total_user_count": None}
         )
 

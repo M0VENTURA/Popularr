@@ -742,14 +742,29 @@ def apply_v2_stars(
     force_existing: bool = False,
 ) -> dict[str, Any]:
     """Write V2 stars, then optionally file tags and Navidrome ratings."""
+    def _reconciled_false(value: Any) -> bool:
+        if value is None:
+            return False
+        if isinstance(value, str):
+            return value.strip().lower() in {"false", "0", "f", "no"}
+        return not bool(value)
+
+    def _needs_reconcile(row: dict[str, Any], result: RatingV2Result) -> bool:
+        rid = track_id(row)
+        if rid not in results:
+            return False
+        if force_existing or int(row.get("stars") or 0) != result.stars:
+            return True
+        # A provisional row whose stars happen to be unchanged still needs
+        # stars_reconciled flipped to TRUE; otherwise the skip gate forces it
+        # through every later scan forever.
+        return bool(reconciled) and _reconciled_false(row.get("stars_reconciled"))
+
     changed_ids = [
         track_id(row)
         for row in rows
         if track_id(row) in results
-        and (
-            force_existing
-            or int(row.get("stars") or 0) != results[track_id(row)].stars
-        )
+        and _needs_reconcile(row, results[track_id(row)])
     ]
     if not changed_ids:
         return {"stars": 0, "files": 0, "file_failures": 0, "navidrome": 0,

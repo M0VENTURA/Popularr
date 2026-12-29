@@ -553,9 +553,19 @@
    * the row does not vanish immediately — the button is disabled and relabelled
    * rather than removed, or the click would look like it did nothing.
    */
+  // Maintenance jobs that publish progress but do not consume stop flags.
+  const NON_STOPPABLE_SCAN_TYPES = new Set([
+    'star_resync',
+    'genre_resync',
+    'genre_playlist_resync',
+    'genre_playlist_resync_preview',
+    'rating_v2_preview',
+    'rating_v2_apply',
+  ]);
+
   function stopOneButton(scan) {
     const scanType = String(scan.scan_type || '').trim();
-    if (!scanType) return '';
+    if (!scanType || NON_STOPPABLE_SCAN_TYPES.has(scanType)) return '';
     return `<button type="button"
               class="btn btn-sm btn-outline-danger py-0 px-2"
               style="font-size:0.72rem;"

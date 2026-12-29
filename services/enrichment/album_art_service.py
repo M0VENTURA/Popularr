@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64 as _b64
 import os
 import re
+import threading
 import time as _time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional, Tuple
@@ -47,6 +48,7 @@ logger = structlog.get_logger(__name__)
 
 # Negative-result cache for the Navidrome art lookup
 _navidrome_art_miss_cache: dict[tuple[str, str], float] = {}
+_navidrome_art_state = threading.local()
 _NAVIDROME_MISS_TTL_SECONDS = 6 * 3600
 
 # Short-lived negative cache for a full album-art miss. Without it, importing
@@ -351,6 +353,7 @@ def fetch_album_art_from_navidrome(artist_name: str, album_name: str) -> bytes |
     casing differed was reported as "not in local library" and Navidrome was
     skipped entirely — one of the reasons the online sources were reached first.
     """
+    _navidrome_art_state.error = True
     # GUARD: only for albums that ARE in the local library. Never run a
     # Navidrome lookup for a missing release (the artist page lists those too).
     local_song_id = ""
@@ -374,6 +377,7 @@ def fetch_album_art_from_navidrome(artist_name: str, album_name: str) -> bytes |
         logger.debug("Navidrome guard check failed", error=str(exc))
         pass # Fail open to prevent regressions
 
+    _navidrome_error = False
     try:
         from helpers.config_helpers import get_config
         from api_clients.navidrome import NavidromeClient
@@ -404,11 +408,14 @@ def fetch_album_art_from_navidrome(artist_name: str, album_name: str) -> bytes |
         # ---- Step 1: the song id we already hold. One request, no search. ----
         if local_song_id:
             data = client.get_cover_art_bytes(local_song_id, size=600)
+            if getattr(client, "last_cover_art_error", False):
+                _navidrome_error = True
             if data:
                 logger.debug(
                     "Fetched album art from Navidrome (library song id)",
                     artist=artist_name, album=album_name, song_id=local_song_id,
                 )
+                _navidrome_art_state.error = False
                 return data
 
         # ---- Step 2: locate the album on the server and use its album id. ----
@@ -432,22 +439,52 @@ def fetch_album_art_from_navidrome(artist_name: str, album_name: str) -> bytes |
                     album_id = candidate.get("id")
                     break
         except Exception as exc:
+            _navidrome_error = True
             logger.debug("Failed to locate album in Navidrome", artist=artist_name, album=album_name, error=str(exc))
 
         if not album_id:
-            _navidrome_art_miss_cache[cache_key] = _time.time()
+            if not _navidrome_error:
+                _navidrome_art_miss_cache[cache_key] = _time.time()
+                _navidrome_art_state.error = False
             return None
 
         data = client.get_cover_art_bytes(album_id, size=600)
+        if getattr(client, "last_cover_art_error", False):
+            _navidrome_error = True
         if data:
             logger.debug("Fetched album art from Navidrome", artist=artist_name, album=album_name)
+            _navidrome_art_state.error = False
             return data
             
-        _navidrome_art_miss_cache[cache_key] = _time.time()
+        if not _navidrome_error:
+            _navidrome_art_miss_cache[cache_key] = _time.time()
+            _navidrome_art_state.error = False
         return None
     except Exception as exc:
         logger.debug("Failed to fetch album art from Navidrome", error=str(exc))
         return None
+
+
+def album_art_miss_is_cached(
+    artist: str, album: str, discogs_token: str | None = None
+) -> bool:
+    """True when the shared provider-miss cache says this album has no art."""
+    key = _album_art_miss_key(artist, album, discogs_token)
+    miss_at = _album_art_miss_cache.get(key)
+    if miss_at is None:
+        return False
+    if (_time.time() - miss_at) < _ALBUM_ART_MISS_TTL_SECONDS:
+        return True
+    _album_art_miss_cache.pop(key, None)
+    return False
+
+
+def remember_album_art_miss(
+    artist: str, album: str, discogs_token: str | None = None
+) -> None:
+    """Memoise a CONFIRMED no-art result (never a provider failure)."""
+    if _ALBUM_ART_MISS_TTL_SECONDS > 0:
+        _album_art_miss_cache[_album_art_miss_key(artist, album, discogs_token)] = _time.time()
 
 
 def fetch_album_art_from_audiodb(artist_name: str, album_name: str) -> bytes | None:
@@ -651,12 +688,11 @@ def get_or_fetch_album_art(artist: str, album: str, discogs_token: str = "") -> 
         )
         return stored, stored_mime or "image/jpeg"
 
+    if album_art_miss_is_cached(artist, album, discogs_token):
+        return None, None
     _miss_key = _album_art_miss_key(artist, album, discogs_token)
-    _miss_at = _album_art_miss_cache.get(_miss_key)
-    if _miss_at is not None:
-        if _time.time() - _miss_at < _ALBUM_ART_MISS_TTL_SECONDS:
-            return None, None
-        _album_art_miss_cache.pop(_miss_key, None)
+
+    _provider_failed = False
 
     # Nothing stored yet: go looking, cheapest/local first.
     #
@@ -674,12 +710,17 @@ def get_or_fetch_album_art(artist: str, album: str, discogs_token: str = "") -> 
                     save_album_art_to_db(artist, album, resp.content, source="missing_releases")
                     return resp.content, "image/jpeg"
     except Exception as exc:
+        _provider_failed = True
         logger.debug("Missing release art shortcut failed", error=str(exc))
 
     data = fetch_album_art_from_navidrome(artist, album)
     if data:
         save_album_art_to_db(artist, album, data, source="navidrome")
         return data, "image/jpeg"
+    if getattr(_navidrome_art_state, "error", False):
+        # Navidrome timed out / was deferred, so we must not memoise the whole
+        # provider chain as a miss on the strength of that transient failure.
+        _provider_failed = True
 
     data = fetch_album_art_from_musicbrainz(artist, album)
     if data:
@@ -696,7 +737,7 @@ def get_or_fetch_album_art(artist: str, album: str, discogs_token: str = "") -> 
         save_album_art_to_db(artist, album, data, source="audiodb")
         return data, "image/jpeg"
 
-    if _ALBUM_ART_MISS_TTL_SECONDS > 0:
+    if _ALBUM_ART_MISS_TTL_SECONDS > 0 and not _provider_failed:
         _album_art_miss_cache[_miss_key] = _time.time()
     return None, None
 

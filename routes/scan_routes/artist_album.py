@@ -88,42 +88,60 @@ def _launch_guarded(runner, *args) -> bool:
 
 
 def _launch_navidrome_guarded(runner, *args) -> bool:
-    """Start a targeted Navidrome import without the global scan-start lock.
+    """Start a targeted Navidrome import under the Navidrome-family lock.
 
     A Navidrome album/artist import is independent of a popularity/metadata
-    scan. The global lock is held for the whole lifetime of ANY scan, so using
-    it here made "Navidrome Scan" on an album page fail with
-    "A scan is already running" while an unrelated scan was in progress.
-
-    Duplicate NAVIDROME imports are still prevented, via the Navidrome runtime
-    entry, and the worker clears it in ``finally``.
+    scan, so it uses a named lock rather than the global scan-start lock.
+    Duplicate NAVIDROME imports are still prevented across workers, and the
+    check + registration happen atomically under ``scan_lock`` (no TOCTOU
+    between ``is_runtime_running`` and setting the runtime entry).
     """
+    import threading as _threading
+
     from services.scanning.runtime_state import (
         clear_runtime,
         is_runtime_running,
+        scan_lock,
         set_runtime,
     )
+    from services.scanning.scan_start_lock import (
+        release_scan_lock,
+        try_acquire_scan_lock,
+    )
 
-    if is_runtime_running("navidrome"):
-        return False
-
-    def _worker() -> None:
-        import threading as _threading
+    with scan_lock:
+        if is_runtime_running("navidrome"):
+            return False
+        if not try_acquire_scan_lock("navidrome"):
+            return False
 
         set_runtime(
             "navidrome",
             {"thread": _threading.current_thread(), "type": "navidrome-targeted"},
         )
-        try:
-            runner(*args)
-        finally:
-            clear_runtime("navidrome")
 
-    try:
-        run_async(_worker)
-    except Exception:
-        clear_runtime("navidrome")
-        raise
+        def _worker() -> None:
+            set_runtime(
+                "navidrome",
+                {"thread": _threading.current_thread(), "type": "navidrome-targeted"},
+            )
+            try:
+                runner(*args)
+            finally:
+                clear_runtime("navidrome")
+                release_scan_lock("navidrome")
+
+        try:
+            thread = run_async(_worker)
+        except Exception:
+            clear_runtime("navidrome")
+            release_scan_lock("navidrome")
+            raise
+        if thread is not None:
+            set_runtime(
+                "navidrome",
+                {"thread": thread, "type": "navidrome-targeted"},
+            )
     return True
 
 

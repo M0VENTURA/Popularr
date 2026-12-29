@@ -123,6 +123,22 @@ class TestFullScanClearsStaleStopFlag:
             patch.object(pipeline, "log_unified", lambda *a, **k: None),
             patch.object(pipeline, "record_scan", lambda *a, **k: None),
             patch.object(pipeline, "logger", MagicMock()),
+            patch(
+                "services.popularity.stages.finalise_stage._sync_isrc_popularity",
+                return_value=(0, 0),
+            ),
+            patch(
+                "services.popularity.stages.finalise_stage._run_global_playlist_rebuild",
+                lambda *a, **k: None,
+            ),
+            patch(
+                "services.scanning.pipelines.navidrome_pipeline.ensure_navidrome_import_freshness",
+                return_value=False,
+            ),
+            patch(
+                "services.popularity.stages.finalise_stage._refresh_all_essential_collections",
+                return_value=0,
+            ),
         ):
             pipeline._run_full_scan_as_artist_pipeline(force=False, resume_from=None)
 
@@ -145,6 +161,22 @@ class TestFullScanClearsStaleStopFlag:
             patch.object(pipeline, "log_unified", lambda *a, **k: None),
             patch.object(pipeline, "record_scan", lambda *a, **k: None),
             patch.object(pipeline, "logger", MagicMock()),
+            patch(
+                "services.popularity.stages.finalise_stage._sync_isrc_popularity",
+                return_value=(0, 0),
+            ),
+            patch(
+                "services.popularity.stages.finalise_stage._run_global_playlist_rebuild",
+                lambda *a, **k: None,
+            ),
+            patch(
+                "services.scanning.pipelines.navidrome_pipeline.ensure_navidrome_import_freshness",
+                return_value=False,
+            ),
+            patch(
+                "services.popularity.stages.finalise_stage._refresh_all_essential_collections",
+                return_value=0,
+            ),
         ):
             pipeline._run_full_scan_as_artist_pipeline(force=False, resume_from=None)
 

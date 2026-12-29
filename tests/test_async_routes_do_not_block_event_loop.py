@@ -124,7 +124,6 @@ _KNOWN_OFFENDERS = frozenset({
     "scan_routes/api.py::api_popularity_run_compat",
     "scan_routes/control.py::scan_clear_stuck",
     "scan_routes/popularity.py::api_scan_from_artist",
-    "scan_routes/popularity.py::scan_popularity_route",
     "track_routes.py::api_fetch_track_credits",
     "track_routes.py::api_fetch_track_lyrics",
     "track_routes.py::api_rescan_single_track",
@@ -135,7 +134,6 @@ _KNOWN_OFFENDERS = frozenset({
     "track_routes.py::api_track_match_missing",
     "track_routes.py::api_track_update_metadata",
     "ui_routes.py::artist_genre_management",
-    "ui_routes.py::artists",
     "ui_routes.py::dashboard",
     # ✅ DELETED 2026-11-28: metadata_compare / _apply_mb / _accept_navidrome.
     # The page and its three API endpoints are retired (it queried columns that

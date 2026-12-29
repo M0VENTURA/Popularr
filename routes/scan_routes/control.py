@@ -59,21 +59,37 @@ async def scan_start() -> Any:
             try_acquire_scan_start_lock,
         )
 
-        if not try_acquire_scan_start_lock():
-            await flash("A scan is already running", "warning")
-            return redirect(url_for("ui.dashboard"))
+        with scan_lock:
+            if is_runtime_running("artist"):
+                await flash("A scan is already running", "warning")
+                return redirect(url_for("ui.dashboard"))
+            if not try_acquire_scan_start_lock():
+                await flash("A scan is already running", "warning")
+                return redirect(url_for("ui.dashboard"))
 
-        def _artist_worker() -> None:
             try:
-                run_artist_pipeline(artist, force)
-            finally:
-                release_scan_start_lock()
+                from services.scanning.scan_state import clear_stop_request
+                from services.scanning.scan_types import POPULARITY_FAMILY
 
-        try:
-            run_async(_artist_worker)
-        except Exception:
-            release_scan_start_lock()
-            raise
+                for _family_type in POPULARITY_FAMILY:
+                    clear_stop_request(get_scan_progress_path(_family_type))
+            except Exception:
+                pass
+
+            def _artist_worker() -> None:
+                try:
+                    run_artist_pipeline(artist, force)
+                finally:
+                    clear_runtime("artist")
+                    release_scan_start_lock()
+
+            try:
+                thread = run_async(_artist_worker)
+            except Exception:
+                clear_runtime("artist")
+                release_scan_start_lock()
+                raise
+            set_runtime("artist", {"thread": thread, "type": "artist"})
 
         await flash(f"Scan started for artist: {artist}", "success")
         return redirect(url_for("ui.artist_detail", name=artist))
@@ -154,25 +170,32 @@ async def scan_start() -> Any:
     # -------------------------------------------------
     if scan_type == "navidrome":
         from services.scanning.scan_start_lock import (
-            release_scan_start_lock,
-            try_acquire_scan_start_lock,
+            release_scan_lock,
+            try_acquire_scan_lock,
         )
 
-        if not try_acquire_scan_start_lock():
-            await flash("A scan is already running", "warning")
-            return redirect(url_for("ui.dashboard"))
+        with scan_lock:
+            if is_runtime_running("navidrome"):
+                await flash("A Navidrome import scan is already running", "warning")
+                return redirect(url_for("ui.dashboard"))
+            if not try_acquire_scan_lock("navidrome"):
+                await flash("A Navidrome import scan is already running", "warning")
+                return redirect(url_for("ui.dashboard"))
 
-        def _navidrome_worker() -> None:
+            def _navidrome_worker() -> None:
+                try:
+                    run_navidrome_import_scan(mode="all")
+                finally:
+                    clear_runtime("navidrome")
+                    release_scan_lock("navidrome")
+
             try:
-                run_navidrome_import_scan(mode="all")
-            finally:
-                release_scan_start_lock()
-
-        try:
-            run_async(_navidrome_worker)
-        except Exception:
-            release_scan_start_lock()
-            raise
+                thread = run_async(_navidrome_worker)
+            except Exception:
+                clear_runtime("navidrome")
+                release_scan_lock("navidrome")
+                raise
+            set_runtime("navidrome", {"thread": thread, "type": "navidrome"})
 
         await flash("Navidrome import scan started", "success")
         return redirect(url_for("ui.dashboard"))
@@ -181,7 +204,16 @@ async def scan_start() -> Any:
     # Popularity scans
     # -------------------------------------------------
     if scan_type in {"popularity", "metadata", "singles", "singles_detection"}:
-        run_async(run_popularity_mode, mode=scan_type)
+        from routes.scan_routes._common import guard_and_launch_popularity_scan
+
+        started = guard_and_launch_popularity_scan(
+            run_popularity_mode,
+            mode=scan_type,
+            scan_type=scan_type,
+        )
+        if not started:
+            await flash("A popularity scan is already running", "warning")
+            return redirect(url_for("ui.dashboard"))
 
         await flash(f"{scan_type} scan started", "success")
         return redirect(url_for("ui.dashboard"))
@@ -272,32 +304,19 @@ async def scan_stop_one() -> Any:
 
     with scan_lock:
         request_scan_stop(get_scan_progress_path(scan_type))
-        # Clear runtime tracking so the next start is not blocked by a reference
-        # to the thread we just asked to finish (same cleanup stop-all does).
-        clear_runtime(scan_type.replace("_scan", ""))
+        # Runtime ownership is cleared by the worker's own ``finally`` once it
+        # actually exits. Clearing it here made a stopping scan look idle while
+        # it was still writing to the DB.
 
     logger.info("Stop requested for one scan", scan_type=scan_type)
     return jsonify({"success": True, "scan_type": scan_type})
 
 
 def _stoppable_scan_types() -> set[str]:
-    """Every scan type a stop request can address.
+    """Every scan type a stop request can address, from the canonical registry."""
+    from services.scanning.scan_types import stoppable_scan_types
 
-    Derived from the SAME functions the start routes and ``stop-all`` use, so a
-    scan that can be started cannot be un-stoppable by name.
-    """
-    return {
-        "full_scan",
-        "navidrome_scan",
-        "popularity_scan",
-        "singles_scan",
-        "essentia_mood_scan",
-        "combined_scan",
-        "missing_releases_scan",
-        "mp3_import",
-        get_library_progress_path(),
-        "metadata_lookup_scan",
-    }
+    return stoppable_scan_types()
 
 
 @scans_bp.route("/scan/stop-all", methods=["POST"])
@@ -319,8 +338,8 @@ async def scan_stop_all() -> Any:
     
     for scan_type in scan_types:
         request_scan_stop(get_scan_progress_path(scan_type))
-        # Clear runtime tracking (safe cleanup)
-        clear_runtime(scan_type.replace("_scan", ""))
+        # Workers retain runtime ownership until they exit; the shared state
+        # row already shows ``stopping`` while they wind down.
 
     logger.info("Stop requested for all scans", scan_types_affected=len(scan_types))
     return await stop_response("Stop requested for all scans", "success")
@@ -344,25 +363,22 @@ def scan_status() -> Any:
 async def scan_clear_stuck() -> Any:
     cleared = 0
 
-    scan_types = [
-        "navidrome_scan",
-        "popularity_scan",
-        "singles_scan",
-        "essentia_mood_scan",
-        "combined_scan",
-        "missing_releases_scan",
-        "mp3_import",
-        # The library scan reads ``"library"``, so without this entry a stuck
-        # library scan could never be cleared (same naming trap as Stop All).
-        get_library_progress_path(),
-    ]
+    from services.scanning.scan_state import clear_running_claim, scan_state_is_live
+    from services.scanning.scan_types import STOPPABLE_SCAN_TYPES
+
+    scan_types = sorted(STOPPABLE_SCAN_TYPES)
 
     for scan_type in scan_types:
         path = get_scan_progress_path(scan_type)
         state = read_progress_file(path)
 
         if state.get("is_running"):
-            request_scan_stop(path)
+            if scan_state_is_live(state):
+                request_scan_stop(path)
+            else:
+                # A phantom row from a dead worker: release the claim without
+                # deleting the resume checkpoint.
+                clear_running_claim(path)
             cleared += 1
 
     if cleared:

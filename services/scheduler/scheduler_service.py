@@ -27,7 +27,7 @@ import os
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import structlog
@@ -267,6 +267,18 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
         try:
             value = self._execute(super().get_next_run_time)
             self._last_next_run_time = value
+            # A cached datetime already in the past makes APScheduler spin
+            # immediately while the jobstore is down. Delay the retry briefly;
+            # keep historical/string test values untouched.
+            try:
+                from datetime import datetime, timezone
+
+                if isinstance(value, datetime):
+                    now = datetime.now(value.tzinfo or timezone.utc)
+                    if value <= now:
+                        return now + timedelta(seconds=5)
+            except Exception:
+                pass
             return value
         except Exception as exc:
             if not self._is_transient(exc):
@@ -278,6 +290,16 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
                 error=str(exc),
                 using_last_known=self._last_next_run_time is not None,
             )
+            last = self._last_next_run_time
+            try:
+                from datetime import datetime as _dt, timezone as _tz
+
+                if isinstance(last, _dt):
+                    now = _dt.now(last.tzinfo or _tz.utc)
+                    if last <= now:
+                        return now + timedelta(seconds=5)
+            except Exception:
+                pass
             return self._last_next_run_time
 
     def get_all_jobs(self) -> Any:
@@ -386,7 +408,12 @@ def _job_tick_lock(job_id: str):
 
     key = _JOB_LOCK_KEY_MAP.get(job_id, f"popularr_scheduler_{job_id}")
     with queue_cycle_lock(key=key, max_attempts=1, attempt_interval=0.1) as acquired:
-        yield acquired
+        if acquired == "error":
+            # DB error: run the tick (it will pause/fail through its normal DB
+            # handling) rather than pretending another worker owns the lock.
+            yield True
+            return
+        yield bool(acquired)
 
 
 # ---------------------------------------------------------------------------
@@ -769,6 +796,11 @@ def _register_default_jobs(
         except Exception as exc:
             logger.warning("APScheduler failed to remove job", job_id=job_id, error=str(exc))
 
+    def _misfire_grace(interval_minutes: float) -> int:
+        # Long-period scans must still run after a short DB outage/restart;
+        # the global 300s default silently discards a daily/6h run.
+        return int(max(300.0, min(float(interval_minutes) * 60.0, 86400.0)))
+
     # ── Library sync ──
     library_interval = _interval("library_sync", "interval_minutes", 360)
     if library_interval <= 0 or not _enabled("library_sync", "auto_import_enabled", True):
@@ -779,6 +811,7 @@ def _register_default_jobs(
                 "library_sync", "Library sync with Navidrome",
                 IntervalTrigger(minutes=library_interval),
                 func=_run_library_sync_job,
+                misfire_grace_time=_misfire_grace(library_interval),
             )
         except Exception as exc:
             logger.warning("APScheduler failed to register library_sync", error=str(exc))
@@ -793,6 +826,7 @@ def _register_default_jobs(
                 "popularity_scan", "Popularity recalculation",
                 IntervalTrigger(minutes=popularity_interval),
                 func=_run_popularity_scan_job,
+                misfire_grace_time=_misfire_grace(popularity_interval),
             )
         except Exception as exc:
             logger.warning("APScheduler failed to register popularity_scan", error=str(exc))
@@ -818,6 +852,7 @@ def _register_default_jobs(
                 func=_run_playlist_maintenance_job,
                 max_instances=1,
                 coalesce=True,
+                misfire_grace_time=_misfire_grace(playlist_maintenance_interval),
             )
         except Exception as exc:
             logger.warning("APScheduler failed to register playlist_maintenance", error=str(exc))
@@ -859,6 +894,7 @@ def _register_default_jobs(
                 func=_run_navidrome_import_job,
                 max_instances=1,
                 coalesce=True,
+                misfire_grace_time=_misfire_grace(navidrome_import_interval),
             )
         except Exception as exc:
             logger.warning("APScheduler failed to register navidrome_import", error=str(exc))
@@ -1151,6 +1187,14 @@ def _run_navidrome_import_job() -> None:
         except Exception as exc:
             logger.debug("Navidrome import pre-check failed", error=str(exc))
 
+        from services.scanning.scan_start_lock import (
+            release_scan_lock,
+            try_acquire_scan_lock,
+        )
+
+        if not try_acquire_scan_lock("navidrome"):
+            logger.info("Skipping scheduled Navidrome import — scan-family lock held")
+            return
         try:
             from services.scanning.pipelines.navidrome_pipeline import (
                 run_navidrome_import_scan,
@@ -1166,6 +1210,8 @@ def _run_navidrome_import_job() -> None:
             )
         except Exception as exc:
             logger.warning("Scheduled Navidrome import failed", error=str(exc))
+        finally:
+            release_scan_lock("navidrome")
 
 
 def _run_queue_processor_watchdog_job() -> None:
@@ -1344,17 +1390,32 @@ def _run_scheduled_popularity_scan() -> None:
         scan_lock,
         set_runtime,
     )
+    from services.scanning.scan_start_lock import (
+        release_scan_start_lock,
+        try_acquire_scan_start_lock,
+    )
+    from services.scanning.scan_state import clear_stop_request, get_scan_progress_path
+    from services.scanning.scan_types import POPULARITY_FAMILY
 
     with scan_lock:
         if is_runtime_running("popularity"):
             logger.info("Skipping scheduled popularity scan — a popularity scan is already running")
             return
+        if not try_acquire_scan_start_lock():
+            logger.info("Skipping scheduled popularity scan — global scan lock held")
+            return
+        try:
+            for _scan_type in POPULARITY_FAMILY:
+                clear_stop_request(get_scan_progress_path(_scan_type))
+        except Exception:
+            pass
         set_runtime("popularity", {"thread": threading.current_thread(), "type": "scheduled-popularity"})
 
     try:
         run_popularity_mode(mode="popularity")
     finally:
         clear_runtime("popularity")
+        release_scan_start_lock()
 
 
 # ---------------------------------------------------------------------------

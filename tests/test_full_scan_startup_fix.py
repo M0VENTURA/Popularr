@@ -43,10 +43,12 @@ class TestPopularityRunRouteStaleRowSelfHeal:
                 "stop_requested BOOLEAN, current_artist TEXT, "
                 "last_scanned_artist TEXT, extra_data TEXT, updated_at TEXT)"
             ))
+            session.execute(text("DELETE FROM scan_states"))
             session.execute(text(
-                "INSERT INTO scan_states (scan_type, is_running, status) "
-                "VALUES ('full_scan', TRUE, 'running') "
-                "ON CONFLICT(scan_type) DO UPDATE SET is_running = TRUE, status = 'running'"
+                "INSERT INTO scan_states (scan_type, is_running, status, updated_at) "
+                "VALUES ('full_scan', TRUE, 'running', '2000-01-01T00:00:00') "
+                "ON CONFLICT(scan_type) DO UPDATE SET is_running = TRUE, status = 'running', "
+                "updated_at = '2000-01-01T00:00:00'"
             ))
 
         from routes.scan_routes import api as api_mod
@@ -58,15 +60,21 @@ class TestPopularityRunRouteStaleRowSelfHeal:
             lambda obj: False,  # no live thread owns the stale row
         )
         started = {"called": False}
-        fake_run = MagicMock(side_effect=lambda mode="popularity", force_rescan=False: started.update({"called": True}))
+        def fake_run(**kwargs):
+            started.update({"called": True})
         monkeypatch.setattr(api_mod, "run_popularity_mode", fake_run)
 
         resp = await client.post("/api/popularity/run", json={"mode": "all", "force": False})
-        assert resp.status_code == 200
+        body_text = await resp.get_data(as_text=True)
+        assert resp.status_code == 200, body_text
         data = await resp.get_json()
         assert data.get("success") is True
 
         # The scan actually started (worker not blocked by the phantom row).
+        import time as _time
+        _deadline = _time.monotonic() + 2.0
+        while not started["called"] and _time.monotonic() < _deadline:
+            _time.sleep(0.02)
         assert started["called"] is True
 
         # The stale row was cleared.

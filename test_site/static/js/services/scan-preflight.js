@@ -52,7 +52,9 @@
    */
   const SCAN_LABELS = {
     full_scan: 'Full Scan',
+    library: 'Library Scan',
     library_scan: 'Library Scan',
+    genre_scan: 'Genre Scan',
     navidrome_scan: 'Navidrome Import',
     popularity_scan: 'Popularity Scan',
     finalise: 'Finalise Scan',

@@ -96,7 +96,7 @@
     },
     {
       id: 'finalise', label: 'Finalise', family: 'popularity', mode: 'finalise',
-      desc: 'Database only: visits every album and recomputes star ratings. It fills in missing values — it does not run metadata or Essentia.',
+      desc: 'Database only: uses existing data and fills only missing values. Unchanged albums inside their skip windows may be skipped; it does not run metadata or Essentia.',
     },
     {
       id: 'essentia', label: 'Essentia', family: 'essentia',

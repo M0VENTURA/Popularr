@@ -274,6 +274,54 @@ def delete_tracks_by_id(track_ids: Set[str], *, context: str, session: Any | Non
     if not ids:
         return 0
 
+    # Check reference tables BEFORE any DML. Reflecting after the DELETE on the
+    # shared SQLite test connection can reset the transaction, and on Postgres
+    # we only need the answer once for the whole cleanup.
+    _has_playlist_entries = False
+    _has_download_queue_track_ref = False
+    try:
+        from sqlalchemy import inspect as sa_inspect
+
+        with db_session() as _inspect_session:
+            _inspector = sa_inspect(_inspect_session.get_bind())
+            _has_playlist_entries = bool(_inspector.has_table("playlist_entries"))
+            if _inspector.has_table("download_queue"):
+                _dq_cols = {
+                    str(col.get("name") or "")
+                    for col in (_inspector.get_columns("download_queue") or [])
+                }
+                _has_download_queue_track_ref = "collection_track_id" in _dq_cols
+    except Exception:
+        pass
+
+    def _cleanup_references(sess: Any, chunk: list[str]) -> None:
+        """Drop playlist links and detach queued downloads for deleted tracks."""
+        if _has_playlist_entries:
+            try:
+                with sess.begin_nested():
+                    sess.execute(
+                        text(
+                            "DELETE FROM playlist_entries WHERE track_id IN "
+                            f"({', '.join(f':r{i}' for i in range(len(chunk)))})"
+                        ),
+                        {f"r{i}": tid for i, tid in enumerate(chunk)},
+                    )
+            except Exception as exc:
+                logger.debug("Playlist entry cleanup failed: %s", exc)
+        if _has_download_queue_track_ref:
+            try:
+                with sess.begin_nested():
+                    sess.execute(
+                        text(
+                            "UPDATE download_queue SET collection_track_id = NULL "
+                            "WHERE collection_track_id IN "
+                            f"({', '.join(f':r{i}' for i in range(len(chunk)))})"
+                        ),
+                        {f"r{i}": tid for i, tid in enumerate(chunk)},
+                    )
+            except Exception as exc:
+                logger.debug("Queue track reference cleanup failed: %s", exc)
+
     def _delete_chunk(sess: Any, chunk: list[str]) -> int:
         placeholders = ", ".join([f":id_{i}" for i in range(len(chunk))])
         params = {f"id_{i}": tid for i, tid in enumerate(chunk)}
@@ -297,9 +345,12 @@ def delete_tracks_by_id(track_ids: Set[str], *, context: str, session: Any | Non
         # Report the real row count: a DELETE that matched nothing must not be
         # counted as a successful removal of len(chunk) tracks.
         try:
-            return int(result.rowcount or 0)
+            deleted_count = int(result.rowcount or 0)
         except Exception:
-            return len(chunk)
+            deleted_count = len(chunk)
+        if deleted_count:
+            _cleanup_references(sess, chunk)
+        return deleted_count
 
     deleted = 0
     step = max(1, int(_DELETE_TRACKS_CHUNK_SIZE))

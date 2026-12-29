@@ -571,6 +571,13 @@ class DiscogsService:
                 if existing is not None:
                     return existing
                 self._artist_releases_cache[key] = releases
+                while len(self._artist_releases_cache) > 1000:
+                    try:
+                        self._artist_releases_cache.pop(
+                            next(iter(self._artist_releases_cache))
+                        )
+                    except (StopIteration, KeyError):
+                        break
 
         return releases
 
@@ -858,6 +865,13 @@ class DiscogsService:
         if tracks:
             with self._lock:
                 self._release_tracks_cache[release_id] = tracks
+                while len(self._release_tracks_cache) > 2000:
+                    try:
+                        self._release_tracks_cache.pop(
+                            next(iter(self._release_tracks_cache))
+                        )
+                    except (StopIteration, KeyError):
+                        break
 
         return tracks
 
@@ -918,7 +932,10 @@ class DiscogsService:
         }
 
         if not self._usable() or not title or not artist:
-            return dict(empty)
+            result = dict(empty)
+            if title and artist and not self._usable():
+                result["error"] = True
+            return result
 
         # NOTE: A special-edition local album does not mean the track was never
         # released as a single. Detection continues; the caller may still use
@@ -935,6 +952,7 @@ class DiscogsService:
             return cached
 
         artist_releases = self._get_artist_releases(artist) or []
+        _lookup_failed = False
         # Which artist's cache the match came from — the inverted retry below
         # scans the INVERTED artist's release list, whose cache rows must be
         # the ones corrected by the write-back at the end.
@@ -961,6 +979,7 @@ class DiscogsService:
                     or []
                 )
             except Exception as exc:
+                _lookup_failed = True
                 logger.debug(
                     "Discogs global release search failed",
                     artist=artist,
@@ -1010,6 +1029,7 @@ class DiscogsService:
                             or []
                         )
                     except Exception as exc:
+                        _lookup_failed = True
                         logger.debug(
                             "Discogs inverted search failed",
                             artist=inverted,
@@ -1034,6 +1054,10 @@ class DiscogsService:
 
         if status is None:
             status = dict(empty)
+            if _lookup_failed:
+                status["error"] = True
+        elif _lookup_failed:
+            status["error"] = True
 
         # An EP-only match is promoted to a single when the track opens the
         # EP, since lead tracks are commonly issued as singles. Confidence is
@@ -1093,8 +1117,16 @@ class DiscogsService:
                     error=str(exc),
                 )
 
-        with self._lock:
-            self._single_cache[cache_key] = status
+        if not status.get("error"):
+            with self._lock:
+                self._single_cache[cache_key] = status
+                # Bound the process-lifetime cache; provider answers age out
+                # on rescan and stale entries must not grow without limit.
+                while len(self._single_cache) > 5000:
+                    try:
+                        self._single_cache.pop(next(iter(self._single_cache)))
+                    except (StopIteration, KeyError):
+                        break
 
         return status
 
@@ -1209,6 +1241,11 @@ class DiscogsService:
         if lookup_succeeded:
             with self._lock:
                 self._video_cache[cache_key] = matched
+                while len(self._video_cache) > 5000:
+                    try:
+                        self._video_cache.pop(next(iter(self._video_cache)))
+                    except (StopIteration, KeyError):
+                        break
 
         return matched
 

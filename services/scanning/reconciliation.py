@@ -480,6 +480,49 @@ def mark_local_tags_written_for_track_ids(track_ids: Iterable[Any]) -> int:
         return 0
 
 
+def _run_ordered_track_updates(
+    track_ids: Iterable[Any],
+    sql: str,
+    *,
+    extra_params: dict[str, Any] | None = None,
+    chunk_size: int = 500,
+) -> int:
+    """Run a single-row UPDATE per id in deterministic id order.
+
+    Bulk ``WHERE id IN (...)`` updates lock rows in scan order, which can
+    interleave with album-wide writers and deadlock PostgreSQL. Sorting ids and
+    issuing one statement per row gives every writer the same lock order.
+    """
+    ids = sorted({
+        str(value).strip() for value in track_ids or [] if str(value or "").strip()
+    })
+    if not ids:
+        return 0
+
+    def _apply() -> int:
+        from sqlalchemy import text
+
+        total = 0
+        with db_session() as session:
+            for start in range(0, len(ids), max(1, chunk_size)):
+                for track_id in ids[start:start + chunk_size]:
+                    params = {"track_id": track_id}
+                    if extra_params:
+                        params.update(extra_params)
+                    result = session.execute(text(sql), params)
+                    total += max(int(result.rowcount or 0), 0)
+            session.commit()
+        return total
+
+    try:
+        from db.engine import run_with_deadlock_retry
+
+        return run_with_deadlock_retry(_apply)
+    except Exception as exc:
+        logger.debug("Ordered track update failed", count=len(ids), error=str(exc))
+        return 0
+
+
 def confirm_local_writes(track_ids: Iterable[Any]) -> int:
     """Retire the dirty flag once the local files hold the stored values.
 
@@ -493,26 +536,11 @@ def confirm_local_writes(track_ids: Iterable[Any]) -> int:
     ``local_tags_written_at`` is deliberately KEPT: it is what the import's
     freshness check compares against the last successful scan.
     """
-    ids = [str(value).strip() for value in track_ids or [] if str(value or "").strip()]
-    if not ids:
-        return 0
-    placeholders = ", ".join(f":id{i}" for i in range(len(ids)))
-    params = {f"id{i}": value for i, value in enumerate(ids)}
-    try:
-        from sqlalchemy import text
-
-        with db_session() as session:
-            result = session.execute(
-                text(
-                    "UPDATE tracks SET metadata_dirty_for_navidrome = FALSE "
-                    f"WHERE CAST(id AS TEXT) IN ({placeholders})"
-                ),
-                params,
-            )
-            return int(result.rowcount or 0)
-    except Exception as exc:
-        logger.debug("Post-save dirty clear failed", count=len(ids), error=str(exc))
-        return 0
+    return _run_ordered_track_updates(
+        track_ids,
+        "UPDATE tracks SET metadata_dirty_for_navidrome = FALSE "
+        "WHERE CAST(id AS TEXT) = :track_id",
+    )
 
 
 def latest_local_tag_write_epoch() -> float | None:
@@ -646,54 +674,24 @@ def has_dirty_navidrome_metadata() -> bool:
 
 
 def mark_navidrome_import_confirmed(track_ids: Iterable[Any]) -> int:
-    ids = [str(value).strip() for value in track_ids or [] if str(value or "").strip()]
-    if not ids:
-        return 0
-    placeholders = ", ".join(f":id{i}" for i in range(len(ids)))
-    params = {f"id{i}": value for i, value in enumerate(ids)}
-    try:
-        from sqlalchemy import text
-
-        with db_session() as session:
-            result = session.execute(
-                text(
-                    "UPDATE tracks SET "
-                    "metadata_dirty_for_navidrome = FALSE, "
-                    "navidrome_imported_at = CURRENT_TIMESTAMP, "
-                    "metadata_source = 'navidrome_confirmed' "
-                    f"WHERE CAST(id AS TEXT) IN ({placeholders})"
-                ),
-                params,
-            )
-            return int(result.rowcount or 0)
-    except Exception as exc:
-        logger.debug("Navidrome import confirmation stamp failed", error=str(exc))
-        return 0
+    return _run_ordered_track_updates(
+        track_ids,
+        "UPDATE tracks SET "
+        "metadata_dirty_for_navidrome = FALSE, "
+        "navidrome_imported_at = CURRENT_TIMESTAMP, "
+        "metadata_source = 'navidrome_confirmed' "
+        "WHERE CAST(id AS TEXT) = :track_id",
+    )
 
 
 def mark_navidrome_import_seen(track_ids: Iterable[Any]) -> int:
-    ids = [str(value).strip() for value in track_ids or [] if str(value or "").strip()]
-    if not ids:
-        return 0
-    placeholders = ", ".join(f":id{i}" for i in range(len(ids)))
-    params = {f"id{i}": value for i, value in enumerate(ids)}
-    try:
-        from sqlalchemy import text
-
-        with db_session() as session:
-            result = session.execute(
-                text(
-                    "UPDATE tracks SET "
-                    "navidrome_imported_at = CURRENT_TIMESTAMP "
-                    f"WHERE CAST(id AS TEXT) IN ({placeholders}) "
-                    "AND COALESCE(metadata_dirty_for_navidrome, FALSE) = FALSE"
-                ),
-                params,
-            )
-            return int(result.rowcount or 0)
-    except Exception as exc:
-        logger.debug("Navidrome import seen stamp failed", error=str(exc))
-        return 0
+    return _run_ordered_track_updates(
+        track_ids,
+        "UPDATE tracks SET "
+        "navidrome_imported_at = CURRENT_TIMESTAMP "
+        "WHERE CAST(id AS TEXT) = :track_id "
+        "AND COALESCE(metadata_dirty_for_navidrome, FALSE) = FALSE",
+    )
 
 
 _NON_COMPOSER_ROLES: tuple[str, ...] = (

@@ -766,8 +766,18 @@ def _fetch_album_art_with_fallback(
 ) -> str | None:
     clean_album = _sanitize_release_name(album)
     context = {"artist": artist, "album": album}
+    _had_provider_error = False
 
     Logger.debug("[ENRICH] album-art pipeline started", **context)
+
+    try:
+        from services.enrichment.album_art_service import album_art_miss_is_cached
+
+        if album_art_miss_is_cached(artist, album, discogs_token):
+            Logger.debug("[ENRICH] album art shared miss cache hit", **context)
+            return "cached"
+    except Exception:
+        pass
 
     _cached_blob = None
     _cached_source = ""
@@ -822,7 +832,15 @@ def _fetch_album_art_with_fallback(
             )
             return "navidrome"
         Logger.debug("[ENRICH] Navidrome returned no album art", **context)
+        try:
+            from services.enrichment.album_art_service import _navidrome_art_state
+
+            if getattr(_navidrome_art_state, "error", False):
+                _had_provider_error = True
+        except Exception:
+            pass
     except Exception as exc:
+        _had_provider_error = True
         Logger.warning("[ENRICH] Navidrome album-art provider failed", error=_safe_error(exc), **context)
 
     if _cached_blob:
@@ -863,6 +881,7 @@ def _fetch_album_art_with_fallback(
             return "musicbrainz"
         Logger.debug("[ENRICH] MusicBrainz/CAA returned no album art", **context)
     except Exception as exc:
+        _had_provider_error = True
         Logger.warning("[ENRICH] MusicBrainz/CAA album-art provider failed", error=_safe_error(exc), **context)
 
     try:
@@ -889,6 +908,7 @@ def _fetch_album_art_with_fallback(
                 return "audiodb"
         Logger.debug("[ENRICH] AudioDB returned no album art", **context)
     except Exception as exc:
+        _had_provider_error = True
         Logger.warning("[ENRICH] AudioDB album-art provider failed", error=_safe_error(exc), **context)
 
     token_is_valid = bool(
@@ -904,12 +924,24 @@ def _fetch_album_art_with_fallback(
             client = DiscogsHttpClient(discogs_token)
             results = _call_with_heartbeat(
                 "album_art.discogs.lookup",
-                client.search_album_release,
-                artist,
-                clean_album,
+                client.search_database,
+                {
+                    "q": f"{artist} {clean_album}",
+                    "type": "release",
+                    "per_page": 5,
+                },
                 log_context=context,
             ) or []
-            cover_url = results[0].get("cover_image") if results and isinstance(results[0], dict) else None
+            cover_url = None
+            for _result in results:
+                if isinstance(_result, dict):
+                    cover_url = (
+                        _result.get("cover_image")
+                        or _result.get("thumb")
+                        or _result.get("cover")
+                    )
+                    if cover_url:
+                        break
             if cover_url:
                 data = _http_get_bytes(str(cover_url), section="album_art.discogs.download", context=context)
                 if data:
@@ -925,8 +957,16 @@ def _fetch_album_art_with_fallback(
                     return "discogs"
             Logger.debug("[ENRICH] Discogs returned no album art", **context)
         except Exception as exc:
+            _had_provider_error = True
             Logger.warning("[ENRICH] Discogs album-art provider failed", error=_safe_error(exc), **context)
 
+    if not _had_provider_error:
+        try:
+            from services.enrichment.album_art_service import remember_album_art_miss
+
+            remember_album_art_miss(artist, album, discogs_token)
+        except Exception:
+            pass
     Logger.debug("[ENRICH] album-art pipeline completed without artwork", **context)
     return None
 
@@ -1601,9 +1641,39 @@ def _fetch_musicbrainz_artist_id(
         Logger.exception("[ENRICH] MusicBrainz artist ID lookup failed", error=_safe_error(exc), **context)
 
 
+_EXTERNAL_GENRES_CACHE: "OrderedDict[str, tuple[float, dict[str, list[str]]]]" = OrderedDict()
+_EXTERNAL_GENRES_LOCK = threading.Lock()
+_EXTERNAL_GENRES_TTL_SECONDS = 6 * 60 * 60
+_EXTERNAL_GENRES_MAX = 2000
+_SHARED_WIKIDATA_CLIENT = None
+_SHARED_WIKIDATA_LOCK = threading.Lock()
+
+
+def _get_shared_wikidata_client():
+    global _SHARED_WIKIDATA_CLIENT
+    with _SHARED_WIKIDATA_LOCK:
+        if _SHARED_WIKIDATA_CLIENT is None:
+            from api_clients.wikidata_http import WikidataHttpClient
+
+            _SHARED_WIKIDATA_CLIENT = WikidataHttpClient()
+        return _SHARED_WIKIDATA_CLIENT
+
+
 def _fetch_external_genres(artist: str) -> dict[str, list[str]]:
     context = {"artist": artist}
+    cache_key = str(artist or "").casefold().strip()
+    now = time.monotonic()
+    if cache_key:
+        with _EXTERNAL_GENRES_LOCK:
+            cached = _EXTERNAL_GENRES_CACHE.get(cache_key)
+            if cached is not None:
+                ts, value = cached
+                if now - ts < _EXTERNAL_GENRES_TTL_SECONDS:
+                    _EXTERNAL_GENRES_CACHE.move_to_end(cache_key)
+                    return {k: list(v) for k, v in value.items()}
+                _EXTERNAL_GENRES_CACHE.pop(cache_key, None)
     results: dict[str, list[str]] = {}
+    _had_error = False
 
     try:
         from api_clients.audiodb import get_audiodb_genres
@@ -1616,6 +1686,7 @@ def _fetch_external_genres(artist: str) -> dict[str, list[str]]:
         if adb_genres:
             results["audiodb_genres"] = adb_genres
     except Exception as exc:
+        _had_error = True
         Logger.warning("[ENRICH] AudioDB genres failed", error=_safe_error(exc), **context)
 
     try:
@@ -1636,8 +1707,7 @@ def _fetch_external_genres(artist: str) -> dict[str, list[str]]:
                 artist_mbid = row_get(row, "mbid")
 
         if artist_mbid:
-            from api_clients.wikidata_http import WikidataHttpClient
-            wd_client = WikidataHttpClient()
+            wd_client = _get_shared_wikidata_client()
             qid = _call_with_heartbeat(
                 "external_genres.wikidata.qid_lookup",
                 wd_client.get_qid_by_musicbrainz_id,
@@ -1680,8 +1750,21 @@ def _fetch_external_genres(artist: str) -> dict[str, list[str]]:
                     if wikidata_genres:
                         results["wikidata_genres"] = wikidata_genres
     except Exception as exc:
+        _had_error = True
         Logger.warning("[ENRICH] Wikidata genres failed", error=_safe_error(exc), **context)
 
+    if cache_key and not _had_error:
+        with _EXTERNAL_GENRES_LOCK:
+            _EXTERNAL_GENRES_CACHE[cache_key] = (
+                time.monotonic(),
+                {k: list(v) for k, v in results.items()},
+            )
+            _EXTERNAL_GENRES_CACHE.move_to_end(cache_key)
+            while len(_EXTERNAL_GENRES_CACHE) > _EXTERNAL_GENRES_MAX:
+                try:
+                    _EXTERNAL_GENRES_CACHE.popitem(last=False)
+                except KeyError:
+                    break
     return results
 
 

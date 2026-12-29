@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Optional
@@ -693,6 +694,52 @@ def _available_in_flight_slots(max_in_flight: int) -> int:
         return max_in_flight
 
 
+_ITEM_PROCESS_TIMEOUT_SECONDS = float(
+    os.getenv("QUEUE_ITEM_PROCESS_TIMEOUT_SECONDS", "1800") or 0
+)
+
+
+def _process_item_with_timeout(
+    item: dict[str, Any],
+    *,
+    processor: ProcessorFunc,
+) -> tuple[dict[str, Any], int]:
+    """Run one queue item with a bounded wall-clock timeout.
+
+    A truly hung provider/filesystem call used to hold the cross-process cycle
+    lock forever, blocking every other worker. The timed-out item is reported
+    as a failure so the batch can continue; its daemon thread cannot prevent
+    process shutdown.
+    """
+    timeout = _ITEM_PROCESS_TIMEOUT_SECONDS
+    if timeout <= 0:
+        return process_queue_item(item, processor=processor)
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def _run() -> None:
+        try:
+            box["result"] = process_queue_item(item, processor=processor)
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+        finally:
+            done.set()
+
+    worker = threading.Thread(
+        target=_run,
+        name=f"queue-item-{(item or {}).get('id', '?')}",
+        daemon=True,
+    )
+    worker.start()
+    if not done.wait(timeout):
+        raise TimeoutError(
+            f"queue item processing exceeded {timeout:.0f}s"
+        )
+    if "error" in box:
+        raise box["error"]
+    return box.get("result", ({}, 500))
+
+
 def _process_batch(
     *,
     items: list[dict[str, Any]],
@@ -718,7 +765,9 @@ def _process_batch(
         queue_id = _item_id(item)
 
         try:
-            payload, status = process_queue_item(item, processor=processor)
+            payload, status = _process_item_with_timeout(
+                item, processor=processor
+            )
 
             if payload.get("skipped"):
                 # A skip used no slot and did no network work: no delay, and it

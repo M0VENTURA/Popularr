@@ -2006,13 +2006,27 @@ def run_deferred_tag_write(payload: dict[str, Any]) -> dict[str, Any]:
         "corrected_title_ids": list(payload.get("corrected_title_ids") or []),
     }
 
-    files_updated, corrections_recorded, skipped = _write_album_track_file_tags(
-        artist=artist,
-        album=album,
-        file_tracks=tracks,
-        context=context,
-        artist_genres=None,
-    )
+    from services.catalogue_mutation_lock import catalogue_mutation_lock
+
+    with catalogue_mutation_lock("file_tag_write", timeout=90.0) as _acquired:
+        if not _acquired:
+            logger.warning(
+                "Background file tag write skipped — catalogue mutation lock unavailable",
+                artist=artist, album=album,
+            )
+            return {
+                "files_updated": 0,
+                "corrections_recorded": 0,
+                "tracks": len(tracks),
+                "skipped": "catalogue_lock_timeout",
+            }
+        files_updated, corrections_recorded, skipped = _write_album_track_file_tags(
+            artist=artist,
+            album=album,
+            file_tracks=tracks,
+            context=context,
+            artist_genres=None,
+        )
 
     try:
         from services.scanning.navidrome_rescan_service import (
@@ -2100,7 +2114,9 @@ def _write_album_track_file_tags(
     files_updated = 0
     corrections_recorded = 0
     _synced_ids: list[str] = []
+    _confirm_ids: list[str] = []
     _failed_ids: set[str] = set()
+    _written_paths: list[str] = []
 
     try:
         from services.metadata.tag_file_service import (
@@ -2245,25 +2261,50 @@ def _write_album_track_file_tags(
             if _file_has_contamination or _current_file_artist_id != _desired_artist_id:
                 fill["musicbrainz_artistid"] = _desired_artist_id
 
+        # Fields the fill-if-missing policy intentionally withheld even though
+        # the DB holds a non-empty local value that differs from the file. The
+        # row is NOT reconciled until those differences are written or already
+        # match; clearing its dirty flag would let the next stale import
+        # overwrite the local correction.
+        _unresolved_fields = [
+            _k for _k, _v in db_candidates.items()
+            if str(_v or "").strip()
+            and str(file_values.get(_k) or "").strip()
+            and _norm(file_values.get(_k)) != _norm(_v)
+            and _k not in fill
+        ]
+
+        _track_id = str(track.get("id") or "")
         if fill:
             try:
-                # ``file_path`` is already resolved and known to exist.
-                if write_tags_to_file(file_path, fill):
+                # ``file_path`` is already resolved and known to exist. Batch
+                # the local-write stamp below instead of doing one full-table
+                # path-normalising UPDATE per file.
+                try:
+                    _written = write_tags_to_file(file_path, fill, defer_stamp=True)
+                except TypeError:
+                    # Legacy/test doubles accept only (path, tags).
+                    _written = write_tags_to_file(file_path, fill)
+                if _written:
                     files_updated += 1
+                    _written_paths.append(file_path)
                 # ⚠️ WARNING, not DEBUG: a tag fill that silently did nothing is
                 # exactly the "I saved it and nothing changed" report, and DEBUG
                 # is invisible in a normal log tail.
                 else:
-                    _failed_ids.add(str(track.get("id") or ""))
+                    _failed_ids.add(_track_id)
                     logger.warning(
                         "Tag fill did not write the file",
                         track_id=track.get("id"), file_path=file_path,
                     )
             except Exception as exc:
-                _failed_ids.add(str(track.get("id") or ""))
+                _failed_ids.add(_track_id)
                 logger.warning(
                     "Tag fill failed", track_id=track.get("id"), error=str(exc),
                 )
+
+        if _track_id and _track_id not in _failed_ids and not _unresolved_fields:
+            _confirm_ids.append(_track_id)
 
         # We auto-overwrite genres, so explicitly remove it before recording manual corrections
         if "genres" in fill:
@@ -2277,6 +2318,16 @@ def _write_album_track_file_tags(
 
         corrections_recorded += _record_corrections(track, file_values, db_candidates)
 
+    if _written_paths:
+        try:
+            from services.scanning.reconciliation import (
+                mark_local_tags_written_for_paths,
+            )
+
+            mark_local_tags_written_for_paths(_written_paths)
+        except Exception as exc:
+            logger.debug("Batched local tag stamp failed", error=str(exc))
+
     # ── Stamp the tracks this pass actually reconciled ───────────────────
     # The skip gate above reads ``file_tags_synced_at``: a track stamped here
     # was verified against the DB on THIS pass, so the NEXT scan (which re-runs
@@ -2287,20 +2338,14 @@ def _write_album_track_file_tags(
         _stamp_tag_sync(artist, album, _synced_ids)
 
     # ⭐ The album page's "pending" badge means "a local correction an import
-    # has not confirmed". This pass just READ every file and either wrote what
-    # was missing or found it already matching, so the local side is done; the
-    # import's freshness gate still avoids reading a stale Navidrome index (a
-    # recent ``local_tags_written_at`` forces the scan check). Without this the
-    # badge survived every scan and only a manual import cleared it.
-    _confirmed = [
-        track_id for track_id in _synced_ids
-        if track_id and track_id not in _failed_ids
-    ]
-    if _confirmed:
+    # has not confirmed". Only rows whose differing fields were actually
+    # written (or already match) are confirmed; a row whose local value was
+    # withheld by fill-if-missing stays dirty so an import cannot overwrite it.
+    if _confirm_ids:
         try:
             from services.scanning.reconciliation import confirm_local_writes
 
-            confirm_local_writes(_confirmed)
+            confirm_local_writes(_confirm_ids)
         except Exception as exc:
             logger.debug("Tag-sync pending clear failed", error=str(exc))
 

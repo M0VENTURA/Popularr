@@ -1749,16 +1749,20 @@ class NavidromeClient:
         return f"{self.base_url}/rest/getCoverArt?{qs}"
 
     def get_cover_art_bytes(self, track_or_album_id: str, size: int = 600) -> bytes | None:
+        self.last_cover_art_error = False
         try:
             url = self.get_cover_art_url(track_or_album_id, size=size)
             resp = self.session.get(url, timeout=15)
             if resp.status_code != 200:
+                if resp.status_code in (408, 429) or resp.status_code >= 500:
+                    self.last_cover_art_error = True
                 return None
             content_type = resp.headers.get("content-type", "")
             if content_type and not content_type.startswith("image/"):
                 return None
             return resp.content or None
         except Exception as exc:
+            self.last_cover_art_error = True
             logger.debug("Failed to fetch cover art bytes", track_or_album_id=track_or_album_id, error=str(exc))
             return None
 

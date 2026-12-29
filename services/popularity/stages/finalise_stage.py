@@ -6182,15 +6182,20 @@ def _genre_row_filter(genres: set[str] | None) -> tuple[str, dict[str, Any]]:
     if not tokens:
         return "", {}
 
-    haystack = " || ' ' || ".join(
-        f"LOWER(COALESCE(CAST({column} AS TEXT), ''))" for column in _GENRE_FILTER_COLUMNS
-    )
+    # OR individual column predicates instead of concatenating eleven columns
+    # per row; the expression stays PostgreSQL/SQLite portable and lets any
+    # column index be considered by the planner.
     clauses: list[str] = []
     params: dict[str, Any] = {}
-    for index, token in enumerate(tokens):
-        key = f"genre_filter_{index}"
-        clauses.append(f"({haystack}) LIKE :{key} ESCAPE '\\'")
-        params[key] = f"%{_like_escape(token)}%"
+    for token in tokens:
+        column_clauses: list[str] = []
+        for column in _GENRE_FILTER_COLUMNS:
+            key = f"g{len(params)}"
+            column_clauses.append(
+                f"LOWER(COALESCE(CAST({column} AS TEXT), '')) LIKE :{key} ESCAPE '\\'"
+            )
+            params[key] = f"%{_like_escape(token)}%"
+        clauses.append("(" + " OR ".join(column_clauses) + ")")
     return " AND (" + " OR ".join(clauses) + ")", params
 
 
@@ -11053,14 +11058,49 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
     _v2_active = True
     _v2_result: dict[str, Any] = {}
     _v2_cfg: dict[str, Any] | None = None
+    _v2_deferred_to_scan_end = False
+
+    def _run_v2_with_retry(**kwargs: Any) -> dict[str, Any]:
+        from services.popularity.rating_v2.service import run_rating_v2
+
+        result: dict[str, Any] = {}
+        for attempt in range(3):
+            result = run_rating_v2(**kwargs)
+            err = str((result or {}).get("error") if isinstance(result, dict) else "")
+            retryable = (
+                isinstance(result, dict)
+                and result.get("ok") is False
+                and any(
+                    marker in err.lower()
+                    for marker in ("another rating writer", "catalogue mutation", "lock")
+                )
+            )
+            if not retryable or attempt >= 2:
+                return result
+            import time as _retry_time
+
+            _retry_time.sleep(1.0 * (attempt + 1))
+        return result
+
     try:
         from helpers.config_helpers import get_rating_v2_config, get_star_resync_config
 
         _v2_cfg = get_rating_v2_config()
         _v2_active = bool(_v2_cfg.get("enabled"))
         if _v2_active:
+            try:
+                from services.popularity.scan_scope import rating_v2_deferred
+
+                _v2_deferred_to_scan_end = bool(rating_v2_deferred())
+            except Exception:
+                _v2_deferred_to_scan_end = False
             log_unified(
                 "[FINALISE_STAGE] Rating engine: V2 — V1 rating passes disabled"
+                + (
+                    " (whole-library apply deferred to scan end)"
+                    if _v2_deferred_to_scan_end
+                    else ""
+                )
             )
         _va_names = {"various artists", "variousartist", "va"}
         _va_scope = str(options.get("artist_filter") or "").strip().casefold() in _va_names
@@ -11070,7 +11110,12 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                 in _va_names
                 for r in results
             )
-        if _v2_active and _va_scope and not options.get("metadata_only"):
+        if (
+            _v2_active
+            and not _v2_deferred_to_scan_end
+            and _va_scope
+            and not options.get("metadata_only")
+        ):
             from services.popularity.rating_v2.service import (
                 run_rating_v2,
                 sync_v2_stars_to_files_and_navidrome,
@@ -11111,7 +11156,7 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                 ]
                 if not _flush:
                     continue
-                run_rating_v2(
+                _va_flush_result = _run_v2_with_retry(
                     artist=_pending_artist,
                     albums=_flush,
                     apply=True,
@@ -11121,6 +11166,12 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                     quiet=True,
                     reconciled=True,
                 )
+                if isinstance(_va_flush_result, dict) and _va_flush_result.get("ok") is False:
+                    log_unified(
+                        "[FINALISE_STAGE] Rating V2 VA flush deferred: "
+                        f"{_va_flush_result.get('error') or 'unknown error'}"
+                    )
+                    continue
                 _pending_by_artist[_pending_artist] = [
                     _album for _album in _pending_albums if _album not in _flush
                 ]
@@ -11155,7 +11206,12 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                     f"queued={_va_result.get('navidrome_queued', 0)}, "
                     f"backlog={_va_result.get('navidrome_backlog', 0)}"
                 )
-        if _v2_active and not options.get("metadata_only") and not _va_scope:
+        if (
+            _v2_active
+            and not _v2_deferred_to_scan_end
+            and not options.get("metadata_only")
+            and not _va_scope
+        ):
             from services.popularity.rating_v2.service import run_rating_v2
 
             # Scope the WRITE half to what this scan processed, while
@@ -11195,7 +11251,7 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                 )
             _sr_cfg = get_star_resync_config()
             _apply_cfg = _v2_cfg.get("apply") or {}
-            _v2_result = run_rating_v2(
+            _v2_result = _run_v2_with_retry(
                 artist=_v2_scope_artist,
                 album=_v2_scope_album,
                 apply=True,

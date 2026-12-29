@@ -64,21 +64,41 @@ def api_get_navidrome_scan_status() -> Any:
 @navidrome_bp.route("/scan/navidrome", methods=["POST"])
 async def scan_navidrome() -> Any:
     """Start the local Navidrome import-only scan pipeline."""
+    from services.scanning.scan_start_lock import (
+        release_scan_lock,
+        try_acquire_scan_lock,
+    )
+
     mode = request.args.get("mode", "all")
     restart_requested = form_bool(request.args.get("restart"))
-    force_start = form_bool(request.args.get("force_start"))
 
     with runtime_state.scan_lock:
-        if is_process_alive(runtime_state.scan_process_navidrome) and not force_start:
+        if is_process_alive(runtime_state.scan_process_navidrome):
+            return jsonify({"scan_running": True, "message": "A Navidrome scan is already running."}), 409
+        if not try_acquire_scan_lock("navidrome"):
             return jsonify({"scan_running": True, "message": "A Navidrome scan is already running."}), 409
 
-        thread = run_async(
-            run_navidrome_import_scan,
-            mode=mode,
-            restart_requested=restart_requested,
-            daemon=False,
-        )
-        runtime_state.scan_process_navidrome = {"thread": thread, "type": "navidrome"}
+        def _worker() -> None:
+            try:
+                run_navidrome_import_scan(
+                    mode=mode,
+                    restart_requested=restart_requested,
+                )
+            finally:
+                runtime_state.scan_process_navidrome = None
+                runtime_state.clear_runtime("navidrome")
+                release_scan_lock("navidrome")
+
+        try:
+            thread = run_async(_worker, daemon=False)
+        except Exception:
+            runtime_state.scan_process_navidrome = None
+            runtime_state.clear_runtime("navidrome")
+            release_scan_lock("navidrome")
+            raise
+        entry = {"thread": thread, "type": "navidrome"}
+        runtime_state.scan_process_navidrome = entry
+        runtime_state.set_runtime("navidrome", entry)
 
     await flash("✅ Navidrome import started", "success")
     return redirect(url_for("ui.dashboard"))
@@ -89,6 +109,6 @@ async def scan_stop_navidrome() -> Any:
     """Request a graceful stop for the local Navidrome import scan."""
     with runtime_state.scan_lock:
         request_scan_stop(progress_path("navidrome_scan_progress.json"), "navidrome_scan")
-        runtime_state.scan_process_navidrome = None
+        # Keep runtime ownership until the worker exits in its finally block.
         
     return await stop_response("Navidrome sync scan stop requested")

@@ -354,16 +354,28 @@ def _worker(reason: str) -> None:
             _state["running"] = False
             _state["pending"] = False
             _state["reason"] = None
+        # Do not drop the request: another worker owns the rescan lock, so
+        # leave the requirement pending for the next flush to retry.
+        mark_rescan_required(reason)
         log_unified(
             "Navidrome rescan already running in another worker — "
-            "not starting a second one"
+            "will retry after the current rescan"
         )
         return
 
     try:
         while True:
             started = monotonic()
-            _run_once(reason)
+            if not _run_once(reason):
+                with _state_lock:
+                    _state["running"] = False
+                    _state["pending"] = False
+                    _state["reason"] = None
+                mark_rescan_required(reason)
+                log_unified(
+                    "Navidrome rescan did not complete — retry marker restored"
+                )
+                return
             with _state_lock:
                 if not _state["pending"]:
                     _state["running"] = False
@@ -396,6 +408,7 @@ def _worker(reason: str) -> None:
             _state["running"] = False
             _state["pending"] = False
             _state["reason"] = None
+        mark_rescan_required(reason)
         raise
     finally:
         _release_rescan_lock(_lock_conn)

@@ -207,7 +207,11 @@ def api_scan_resume_options():
 def api_recent_scans():
     """Return latest album scan events for dashboard refresh."""
     try:
-        limit = min(request.args.get("limit", 100, type=int), 100)
+        try:
+            raw_limit = request.args.get("limit", 100, type=int)
+            limit = 100 if raw_limit is None else max(1, min(int(raw_limit), 100))
+        except (TypeError, ValueError):
+            limit = 100
 
         from services.scanning.scan_history_service import get_recent_album_scans
 
@@ -444,42 +448,56 @@ async def api_popularity_run_compat():
         # state complete while the other is still going — which makes a full
         # scan look like it halted mid-letter on the dashboard.
         from services.scanning.pipelines.popularity_pipeline import is_popularity_scan_active
+        from services.scanning.scan_types import POPULARITY_FAMILY, runtime_key_for
+
+        # An alive worker owned by THIS process is authoritative even when a
+        # test/route gate reports the runtime flag false or no DB row remains.
+        for _family_scan_type in POPULARITY_FAMILY:
+            _rt_key = runtime_key_for(_family_scan_type)
+            _rt = get_runtime(_rt_key) if _rt_key else None
+            _owner_thread = _rt.get("thread") if isinstance(_rt, dict) else _rt
+            if is_process_alive(_owner_thread):
+                return jsonify({
+                    "success": False,
+                    "error": "A popularity scan is already running",
+                }), 409
 
         if is_popularity_scan_active():
-            # Self-heal STALE scan-state rows: a crashed scan (daemon thread
-            # died before its finally, or a previous process was killed
-            # mid-scan) can leave ``scan_states.is_running=True`` forever.
-            # ``reset_stale_scan_states`` only runs at startup, so a row that
-            # went stale while the app stayed up blocks EVERY subsequent scan
-            # (dashboard + scheduler) with a phantom "already running".  If no
-            # live worker owns the row, clear it and proceed — otherwise it is
-            # a genuinely active scan and we reject.
+            # Cross-process liveness is the DB heartbeat. A fresh row is a real
+            # scan (possibly in another Hypercorn worker); an old/missing
+            # heartbeat is a stale claim. Release only the claim fields so the
+            # resume checkpoint survives for the next run.
+            from services.scanning.scan_state import clear_progress_file, scan_state_is_live
+
             _live_owner = False
-            for _scan_type in ("popularity_scan", "full_scan"):
-                _state = read_progress_file(get_scan_progress_path(_scan_type))
-                if _state.get("is_running"):
-                    # The in-process runtime registry is authoritative for
-                    # "someone in THIS worker owns it" — a row marked running
-                    # with no live thread is stale.
-                    _rt = get_runtime(_scan_type.replace("_scan", ""))
-                    if _rt is not None:
-                        _owner_thread = _rt.get("thread") if isinstance(_rt, dict) else _rt
-                        if is_process_alive(_owner_thread):
-                            _live_owner = True
-                            break
+            _stale_paths: list[str] = []
+            for _family_scan_type in POPULARITY_FAMILY:
+                _path = get_scan_progress_path(_family_scan_type)
+                _state = read_progress_file(_path)
+                if not _state.get("is_running"):
+                    continue
+                _rt_key = runtime_key_for(_family_scan_type)
+                _rt = get_runtime(_rt_key) if _rt_key else None
+                _owner_thread = _rt.get("thread") if isinstance(_rt, dict) else _rt
+                if is_process_alive(_owner_thread) or scan_state_is_live(_state):
+                    _live_owner = True
+                    break
+                _stale_paths.append(_path)
+
             if _live_owner:
                 return jsonify({
                     "success": False,
                     "error": "A popularity scan is already running",
                 }), 409
-            # No live owner — the DB row is stale.  Reset it so THIS scan
-            # starts cleanly instead of being permanently blocked.
+
             try:
-                for _scan_type in ("popularity_scan", "full_scan"):
-                    _state = read_progress_file(get_scan_progress_path(_scan_type))
-                    if _state.get("is_running"):
-                        clear_progress_file(get_scan_progress_path(_scan_type))
-                log_unified("Cleared stale scan-state rows (phantom 'already running') before starting scan")
+                for _path in _stale_paths:
+                    clear_progress_file(_path)
+                if _stale_paths:
+                    log_unified(
+                        "Released stale popularity scan claim(s) before starting scan "
+                        "(resume checkpoint preserved)"
+                    )
             except Exception:
                 pass
 
@@ -520,6 +538,8 @@ async def api_popularity_run_compat():
                     force_rescan=force,
                     resume_from=resume_from,
                     stage_options=_stage_options,
+                    artist_filter=(str(raw.get("artist") or getattr(params, "artist", "") or "").strip() or None),
+                    album_filter=(str(raw.get("album") or getattr(params, "album", "") or "").strip() or None),
                 )
                 log_unified(f"[POPULARITY] Worker finished mode={mode}")
             except Exception as exc:
@@ -564,6 +584,11 @@ async def api_popularity_run_compat():
 async def api_essentia_run():
     """Start an Essentia mood/genre scan via JSON API."""
     from services.scanning.pipelines.essentia_pipeline import run_essentia_pipeline
+    from services.scanning.scan_start_lock import (
+        release_scan_start_lock,
+        try_acquire_scan_start_lock,
+    )
+    from services.scanning.scan_state import clear_stop_request
 
     with scan_lock:
         if is_runtime_running("essentia_mood"):
@@ -571,16 +596,28 @@ async def api_essentia_run():
                 "success": False,
                 "error": "An Essentia scan is already running",
             }), 409
+        if not try_acquire_scan_start_lock():
+            return jsonify({
+                "success": False,
+                "error": "A scan is already running",
+            }), 409
 
         progress_file = get_scan_progress_path("essentia_mood_scan")
+        clear_stop_request(progress_file)
 
         def _worker():
             try:
                 run_essentia_pipeline(progress_file=progress_file)
             finally:
                 clear_runtime("essentia_mood")
+                release_scan_start_lock()
 
-        thread = run_async(_worker)
+        try:
+            thread = run_async(_worker)
+        except Exception:
+            clear_runtime("essentia_mood")
+            release_scan_start_lock()
+            raise
         set_runtime("essentia_mood", {"thread": thread, "type": "essentia_mood"})
 
     return jsonify({
@@ -597,12 +634,21 @@ async def api_essentia_run():
 async def api_navidrome_import():
     """Start the local Navidrome import pipeline via JSON API."""
     from services.scanning.pipelines.navidrome_pipeline import run_navidrome_import_scan
+    from services.scanning.scan_start_lock import (
+        release_scan_lock,
+        try_acquire_scan_lock,
+    )
 
     data = (await request.get_json(silent=True)) or {}
     mode = str(data.get("mode", "all")).strip().lower() or "all"
 
     with scan_lock:
         if is_runtime_running("navidrome"):
+            return jsonify({
+                "success": False,
+                "error": "A Navidrome import scan is already running",
+            }), 409
+        if not try_acquire_scan_lock("navidrome"):
             return jsonify({
                 "success": False,
                 "error": "A Navidrome import scan is already running",
@@ -615,9 +661,19 @@ async def api_navidrome_import():
                 run_navidrome_import_scan(mode=mode, progress_file=progress_file)
             finally:
                 clear_runtime("navidrome")
+                runtime_state.scan_process_navidrome = None
+                release_scan_lock("navidrome")
 
-        thread = run_async(_worker)
-        set_runtime("navidrome", {"thread": thread, "type": "navidrome"})
+        try:
+            thread = run_async(_worker)
+        except Exception:
+            clear_runtime("navidrome")
+            runtime_state.scan_process_navidrome = None
+            release_scan_lock("navidrome")
+            raise
+        entry = {"thread": thread, "type": "navidrome"}
+        set_runtime("navidrome", entry)
+        runtime_state.scan_process_navidrome = entry
 
     return jsonify({
         "success": True,

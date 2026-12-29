@@ -1270,6 +1270,30 @@ def _album_needs_star_reconcile(tracks: list[dict[str, Any]] | None) -> bool:
     return any(_stars_reconciled_is_false(t.get("stars_reconciled")) for t in tracks)
 
 
+def _mark_tracks_stars_provisional(tracks: list[dict[str, Any]] | None) -> None:
+    """Mark an album's rows as awaiting V2 reconcile without rating it yet."""
+    ids = sorted({
+        str(t.get("track_id") or t.get("id") or "").strip()
+        for t in (tracks or [])
+        if str(t.get("track_id") or t.get("id") or "").strip()
+    })
+    if not ids:
+        return
+    try:
+        from sqlalchemy import bindparam
+
+        with db_session() as session:
+            session.execute(
+                text(
+                    "UPDATE tracks SET stars_reconciled = FALSE "
+                    "WHERE CAST(id AS TEXT) IN :ids"
+                ).bindparams(bindparam("ids", expanding=True)),
+                {"ids": ids},
+            )
+    except Exception as exc:
+        logger.debug("Mark provisional stars failed", count=len(ids), error=str(exc))
+
+
 def _pass_runs_singles(options: dict[str, Any]) -> bool:
     """True when this pass runs the singles block at all.
 
@@ -2624,9 +2648,17 @@ def _album_reference_scores(album_results: list[dict[str, Any]], score_key: str 
     return full
 
 
-def _apply_album_relative_normalization(album_results: list[dict[str, Any]], is_compilation: bool = False) -> int:
+def _apply_album_relative_normalization(
+    album_results: list[dict[str, Any]],
+    is_compilation: bool = False,
+    *,
+    artist_scores_cache: dict[tuple[str, str], list[float]] | None = None,
+) -> int:
     if is_compilation:
-        return _apply_track_artist_relative_normalization(album_results)
+        return _apply_track_artist_relative_normalization(
+            album_results,
+            artist_scores_cache=artist_scores_cache,
+        )
 
     # A SINGLE release has no album distribution to normalise against. Its
     # stars are referenced against the ARTIST catalogue in `_assign_stars`, so
@@ -2685,7 +2717,11 @@ def _apply_album_relative_normalization(album_results: list[dict[str, Any]], is_
     return changed
 
 
-def _apply_track_artist_relative_normalization(album_results: list[dict[str, Any]]) -> int:
+def _apply_track_artist_relative_normalization(
+    album_results: list[dict[str, Any]],
+    *,
+    artist_scores_cache: dict[tuple[str, str], list[float]] | None = None,
+) -> int:
     """Remap each track's score onto its credited artist's catalogue band.
 
     The album under rating is EXCLUDED from that band (see
@@ -2721,7 +2757,9 @@ def _apply_track_artist_relative_normalization(album_results: list[dict[str, Any
     """
     changed = 0
     rows: list[dict[str, Any]] = []
-    artist_scores_cache: dict[str, list[float]] = {}
+    artist_scores_cache: dict[tuple[str, str], list[float]] = (
+        artist_scores_cache if artist_scores_cache is not None else {}
+    )
     album_raw_scores = _album_reference_scores(album_results, score_key="_raw_combined")
     _exclude_album = str(
         (album_results[0].get("album") if album_results else "") or ""
@@ -2739,12 +2777,13 @@ def _apply_track_artist_relative_normalization(album_results: list[dict[str, Any
             continue
 
         primary = strip_featured_artist(track_artist)
-        if primary not in artist_scores_cache:
-            artist_scores_cache[primary] = _load_track_artist_scores(
+        _score_key = (primary, str(_exclude_album or "").strip().casefold())
+        if _score_key not in artist_scores_cache:
+            artist_scores_cache[_score_key] = _load_track_artist_scores(
                 primary, exclude_album=_exclude_album or None
             )
 
-        artist_scores = artist_scores_cache[primary]
+        artist_scores = artist_scores_cache[_score_key]
         if len(artist_scores) >= ALBUM_RELATIVE_MIN_ALBUM_TRACKS:
             remapped = apply_track_artist_relative_popularity(raw, artist_scores)
         else:
@@ -3446,16 +3485,20 @@ def run_scan(
             return {}
         # ⚠️ ALBUM-RELATIVE NORMALIZATION RUNS UNDER V2 TOO. This updates the
         # legacy ``popularity`` column (album-relative) while leaving
-        # ``final_score`` on the catalogue-wide pre-remap blend. The V2 early
-        # return below used to skip it, so under V2 its reader in the report/UI
-        # saw ``raw_score == final_score == popularity`` and looked unnormalised.
-        try:
-            _apply_album_relative_normalization(
-                album_results,
-                is_compilation=(is_compilation or is_va_compilation),
-            )
-        except Exception as exc:
-            logger.debug("Album-relative normalization failed", error=str(exc))
+        # ``final_score`` on the catalogue-wide pre-remap blend. Run it on the
+        # per-album pass only; the artist-boundary reconcile pass has already
+        # applied it and must not repeat the writes under V2.
+        if not reconciled:
+            try:
+                _apply_album_relative_normalization(
+                    album_results,
+                    is_compilation=(is_compilation or is_va_compilation),
+                    artist_scores_cache=options.setdefault(
+                        "_track_artist_scores_cache", {}
+                    ),
+                )
+            except Exception as exc:
+                logger.debug("Album-relative normalization failed", error=str(exc))
         # Rating Engine V2 owns the final stars. Running V1's provisional and
         # reconciled passes first was wasted work and produced contradictory
         # V1 demotion logs before V2 overwrote them at finalise.
@@ -3470,59 +3513,29 @@ def run_scan(
             # unreadable config must keep V1 OUT, not let it take over.
             _v2_enabled = True
         if _v2_enabled:
-            # ⚠️ PROVISIONAL V2, DON'T RETURN EMPTY. V2's final pass runs only
-            # at the artist boundary, so a full scan of "Various Artists" (~198
-            # albums) leaves completed albums with NO stars until the whole
-            # artist finishes. Rate this album now against the whole library.
-            #
-            # ⚠️ VA compilations are FINAL here: each compilation is its own
-            # complete set and has no artist-level catalogue context to
-            # reconcile. Only regular artists need the boundary reconcile.
+            # V2 is catalogue-global: do NOT run the whole-library evaluation
+            # once per album batch. Record the album as awaiting the boundary
+            # pass (finalise_scan applies once for an artist/VA scope; a full
+            # scan defers all applies to its end). Mark the rows provisional so
+            # an interrupted scan is forced to reconcile them next time.
             if album and provisional and not reconciled:
-                _is_va_artist = str(artist or "").strip().casefold() in {
-                    "various artists", "variousartist", "va",
-                }
-                _is_va_final = bool(is_va_compilation or _is_va_artist)
+                _pending_by_artist = options.setdefault(
+                    "_rating_v2_pending_albums", {}
+                )
+                _pending = _pending_by_artist.setdefault(artist, [])
+                if album not in _pending:
+                    _pending.append(album)
                 try:
-                    from services.popularity.rating_v2.service import run_rating_v2
+                    from services.popularity.scan_scope import (
+                        mark_rating_v2_pending,
+                        rating_v2_deferred,
+                    )
 
-                    # V2 rates the whole library for cohort/percentile context.
-                    # Calling it per album made a 197-album VA scan do 197
-                    # full-catalogue passes (~20s CPU + a full row load each).
-                    # Batch several albums per pass; finalise flushes the tail.
-                    _pending_by_artist = options.setdefault(
-                        "_rating_v2_pending_albums", {}
-                    )
-                    _pending = _pending_by_artist.setdefault(artist, [])
-                    if album not in _pending:
-                        _pending.append(album)
-                    _v2_batch_size = 8
-                    if len(_pending) >= _v2_batch_size:
-                        _batch = list(_pending)
-                        run_rating_v2(
-                            artist=artist,
-                            albums=_batch,
-                            apply=True,
-                            write_file_tags=False,
-                            sync_navidrome=False,
-                            persist_diagnostics=False,
-                            quiet=True,
-                            reconciled=_is_va_final,
-                        )
-                        _pending_by_artist[artist] = []
-                        log_scan_detail(
-                            f"[RATING_V2] Rated {len(_batch)} album(s) for '{artist}'"
-                            + (
-                                " (compilation — final)"
-                                if _is_va_final
-                                else " (provisional — reconciled at the artist boundary)"
-                            )
-                        )
-                except Exception as exc:
-                    logger.warning(
-                        "Album V2 rating failed",
-                        artist=artist, album=album, error=str(exc),
-                    )
+                    if rating_v2_deferred():
+                        mark_rating_v2_pending(artist, album)
+                except Exception:
+                    pass
+                _mark_tracks_stars_provisional(album_results)
             return {}
 
         _artist_results = _artist_scan_results.get(artist, [])
@@ -5477,7 +5490,14 @@ def run_scan(
                         calculate_album_stats as _calculate_album_stats_once,
                     )
 
-                    _, _, _album_pop_values = _calculate_album_stats_once(None, artist, album)
+                    try:
+                        _, _, _album_pop_values = _calculate_album_stats_once(
+                            None, artist, album, track_dicts
+                        )
+                    except TypeError:
+                        _, _, _album_pop_values = _calculate_album_stats_once(
+                            None, artist, album
+                        )
                     _album_popularity_override = list(_album_pop_values or [])
                 except Exception as _album_stats_exc:
                     logger.debug(

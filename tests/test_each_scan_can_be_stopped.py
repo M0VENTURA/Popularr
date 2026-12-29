@@ -85,12 +85,16 @@ class TestTheEndpointRefusesWhatItCannotDo:
             "a refused stop must say so rather than returning success"
         )
 
-    def test_it_clears_runtime_so_the_next_start_is_not_blocked(self) -> None:
-        """The reference to the finished thread must go, like stop-all does."""
+    def test_runtime_ownership_is_kept_until_the_worker_exits(self) -> None:
+        """Stopping must not make a still-writing worker look idle."""
         import inspect
 
         source = inspect.getsource(control.scan_stop_one)
-        assert "clear_runtime" in source
+        assert "clear_runtime" not in source, (
+            "stop-one must keep runtime ownership until the worker's finally "
+            "block exits; clearing eager made preflight see an idle scan and "
+            "launch a second one"
+        )
 
 
 class TestTheDashboardOffersIt:

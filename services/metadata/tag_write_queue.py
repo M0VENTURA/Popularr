@@ -110,6 +110,7 @@ def _serve(key: tuple[str, str]) -> None:
 
 
 def _serve_loop(key: tuple[str, str]) -> None:
+    _handoff = False
     try:
         while True:
             with _lock:
@@ -160,8 +161,27 @@ def _serve_loop(key: tuple[str, str]) -> None:
             _record_completion(entry)
     finally:
         with _lock:
-            _pending.pop(key, None)
-            _threads.pop(key, None)
+            if _threads.get(key) is threading.current_thread():
+                _threads.pop(key, None)
+                # Only discard the key if there is no newer payload waiting.
+                # An unexpected exit while a coalesced replacement is pending
+                # must hand that payload to a fresh thread, not silently drop
+                # the newest writes.
+                if _pending.get(key) is None:
+                    _pending.pop(key, None)
+                else:
+                    _handoff = True
+    if _handoff:
+        with _lock:
+            if _pending.get(key) is not None and _threads.get(key) is None:
+                new_thread = threading.Thread(
+                    target=_serve,
+                    args=(key,),
+                    name="tag-write",
+                    daemon=True,
+                )
+                _threads[key] = new_thread
+                new_thread.start()
 
 
 def enqueue_tag_tracks(

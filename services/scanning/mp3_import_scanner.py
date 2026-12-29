@@ -20,6 +20,7 @@ Architecture:
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -30,8 +31,11 @@ from db.engine import db_session
 from helpers.metadata_reader import read_mp3_metadata
 from helpers.logging_config import log_unified
 from services.scanning.scan_state import (
+    clear_scan_checkpoint,
     get_scan_progress_path,
+    load_scan_checkpoint,
     read_progress_file,
+    save_artist_scan_checkpoint,
     write_progress_with_current_artist,
 )
 
@@ -114,6 +118,16 @@ class MP3ImportScanner:
         self.dry_run = dry_run
         self.verbose = verbose
         self.mode = mode
+        try:
+            from services.infrastructure.filesystem_service import resolve_music_dir
+
+            self.music_root = directory or resolve_music_dir() or "/music"
+        except Exception:
+            self.music_root = directory or os.environ.get("MUSIC_FOLDER") or os.environ.get("MUSIC_ROOT") or "/music"
+        self._stop_checked_at = 0.0
+        self._stop_cached = False
+        checkpoint = load_scan_checkpoint(_progress_path())
+        self._resume_file = str(checkpoint.get("last_scanned_file") or "")
 
         # Running totals
         self.total_files = 0
@@ -123,6 +137,7 @@ class MP3ImportScanner:
         self.skipped = 0
         self.errors = 0
         self.start_time: datetime | None = None
+        self._stopped = False
 
     # ------------------------------------------------------------------
     # Public API
@@ -148,12 +163,35 @@ class MP3ImportScanner:
             return self._results(success=False, error=str(exc))
 
         elapsed = (datetime.now() - self.start_time).total_seconds()
-        _write_progress(False, status="complete")
+        if self._stopped:
+            _write_progress(False, status="stopped")
+        else:
+            clear_scan_checkpoint(_progress_path())
+            _write_progress(False, status="complete")
         log_unified(
             f"MP3 import done: {self.processed} processed, {self.imported} imported, "
             f"{self.matched} matched, {self.skipped} skipped, {self.errors} errors in {elapsed:.1f}s"
         )
         return self._results(success=True, elapsed=elapsed)
+
+    def _should_stop(self) -> bool:
+        """Throttled stop check — avoids opening a DB session for every file."""
+        now = time.monotonic()
+        if now - getattr(self, "_stop_checked_at", 0.0) < 1.0:
+            return bool(getattr(self, "_stop_cached", False))
+        self._stop_checked_at = now
+        self._stop_cached = bool(_stop_requested())
+        return self._stop_cached
+
+    def _save_checkpoint(self, file_path: str) -> None:
+        try:
+            save_artist_scan_checkpoint(
+                "__mp3_import__",
+                checkpoint_path=_progress_path(),
+                extra={"last_scanned_file": file_path},
+            )
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Mode: database — read file paths from tracks table
@@ -170,8 +208,18 @@ class MP3ImportScanner:
         if not rows:
             return
 
+        _resume_skip = bool(getattr(self, "_resume_file", ""))
+        if _resume_skip and not any(
+            str(row[1]) == getattr(self, "_resume_file", "") for row in rows
+        ):
+            _resume_skip = False
         for idx, (track_id, file_path, db_artist, db_title, db_album) in enumerate(rows, 1):
-            if _stop_requested():
+            if _resume_skip:
+                if str(file_path) == getattr(self, "_resume_file", ""):
+                    _resume_skip = False
+                continue
+            if self._should_stop():
+                self._stopped = True
                 log_unified("Graceful stop requested — aborting scan")
                 break
 
@@ -179,6 +227,7 @@ class MP3ImportScanner:
 
             if idx % 50 == 0:
                 logger.debug("Progress", processed=idx, total=self.total_files)
+                self._save_checkpoint(str(file_path))
                 _write_progress(
                     True,
                     processed=self.processed,
@@ -188,6 +237,38 @@ class MP3ImportScanner:
                     skipped=self.skipped,
                     errors=self.errors,
                 )
+
+    def _update_track_from_file(
+        self,
+        track_id: str,
+        file_path: str,
+        db_artist: str,
+        db_title: str,
+        db_album: str,
+    ) -> None:
+        """Read one database-listed file and update its row from tags."""
+        try:
+            from services.metadata.tag_file_service import resolve_music_file_path
+
+            resolved = resolve_music_file_path(str(file_path or "")) or str(file_path or "")
+        except Exception:
+            resolved = str(file_path or "")
+        if not resolved or not os.path.exists(resolved):
+            self.skipped += 1
+            return
+        try:
+            metadata = read_mp3_metadata(resolved) or {}
+        except Exception as exc:
+            self.errors += 1
+            logger.warning("Error reading file", file=resolved, error=str(exc))
+            return
+        if not metadata.get("title") and not metadata.get("artist"):
+            self.skipped += 1
+            return
+        self.processed += 1
+        self.matched += 1
+        if not self.dry_run:
+            self._update_track_row(track_id, resolved, metadata)
 
     def _load_database_tracks(self) -> list[tuple]:
         """Return (id, file_path, artist, title, album) for tracks with files."""
@@ -211,7 +292,7 @@ class MP3ImportScanner:
 
     def _scan_directory(self) -> None:
         """Walk *directory* and import every audio file found."""
-        root = self.directory or "/music"
+        root = self.music_root
         if not os.path.isdir(root):
             raise NotADirectoryError(f"Directory not found: {root}")
 
@@ -228,8 +309,16 @@ class MP3ImportScanner:
         if not audio_files:
             return
 
+        _resume_skip = bool(getattr(self, "_resume_file", ""))
+        if _resume_skip and getattr(self, "_resume_file", "") not in audio_files:
+            _resume_skip = False
         for idx, file_path in enumerate(audio_files, 1):
-            if _stop_requested():
+            if _resume_skip:
+                if file_path == getattr(self, "_resume_file", ""):
+                    _resume_skip = False
+                continue
+            if self._should_stop():
+                self._stopped = True
                 log_unified("Graceful stop requested — aborting scan")
                 break
 
@@ -237,6 +326,7 @@ class MP3ImportScanner:
 
             if idx % 10 == 0:
                 logger.debug("Progress", processed=idx, total=self.total_files)
+                self._save_checkpoint(file_path)
                 _write_progress(
                     True,
                     current_file=os.path.basename(file_path),
@@ -363,34 +453,47 @@ class MP3ImportScanner:
 
     def _update_track_row(self, track_id: str, file_path: str, meta: dict[str, Any]) -> None:
         """Update an existing track with fresh metadata from the file."""
+        def _clean(key: str) -> str | None:
+            value = meta.get(key)
+            if value is None:
+                return None
+            text_value = str(value).strip()
+            return text_value or None
+
         with db_session() as session:
             session.execute(
                 text("""
                     UPDATE tracks
                        SET file_path        = COALESCE(:file_path, file_path),
-                           album_artist     = COALESCE(:album_artist, album_artist),
+                           title            = COALESCE(NULLIF(:title, ''), title),
+                           artist           = COALESCE(NULLIF(:artist, ''), artist),
+                           album            = COALESCE(NULLIF(:album, ''), album),
+                           album_artist     = COALESCE(NULLIF(:album_artist, ''), album_artist),
                            track_number     = COALESCE(:track_number, track_number),
                            disc_number      = COALESCE(:disc_number, disc_number),
                            year             = COALESCE(:year, year),
-                           genres           = COALESCE(:genres, genres),
-                           comment          = COALESCE(:comment, comment),
+                           genres           = COALESCE(NULLIF(:genres, ''), genres),
+                           comment          = COALESCE(NULLIF(:comment, ''), comment),
                            bpm              = COALESCE(:bpm, bpm),
-                           composer         = COALESCE(:composer, composer),
-                           isrc             = COALESCE(:isrc, isrc),
+                           composer         = COALESCE(NULLIF(:composer, ''), composer),
+                           isrc             = COALESCE(NULLIF(:isrc, ''), isrc),
                            last_scanned     = CURRENT_TIMESTAMP
                      WHERE id = :id
                     """),
                 {
                     "file_path": file_path,
-                    "album_artist": meta.get("album_artist"),
+                    "title": _clean("title"),
+                    "artist": _clean("artist"),
+                    "album": _clean("album"),
+                    "album_artist": _clean("album_artist"),
                     "track_number": meta.get("track_number"),
                     "disc_number": meta.get("disc_number"),
                     "year": meta.get("date"),
-                    "genres": meta.get("genre", ""),
-                    "comment": meta.get("comment", ""),
+                    "genres": _clean("genre"),
+                    "comment": _clean("comment"),
                     "bpm": meta.get("bpm"),
-                    "composer": meta.get("composer"),
-                    "isrc": meta.get("isrc"),
+                    "composer": _clean("composer"),
+                    "isrc": _clean("isrc"),
                     "id": track_id,
                 },
             )

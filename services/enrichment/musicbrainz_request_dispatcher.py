@@ -263,6 +263,14 @@ def process_next_request(client=None) -> bool:
     priority = int(row.get("priority") or 3)
     if priority > 1:
         try:
+            from services.musicbrainz_priority import foreground_scope_active
+
+            if foreground_scope_active():
+                _STOP.wait(0.25)
+                return False
+        except Exception:
+            pass
+        try:
             from api_clients.musicbrainz_http import _breaker_open, circuit_remaining_seconds
         except Exception:
             _breaker_open = None  # type: ignore[assignment]
@@ -462,10 +470,23 @@ def submit_and_wait(
         existing and existing.get("request_id") and existing.get("request_id") != request_id
     )
     if joined_existing:
+        # A foreground caller must not wait behind a BACKGROUND row that is
+        # already running; run directly (the shared rate limiter still applies)
+        # instead of joining a long claim.
+        try:
+            _existing_status = str(existing.get("status") or "").lower()
+            _existing_priority = int(existing.get("priority") or 3)
+        except (TypeError, ValueError):
+            _existing_status, _existing_priority = "", 3
+        if priority < _existing_priority and _existing_status == "running":
+            logger.debug(
+                "Foreground MusicBrainz request bypassing a running background row"
+            )
+            return _direct_with_id()
         request_id = str(existing["request_id"])
         owns_request = False
         try:
-            if priority < int(existing.get("priority") or 3):
+            if priority < _existing_priority:
                 repo.promote_request_priority(request_id, priority)
         except Exception:
             pass

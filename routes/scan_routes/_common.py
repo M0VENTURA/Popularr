@@ -203,46 +203,57 @@ def guard_and_launch_popularity_scan(
         pass
 
     with scan_lock:
-        # In-process guard first (cheap).  Then the cross-process guard.
+        # In-process guard first (cheap). The runtime registry is per-worker,
+        # so cross-process liveness comes from the DB heartbeat below.
         if is_runtime_running("popularity"):
             return False
 
-        # Cross-process: if the DB says a scan is running but no LIVE worker in
-        # THIS process owns it, the row is stale (a worker crashed before its
-        # finally, or a previous process was killed mid-scan) — self-heal it so
-        # targeted scans are never permanently blocked by a phantom "already
-        # running" (mirrors the dashboard API path).
         from services.scanning.pipelines.popularity_pipeline import is_popularity_scan_active
-        from services.scanning.runtime_state import get_runtime
+        from services.scanning.runtime_state import get_runtime, is_process_alive
         from services.scanning.scan_state import (
             clear_progress_file,
             get_scan_progress_path,
             read_progress_file,
+            scan_state_is_live,
         )
+        from services.scanning.scan_types import POPULARITY_FAMILY, runtime_key_for
 
+        # A running scan in ANOTHER worker is identified by a fresh DB
+        # heartbeat, not by this process's runtime dict. Rows with no fresh
+        # heartbeat are stale claims: clear only their progress fields while
+        # preserving the resume checkpoint (never delete the whole row).
+        stale_claims: list[str] = []
+        live_owner = False
         if is_popularity_scan_active():
-            _live_owner = False
-            for _scan_type in ("popularity_scan", "full_scan"):
-                _state = read_progress_file(get_scan_progress_path(_scan_type))
-                if _state.get("is_running"):
-                    _rt = get_runtime(_scan_type.replace("_scan", ""))
-                    if _rt is not None:
-                        _owner_thread = _rt.get("thread") if isinstance(_rt, dict) else _rt
-                        if is_process_alive(_owner_thread):
-                            _live_owner = True
-                            break
-            if _live_owner:
+            for _family_scan_type in POPULARITY_FAMILY:
+                _path = get_scan_progress_path(_family_scan_type)
+                _state = read_progress_file(_path)
+                if not _state.get("is_running"):
+                    continue
+                _rt_key = runtime_key_for(_family_scan_type)
+                _rt = get_runtime(_rt_key) if _rt_key else None
+                _owner_thread = _rt.get("thread") if isinstance(_rt, dict) else _rt
+                if is_process_alive(_owner_thread):
+                    live_owner = True
+                    break
+                if scan_state_is_live(_state):
+                    live_owner = True
+                    break
+                stale_claims.append(_path)
+
+            if live_owner:
                 return False
-            # No live owner — the DB row is stale.  Reset it so THIS scan
-            # starts cleanly instead of being permanently blocked.
-            try:
-                for _scan_type in ("popularity_scan", "full_scan"):
-                    _state = read_progress_file(get_scan_progress_path(_scan_type))
-                    if _state.get("is_running"):
-                        clear_progress_file(get_scan_progress_path(_scan_type))
-                log_unified("Cleared stale scan-state rows (phantom 'already running') before starting scan")
-            except Exception:
-                pass
+
+        if stale_claims and not live_owner:
+            for _path in stale_claims:
+                try:
+                    clear_progress_file(_path)
+                except Exception:
+                    pass
+            log_unified(
+                "Released stale popularity scan claim(s) before starting scan "
+                "(resume checkpoint preserved)"
+            )
 
         def _worker() -> None:
             try:
@@ -306,13 +317,25 @@ def guard_and_launch_popularity_scan(
 
                 release_scan_start_lock()
 
-        # ⭐ Cross-PROCESS start lock. The runtime registry above is per worker;
-        # two clicks routed to different hypercorn workers both passed the
-        # checks before either wrote the shared progress row, so both scans ran.
+        # Clean up this worker's runtime only after the worker has finished and
+        # released its shared start lock. Stop routes must not erase runtime
+        # eager: progress/preflight must keep seeing the scan while it winds down.
         from services.scanning.scan_start_lock import try_acquire_scan_start_lock
 
         if not try_acquire_scan_start_lock():
             return False
+
+        # Starting a new scan is the top-level boundary allowed to clear stale
+        # stop flags; inner passes use clear_stop=False and must preserve a
+        # Stop clicked while they are running.
+        try:
+            from services.scanning.scan_state import clear_stop_request
+            from services.scanning.scan_types import POPULARITY_FAMILY
+
+            for _family_type in POPULARITY_FAMILY:
+                clear_stop_request(get_scan_progress_path(_family_type))
+        except Exception:
+            pass
 
         try:
             thread = run_async(_worker)

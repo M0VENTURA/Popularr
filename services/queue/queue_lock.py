@@ -47,7 +47,8 @@ def _pg_advisory_lock(
 
     conn = None
     cursor = None
-    acquired = False
+    acquired: bool | str = False
+    _db_error = False
     for _ in range(max(1, max_attempts)):
         try:
             conn = get_db_connection_raw(reason="advisory_lock")
@@ -74,6 +75,7 @@ def _pg_advisory_lock(
                 break
         except Exception as exc:
             logger.debug("Advisory lock error", error=str(exc))
+            _db_error = True
             if conn is not None:
                 try:
                     conn.close()
@@ -90,9 +92,14 @@ def _pg_advisory_lock(
         time.sleep(interval)
 
     try:
-        yield acquired
+        if _db_error:
+            # A DB failure is not "another worker holds the lock"; report the
+            # error distinctly so callers don't silently skip work forever.
+            yield "error"
+        else:
+            yield acquired
     finally:
-        if acquired and conn is not None:
+        if acquired is True and conn is not None:
             try:
                 if cursor is None:
                     cursor = conn.cursor()

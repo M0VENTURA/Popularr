@@ -19,10 +19,14 @@ import structlog
 from services.popularity import scan_cancellation as _scan_cancellation
 from services.popularity.pipeline import run_popularity_scan
 from helpers.logging_config import log_unified
+from db.repositories.library import get_all_artists
+from services.scanning.pipeline import run_artist_scan_pipeline
 from services.scanning.scan_history_service import record_scan
 
 from services.scanning.scan_state import (
+    clear_scan_checkpoint,
     get_scan_progress_path,
+    save_artist_scan_checkpoint,
     write_progress_with_current_artist,
     is_stop_requested,
 )
@@ -146,6 +150,8 @@ def run_popularity_mode(
     force_rescan: bool = False,
     resume_from: str | None = None,
     stage_options: dict[str, Any] | None = None,
+    artist_filter: str | None = None,
+    album_filter: str | None = None,
 ) -> None:
     """
     Run a popularity-related scan mode.
@@ -159,18 +165,37 @@ def run_popularity_mode(
     """
 
     if mode == "all":
+        # Honour an explicit scope instead of silently scanning the whole
+        # library (the API request accepts artist/album).
+        if artist_filter and album_filter:
+            from services.scanning.pipelines.album_pipeline import run_album_pipeline
+
+            run_album_pipeline(artist_filter, album_filter, force=force_rescan)
+            return
+        if artist_filter:
+            from services.scanning.pipelines.artist_pipeline import run_artist_pipeline
+
+            run_artist_pipeline(artist_filter, force=force_rescan)
+            return
+        if album_filter:
+            run_popularity_scan(
+                force=force_rescan,
+                album_filter=album_filter,
+                progress_file=get_scan_progress_path("popularity_scan"),
+            )
+            return
         # Dashboard "All" = full scan aligned with the artist page: iterate
         # over every artist, running the full artist pipeline (Navidrome
         # import → metadata → combined → essentia) for each, and report
         # progress as % of total artists completed.
-        _run_full_scan_as_artist_pipeline(
-            force=force_rescan,
-            resume_from=resume_from,
-            scan_options=stage_options,
-        )
+        _full_scan_kwargs: dict[str, Any] = {
+            "force": force_rescan,
+            "resume_from": resume_from,
+        }
+        if stage_options is not None:
+            _full_scan_kwargs["scan_options"] = stage_options
+        _run_full_scan_as_artist_pipeline(**_full_scan_kwargs)
         return
-
-    progress_file = progress_file or get_scan_progress_path("popularity_scan")
 
     try:
         scan_type = "popularity_scan"
@@ -182,6 +207,10 @@ def run_popularity_mode(
 
         if resume_from:
             kwargs["resume_from"] = resume_from
+        if artist_filter:
+            kwargs["artist_filter"] = artist_filter
+        if album_filter:
+            kwargs["album_filter"] = album_filter
 
         # Advanced full-scan switches are intentionally carried by every mode:
         # a targeted artist/album run may use the same sheet. Unknown switches
@@ -228,7 +257,7 @@ def run_popularity_mode(
             # runner forces ``_pop_due`` off so a window never refreshes a
             # score that already exists. Progress checkpoints under the same
             # ``popularity_scan`` family as every other non-full mode.
-            scan_type = "popularity_scan"
+            scan_type = "finalise_scan"
             kwargs["singles_only"] = True
             kwargs["finalise_only"] = True
 
@@ -238,6 +267,18 @@ def run_popularity_mode(
                 mode=mode,
             )
             scan_type = "full_scan"
+
+        if not progress_file:
+            progress_file = get_scan_progress_path(
+                {
+                    "metadata_lookup_scan": "metadata_lookup_scan",
+                    "genre_scan": "genre_scan",
+                    "singles_scan": "singles_scan",
+                    "finalise_scan": "finalise_scan",
+                    "popularity_scan": "popularity_scan",
+                    "full_scan": "full_scan",
+                }.get(scan_type, "popularity_scan")
+            )
 
         # ---------------------------------------------------------------------
         # Mark scan start
@@ -351,8 +392,6 @@ def _run_full_scan_as_artist_pipeline(
     scan — the same per-artist pipeline runs for every artist in the library,
     and the footer shows the percentage of total artists completed.
     """
-    from db.repositories.library import get_all_artists
-    from services.scanning.pipeline import run_artist_scan_pipeline
     from services.popularity.stages.load_stage import _artist_key
     from db.engine import (
         DatabaseUnavailable,
@@ -477,6 +516,7 @@ def _run_full_scan_as_artist_pipeline(
             "total_items": total,
             "processed_items": 0,
             "current_stage": "Metadata",
+            "current_item": "Preparing scan",
             # ⭐ CLEAR the PREVIOUS run's abandonment list.
             #
             # ``write_progress_with_current_artist`` MERGES ``extra`` into the
@@ -520,11 +560,12 @@ def _run_full_scan_as_artist_pipeline(
     # plus a full ``sync_playlist_index`` (every server playlist, ~75–82k
     # entries) after EVERY artist — minutes per artist.
     try:
-        from services.popularity.scan_scope import defer_global_playlists
+        from services.popularity.scan_scope import defer_global_playlists, defer_rating_v2
 
         defer_global_playlists()
+        defer_rating_v2()
     except Exception as exc:
-        logger.debug("[FULL_SCAN] Could not defer global playlists", error=str(exc))
+        logger.debug("[FULL_SCAN] Could not defer global playlists/V2", error=str(exc))
 
     try:
         from services.popularity.pipeline import _log_scan_config, _reload_config_before_scan
@@ -576,7 +617,7 @@ def _run_full_scan_as_artist_pipeline(
         )
 
     _all_counts: dict[str, int] = {}
-    if _track_budget > 0:
+    if _track_budget > 0 and artists:
         try:
             from db.repositories.library import get_track_counts_by_artist
 
@@ -983,7 +1024,6 @@ def _run_full_scan_as_artist_pipeline(
             # RESUME from this artist next time (unless restart was requested —
             # restart clears the checkpoint in the route before starting).
             try:
-                from services.scanning.scan_state import save_artist_scan_checkpoint
                 save_artist_scan_checkpoint(artist, progress_file)
             except Exception:
                 pass
@@ -1004,6 +1044,82 @@ def _run_full_scan_as_artist_pipeline(
         # playlist index. A stopped scan's playlists are caught up next run.
         try:
             from services.popularity.scan_scope import resume_global_playlists
+
+            # Rating V2 is catalogue-global. Each artist's finalise pass was
+            # skipped while the deferral was set; run ONE whole-library pass now
+            # before ISRC/playlist reconciliation uses the stars.
+            try:
+                from services.popularity.scan_scope import resume_rating_v2
+
+                _v2_had_pending = resume_rating_v2()
+            except Exception:
+                _v2_had_pending = False
+            if status == "complete" and _v2_had_pending:
+                try:
+                    import time as _v2_time
+
+                    from helpers.config_helpers import (
+                        get_rating_v2_config,
+                        get_star_resync_config,
+                    )
+                    from services.popularity.rating_v2.service import run_rating_v2
+
+                    _v2_cfg = get_rating_v2_config()
+                    if _v2_cfg.get("enabled"):
+                        _apply_cfg = _v2_cfg.get("apply") or {}
+                        _sr_cfg = get_star_resync_config()
+                        _v2_kwargs = {
+                            "apply": True,
+                            "write_file_tags": bool(
+                                _apply_cfg.get(
+                                    "write_file_tags",
+                                    _sr_cfg.get("write_file_tags"),
+                                )
+                            ),
+                            "sync_navidrome": bool(
+                                _apply_cfg.get(
+                                    "sync_navidrome",
+                                    _sr_cfg.get("sync_navidrome"),
+                                )
+                            ),
+                            "config": _v2_cfg,
+                            "persist_diagnostics": bool(
+                                _apply_cfg.get("persist_diagnostics", True)
+                            ),
+                        }
+                        _v2_result: dict[str, Any] = {}
+                        for _attempt in range(3):
+                            _v2_result = run_rating_v2(**_v2_kwargs)
+                            _err = str(
+                                (_v2_result or {}).get("error")
+                                if isinstance(_v2_result, dict)
+                                else ""
+                            )
+                            if not (
+                                isinstance(_v2_result, dict)
+                                and _v2_result.get("ok") is False
+                                and any(
+                                    marker in _err.lower()
+                                    for marker in (
+                                        "another rating writer",
+                                        "catalogue mutation",
+                                        "lock",
+                                    )
+                                )
+                            ):
+                                break
+                            if _attempt < 2:
+                                _v2_time.sleep(1.0 * (_attempt + 1))
+                        log_unified(
+                            "[FULL_SCAN] Rating V2 whole-library pass: "
+                            f"ok={bool((_v2_result or {}).get('ok', True))} "
+                            f"changed={(_v2_result or {}).get('changed', 0)}"
+                        )
+                except Exception as _v2_exc:
+                    logger.warning(
+                        "[FULL_SCAN] Deferred Rating V2 pass failed",
+                        error=str(_v2_exc),
+                    )
 
             # ⚠️ THE ISRC SYNC RUNS BEFORE THE DEFERRAL IS CLEARED.
             #
@@ -1106,7 +1222,6 @@ def _run_full_scan_as_artist_pipeline(
         # from the top (no stale resume point).  A stopped/failed scan keeps it
         # so the next run resumes where it left off.
         try:
-            from services.scanning.scan_state import clear_scan_checkpoint
             if status == "complete":
                 clear_scan_checkpoint(progress_file)
         except Exception:

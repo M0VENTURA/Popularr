@@ -45,7 +45,6 @@ _SETUP_PUBLIC_ENDPOINTS = frozenset({
     "ui.api_setup_save_partial",
     "misc_api.api_essentia_download_status",
     "misc_api.api_essentia_download_models",
-    "scans.api_navidrome_import",
 })
 
 

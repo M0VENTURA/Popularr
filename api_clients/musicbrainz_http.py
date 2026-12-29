@@ -1398,6 +1398,37 @@ class MusicBrainzHttpClient:
                 )
                 
             except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 429:
+                    # Rate limiting is transient overload, not a permanent
+                    # client error. Open/cooldown the breaker and record a drop
+                    # so callers do not cache an empty answer as truth.
+                    _reset_transport_failures()
+                    _retry_after_value = None
+                    try:
+                        from api_clients.http_utils import parse_retry_after
+
+                        _retry_after_value = parse_retry_after(
+                            exc.response.headers.get("Retry-After"), default=None
+                        )
+                    except Exception:
+                        _retry_after_value = None
+                    with _CIRCUIT_LOCK:
+                        _circuit_until, _cooldown, _should_warn, _open_count = (
+                            _open_circuit_locked(
+                                escalate=not foreground,
+                                retry_after=_retry_after_value,
+                            )
+                        )
+                        _circuit_until = _CIRCUIT_OPEN_UNTIL
+                    _publish_local_breaker_open(_circuit_until)
+                    _record_circuit_drop()
+                    logger.warning(
+                        "MusicBrainz rate limited (429). Circuit breaker open.",
+                        endpoint=endpoint,
+                        cooldown_seconds=_cooldown,
+                        open_count=_open_count,
+                    )
+                    return _finish({}, "http_429", status_code=429)
                 if exc.response.status_code in (500, 502, 503, 504):
                     # ⚠️⚠️ DO NOT RETRY HERE — THE TRANSPORT ALREADY DID.
                     #
@@ -1997,17 +2028,24 @@ class MusicBrainzHttpClient:
         if not clean_isrc:
             return []
 
-        cache_key = clean_isrc
+        actual_inc = str(inc or _ISRC_INC_SUPERSET)
+        cache_key = f"{clean_isrc}::{actual_inc}"
         cached = _ISRC_LOOKUP_CACHE.get(cache_key)
         if cached is not None:
             return cached
 
-        params = {"fmt": "json", "inc": _ISRC_INC_SUPERSET}
-        
+        params = {"fmt": "json", "inc": actual_inc}
+
+        clear_last_lookup_outcome()
         payload = self.get(f"isrc/{clean_isrc}", params=params)
+        outcome = str(last_lookup_outcome().get("outcome") or "")
         recordings = payload.get("recordings", []) if isinstance(payload.get("recordings"), list) else []
-        
-        _ISRC_LOOKUP_CACHE.set(cache_key, recordings)
+
+        # Only a real answer may be cached. 5xx/429/breaker/transport drops
+        # return {} and must be retried on the next call instead of turning a
+        # provider outage into a permanent "this ISRC has no recordings".
+        if outcome in {"ok", "cache_304", "not_found", "empty_304"}:
+            _ISRC_LOOKUP_CACHE.set(cache_key, recordings)
         return recordings
 
     def search_recordings_with_genres(self, query: str, limit: int = 25) -> list[dict[str, Any]]:

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import structlog
@@ -46,11 +46,16 @@ def _extract_scan_type(path_or_type: str | None, default: str = "library") -> st
     basename = path_or_type.replace("\\", "/").split("/")[-1]
     
     if basename.endswith("_progress.json"):
-        return basename.replace("_progress.json", "")
-    if basename.endswith("_checkpoint.json"):
-        return basename.replace("_checkpoint.json", "")
-        
-    return basename
+        basename = basename.replace("_progress.json", "")
+    elif basename.endswith("_checkpoint.json"):
+        basename = basename.replace("_checkpoint.json", "")
+
+    try:
+        from services.scanning.scan_types import canonical_scan_type
+
+        return canonical_scan_type(basename, default)
+    except Exception:
+        return basename
 
 # -------------------------------------------------------------------------
 # Progress state helpers
@@ -64,20 +69,44 @@ def read_progress_file(path: str) -> dict[str, Any]:
         if not state:
             return {}
             
-        result = {
+        result: dict[str, Any] = dict(state.extra_data or {})
+        result.update({
             "scan_type": state.scan_type,
             "is_running": state.is_running,
             "status": state.status,
             "stop_requested": state.stop_requested,
             "current_artist": state.current_artist,
-            "last_updated": state.updated_at.isoformat() if state.updated_at else _now()
-        }
-        
-        # Merge arbitrary JSON payload (processed counts, percent complete, etc.)
-        if state.extra_data:
-            result.update(state.extra_data)
-            
+            "last_updated": state.updated_at.isoformat() if state.updated_at else None,
+        })
         return result
+
+def read_progress_states(scan_types: list[str]) -> dict[str, dict[str, Any]]:
+    """Read many scan-state rows in ONE query (progress service / SSE)."""
+    wanted = list(dict.fromkeys(str(t) for t in scan_types if str(t)))
+    if not wanted:
+        return {}
+    try:
+        with db_session() as session:
+            rows = session.query(ScanState).filter(
+                ScanState.scan_type.in_(wanted)
+            ).all()
+            result: dict[str, dict[str, Any]] = {}
+            for state in rows:
+                entry: dict[str, Any] = dict(state.extra_data or {})
+                entry.update({
+                    "scan_type": state.scan_type,
+                    "is_running": state.is_running,
+                    "status": state.status,
+                    "stop_requested": state.stop_requested,
+                    "current_artist": state.current_artist,
+                    "last_updated": state.updated_at.isoformat() if state.updated_at else None,
+                })
+                result[state.scan_type] = entry
+            return result
+    except Exception as exc:
+        logger.debug("Bulk scan-progress read failed", error=str(exc))
+        return {}
+
 
 def write_progress_file(
     path: str,
@@ -102,11 +131,14 @@ def write_progress_with_current_artist(
     
     with db_session() as session:
         state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
+        was_running = bool(state and state.is_running)
         if not state:
             state = ScanState(scan_type=db_scan_type)
             session.add(state)
             
         state.is_running = is_running
+        if is_running and state.stop_requested and status in {"running", "starting"}:
+            status = "stopping"
         state.status = status
         
         # Determine the artist priority — the value MUST be a plain string:
@@ -136,6 +168,11 @@ def write_progress_with_current_artist(
         # Safely preserve and update JSON extra_data without overwriting top-level columns
         current_extra = dict(state.extra_data or {})
         top_level_keys = {"scan_type", "is_running", "status", "stop_requested", "current_artist", "last_updated", "resume_from"}
+        if is_running and (not was_running or not current_extra.get("started_at")):
+            current_extra["started_at"] = _now()
+        current_extra.setdefault("stop_requested", bool(state.stop_requested))
+        if "status" in extra or status != current_extra.get("status"):
+            current_extra["status"] = status
         
         for k, v in extra.items():
             if k not in top_level_keys:
@@ -145,10 +182,85 @@ def write_progress_with_current_artist(
         session.commit()
 
 def clear_progress_file(path: str) -> None:
+    """Clear only the progress fields, keeping resume checkpoints intact."""
     db_scan_type = _extract_scan_type(path)
     with db_session() as session:
-        session.query(ScanState).filter_by(scan_type=db_scan_type).delete()
+        state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
+        if not state:
+            return
+        state.is_running = False
+        state.stop_requested = False
+        state.status = "idle"
+        state.current_artist = None
+        extra = dict(state.extra_data or {})
+        for key in (
+            "status",
+            "message",
+            "error",
+            "current_stage",
+            "current_album",
+            "current_item",
+            "processed_artists",
+            "total_artists",
+            "processed_items",
+            "total_items",
+            "percent_complete",
+            "exit_code",
+            "started_at",
+            "elapsed_seconds",
+            "abandoned_artists",
+        ):
+            extra.pop(key, None)
+        state.extra_data = extra or None
         session.commit()
+
+
+def clear_running_claim(path: str, *, status: str = "stale") -> None:
+    """Release a stale running claim without discarding resume checkpoints."""
+    db_scan_type = _extract_scan_type(path)
+    with db_session() as session:
+        state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
+        if not state:
+            return
+        state.is_running = False
+        state.stop_requested = False
+        state.status = status
+        session.commit()
+
+
+def scan_state_is_live(
+    state: dict[str, Any] | None,
+    *,
+    stale_after_seconds: float = 6 * 60 * 60,
+) -> bool:
+    """True when a scan-state snapshot is running and has a fresh heartbeat.
+
+    Missing timestamps are treated as stale for cross-process liveness: the
+    old in-process ``runtime_state`` check cannot see a scan running in another
+    Hypercorn worker, so a row without evidence of life must not block forever.
+    """
+    if not isinstance(state, dict):
+        return False
+    return bool(state.get("is_running")) and _state_is_fresh(
+        state, stale_after_seconds=stale_after_seconds
+    )
+
+
+def _state_is_fresh(
+    state: dict[str, Any],
+    *,
+    stale_after_seconds: float = 6 * 60 * 60,
+) -> bool:
+    raw = str(state.get("last_updated") or state.get("updated_at") or "").strip()
+    if not raw:
+        return False
+    try:
+        stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)).total_seconds() <= stale_after_seconds
+    except Exception:
+        return False
 
 
 def reset_stale_scan_states() -> int:
@@ -230,10 +342,20 @@ def request_scan_stop(path: str, scan_type: str = "library") -> None:
         if not state:
             state = ScanState(scan_type=db_scan_type)
             session.add(state)
-            
-        state.is_running = False
-        state.status = "stop_requested"
+
+        # Keep is_running true while a running worker is still winding down.
+        # Flipping it off immediately made progress/preflight/safe-shutdown
+        # believe the scan was already gone while it kept writing.
         state.stop_requested = True
+        if bool(state.is_running):
+            state.status = "stopping"
+        else:
+            state.is_running = False
+            state.status = "stop_requested"
+        extra = dict(state.extra_data or {})
+        extra["stop_requested"] = True
+        extra["status"] = state.status
+        state.extra_data = extra
         session.commit()
 
 def is_stop_requested(path: str) -> bool:
@@ -243,7 +365,10 @@ def is_stop_requested(path: str) -> bool:
             state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
             if not state:
                 return False
-            return bool(state.stop_requested) or state.status == "stop_requested"
+            return bool(state.stop_requested) or state.status in {
+                "stop_requested",
+                "stopping",
+            }
     except Exception as exc:
         # FAIL OPEN. This is a control check called between every artist
         # (and every batch); a transient DB blip (Postgres restart, dropped
@@ -285,8 +410,12 @@ def clear_stop_request(path: str) -> None:
         state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
         if state:
             state.stop_requested = False
-            if state.status == "stop_requested":
+            if state.status in {"stop_requested", "stopping"}:
                 state.status = "running" if state.is_running else "idle"
+            extra = dict(state.extra_data or {})
+            extra["stop_requested"] = False
+            extra["status"] = state.status
+            state.extra_data = extra
             session.commit()
 
 # -------------------------------------------------------------------------

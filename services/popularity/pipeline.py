@@ -317,6 +317,7 @@ def run_popularity_scan(
     metadata_only: bool = False,
     progress_file: str | None = None,
     caller_scan_type: str | None = None,
+    clear_stop: bool = True,
     **extra_kwargs: Any,
 ):
     """Run the popularity scan pipeline. Entry point for CLI, WebUI, and scheduler."""
@@ -330,8 +331,10 @@ def run_popularity_scan(
     else:
         log_unified(f"[POPULARITY_PIPELINE] Starting scan (artist={artist_filter or 'ALL'}, verbose={verbose}, force={force})")
 
-    # ✅ CLEAR STALE STOP FLAGS
-    if progress_file:
+    # ONLY a top-level launch clears stale stop flags. Inner artist/album
+    # passes run with clear_stop=False so a Stop clicked during an earlier
+    # pipeline stage is not erased by the next popularity pass.
+    if progress_file and clear_stop:
         try:
             clear_stop_request(progress_file)
         except Exception as e:

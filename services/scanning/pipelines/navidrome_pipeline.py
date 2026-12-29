@@ -466,6 +466,11 @@ def run_navidrome_import_scan(
 
         clear_stop_request(progress_file)
 
+        # Capture the delta watermark at the START of the run. Changes made
+        # while this import is running must be visible to the NEXT delta;
+        # stamping at the end excluded them from both runs.
+        _import_watermark_started_at = datetime.now().isoformat()
+
         write_progress_with_current_artist(
             progress_file,
             "navidrome_scan",
@@ -699,7 +704,7 @@ def run_navidrome_import_scan(
         _run_stats = {"albums_skipped": 0, "albums_reimported": 0, "metadata_conflicts": 0}
 
         def _process_one(artist_name: str, info: dict[str, Any]) -> bool:
-            """Import one artist. Returns True on success."""
+            """Import one artist. Returns True when it completed successfully."""
             if _stop_requested[0] or _db_deferred[0]:
                 return False
 
@@ -707,6 +712,7 @@ def run_navidrome_import_scan(
             if not artist_id:
                 return False
 
+            _artist_ok = True
             try:
                 _artist_result = _import_artist_with_db_wait(
                     lambda: scan_artist_to_db(
@@ -763,6 +769,7 @@ def run_navidrome_import_scan(
                             reason=_reason,
                         )
                     else:
+                        _artist_ok = False
                         _import_success[0] = False
                         logger.warning(
                             "Artist import did not complete — successful-import "
@@ -811,19 +818,21 @@ def run_navidrome_import_scan(
                         "percent_complete": pct,
                     },
                 )
-                save_artist_scan_checkpoint(
-                    artist_name,
-                    checkpoint_path=checkpoint_file,
-                )
-            return True
+            return _artist_ok
 
         if workers > 1 and total > 1:
-            # Parallel mode
+            # Parallel mode. Checkpoint only the CONTIGUOUS completed prefix:
+            # completion order is nondeterministic, so saving whichever artist
+            # finished last could skip a slow/failed earlier artist on resume.
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = {
-                    pool.submit(_process_one, name, info): name
-                    for name, info in artists[start_index:]
+                    pool.submit(_process_one, name, info): (idx, name)
+                    for idx, (name, info) in enumerate(
+                        artists[start_index:], start=start_index
+                    )
                 }
+                _completed_indices: set[int] = set()
+                _next_checkpoint_idx = start_index
                 for future in concurrent.futures.as_completed(futures):
                     if is_stop_requested(progress_file):
                         _stop_requested[0] = True
@@ -836,13 +845,28 @@ def run_navidrome_import_scan(
                         for f in futures:
                             if not f.running():
                                 f.cancel()
+                    _artist_ok = False
                     try:
-                        future.result()
+                        _artist_ok = bool(future.result())
                     except concurrent.futures.CancelledError:
                         continue
                     except Exception as exc:
                         _import_success[0] = False
                         logger.error("Artist import failed", error=str(exc))
+                    if not _artist_ok and not (
+                        _db_deferred[0] or _cancelled[0] or _stop_requested[0]
+                    ):
+                        _import_success[0] = False
+                    _idx, _name = futures[future]
+                    if _artist_ok:
+                        _completed_indices.add(_idx)
+                        while _next_checkpoint_idx in _completed_indices:
+                            save_artist_scan_checkpoint(
+                                artists[_next_checkpoint_idx][0],
+                                checkpoint_path=checkpoint_file,
+                            )
+                            _completed_indices.discard(_next_checkpoint_idx)
+                            _next_checkpoint_idx += 1
         else:
             # Serial mode (resume or forced)
             for index, (artist_name, info) in enumerate(
@@ -853,7 +877,20 @@ def run_navidrome_import_scan(
                     _cancelled[0] = True
                     break
                 try:
-                    _process_one(artist_name, info)
+                    _artist_ok = bool(_process_one(artist_name, info))
+                    if _artist_ok:
+                        save_artist_scan_checkpoint(
+                            artist_name,
+                            checkpoint_path=checkpoint_file,
+                        )
+                    else:
+                        if not (_db_deferred[0] or _cancelled[0]):
+                            _import_success[0] = False
+                        logger.error(
+                            "Artist import did not complete — stopping before later artists",
+                            artist=artist_name,
+                        )
+                        break
                 except Exception as exc:
                     # ONE artist's genuine failure makes the run PARTIAL, not
                     # FAILED: the other artists imported successfully.
@@ -863,6 +900,7 @@ def run_navidrome_import_scan(
                         artist=artist_name,
                         error=str(exc),
                     )
+                    break
                 if _db_deferred[0]:
                     break
 
@@ -963,7 +1001,7 @@ def run_navidrome_import_scan(
                 # fails/defer, which made every run re-read the same delta
                 # window forever. The server scan timestamp is still stored for
                 # the unchanged-skip check.
-                marker_extra["last_import_watermark_at"] = datetime.now().isoformat()
+                marker_extra["last_import_watermark_at"] = _import_watermark_started_at
                 if current_last_scan is not None:
                     marker_extra["last_navidrome_scan_ts"] = str(current_last_scan)
 

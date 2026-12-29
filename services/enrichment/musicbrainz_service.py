@@ -946,16 +946,29 @@ def _release_group_miss_forget(artist: str, album: str) -> None:
         _RELEASE_GROUP_MISS_CACHE.pop(key, None)
 
 
+_BEST_RELEASE_CACHE_TTL_SECONDS = 6 * 60 * 60
+
+
 def _best_release_cache_get(key: str) -> dict[str, Any] | None:
+    now = time.monotonic()
     with _BEST_RELEASE_LOCK:
         if key not in _BEST_RELEASE_CACHE:
             return None
+        value = _BEST_RELEASE_CACHE[key]
+        cached_at = float(value.get("_cached_at") or 0.0)
+        if cached_at and (now - cached_at) >= _BEST_RELEASE_CACHE_TTL_SECONDS:
+            _BEST_RELEASE_CACHE.pop(key, None)
+            return None
         _BEST_RELEASE_CACHE.move_to_end(key)
-        return _BEST_RELEASE_CACHE[key]
+        result = dict(value)
+        result.pop("_cached_at", None)
+        return result
 
 def _best_release_cache_set(key: str, value: dict[str, Any]) -> None:
+    stored = dict(value)
+    stored["_cached_at"] = time.monotonic()
     with _BEST_RELEASE_LOCK:
-        _BEST_RELEASE_CACHE[key] = value
+        _BEST_RELEASE_CACHE[key] = stored
         _BEST_RELEASE_CACHE.move_to_end(key)
         while len(_BEST_RELEASE_CACHE) > _BEST_RELEASE_CACHE_MAX:
             _BEST_RELEASE_CACHE.popitem(last=False)
@@ -1936,7 +1949,14 @@ class MusicBrainzService:
 
         try:
             outcome = False
+            _search_failed = False
             for candidate in _artist_lookup_candidates(artist):
+                try:
+                    from api_clients import musicbrainz_http as _mb
+
+                    _drops_before = int(_mb.circuit_drop_count() or 0)
+                except Exception:
+                    _drops_before = 0
                 if self._recording_search_has_single_release(title, candidate):
                     outcome = True
                     break
@@ -1947,8 +1967,19 @@ class MusicBrainzService:
                 if self._release_group_has_single_release(title, candidate):
                     outcome = True
                     break
-            with self._mem_lock:
-                self._single_result_cache[result_key] = outcome
+                try:
+                    from api_clients import musicbrainz_http as _mb
+
+                    if (
+                        int(_mb.circuit_drop_count() or 0) != _drops_before
+                        or float(_mb.circuit_remaining_seconds() or 0.0) > 0.0
+                    ):
+                        _search_failed = True
+                except Exception:
+                    pass
+            if outcome or not _search_failed:
+                with self._mem_lock:
+                    self._single_result_cache[result_key] = outcome
             return outcome
         except Exception:
             return False
@@ -2483,6 +2514,12 @@ class MusicBrainzService:
         if not _client_available(self.http):
             return []
 
+        try:
+            from api_clients import musicbrainz_http as _mb
+
+            _drops_before = int(_mb.circuit_drop_count() or 0)
+        except Exception:
+            _drops_before = 0
         groups = _call_with_heartbeat(
             "single.release_group_artist_fallback",
             self.http.search_release_groups,
@@ -2491,8 +2528,18 @@ class MusicBrainzService:
             log_context={"artist": artist},
         ) or []
         groups = [group for group in groups if isinstance(group, dict)]
-        with self._mem_lock:
-            self._artist_singles_cache[key] = groups
+        try:
+            from api_clients import musicbrainz_http as _mb
+
+            _clean = (
+                int(_mb.circuit_drop_count() or 0) == _drops_before
+                and float(_mb.circuit_remaining_seconds() or 0.0) <= 0.0
+            )
+        except Exception:
+            _clean = True
+        if _clean:
+            with self._mem_lock:
+                self._artist_singles_cache[key] = groups
         return groups
 
     def _release_group_has_single_release(self, title: str, artist: str) -> bool:
@@ -3490,6 +3537,12 @@ def _browse_group_releases(release_group_mbid: str, section: str) -> list[dict[s
     cached = _best_release_cache_get(cache_key)
     if cached is not None:
         return list(cached.get("releases") or [])
+    try:
+        from api_clients import musicbrainz_http as _mb
+
+        _drops_before = int(_mb.circuit_drop_count() or 0)
+    except Exception:
+        _drops_before = 0
     raw = _call_with_heartbeat(
         section,
         get_shared_mb_client().browse_releases_for_group,
@@ -3499,7 +3552,17 @@ def _browse_group_releases(release_group_mbid: str, section: str) -> list[dict[s
         log_context={"release_group_mbid": release_group_mbid},
     ) or []
     releases = [_release_summary(release) for release in raw if isinstance(release, dict)]
-    _best_release_cache_set(cache_key, {"releases": releases})
+    try:
+        from api_clients import musicbrainz_http as _mb
+
+        _clean = (
+            int(_mb.circuit_drop_count() or 0) == _drops_before
+            and float(_mb.circuit_remaining_seconds() or 0.0) <= 0.0
+        )
+    except Exception:
+        _clean = True
+    if _clean:
+        _best_release_cache_set(cache_key, {"releases": releases})
     return releases
 
 

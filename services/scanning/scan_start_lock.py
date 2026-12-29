@@ -20,6 +20,7 @@ from typing import Any
 _LOCK_NAME = "popularr_scan_active.lock"
 _handles: dict[str, Any] = {}
 _guard = threading.Lock()
+_DEFAULT_LOCK = "global"
 
 
 def _lock_dir() -> str:
@@ -31,16 +32,21 @@ def _lock_dir() -> str:
     return tempfile.gettempdir()
 
 
-def _lock_path() -> str:
-    return os.path.join(_lock_dir(), _LOCK_NAME)
+def _lock_path(name: str = _DEFAULT_LOCK) -> str:
+    if name == _DEFAULT_LOCK:
+        filename = _LOCK_NAME
+    else:
+        filename = f"popularr_scan_{name}.lock"
+    return os.path.join(_lock_dir(), filename)
 
 
-def try_acquire_scan_start_lock() -> bool:
-    """Try to become THE running scan. False means another process owns it."""
+def try_acquire_scan_lock(name: str = _DEFAULT_LOCK) -> bool:
+    """Try to acquire one named scan-family lock; False means it is held."""
+    name = str(name or _DEFAULT_LOCK)
     with _guard:
-        if _handles:
+        if name in _handles:
             return False
-        path = _lock_path()
+        path = _lock_path(name)
         try:
             fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
         except OSError:
@@ -63,14 +69,15 @@ def try_acquire_scan_start_lock() -> bool:
             except OSError:
                 pass
             return False
-        _handles["fd"] = fd
+        _handles[name] = fd
         return True
 
 
-def release_scan_start_lock() -> None:
-    """Release the cross-process scan lock. Safe to call more than once."""
+def release_scan_lock(name: str = _DEFAULT_LOCK) -> None:
+    """Release one named scan-family lock. Safe to call more than once."""
+    name = str(name or _DEFAULT_LOCK)
     with _guard:
-        fd = _handles.pop("fd", None)
+        fd = _handles.pop(name, None)
         if fd is None:
             return
         try:
@@ -89,3 +96,13 @@ def release_scan_start_lock() -> None:
             os.close(fd)
         except OSError:
             pass
+
+
+def try_acquire_scan_start_lock() -> bool:
+    """Try to become THE running global scan. False if another holds it."""
+    return try_acquire_scan_lock(_DEFAULT_LOCK)
+
+
+def release_scan_start_lock() -> None:
+    """Release the global cross-process scan lock."""
+    release_scan_lock(_DEFAULT_LOCK)

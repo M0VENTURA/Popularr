@@ -264,6 +264,7 @@ def run_album_pipeline(
             artist_filter=artist_name,
             album_filter=album_name,
             progress_file="popularity_scan",
+            clear_stop=False,
             **(scan_options or {}),
         )
 

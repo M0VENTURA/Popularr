@@ -114,6 +114,8 @@ from services.popularity.popularity_cache_policy import (
 )
 
 logger = structlog.get_logger(__name__)
+_LASTFM_CLIENTS: dict[tuple[str, int], Any] = {}
+_LASTFM_CLIENT_LOCK = threading.Lock()
 
 _SOURCE_LABELS = {
     "discogs": "Discogs",
@@ -1252,6 +1254,17 @@ def _fallback_recording_mbid(fallback: dict[str, Any], current: str) -> str:
     if len(mbids) == 1 and mbids[0] != str(current or ""):
         return mbids[0]
     return str(current or "")
+
+
+def _shared_lastfm_client(api_key: str) -> Any:
+    """Reuse one LastFmClient per API key (and client class) so album caches survive."""
+    key = (str(api_key or ""), id(LastFmClient))
+    with _LASTFM_CLIENT_LOCK:
+        client = _LASTFM_CLIENTS.get(key)
+        if client is None:
+            client = LastFmClient(api_key)
+            _LASTFM_CLIENTS[key] = client
+        return client
 
 
 def _score_track_popularity(
@@ -2997,7 +3010,7 @@ def process_track(
                             # place a "disable" must actually disable.
                             _lf_enabled = _lf_cfg.get("enabled", True)
                             if _lf_api_key and _lf_enabled:
-                                lf = LastFmClient(_lf_api_key)
+                                lf = _shared_lastfm_client(_lf_api_key)
                                 agg = get_aggregated_lastfm_popularity(
                                     artist,
                                     _perf_title,
@@ -3120,7 +3133,7 @@ def process_track(
                         from helpers.config_helpers import get_config as _get_cfg2
                         _lf_key2 = (_get_cfg2().get("api_integrations", {}).get("lastfm", {}) or {}).get("api_key", "") or ""
                         if _lf_key2:
-                            _lf2 = LastFmClient(_lf_key2)
+                            _lf2 = _shared_lastfm_client(_lf_key2)
                             _search_agg = get_search_aggregated_lastfm_popularity(
                                 artist, _perf_title, lastfm_client=_lf2,
                                 is_live_release=_provider_live,
@@ -3259,6 +3272,8 @@ def process_track(
                                 if isinstance(lb_result, dict) and lb_result:
                                     listenbrainz_listens = _as_int(lb_result.get("total_listen_count") or 0)
                                     listenbrainz_users = _as_int(lb_result.get("total_user_count") or 0)
+                                else:
+                                    _lb_source = "error"
                                 # An empty answer keeps the stored counts.
 
                                 # ⚠️ A recording MBID can be a compilation-only
@@ -3563,7 +3578,7 @@ def process_track(
                 # consent. Single detection must stop calling Last.fm when it is
                 # switched off in Config.
                 if _lf_key and _lf_block.get("enabled", True):
-                    sd_lastfm_client = LastFmClient(_lf_key)
+                    sd_lastfm_client = _shared_lastfm_client(_lf_key)
             except Exception:
                 sd_lastfm_client = None
 

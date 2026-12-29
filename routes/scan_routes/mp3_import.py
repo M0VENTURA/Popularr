@@ -45,6 +45,15 @@ async def scan_mp3_import():
             await flash("MP3 metadata import scan is already running", "warning")
             return redirect(url_for("ui.dashboard"))
 
+        from services.scanning.scan_start_lock import (
+            release_scan_start_lock,
+            try_acquire_scan_start_lock,
+        )
+
+        if not try_acquire_scan_start_lock():
+            await flash("A scan is already running", "warning")
+            return redirect(url_for("ui.dashboard"))
+
         clear_stop_request(progress_file)
 
         def _worker():
@@ -55,8 +64,14 @@ async def scan_mp3_import():
                 )
             finally:
                 clear_runtime("mp3_import")
+                release_scan_start_lock()
 
-        thread = run_async(_worker)
+        try:
+            thread = run_async(_worker)
+        except Exception:
+            clear_runtime("mp3_import")
+            release_scan_start_lock()
+            raise
         set_runtime("mp3_import", {"thread": thread, "type": "mp3_import"})
 
     await flash("MP3 metadata import scan started", "success")
@@ -71,6 +86,6 @@ async def scan_stop_mp3_import():
         "mp3_import",
     )
 
-    clear_runtime("mp3_import")
+    # Runtime ownership clears in the worker's finally block after it exits.
 
     return await stop_response("MP3 import scan stop requested")

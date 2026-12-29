@@ -298,7 +298,7 @@ class TestOrchestratorOwnsTheRebuild:
         scope.reset()
         order: list[str] = []
 
-        def _run_artist(artist, force=False, progress_callback=None):
+        def _run_artist(artist, force=False, progress_callback=None, **kwargs):
             order.append(f"artist:{artist}")
 
         monkeypatch.setattr(

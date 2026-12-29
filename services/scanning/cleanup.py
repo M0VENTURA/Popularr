@@ -247,10 +247,28 @@ def cleanup_stale_artist_tracks_if_needed(
         log_unified(f"Navidrome Import - {artist_name} - Removed {removed} stale track(s) no longer in library")
 
 
-def cleanup_empty_artist_dirs(*, artist_name: str, canonical_artist_name: str) -> None:
+def cleanup_empty_artist_dirs(
+    *,
+    artist_name: str,
+    canonical_artist_name: str,
+    allow_cleanup: bool = True,
+) -> None:
     """Remove empty album directories under the artist folder."""
+    if not allow_cleanup:
+        logger.debug(
+            "Empty-directory cleanup skipped — import is not a verified full reconciliation",
+            artist=artist_name,
+        )
+        return
     try:
-        music_root = os.environ.get("MUSIC_FOLDER") or os.environ.get("MUSIC_ROOT") or "/music"
+        try:
+            from services.infrastructure.filesystem_service import resolve_music_dir
+
+            music_root = resolve_music_dir()
+        except Exception:
+            music_root = ""
+        if not music_root:
+            music_root = os.environ.get("MUSIC_FOLDER") or os.environ.get("MUSIC_ROOT") or "/music"
         artist_dir = os.path.join(music_root, canonical_artist_name)
         if not os.path.isdir(artist_dir):
             return

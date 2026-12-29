@@ -333,6 +333,21 @@ def release_foreground_scope(token: str, *, grace_seconds: float = 0.0) -> None:
             _write_state(path, state)
 
 
+def foreground_scope_active() -> bool:
+    """True while any browser/foreground request lease is live."""
+    path = state_file_path()
+    with _shared_file_lock(path + ".lock") as acquired:
+        if not acquired:
+            return False
+        now = time.time()
+        state = _read_state(path)
+        _prune_state(state, now)
+        return any(
+            isinstance(entry, dict) and float(entry.get("expires") or 0.0) > now
+            for entry in (state.get("foreground") or {}).values()
+        )
+
+
 def acquire_turn(
     priority: int,
     *,

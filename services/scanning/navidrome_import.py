@@ -1134,6 +1134,7 @@ def scan_artist_to_db(
         _adopted_ids = False
         _metadata_conflict_count = 0
         _ambiguous_old_ids: set[str] = set()
+        _failed_album_names: list[str] = []
 
         # The import preamble below is silent by design (it only logs when it
         # actually changes rows), so a large catalogue made the dashboard show
@@ -1960,6 +1961,7 @@ def scan_artist_to_db(
                     f"{_album_label}: {len(_album_payloads)} track(s) written"
                 )
             else:
+                _failed_album_names.append(album_name)
                 log_unified(
                     f"{_album_label}: {len(_album_payloads)} track(s) NOT written "
                     "(database refused the batch)"
@@ -1975,7 +1977,8 @@ def scan_artist_to_db(
             if _bulk_ok:
                 try:
                     from services.metadata.album_release_unify_service import (
-                        unify_album_release_identity,
+                        apply_album_release_identity,
+                        plan_album_release_identity,
                     )
 
                     _groups = {
@@ -1991,15 +1994,21 @@ def scan_artist_to_db(
                     if _groups and (
                         len(_release_ids) > 1 or bool(_release_ids & _groups)
                     ):
-                        with _import_write_guard(
-                            "release_unify", artist=artist_name, album=album_name
-                        ) as _lock_ok:
-                            if _lock_ok:
-                                unify_album_release_identity(
-                                    album_artist_value or artist_name,
-                                    album_name,
-                                    release_group_mbid=next(iter(_groups)),
-                                )
+                        # Provider lookups happen OUTSIDE the mutation lock.
+                        _unify_plan = plan_album_release_identity(
+                            album_artist_value or artist_name,
+                            album_name,
+                            release_group_mbid=next(iter(_groups)),
+                        )
+                        if not _unify_plan.get("skipped"):
+                            with _import_write_guard(
+                                "release_unify", artist=artist_name, album=album_name
+                            ) as _lock_ok:
+                                if _lock_ok:
+                                    apply_album_release_identity(
+                                        _unify_plan,
+                                        write_files=True,
+                                    )
                 except Exception as exc:
                     logger.debug(
                         "[NAVIDROME_SCAN] Release identity unify skipped",
@@ -2134,6 +2143,7 @@ def scan_artist_to_db(
                     cleanup_empty_artist_dirs(
                         artist_name=artist_name,
                         canonical_artist_name=canonical_artist_name,
+                        allow_cleanup=allow_cleanup,
                     )
 
         if diff_mode and _album_loop_completed:
@@ -2198,21 +2208,35 @@ def scan_artist_to_db(
             )
 
         if diff_mode and changed_album_names is not None:
-            return {
+            _result = {
                 "changed": True,
                 "changed_albums": len(changed_album_names),
                 "metadata_conflicts": _metadata_conflict_count,
                 "albums_skipped": _cached_skip_count + len(_fast_skip_album_ids),
                 "albums_reimported": _albums_reimported,
             }
+            if _failed_album_names:
+                _result.update({
+                    "success": False,
+                    "reason": "album_write_failed",
+                    "failed_albums": sorted(set(_failed_album_names)),
+                })
+            return _result
 
-        return {
+        _result = {
             "changed": True,
             "changed_albums": len(changed_album_names or []),
             "metadata_conflicts": _metadata_conflict_count,
             "albums_skipped": _cached_skip_count + len(_fast_skip_album_ids),
             "albums_reimported": _albums_reimported,
         }
+        if _failed_album_names:
+            _result.update({
+                "success": False,
+                "reason": "album_write_failed",
+                "failed_albums": sorted(set(_failed_album_names)),
+            })
+        return _result
 
     except DatabaseUnavailable:
         logger.debug(

@@ -16,10 +16,12 @@ This replaces legacy:
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 from typing import Any
 
 from services.scanning.scan_state import (
     read_progress_file,
+    read_progress_states,
 )
 
 from helpers.config_helpers import get_state_directory
@@ -35,10 +37,14 @@ SCAN_TYPES = [
     # is the artist-based full-scan progress, not the per-artist sub-pipeline
     # rows (navidrome/popularity/essentia) that flicker underneath it.
     "full_scan",
-    "library_scan",
+    # The legacy library scan reads/writes "library" (not "library_scan").
+    "library",
     "navidrome_scan",
     "popularity_scan",
+    "metadata_lookup_scan",
+    "genre_scan",
     "singles_scan",
+    "finalise_scan",
     "essentia_mood_scan",
     "combined_scan",
     "missing_releases_scan",
@@ -90,6 +96,19 @@ def _as_percent(value: Any) -> float:
     return round(max(0.0, min(100.0, pct)), 3)
 
 
+def _elapsed_seconds(state: dict[str, Any]) -> float | None:
+    started = str(state.get("started_at") or "").strip()
+    if not started:
+        return None
+    try:
+        stamp = datetime.fromisoformat(started.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return max(0.0, round((datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)).total_seconds(), 1))
+    except Exception:
+        return None
+
+
 def _normalise_entry(scan_type: str, state: dict[str, Any]) -> dict[str, Any]:
     """
     Convert raw progress JSON into a consistent API entry.
@@ -139,6 +158,11 @@ def _normalise_entry(scan_type: str, state: dict[str, Any]) -> dict[str, Any]:
         # Optional extras
         "status": state.get("status"),
         "message": state.get("message"),
+        "stop_requested": bool(state.get("stop_requested", False)),
+        "stopping": state.get("status") in {"stopping", "stop_requested"}
+        or bool(state.get("stop_requested", False)),
+        "started_at": state.get("started_at"),
+        "elapsed_seconds": _elapsed_seconds(state),
         "last_updated": state.get("last_updated"),
 
         # Per-artist failure / abandonment records (full-scan orchestrator
@@ -214,11 +238,20 @@ def get_scan_progress() -> dict[str, Any]:
     """
 
     active_scans: list[dict[str, Any]] = []
+    # ONE bulk query instead of ~16 sequential DB reads on every poll / SSE tick.
+    try:
+        states_by_type = read_progress_states(SCAN_TYPES)
+    except Exception:
+        states_by_type = {}
 
     for scan_type in SCAN_TYPES:
-        path = _build_progress_path(scan_type)
-
-        state = read_progress_file(path)
+        state = states_by_type.get(scan_type)
+        if state is None:
+            path = _build_progress_path(scan_type)
+            try:
+                state = read_progress_file(path)
+            except Exception:
+                state = {}
         if not state:
             continue
 

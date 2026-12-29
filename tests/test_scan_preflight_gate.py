@@ -297,14 +297,14 @@ class TestJSEntryPointsCallTheGate:
     """
 
     def test_live_dashboard_start_functions_are_gated(self):
-        """The LIVE tree is unchanged: its dashboard still owns the starters."""
-        js = "test_site/static/js/pages/dashboard.js"
+        """Start paths now live in the shared scan sheet and are gated there."""
+        js = "test_site/static/js/ui/scan-modal.js"
         code = _code_only((REPO_ROOT / js).read_text(encoding="utf-8"))
-        for fn in ("runDashboardPopularityScan", "startNavidromeImport",
-                   "startNavidromeServerScan", "startEssentiaScan"):
-            assert fn in code, f"{fn} missing from {js}"
-        # One call per start path (popularity is gated via scanGate()).
-        assert code.count("confirmIfRunning") + code.count("scanGate(") >= 4
+        assert "confirmIfRunning" in code
+        dashboard = _code_only(
+            (REPO_ROOT / "test_site/static/js/pages/dashboard.js").read_text(encoding="utf-8")
+        )
+        assert "runDashboardPopularityScan" not in dashboard
 
     def test_rebuilt_dashboard_no_longer_owns_any_starter(self):
         """The rebuilt dashboard delegates to the sheet and keeps nothing.
