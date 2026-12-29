@@ -1054,6 +1054,9 @@ def _register_default_jobs(
                 "missing_releases_scan", "MusicBrainz missing releases refresh",
                 IntervalTrigger(minutes=interval_minutes),
                 func=_run_missing_releases_job,
+                misfire_grace_time=_misfire_grace(interval_minutes),
+                coalesce=True,
+                max_instances=1,
             )
         else:
             _remove_job("missing_releases_scan")
@@ -1076,6 +1079,9 @@ def _register_default_jobs(
                 "upcoming_wikipedia_scrape", "Upcoming releases: Wikipedia scrape + stale purge",
                 CronTrigger(hour=3, minute=0),
                 func=_run_wikipedia_scrape_task,
+                misfire_grace_time=_misfire_grace(1440),
+                coalesce=True,
+                max_instances=1,
             )
         except Exception as exc:
             logger.warning("APScheduler failed to register upcoming_wikipedia_scrape", error=str(exc))
@@ -1085,6 +1091,9 @@ def _register_default_jobs(
                 "upcoming_musicbrainz_scan", "Upcoming releases: MusicBrainz collection refresh",
                 CronTrigger(day_of_week="sun", hour=4, minute=0),
                 func=_run_upcoming_musicbrainz_job,
+                misfire_grace_time=_misfire_grace(7 * 1440),
+                coalesce=True,
+                max_instances=1,
             )
         except Exception as exc:
             logger.warning("APScheduler failed to register upcoming_musicbrainz_scan", error=str(exc))
@@ -1186,31 +1195,37 @@ def _run_navidrome_import_job() -> None:
         except Exception as exc:
             logger.debug("Navidrome import pre-check failed", error=str(exc))
 
-        from services.scanning.scan_start_lock import (
-            release_scan_lock,
-            try_acquire_scan_lock,
+        from services.scanning.scan_session_service import (
+            bind_scan_session,
+            claim_scan_session,
+            release_scan_session,
         )
 
-        if not try_acquire_scan_lock("navidrome"):
-            logger.info("Skipping scheduled Navidrome import — scan-family lock held")
+        session = claim_scan_session("navidrome_scan")
+        if session is None:
+            logger.info("Skipping scheduled Navidrome import — scan-family lease held")
             return
-        try:
-            from services.scanning.pipelines.navidrome_pipeline import (
-                run_navidrome_import_scan,
-            )
-            from services.scanning.scan_state import get_scan_progress_path
+        session_id = session.session_id
+        outcome = "completed"
+        with bind_scan_session(session_id):
+            try:
+                from services.scanning.pipelines.navidrome_pipeline import (
+                    run_navidrome_import_scan,
+                )
+                from services.scanning.scan_state import get_scan_progress_path
 
-            # mode="all" is the INCREMENTAL import (``diff_mode=not force``), so
-            # a tick with nothing changed costs the marker check and returns —
-            # it is not a forced full rescan every four hours.
-            run_navidrome_import_scan(
-                mode="all",
-                progress_file=get_scan_progress_path("navidrome_scan"),
-            )
-        except Exception as exc:
-            logger.warning("Scheduled Navidrome import failed", error=str(exc))
-        finally:
-            release_scan_lock("navidrome")
+                # mode="all" is the INCREMENTAL import (``diff_mode=not force``), so
+                # a tick with nothing changed costs the marker check and returns —
+                # it is not a forced full rescan every four hours.
+                run_navidrome_import_scan(
+                    mode="all",
+                    progress_file=get_scan_progress_path("navidrome_scan"),
+                )
+            except Exception as exc:
+                outcome = "failed"
+                logger.warning("Scheduled Navidrome import failed", error=str(exc))
+            finally:
+                release_scan_session(session_id, status=outcome)
 
 
 def _run_queue_processor_watchdog_job() -> None:
@@ -1389,9 +1404,10 @@ def _run_scheduled_popularity_scan() -> None:
         scan_lock,
         set_runtime,
     )
-    from services.scanning.scan_start_lock import (
-        release_scan_start_lock,
-        try_acquire_scan_start_lock,
+    from services.scanning.scan_session_service import (
+        bind_scan_session,
+        claim_scan_session,
+        release_scan_session,
     )
     from services.scanning.scan_state import clear_stop_request, get_scan_progress_path
     from services.scanning.scan_types import POPULARITY_FAMILY
@@ -1400,9 +1416,11 @@ def _run_scheduled_popularity_scan() -> None:
         if is_runtime_running("popularity"):
             logger.info("Skipping scheduled popularity scan — a popularity scan is already running")
             return
-        if not try_acquire_scan_start_lock():
-            logger.info("Skipping scheduled popularity scan — global scan lock held")
+        session = claim_scan_session("popularity_scan")
+        if session is None:
+            logger.info("Skipping scheduled popularity scan — global scan lease held")
             return
+        session_id = session.session_id
         try:
             for _scan_type in POPULARITY_FAMILY:
                 clear_stop_request(get_scan_progress_path(_scan_type))
@@ -1410,11 +1428,16 @@ def _run_scheduled_popularity_scan() -> None:
             pass
         set_runtime("popularity", {"thread": threading.current_thread(), "type": "scheduled-popularity"})
 
-    try:
-        run_popularity_mode(mode="popularity")
-    finally:
-        clear_runtime("popularity")
-        release_scan_start_lock()
+    outcome = "completed"
+    with bind_scan_session(session_id):
+        try:
+            run_popularity_mode(mode="popularity")
+        except Exception:
+            outcome = "failed"
+            raise
+        finally:
+            clear_runtime("popularity")
+            release_scan_session(session_id, status=outcome)
 
 
 # ---------------------------------------------------------------------------

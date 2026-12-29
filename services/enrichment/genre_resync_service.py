@@ -271,64 +271,77 @@ def _persist(
         except Exception as exc:
             logger.debug("Genre resync persist progress failed", error=str(exc))
 
-    def _run_batch(chunk: list[dict[str, Any]]) -> None:
-        with db_session() as session:
-            session.execute(stmt, chunk)
+    def _commit(session: Any) -> None:
+        commit = getattr(session, "commit", None)
+        if callable(commit):
+            commit()
 
-    def _run_batch_through_restart(chunk: list[dict[str, Any]]) -> None:
-        """Execute one chunk, riding through a PostgreSQL crash/restart.
-
-        ⚠️ A backend crash kills the connection MID-TRANSACTION ("terminating
-        connection because of crash of another server process"). The breaker in
-        ``db.engine`` knows how to wait for recovery; this loop uses it instead
-        of treating the restart as a permanent failure (or grinding through the
-        remaining chunks while the server is down).
-        """
-        for attempt in range(3):
+    def _report(done: int) -> None:
+        if on_progress is not None:
             try:
-                _run_batch(chunk)
-                return
+                on_progress(done, total)
             except Exception as exc:
-                if attempt < 2 and _db_is_recovering():
+                logger.debug("Genre resync persist progress failed", error=str(exc))
+
+    cursor = 0
+    while cursor < total:
+        try:
+            # One session/connection for this whole segment; a commit per chunk
+            # preserves the retry granularity without opening a pooled session
+            # per chunk while the mutation lock is held.
+            with db_session() as session:
+                while cursor < total:
+                    chunk = batch[cursor:cursor + _PERSIST_CHUNK]
+                    session.execute(stmt, chunk)
+                    _commit(session)
+                    cursor += len(chunk)
+                    _report(cursor)
+        except Exception as exc:
+            # Riding through a PostgreSQL crash/restart: the breaker knows how
+            # to wait for recovery, so wait and retry the failed chunk on a new
+            # session instead of grinding through the rest of the chunks.
+            retried = False
+            if _db_is_recovering():
+                for attempt in range(2):
                     logger.warning(
                         "Database restarting during genre save — waiting",
                         attempt=attempt + 1,
                         error=str(exc)[:200],
                     )
                     if _wait_for_db_recovery(120.0):
-                        continue
-                raise
+                        retried = True
+                        break
+                if not retried:
+                    # Still recovering after the wait: abort rather than firing
+                    # thousands of per-row attempts at a database that is down.
+                    raise RuntimeError(
+                        "the database is restarting — retry the resync when it is back"
+                    ) from exc
+                continue
 
-    for start in range(0, total, _PERSIST_CHUNK):
-        chunk = batch[start:start + _PERSIST_CHUNK]
-        try:
-            _run_batch_through_restart(chunk)
-        except Exception as batch_exc:
-            if _db_is_recovering():
-                # Still recovering after the wait: abort rather than firing
-                # thousands of per-row attempts at a database that is down.
-                raise RuntimeError(
-                    "the database is restarting — retry the resync when it is back"
-                ) from batch_exc
             logger.debug(
                 "Genre resync batch update failed, falling back to per-row",
-                error=str(batch_exc),
+                error=str(exc),
             )
-            for param in chunk:
-                try:
-                    _run_batch_through_restart([param])
-                except Exception as exc:
-                    logger.warning(
-                        "Genre resync row update failed",
-                        track_id=param["id"],
-                        error=str(exc),
-                    )
-
-        if on_progress is not None:
-            try:
-                on_progress(min(start + len(chunk), total), total)
-            except Exception as exc:
-                logger.debug("Genre resync persist progress failed", error=str(exc))
+            fallback_chunk = batch[cursor:cursor + _PERSIST_CHUNK]
+            for param in fallback_chunk:
+                for attempt in range(3):
+                    try:
+                        with db_session() as row_session:
+                            row_session.execute(stmt, [param])
+                            _commit(row_session)
+                        break
+                    except Exception as row_exc:
+                        if attempt < 2 and _db_is_recovering() and _wait_for_db_recovery(120.0):
+                            continue
+                        logger.warning(
+                            "Genre resync row update failed",
+                            track_id=param["id"],
+                            error=str(row_exc),
+                        )
+                        break
+            cursor += len(fallback_chunk)
+            _report(cursor)
 
 
 def _persist_genre_diagnostics(rows: list[dict[str, Any]]) -> None:

@@ -42,6 +42,7 @@ import structlog
 
 from api_clients.lastfm_http import LastFmHttpClient
 from helpers.config_helpers import get_lastfm_config
+from helpers.ttl_cache import TTLCache
 from helpers.normalization_service import (
     FEAT_SUFFIX_RE,
     strip_cover_attribution,
@@ -51,6 +52,28 @@ from helpers.normalization_service import (
 
 logger = structlog.get_logger(__name__)
 logging.getLogger(__name__).setLevel(logging.DEBUG)
+
+
+def _get_json_checked_for(
+    http_client: Any, method: str, **kwargs: Any
+) -> tuple[dict[str, Any], bool]:
+    """Call ``get_json_checked`` when available, else fall back to ``get_json``.
+
+    Module-level (not a method) so test doubles that bind individual LastFmService
+    methods onto a stub still work.
+    """
+    checked = getattr(http_client, "get_json_checked", None)
+    if callable(checked):
+        try:
+            payload, ok = checked(method, **kwargs)
+            return payload if isinstance(payload, dict) else {}, bool(ok)
+        except TypeError:
+            pass
+    try:
+        payload = http_client.get_json(method, **kwargs)
+        return payload if isinstance(payload, dict) else {}, True
+    except Exception:
+        return {}, False
 
 # =============================================================================
 # CONFIGURATION (lazily read so config edits apply without a restart)
@@ -241,7 +264,11 @@ class LastFmService:
         self.cache = get_recommendation_cache()
         self.db_connection = db_connection
         self.mb_client = None
-        self._album_info_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        # Bounded TTL cache: album payloads are static, entries must age out and
+        # the cache must not grow for the lifetime of the worker.
+        self._album_info_cache = TTLCache(
+            max_entries=2048, ttl_seconds=6 * 60 * 60
+        )
         self._album_cache_lock = threading.Lock()
 
     # -- text helpers -----------------------------------------------------
@@ -378,11 +405,16 @@ class LastFmService:
 
         for _index, _spelling in enumerate(_spellings):
             try:
-                data = self.http.get_json(
+                data, _ok = _get_json_checked_for(
+                    self.http,
                     "artist.getTopTracks",
                     artist=_spelling,
                     limit=max(1, min(int(limit), 200)),
                 )
+                if not _ok:
+                    # Transport failed (already retried by the session) — do
+                    # not multiply it across every spelling.
+                    break
                 tracks = (data.get("toptracks") or {}).get("track") or []
                 if isinstance(tracks, dict):
                     tracks = [tracks]
@@ -402,12 +434,12 @@ class LastFmService:
 
     # -- track info -------------------------------------------------------
 
-    def _get_track_info_once(
+    def _fetch_track_info_once(
         self,
         artist: str,
         title: str,
         track_mbid: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], bool]:
         params: dict[str, Any] = {"autocorrect": 1}
         if track_mbid:
             params["mbid"] = track_mbid
@@ -415,14 +447,17 @@ class LastFmService:
             params["artist"] = artist
             params["track"] = title
 
+        empty = self._empty_track_info(artist, title)
         try:
-            data = self.http.get_json("track.getInfo", **params)
+            data, ok = _get_json_checked_for(self.http, "track.getInfo", **params)
+            if not ok:
+                return empty, False
             if not isinstance(data, dict) or "error" in data:
-                return self._empty_track_info(artist, title)
+                return empty, True
 
             track = data.get("track", {}) or {}
             if not isinstance(track, dict):
-                return self._empty_track_info(artist, title)
+                return empty, True
 
             returned_artist = self.extract_artist_name(track.get("artist"))
             album_title = ""
@@ -438,12 +473,21 @@ class LastFmService:
                 "track_name": track.get("name", title),
                 "url": track.get("url", ""),
                 "album": album_title,
-            }
+            }, True
         except Exception as exc:
             logger.debug(
                 "track.getInfo failed", artist=artist, track=title, error=str(exc)
             )
-            return self._empty_track_info(artist, title)
+            return empty, False
+
+    def _get_track_info_once(
+        self,
+        artist: str,
+        title: str,
+        track_mbid: str | None = None,
+    ) -> dict[str, Any]:
+        info, _ok = self._fetch_track_info_once(artist, title, track_mbid=track_mbid)
+        return info
 
     @staticmethod
     def _empty_track_info(artist: str, title: str) -> dict[str, Any]:
@@ -475,7 +519,9 @@ class LastFmService:
         best_tuple = (-1, -1, -1)
 
         if track_mbid:
-            mbid_result = self._get_track_info_once(artist, title, track_mbid=track_mbid)
+            mbid_result, _mbid_ok = self._fetch_track_info_once(
+                artist, title, track_mbid=track_mbid
+            )
             best_result = mbid_result
             best_tuple = (
                 self.artist_match_score(artist, mbid_result.get("returned_artist", "")),
@@ -487,7 +533,13 @@ class LastFmService:
                 return self._normalise_track_result(best_result, artist)
 
         for candidate_artist in self.build_artist_lookup_candidates(artist):
-            candidate = self._get_track_info_once(candidate_artist, title)
+            candidate, candidate_ok = self._fetch_track_info_once(
+                candidate_artist, title
+            )
+            if not candidate_ok:
+                # A transport failure (already retried by the session) must
+                # not be multiplied across every candidate spelling.
+                break
             artist_score = self.artist_match_score(
                 artist, candidate.get("returned_artist", "")
             )
@@ -729,9 +781,14 @@ class LastFmService:
 
         for lookup_artist in self.build_artist_lookup_candidates(artist):
             try:
-                payload = self.http.get_json(
-                    "album.getInfo", artist=lookup_artist, album=clean_album
+                payload, _ok = _get_json_checked_for(
+                    self.http,
+                    "album.getInfo",
+                    artist=lookup_artist,
+                    album=clean_album,
                 )
+                if not _ok:
+                    break
                 lookup_succeeded = True
                 album_payload = payload.get("album") if isinstance(payload, dict) else None
                 if isinstance(album_payload, dict):
@@ -748,8 +805,7 @@ class LastFmService:
                 )
 
         if lookup_succeeded:
-            with self._album_cache_lock:
-                self._album_info_cache[cache_key] = payload_out
+            self._album_info_cache.set(cache_key, payload_out)
 
         return payload_out
 
@@ -860,7 +916,11 @@ class LastFmService:
 
         for lookup_artist in self.build_artist_lookup_candidates(artist):
             try:
-                payload = self.http.get_json("artist.getInfo", artist=lookup_artist)
+                payload, _ok = _get_json_checked_for(
+                    self.http, "artist.getInfo", artist=lookup_artist
+                )
+                if not _ok:
+                    break
                 data = payload.get("artist", {}) if isinstance(payload, dict) else {}
                 if not data:
                     continue
@@ -891,11 +951,14 @@ class LastFmService:
             return []
         for lookup_artist in self.build_artist_lookup_candidates(artist):
             try:
-                data = self.http.get_json(
+                data, _ok = _get_json_checked_for(
+                    self.http,
                     "artist.getTopTags",
                     artist=lookup_artist,
                     limit=max(1, min(100, limit)),
                 )
+                if not _ok:
+                    break
                 tags = (
                     data.get("toptags", {}).get("tag", []) if isinstance(data, dict) else []
                 )
@@ -926,11 +989,14 @@ class LastFmService:
 
         for lookup_artist in self.build_artist_lookup_candidates(artist):
             try:
-                data = self.http.get_json(
+                data, _ok = _get_json_checked_for(
+                    self.http,
                     "artist.getSimilar",
                     artist=lookup_artist,
                     limit=max(1, min(int(limit), 100)),
                 )
+                if not _ok:
+                    break
                 if not isinstance(data, dict) or "error" in data:
                     continue
 

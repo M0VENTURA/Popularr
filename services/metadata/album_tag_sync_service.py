@@ -27,6 +27,7 @@ from typing import Any
 import structlog
 from sqlalchemy import bindparam
 
+from db.engine import db_session
 from services.enrichment.musicbrainz_service import get_shared_mb_client
 
 logger = structlog.get_logger(__name__)
@@ -258,30 +259,37 @@ def _read_file_values(file_path: str) -> dict[str, str]:
 # Genre Consolidation 
 # ---------------------------------------------------------------------------
 
-def _fetch_artist_genres(artist: str) -> dict[str, int]:
+def _fetch_artist_genres(
+    artist: str, *, session: Any | None = None
+) -> dict[str, int]:
     scores: dict[str, int] = {}
     if not artist:
         return scores
-        
+
+    from contextlib import nullcontext
+
+    from sqlalchemy import text
+
     try:
-        from sqlalchemy import text
         from db.engine import db_session
-        with db_session() as session:
-            rows = []
+
+        active_cm = nullcontext(session) if session is not None else db_session()
+        # ONE session for both the artist_tags and artist_metadata lookups.
+        with active_cm as active:
             try:
-                rows = session.execute(
+                rows = active.execute(
                     text("SELECT tag, weight FROM artist_tags WHERE LOWER(artist_name) = LOWER(:a) ORDER BY weight DESC LIMIT 15"),
                     {"a": artist}
                 ).fetchall()
             except Exception:
                 try:
-                    rows = session.execute(
+                    rows = active.execute(
                         text("SELECT tag, weight FROM artist_tags WHERE LOWER(artist) = LOWER(:a) ORDER BY weight DESC LIMIT 15"),
                         {"a": artist}
                     ).fetchall()
                 except Exception:
-                    pass
-            
+                    rows = []
+
             for row in rows:
                 t = str(row[0]).strip().title()
                 if t and t.lower() not in {"cover", "live"}:
@@ -291,51 +299,48 @@ def _fetch_artist_genres(artist: str) -> dict[str, int]:
                     except Exception:
                         pass
                     scores[t] = scores.get(t, 0) + weight_val
-    except Exception as exc:
-        logger.debug("Failed to fetch artist tags", artist=artist, error=str(exc))
 
-    try:
-        from sqlalchemy import text
-        from db.engine import db_session
-        with db_session() as session:
-            row = None
             try:
-                row = session.execute(
-                    text("SELECT genres, lastfm_tags, musicbrainz_genres FROM artist_metadata WHERE LOWER(artist_name) = LOWER(:a) LIMIT 1"),
-                    {"a": artist}
-                ).mappings().first()
-            except Exception:
+                row = None
                 try:
-                    row = session.execute(
-                        text("SELECT genres, lastfm_tags, musicbrainz_genres FROM artist_metadata WHERE LOWER(artist) = LOWER(:a) LIMIT 1"),
+                    row = active.execute(
+                        text("SELECT genres, lastfm_tags, musicbrainz_genres FROM artist_metadata WHERE LOWER(artist_name) = LOWER(:a) LIMIT 1"),
                         {"a": artist}
                     ).mappings().first()
                 except Exception:
-                    pass
-                    
-            if row:
-                for k in ("genres", "musicbrainz_genres", "lastfm_tags"):
-                    val = row.get(k)
-                    if not val: continue
-                    val_str = str(val).strip()
-                    if val_str.startswith("["):
-                        try:
-                            parsed = json.loads(val_str)
-                            for item in parsed:
-                                if isinstance(item, dict) and "name" in item:
-                                    t = str(item["name"]).strip().title()
-                                    if t and t.lower() not in {"cover", "live"}:
-                                        scores[t] = scores.get(t, 0) + int(item.get("count", 1))
-                        except Exception:
-                            pass
-                    else:
-                        for p in re.split(r"[,;\\]+", val_str):
-                            t = p.strip().title()
-                            if t and t.lower() not in {"cover", "live"}:
-                                scores[t] = scores.get(t, 0) + 2
+                    try:
+                        row = active.execute(
+                            text("SELECT genres, lastfm_tags, musicbrainz_genres FROM artist_metadata WHERE LOWER(artist) = LOWER(:a) LIMIT 1"),
+                            {"a": artist}
+                        ).mappings().first()
+                    except Exception:
+                        pass
+
+                if row:
+                    for k in ("genres", "musicbrainz_genres", "lastfm_tags"):
+                        val = row.get(k)
+                        if not val: continue
+                        val_str = str(val).strip()
+                        if val_str.startswith("["):
+                            try:
+                                parsed = json.loads(val_str)
+                                for item in parsed:
+                                    if isinstance(item, dict) and "name" in item:
+                                        t = str(item["name"]).strip().title()
+                                        if t and t.lower() not in {"cover", "live"}:
+                                            scores[t] = scores.get(t, 0) + int(item.get("count", 1))
+                            except Exception:
+                                pass
+                        else:
+                            for p in re.split(r"[,;\\]+", val_str):
+                                t = p.strip().title()
+                                if t and t.lower() not in {"cover", "live"}:
+                                    scores[t] = scores.get(t, 0) + 2
+            except Exception as exc:
+                logger.debug("Failed to fetch artist metadata tags", artist=artist, error=str(exc))
     except Exception as exc:
-        logger.debug("Failed to fetch artist metadata tags", artist=artist, error=str(exc))
-        
+        logger.debug("Failed to fetch artist tags", artist=artist, error=str(exc))
+
     return scores
 
 
@@ -538,6 +543,7 @@ def _canonicalise_album_rows(
     artist: str,
     album: str,
     canonical: dict[str, Any],
+    session: Any | None = None,
 ) -> list[str]:
     """Write the canonical album fields to every DB row and in-memory track.
 
@@ -571,17 +577,18 @@ def _canonicalise_album_rows(
 
             from db.engine import db_session
 
-            with db_session() as session:
-                session.execute(
-                    text(
-                        "UPDATE tracks SET "
-                        + ", ".join(set_parts)
-                        + " WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) "
-                        "= LOWER(:artist) AND LOWER(album) = LOWER(:album)"
-                    ),
-                    params,
-                )
-                session.commit()
+            _update_sql = text(
+                "UPDATE tracks SET "
+                + ", ".join(set_parts)
+                + " WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) "
+                "= LOWER(:artist) AND LOWER(album) = LOWER(:album)"
+            )
+            if session is not None:
+                session.execute(_update_sql, params)
+            else:
+                with db_session() as active:
+                    active.execute(_update_sql, params)
+                    active.commit()
         except Exception as exc:
             logger.warning(
                 "Canonical album-field fan-out failed",
@@ -909,11 +916,9 @@ def _is_perfect_match(tracks: list[dict[str, Any]], mb_index: dict[Any, Any], mb
 # Corrections
 # ---------------------------------------------------------------------------
 
-def _record_corrections(
-    track: dict[str, Any],
-    file_values: dict[str, str],
-    db_candidates: dict[str, str],
-) -> int:
+def _correction_maps(
+    file_values: dict[str, str], db_candidates: dict[str, str]
+) -> tuple[dict[str, str], dict[str, str]]:
     local: dict[str, str] = {}
     remote: dict[str, str] = {}
     for key, db_val in db_candidates.items():
@@ -924,6 +929,15 @@ def _record_corrections(
             continue
         local[key] = file_val
         remote[key] = db_val
+    return local, remote
+
+
+def _record_corrections(
+    track: dict[str, Any],
+    file_values: dict[str, str],
+    db_candidates: dict[str, str],
+) -> int:
+    local, remote = _correction_maps(file_values, db_candidates)
     if not remote:
         return 0
     try:
@@ -1391,17 +1405,22 @@ def _album_scan_keys(artist: str, album: str) -> tuple[str, str]:
     )
 
 
-def _album_tag_revision_current(artist: str, album: str) -> bool:
+def _album_tag_revision_current(
+    artist: str, album: str, *, session: Any | None = None
+) -> bool:
     artist_key, album_key = _album_scan_keys(artist, album)
     if not artist_key or not album_key:
         return False
     try:
+        from contextlib import nullcontext
+
         from sqlalchemy import text
 
         from db.engine import db_session
 
-        with db_session() as session:
-            row = session.execute(
+        active_cm = nullcontext(session) if session is not None else db_session()
+        with active_cm as active:
+            row = active.execute(
                 text(
                     "SELECT 1 FROM album_scan_state "
                     "WHERE scan_type = :st AND artist_key = :ak "
@@ -1418,11 +1437,15 @@ def _album_tag_revision_current(artist: str, album: str) -> bool:
         return False
 
 
-def _mark_album_tag_revision_current(artist: str, album: str) -> None:
+def _mark_album_tag_revision_current(
+    artist: str, album: str, *, session: Any | None = None
+) -> None:
     artist_key, album_key = _album_scan_keys(artist, album)
     if not artist_key or not album_key:
         return
     try:
+        from contextlib import nullcontext
+
         from sqlalchemy import text
 
         from db.engine import db_session
@@ -1434,8 +1457,9 @@ def _mark_album_tag_revision_current(artist: str, album: str) -> None:
             "artist": str(artist or "").strip(),
             "album": str(album or "").strip(),
         }
-        with db_session() as session:
-            result = session.execute(
+        active_cm = nullcontext(session) if session is not None else db_session()
+        with active_cm as active:
+            result = active.execute(
                 text(
                     "UPDATE album_scan_state SET last_status = 'completed', "
                     "last_scanned_at = CURRENT_TIMESTAMP, "
@@ -1446,7 +1470,7 @@ def _mark_album_tag_revision_current(artist: str, album: str) -> None:
                 params,
             )
             if not getattr(result, "rowcount", 0):
-                session.execute(
+                active.execute(
                     text(
                         "INSERT INTO album_scan_state "
                         "(scan_type, artist_key, album_key, artist, album, "
@@ -1456,7 +1480,9 @@ def _mark_album_tag_revision_current(artist: str, album: str) -> None:
                     ),
                     params,
                 )
-            session.commit()
+            commit = getattr(active, "commit", None)
+            if session is None and callable(commit):
+                commit()
     except Exception as exc:
         logger.debug(
             "Album tag sync revision marker failed",
@@ -1746,12 +1772,20 @@ def _sync_album_file_tags_locked(
         edition_year=album_edition_year,
         release_mbid=release_mbid,
     )
-    _album_fields_changed = _canonicalise_album_rows(
-        tracks, artist=artist, album=album, canonical=_canonical_album
-    )
-    _force_all_files = bool(_album_fields_changed)
-    if not _album_tag_revision_current(artist, album):
-        _force_all_files = True
+    with db_session() as _pre_session:
+        _album_fields_changed = _canonicalise_album_rows(
+            tracks,
+            artist=artist,
+            album=album,
+            canonical=_canonical_album,
+            session=_pre_session,
+        )
+        _force_all_files = bool(_album_fields_changed)
+        if not _album_tag_revision_current(
+            artist, album, session=_pre_session
+        ):
+            _force_all_files = True
+        _pre_session.commit()
 
     # ⚠️ Stamp the ALBUM's id onto every row, not each row's own.
     #
@@ -2117,6 +2151,12 @@ def _write_album_track_file_tags(
     _confirm_ids: list[str] = []
     _failed_ids: set[str] = set()
     _written_paths: list[str] = []
+    # Corrections are collected and written ONCE after the file loop, inside
+    # the same session as the stamps/confirmation (was one DB session per track
+    # under the catalogue mutation lock).
+    _pending_corrections: list[
+        tuple[dict[str, Any], dict[str, str], dict[str, str]]
+    ] = []
 
     try:
         from services.metadata.tag_file_service import (
@@ -2316,17 +2356,72 @@ def _write_album_track_file_tags(
             if _key in _FILE_IDENTITY_TAGS:
                 db_candidates.pop(_key, None)
 
-        corrections_recorded += _record_corrections(track, file_values, db_candidates)
+        _local_c, _remote_c = _correction_maps(file_values, db_candidates)
+        if _remote_c:
+            _pending_corrections.append((track, _local_c, _remote_c))
 
-    if _written_paths:
-        try:
-            from services.scanning.reconciliation import (
-                mark_local_tags_written_for_paths,
-            )
+    try:
+        with db_session() as _post_session:
+            if _written_paths:
+                try:
+                    from services.scanning.reconciliation import (
+                        mark_local_tags_written_for_paths,
+                    )
 
-            mark_local_tags_written_for_paths(_written_paths)
-        except Exception as exc:
-            logger.debug("Batched local tag stamp failed", error=str(exc))
+                    mark_local_tags_written_for_paths(
+                        _written_paths, session=_post_session
+                    )
+                except Exception as exc:
+                    logger.debug("Batched local tag stamp failed", error=str(exc))
+
+            if _pending_corrections:
+                try:
+                    from services.metadata.conflict_service import (
+                        detect_and_record_conflicts,
+                    )
+
+                    for _track, _local_c, _remote_c in _pending_corrections:
+                        try:
+                            _res = detect_and_record_conflicts(
+                                track_id=str(_track.get("id") or ""),
+                                provider="musicbrainz",
+                                local_data=_local_c,
+                                remote_data=_remote_c,
+                                artist_name=str(_track.get("artist") or ""),
+                                album_name=str(_track.get("album") or ""),
+                                track_title=str(_track.get("title") or ""),
+                                session=_post_session,
+                            )
+                            corrections_recorded += int(
+                                (_res or {}).get("conflicts_recorded") or 0
+                            )
+                        except Exception as _exc:
+                            logger.debug(
+                                "Correction record failed",
+                                track_id=_track.get("id"),
+                                error=str(_exc),
+                            )
+                except Exception as exc:
+                    logger.debug("Correction batch failed", error=str(exc))
+
+            if _confirm_ids:
+                try:
+                    from services.scanning.reconciliation import (
+                        confirm_local_writes,
+                    )
+
+                    confirm_local_writes(_confirm_ids, session=_post_session)
+                except Exception as exc:
+                    logger.debug("Tag-sync pending clear failed", error=str(exc))
+
+            if _synced_ids and not _failed_ids:
+                _mark_album_tag_revision_current(
+                    artist, album, session=_post_session
+                )
+
+            _post_session.commit()
+    except Exception as exc:
+        logger.debug("Tag-sync post-write DB phase failed", error=str(exc))
 
     # ── Stamp the tracks this pass actually reconciled ───────────────────
     # The skip gate above reads ``file_tags_synced_at``: a track stamped here
@@ -2337,25 +2432,12 @@ def _write_album_track_file_tags(
     if _synced_ids:
         _stamp_tag_sync(artist, album, _synced_ids)
 
-    # ⭐ The album page's "pending" badge means "a local correction an import
-    # has not confirmed". Only rows whose differing fields were actually
-    # written (or already match) are confirmed; a row whose local value was
-    # withheld by fill-if-missing stays dirty so an import cannot overwrite it.
-    if _confirm_ids:
-        try:
-            from services.scanning.reconciliation import confirm_local_writes
-
-            confirm_local_writes(_confirm_ids)
-        except Exception as exc:
-            logger.debug("Tag-sync pending clear failed", error=str(exc))
-
-    if _synced_ids and not _failed_ids:
-        _mark_album_tag_revision_current(artist, album)
-
     return files_updated, corrections_recorded, ""
 
 
-def _stamp_tag_sync(artist: str, album: str, track_ids: list[str]) -> None:
+def _stamp_tag_sync(
+    artist: str, album: str, track_ids: list[str], *, session: Any | None = None
+) -> None:
     """Mark exactly ``track_ids`` as file-tag-reconciled as of now.
 
     Executed as ONE UPDATE (the skip-gate reads ``file_tags_synced_at`` per
@@ -2372,12 +2454,16 @@ def _stamp_tag_sync(artist: str, album: str, track_ids: list[str]) -> None:
         return
     placeholders = ", ".join(f":id{i}" for i in range(len(ids)))
     params: dict[str, Any] = {f"id{i}": tid for i, tid in enumerate(ids)}
+    _sql = _text(
+        f"UPDATE tracks SET file_tags_synced_at = CURRENT_TIMESTAMP "
+        f"WHERE CAST(id AS TEXT) IN ({placeholders})"
+    )
     try:
-        with _db_session() as session:
-            session.execute(
-                _text(f"UPDATE tracks SET file_tags_synced_at = CURRENT_TIMESTAMP WHERE CAST(id AS TEXT) IN ({placeholders})"),
-                params,
-            )
+        if session is not None:
+            session.execute(_sql, params)
+            return
+        with _db_session() as active:
+            active.execute(_sql, params)
     except Exception as exc:
         # WARNING: a stamp that never lands makes every scan re-read every
         # file of the album — the exact cost the skip exists to remove.

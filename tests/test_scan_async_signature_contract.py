@@ -142,6 +142,14 @@ def test_every_run_popularity_from_artist_call_site_matches_its_signature() -> N
             if not isinstance(node, ast.Call):
                 continue
             f = node.func
+            # Two supported shapes: the legacy
+            # ``run_async(run_popularity_from_artist, **kwargs)`` and the
+            # worker-wrapped ``_worker`` closure that binds a scan session and
+            # calls ``run_popularity_from_artist(**kwargs)`` directly.
+            if isinstance(f, ast.Name) and f.id == "run_popularity_from_artist":
+                kwargs = [k.arg for k in node.keywords if k.arg]
+                call_sites.append((rel, node.lineno, kwargs))
+                continue
             if not (isinstance(f, ast.Name) and f.id == "run_async"):
                 continue
             if not node.args or not isinstance(node.args[0], ast.Name):
@@ -153,7 +161,7 @@ def test_every_run_popularity_from_artist_call_site_matches_its_signature() -> N
             call_sites.append((rel, node.lineno, kwargs))
 
     assert call_sites, (
-        "no run_async(run_popularity_from_artist, ...) call sites found — update "
+        "no run_popularity_from_artist call sites found — update "
         "this test if the route was renamed rather than deleting the guard"
     )
 

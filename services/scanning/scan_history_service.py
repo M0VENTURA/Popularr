@@ -251,6 +251,7 @@ def record_scan(
     artist: str | None = None,
     album: str | None = None,
     started_at: datetime | None = None,
+    session_id: str | None = None,
 ) -> None:
     """Record a scan event in the scan_history table.
 
@@ -262,15 +263,21 @@ def record_scan(
         artist: Optional artist name this scan was for.
         album: Optional album name this scan was for.
         started_at: When the scan started.  If omitted, defaults to now.
+        session_id: Owning scan session. Defaults to the bound session context;
+            completion is matched by session id so overlapping runs of the same
+            scan type never update each other's history rows.
     """
+    from services.scanning.scan_session_service import current_scan_session_id
+
+    sid = session_id or current_scan_session_id()
     try:
         with db_session() as session:
             if status == "started":
                 session.execute(
                     text("""
                         INSERT INTO scan_history
-                            (scan_type, status, message, artist, album, started_at)
-                        VALUES (:scan_type, 'started', :message, :artist, :album, :started_at)
+                            (scan_type, status, message, artist, album, started_at, session_id)
+                        VALUES (:scan_type, 'started', :message, :artist, :album, :started_at, :session_id)
                     """),
                     {
                         "scan_type": scan_type,
@@ -278,10 +285,12 @@ def record_scan(
                         "artist": artist,
                         "album": album,
                         "started_at": started_at or datetime.utcnow(),
+                        "session_id": sid,
                     },
                 )
             else:
-                # Find the most recent 'started' row for this scan_type/artist.
+                # Find the most recent 'started' row for this session (or the
+                # legacy row when no session is bound).
                 #
                 # ``duration_seconds`` is computed here rather than with
                 # ``EXTRACT(EPOCH FROM ...)``: that is PostgreSQL-only, and the
@@ -290,17 +299,31 @@ def record_scan(
                 # ``was_album_scanned`` below. Two statements also make
                 # ``rowcount`` meaningful on every dialect.
                 completed_at = datetime.utcnow()
-                target = session.execute(
-                    text("""
-                        SELECT id, started_at FROM scan_history
-                        WHERE scan_type = :scan_type
-                          AND (artist IS NOT DISTINCT FROM :artist)
-                          AND status = 'started'
-                        ORDER BY started_at DESC NULLS LAST, id DESC
-                        LIMIT 1
-                    """),
-                    {"scan_type": scan_type, "artist": artist},
-                ).fetchone()
+                target = None
+                if sid:
+                    target = session.execute(
+                        text("""
+                            SELECT id, started_at FROM scan_history
+                            WHERE session_id = :session_id
+                              AND status = 'started'
+                            ORDER BY started_at DESC NULLS LAST, id DESC
+                            LIMIT 1
+                        """),
+                        {"session_id": sid},
+                    ).fetchone()
+                if target is None:
+                    target = session.execute(
+                        text("""
+                            SELECT id, started_at FROM scan_history
+                            WHERE scan_type = :scan_type
+                              AND (artist IS NOT DISTINCT FROM :artist)
+                              AND status = 'started'
+                              AND session_id IS NULL
+                            ORDER BY started_at DESC NULLS LAST, id DESC
+                            LIMIT 1
+                        """),
+                        {"scan_type": scan_type, "artist": artist},
+                    ).fetchone()
 
                 updated = None
                 if target is not None:
@@ -335,9 +358,9 @@ def record_scan(
                     session.execute(
                         text("""
                             INSERT INTO scan_history
-                                (scan_type, status, message, artist, album, started_at, completed_at)
+                                (scan_type, status, message, artist, album, started_at, completed_at, session_id)
                             VALUES (:scan_type, :status, :message, :artist, :album,
-                                    :completed_at, :completed_at)
+                                    :completed_at, :completed_at, :session_id)
                         """),
                         {
                             "scan_type": scan_type,
@@ -346,6 +369,7 @@ def record_scan(
                             "artist": artist,
                             "album": album,
                             "completed_at": datetime.utcnow(),
+                            "session_id": sid,
                         },
                     )
     except Exception as exc:
@@ -431,6 +455,7 @@ ORPHANED_SCAN_MESSAGE = "scan failed: process/DB restart (no completion recorded
 
 def fail_orphaned_started_scans(
     reason: str = ORPHANED_SCAN_MESSAGE,
+    only_sessions: set[str] | None = None,
 ) -> int:
     """Mark every ``started`` scan_history row FAILED after a restart.
 
@@ -461,7 +486,7 @@ def fail_orphaned_started_scans(
         with db_session() as session:
             rows = session.execute(
                 text(
-                    "SELECT id, started_at, message, scan_type, artist "
+                    "SELECT id, started_at, message, scan_type, artist, session_id "
                     "FROM scan_history WHERE status = 'started'"
                 )
             ).fetchall() or []
@@ -472,9 +497,12 @@ def fail_orphaned_started_scans(
             deferred = 0
             failed = 0
             for row in rows:
-                scan_id, started_at, message, scan_type, artist = (
-                    row[0], row[1], row[2], row[3], row[4],
+                scan_id, started_at, message, scan_type = (
+                    row[0], row[1], row[2], row[3],
                 )
+                row_session = row[5] if len(row) > 5 else None
+                if only_sessions is not None and row_session not in only_sessions:
+                    continue
                 duration_seconds = None
                 if isinstance(started_at, datetime):
                     duration_seconds = max(

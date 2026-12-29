@@ -497,11 +497,27 @@ def run_popularity_scan(
             and not (_processed_known and _processed_tracks <= 0)
         ):
             try:
+                from services.popularity.scan_scope import (
+                    curated_dirty_families,
+                    curated_families_for_scan_result,
+                    reset_curated_dirty,
+                )
                 from services.popularity.stages.finalise_stage import (
                     refresh_curated_playlists,
                 )
 
-                refresh_curated_playlists(reason="targeted scan")
+                families = set(curated_dirty_families())
+                families |= curated_families_for_scan_result(result)
+                if families:
+                    refresh_curated_playlists(
+                        reason="targeted scan", families=families
+                    )
+                else:
+                    logger.debug(
+                        "[POPULARITY] No curated playlist family is dirty — "
+                        "skipping targeted refresh"
+                    )
+                reset_curated_dirty()
             except Exception as _playlist_exc:
                 logger.debug(
                     "[POPULARITY] Curated playlist refresh failed",

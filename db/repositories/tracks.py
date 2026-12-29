@@ -25,7 +25,9 @@ from services.metadata.tag_file_service import (
 )
 
 
-def get_ids_with_unconfirmed_local_edits(track_ids: Iterable[str]) -> set[str]:
+def get_ids_with_unconfirmed_local_edits(
+    track_ids: Iterable[str], *, session: Any | None = None
+) -> set[str]:
     """Track ids among *track_ids* whose local metadata edit is not yet verified.
 
     ``metadata_dirty_for_navidrome`` is set by the album save before its file
@@ -42,14 +44,19 @@ def get_ids_with_unconfirmed_local_edits(track_ids: Iterable[str]) -> set[str]:
 
     from db.models import Track
 
-    with db_session() as session:
-        rows = session.execute(
+    def _query(active: Any) -> set[str]:
+        rows = active.execute(
             select(Track.id).where(
                 Track.id.in_(ids),
                 Track.metadata_dirty_for_navidrome.is_(True),
             )
         ).all()
-    return {str(row[0]) for row in rows or [] if row and row[0] is not None}
+        return {str(row[0]) for row in rows or [] if row and row[0] is not None}
+
+    if session is not None:
+        return _query(session)
+    with db_session() as active_session:
+        return _query(active_session)
 
 
 def _file_path_identity(value: Any) -> str:

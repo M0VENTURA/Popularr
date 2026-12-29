@@ -68,10 +68,23 @@ def album_mbid(row: Any) -> str:
     return raw
 
 
-def album_fallback_key(row: Any) -> tuple[str, str]:
-    """The name tuple used when — and only when — there is no MBID."""
+def album_fallback_key(row: Any) -> tuple[str, ...]:
+    """The fallback tuple used when — and only when — there is no MBID.
+
+    A self-titled release carries its distinguishing text in
+    ``albumversion`` (Navidrome's version) or the MusicBrainz release-group
+    disambiguation. Including it keeps "Weezer (Blue Album)" and "Weezer
+    (Green Album)" separate when neither has a release MBID.
+    """
     artist = _field(row, "album_artist", "artist").casefold()
     album = _field(row, "album", "album_name").casefold()
+    subtitle = _field(
+        row, "albumversion", "release_group_disambiguation", "release_title"
+    ).casefold()
+    if subtitle == album:
+        subtitle = ""
+    if subtitle:
+        return (artist, album, subtitle)
     return (artist, album)
 
 
@@ -92,8 +105,8 @@ def album_identity(row: Any) -> tuple[str, ...]:
     mbid = album_mbid(row)
     if mbid:
         return ("mbid", mbid)
-    artist, album = album_fallback_key(row)
-    return ("name", artist, album)
+    artist, *album_key = album_fallback_key(row)
+    return ("name", artist, *album_key)
 
 
 def group_tracks_by_album(

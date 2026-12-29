@@ -63,26 +63,34 @@ def _stage_options_from_form(form) -> dict[str, bool]:
     }
 
 
-def _launch_guarded(runner, *args) -> bool:
-    """Start a non-popularity scan under the cross-process scan lock."""
-    from services.scanning.scan_start_lock import (
-        release_scan_start_lock,
-        try_acquire_scan_start_lock,
+def _launch_guarded(runner, *args, scan_type: str = "full_scan") -> bool:
+    """Start a non-popularity scan under its DB-backed scan session."""
+    from services.scanning.scan_session_service import (
+        bind_scan_session,
+        claim_scan_session,
+        release_scan_session,
     )
 
-    if not try_acquire_scan_start_lock():
+    session = claim_scan_session(scan_type)
+    if session is None:
         return False
+    session_id = session.session_id
 
     def _worker() -> None:
-        try:
-            runner(*args)
-        finally:
-            release_scan_start_lock()
+        outcome = "completed"
+        with bind_scan_session(session_id):
+            try:
+                runner(*args)
+            except Exception:
+                outcome = "failed"
+                raise
+            finally:
+                release_scan_session(session_id, status=outcome)
 
     try:
         run_async(_worker)
     except Exception:
-        release_scan_start_lock()
+        release_scan_session(session_id, status="failed")
         raise
     return True
 
@@ -104,16 +112,19 @@ def _launch_navidrome_guarded(runner, *args) -> bool:
         scan_lock,
         set_runtime,
     )
-    from services.scanning.scan_start_lock import (
-        release_scan_lock,
-        try_acquire_scan_lock,
+    from services.scanning.scan_session_service import (
+        bind_scan_session,
+        claim_scan_session,
+        release_scan_session,
     )
 
     with scan_lock:
         if is_runtime_running("navidrome"):
             return False
-        if not try_acquire_scan_lock("navidrome"):
+        session = claim_scan_session("navidrome_scan")
+        if session is None:
             return False
+        session_id = session.session_id
 
         set_runtime(
             "navidrome",
@@ -121,21 +132,26 @@ def _launch_navidrome_guarded(runner, *args) -> bool:
         )
 
         def _worker() -> None:
+            outcome = "completed"
             set_runtime(
                 "navidrome",
                 {"thread": _threading.current_thread(), "type": "navidrome-targeted"},
             )
-            try:
-                runner(*args)
-            finally:
-                clear_runtime("navidrome")
-                release_scan_lock("navidrome")
+            with bind_scan_session(session_id):
+                try:
+                    runner(*args)
+                except Exception:
+                    outcome = "failed"
+                    raise
+                finally:
+                    clear_runtime("navidrome")
+                    release_scan_session(session_id, status=outcome)
 
         try:
             thread = run_async(_worker)
         except Exception:
             clear_runtime("navidrome")
-            release_scan_lock("navidrome")
+            release_scan_session(session_id, status="failed")
             raise
         if thread is not None:
             set_runtime(

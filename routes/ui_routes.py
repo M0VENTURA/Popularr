@@ -31,6 +31,13 @@ from helpers.artist_sort import (
     artist_sort_name,
     artist_sort_sql,
 )
+from helpers.album_titles import (
+    album_display_title,
+    album_subtitle_for_row,
+    scope_matches_subtitle,
+    subtitle_from_scope,
+    subtitle_scope,
+)
 from services.catalog.artist_release_entries import build_missing_and_upcoming_entries
 from services.catalog.release_categories import (
     normalise_category,
@@ -930,15 +937,67 @@ async def artists() -> Any:
     )
 
 
+def _track_release_mbid(track: dict[str, Any]) -> str:
+    return str(
+        track.get("musicbrainz_album_mbid")
+        or track.get("musicbrainz_albumid")
+        or ""
+    ).strip()
+
+
+def _track_album_subtitle(track: dict[str, Any], album_name: str = "") -> str:
+    return album_subtitle_for_row(track, album_name)
+
+
+def _artist_card_token(track: dict[str, Any], album_name: str = "") -> str:
+    """The grouping token for a track on the artist page.
+
+    Prefer the release-group id; when the rows have none, fall back to the
+    release id or the distinguishing subtitle (albumversion / MusicBrainz
+    disambiguation) so self-titled releases do not collapse into one card.
+    """
+    rg = str(track.get("musicbrainz_releasegroupid") or "").strip()
+    if rg:
+        return rg
+    rel = _track_release_mbid(track)
+    if rel:
+        return f"rel:{rel.casefold()}"
+    subtitle = _track_album_subtitle(track, album_name)
+    if subtitle:
+        return f"ver:{subtitle.casefold()}"
+    return ""
+
+
+def _card_key_for_token(name_key: str, token: str) -> str:
+    if token.startswith("rel:"):
+        return f"{name_key}::rel:{token[4:]}"
+    if token.startswith("ver:"):
+        return f"{name_key}::ver:{token[4:]}"
+    return f"{name_key}::rg:{token}"
+
+
+def _card_scope_for_track(track: dict[str, Any], album_name: str = "") -> str:
+    rg = str(track.get("musicbrainz_releasegroupid") or "").strip()
+    if rg:
+        return rg
+    rel = _track_release_mbid(track)
+    if rel:
+        return rel
+    subtitle = _track_album_subtitle(track, album_name)
+    if subtitle:
+        return subtitle_scope(subtitle)
+    return ""
+
+
 def plan_artist_release_cards(
     tracks: list[dict[str, Any]],
 ) -> dict[tuple[str, str], str]:
-    """Decide which artist-page CARD each ``(album name, release group)`` pair
+    """Decide which artist-page CARD each ``(album name, token)`` pair
     belongs to.
 
-    Returns ``{(name_key, release_group_or_empty): album_key}``. A row is looked
-    up as ``plan[(name_key, its_own_rg)]``, falling back to
-    ``plan[(name_key, "")]`` when it carries no release-group tag.
+    Returns ``{(name_key, token): album_key}``. A row is looked up as
+    ``plan[(name_key, its_own_token)]``, falling back to
+    ``plan[(name_key, "")]`` when it carries no identity token.
 
     ⭐⭐ THE ARTIST PAGE AND THE ALBUM PAGE MUST GROUP ALBUMS THE SAME WAY.
     Reported: "the artist page is sometimes showing releases multiple times,
@@ -956,42 +1015,60 @@ def plan_artist_release_cards(
       year, or a compilation crediting its source recordings, appeared several
       times — every copy linking to the SAME single album page.
 
+    A name with several release IDs or several subtitles but NO release-group
+    data (the self-titled Weezer albums) gets one card per identity when the
+    rows actually carry that identity; rows with neither still share one card.
+
     ``album_key`` is the grouping key ``_build_artist_detail_payload`` uses for
     ``albums_by_key``/``tracks_by_key``, so the card and its tracks can never
     diverge.
     """
     counts: dict[tuple[str, str], int] = {}
+    names_with_rg: set[str] = set()
     for track in tracks:
         name_key = str(track.get("album") or "").strip().lower()
         rg = str(track.get("musicbrainz_releasegroupid") or "").strip()
         if name_key and rg:
-            counts[(name_key, rg)] = counts.get((name_key, rg), 0) + 1
+            names_with_rg.add(name_key)
+
+    for track in tracks:
+        name_key = str(track.get("album") or "").strip().lower()
+        if not name_key:
+            continue
+        token = _artist_card_token(track, str(track.get("album") or ""))
+        if name_key in names_with_rg and not str(
+            track.get("musicbrainz_releasegroupid") or ""
+        ).strip():
+            token = ""
+        if token:
+            counts[(name_key, token)] = counts.get((name_key, token), 0) + 1
 
     groups_by_name: dict[str, list[str]] = {}
-    for name_key, rg in counts:
-        groups_by_name.setdefault(name_key, []).append(rg)
+    for name_key, token in counts:
+        groups_by_name.setdefault(name_key, []).append(token)
 
     plan: dict[tuple[str, str], str] = {}
-    for name_key, groups in groups_by_name.items():
-        if len(groups) == 1:
-            # ONE release → ONE card, whatever the per-track years say.
-            only = groups[0]
-            plan[(name_key, only)] = f"{name_key}::rg:{only}"
-            plan[(name_key, "")] = plan[(name_key, only)]
+    for name_key, tokens in groups_by_name.items():
+        if len(tokens) == 1:
+            # ONE identity → ONE card, whatever the per-track years say.
+            only = tokens[0]
+            card_key = _card_key_for_token(name_key, only)
+            plan[(name_key, only)] = card_key
+            plan[(name_key, "")] = card_key
             continue
-        # Several releases share this name: one card EACH, so every one stays
+        # Several identities share this name: one card EACH, so every one stays
         # browsable (and editable) from the artist page. First-seen order
         # breaks a tie, matching ``album_detail``'s
         # ``_primary = max(counts, key=lambda r: counts[r])``.
-        primary = groups[0]
-        for rg in groups[1:]:
-            if counts[(name_key, rg)] > counts[(name_key, primary)]:
-                primary = rg
-        for rg in groups:
-            plan[(name_key, rg)] = f"{name_key}::rg:{rg}"
-        plan[(name_key, "")] = f"{name_key}::rg:{primary}"
+        primary = tokens[0]
+        for token in tokens[1:]:
+            if counts[(name_key, token)] > counts[(name_key, primary)]:
+                primary = token
+        for token in tokens:
+            plan[(name_key, token)] = _card_key_for_token(name_key, token)
+        plan[(name_key, "")] = _card_key_for_token(name_key, primary)
 
-    # A name with NO release-group data is absent from the plan on purpose: the
+    # A name with NO identity data is absent from the plan on purpose: the
     # caller then uses the name-only card, which is what ``album_detail`` shows.
     return plan
 
@@ -1196,21 +1273,34 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
         track_year = _leading_year(track)
         _name_key = album_name.lower().strip()
         rg = _release_group_of(track)
+        card_token = _artist_card_token(track, album_name)
 
         # The card this row belongs to. A row carrying no release-group tag
         # joins the name's DEFAULT card (the primary release when several
         # exist) rather than inventing a year-keyed one — see
         # ``plan_artist_release_cards`` for why that mattered.
         album_key = (
-            card_plan.get((_name_key, rg))
+            card_plan.get((_name_key, card_token))
+            or card_plan.get((_name_key, rg))
             or card_plan.get((_name_key, ""))
-            # No release-group data for this name at all: ONE card per name,
+            # No identity data for this name at all: ONE card per name,
             # mirroring the album page's merge across years.
             or f"{_name_key}::name"
         )
         entry_rg = rg or (
             album_key.rsplit("::rg:", 1)[1] if "::rg:" in album_key else ""
         )
+        entry_release_mbid = _track_release_mbid(track) or (
+            album_key.rsplit("::rel:", 1)[1] if "::rel:" in album_key else ""
+        )
+        entry_scope = _card_scope_for_track(track, album_name)
+        if not entry_scope and "::rel:" in album_key:
+            entry_scope = entry_release_mbid
+        if not entry_scope and "::ver:" in album_key:
+            entry_scope = subtitle_scope(
+                _track_album_subtitle(track, album_name)
+                or album_key.rsplit("::ver:", 1)[1]
+            )
 
         tracks_by_key.setdefault(album_key, []).append(track)
 
@@ -1222,6 +1312,7 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
                 # by it (``/album/<artist>/<album>/<rg>``), which is what keeps
                 # several releases sharing a name browsable side by side.
                 "release_group_mbid": entry_rg,
+                "album_scope": entry_scope,
                 "track_count": 0,
                 "avg_stars": None,
                 "total_duration": 0,
@@ -1230,6 +1321,10 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
                 # release-GROUP name is ``album``; this is rendered as a
                 # second line under the album name when it differs.
                 "release_title": track.get("release_title"),
+                "release_group_disambiguation": track.get(
+                    "release_group_disambiguation"
+                ),
+                "albumversion": track.get("albumversion"),
                 "release_year": track.get("release_year"),
                 "spotify_album_type": track.get("musicbrainz_albumtype")
                     or track.get("spotify_album_type")
@@ -1249,6 +1344,17 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
 
         album_entry = albums_by_key[album_key]
         album_entry["track_count"] += 1
+        if not album_entry.get("album_scope") and entry_scope:
+            album_entry["album_scope"] = entry_scope
+        if (
+            not album_entry.get("release_group_disambiguation")
+            and track.get("release_group_disambiguation")
+        ):
+            album_entry["release_group_disambiguation"] = track.get(
+                "release_group_disambiguation"
+            )
+        if not album_entry.get("albumversion") and track.get("albumversion"):
+            album_entry["albumversion"] = track.get("albumversion")
 
         duration = safe_float(track.get("duration"))
         if duration:
@@ -1291,6 +1397,12 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
         album_entry["avg_stars"] = (
             round(sum(stars) / len(stars), 2) if stars else None
         )
+        album_entry["album_display_title"] = album_display_title(
+            album_entry.get("album") or "",
+            album_entry.get("release_group_disambiguation"),
+            album_entry.get("albumversion"),
+            album_entry.get("release_title"),
+        )
         # Tracklists are fetched lazily per release by the page. Keeping every
         # album's tracks in the payload duplicated the artist's whole library
         # and was never rendered.
@@ -1301,6 +1413,7 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
             album.get("album_year") is None,
             -(album.get("album_year") or 0),
             str(album.get("album") or "").lower(),
+            str(album.get("album_display_title") or "").lower(),
         ),
     )
 
@@ -1733,9 +1846,11 @@ async def album_detail(album_path: str) -> Any:
     album_name = unquote(album or "").strip()
     album_year_seg = unquote(year_seg or "").strip()
 
-    # The final path segment is a SCOPE: a UUID selects one release group,
-    # digits select a year (kept for existing links), anything else selects
-    # nothing.
+    # The final path segment is a SCOPE: a UUID selects one release (release
+    # group first, then the concrete release), digits select a year (kept for
+    # existing links), and a ``~subtitle`` segment selects one albumversion /
+    # MusicBrainz disambiguation when no MBID is available.
+    album_version_filter = subtitle_from_scope(album_year_seg)
     album_rg_filter = (
         album_year_seg if _RG_SEGMENT_RE.fullmatch(album_year_seg) else ""
     )
@@ -1819,6 +1934,12 @@ async def album_detail(album_path: str) -> Any:
     def _release_group_of(t: dict[str, Any]) -> str:
         return str(t.get("musicbrainz_releasegroupid") or "").strip()
 
+    def _release_mbid_of(t: dict[str, Any]) -> str:
+        return _track_release_mbid(t).casefold()
+
+    def _album_subtitle_of(t: dict[str, Any]) -> str:
+        return _track_album_subtitle(t, album_name)
+
     all_album_years = sorted(
         {y for y in (_track_year(t) for t in tracks) if y is not None},
         reverse=True,
@@ -1838,12 +1959,46 @@ async def album_detail(album_path: str) -> Any:
     # tracklist (they belong to another release), but the user can see that the
     # folder is not uniform, which is the fact that resolves the confusion.
     _unscoped_tracks: list[dict[str, Any]] = []
+    _scope_matched_release = False
 
-    if album_rg_filter:
-        scoped = [t for t in tracks if _release_group_of(t) == album_rg_filter]
+    if album_version_filter:
+        scoped = [
+            t for t in tracks
+            if scope_matches_subtitle(
+                album_version_filter,
+                _album_subtitle_of(t),
+                t.get("release_group_disambiguation"),
+                t.get("albumversion"),
+            )
+        ]
         if scoped:
             _unscoped_tracks = [t for t in tracks if t not in scoped]
             tracks = scoped
+            release_groups = sorted(
+                {_release_group_of(t) for t in tracks} - {""}
+            )
+            album_rg_filter = (
+                release_groups[0] if len(release_groups) == 1 else ""
+            )
+    elif album_rg_filter:
+        scoped = [t for t in tracks if _release_group_of(t) == album_rg_filter]
+        if not scoped:
+            scoped = [
+                t for t in tracks
+                if _release_mbid_of(t) == album_rg_filter.casefold()
+            ]
+            if scoped:
+                _scope_matched_release = True
+        if scoped:
+            _unscoped_tracks = [t for t in tracks if t not in scoped]
+            tracks = scoped
+            release_groups = sorted(
+                {_release_group_of(t) for t in tracks} - {""}
+            )
+            if _scope_matched_release:
+                album_rg_filter = (
+                    release_groups[0] if len(release_groups) == 1 else ""
+                )
     elif len(release_groups) == 1:
         # ONE release group → ONE page, even when the URL carries a year.
         # An old /<year> link used to slice this release into pieces (the
@@ -1886,6 +2041,46 @@ async def album_detail(album_path: str) -> Any:
         # like the release-group case above. The year no longer scopes anything;
         # it survives only as a LEGACY address, canonicalised below.
         pass
+
+        # Self-titled releases can still carry distinct release IDs or
+        # subtitles (Navidrome album version / MusicBrainz disambiguation):
+        # those are real identities and must not collapse into one 100-track
+        # page.
+        _release_ids = sorted(
+            {_release_mbid_of(t) for t in tracks if _release_mbid_of(t)}
+        )
+        _subtitle_keys = sorted(
+            {_album_subtitle_of(t).casefold() for t in tracks if _album_subtitle_of(t)}
+        )
+        if len(_release_ids) > 1:
+            counts: dict[str, int] = {}
+            for t in tracks:
+                key = _release_mbid_of(t)
+                if key:
+                    counts[key] = counts.get(key, 0) + 1
+            _primary = max(counts, key=lambda r: counts[r])
+            scoped = [
+                t for t in tracks
+                if not _release_mbid_of(t) or _release_mbid_of(t) == _primary
+            ]
+            if scoped and len(scoped) < len(tracks):
+                _unscoped_tracks = [t for t in tracks if t not in scoped]
+                tracks = scoped
+        elif len(_subtitle_keys) > 1:
+            counts = {}
+            for t in tracks:
+                key = _album_subtitle_of(t).casefold()
+                if key:
+                    counts[key] = counts.get(key, 0) + 1
+            _primary = max(counts, key=lambda r: counts[r])
+            scoped = [
+                t for t in tracks
+                if not _album_subtitle_of(t)
+                or _album_subtitle_of(t).casefold() == _primary
+            ]
+            if scoped and len(scoped) < len(tracks):
+                _unscoped_tracks = [t for t in tracks if t not in scoped]
+                tracks = scoped
 
     # ── One release, one URL ───────────────────────────────────────────────
     #
@@ -2547,6 +2742,9 @@ async def album_detail(album_path: str) -> Any:
         # The SPECIFIC release/edition name. Shown as a tagline beneath the
         # album title only when it differs from the release-group name.
         "release_title": first_value("release_title"),
+        "release_group_disambiguation": first_value(
+            "release_group_disambiguation"
+        ),
         "last_scanned": first_value("last_scanned", "updated_at", "created_at"),
         "musicbrainz_album_mbid": first_value("musicbrainz_album_mbid", "musicbrainz_releaseid", "musicbrainz_albumid"),
         "musicbrainz_releasegroupid": first_value("musicbrainz_releasegroupid", "musicbrainz_release_group_id"),
@@ -2562,6 +2760,12 @@ async def album_detail(album_path: str) -> Any:
         if safe_int(track.get("year")) is not None
     ]
     album_data["album_year"] = max(year_values) if year_values else None
+    album_display_name = album_display_title(
+        album_name,
+        album_data.get("release_group_disambiguation"),
+        album_data.get("albumversion"),
+        album_data.get("release_title"),
+    )
 
     is_album_favourite = False
     try:
@@ -2658,6 +2862,7 @@ async def album_detail(album_path: str) -> Any:
         "pages/album_detail.html",
         artist_name=artist_name,
         album_name=album_name,
+        album_display_title=album_display_name,
         artist=artist_name,
         album=album_name,
         album_data=album_data,

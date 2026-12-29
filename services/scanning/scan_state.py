@@ -16,7 +16,18 @@ from typing import Any
 import structlog
 
 from db.engine import db_session
-from db.models import ScanState
+from db.models import ScanSession, ScanState
+from services.scanning.scan_session_service import (
+    ACTIVE_STATUSES,
+    clear_stop_for_session,
+    current_scan_session_id,
+    heartbeat_scan_session,
+    reconcile_expired_scan_sessions,
+    release_scan_session,
+    request_stop_session,
+    session_is_live,
+    stop_requested_for_session,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -76,6 +87,7 @@ def read_progress_file(path: str) -> dict[str, Any]:
             "status": state.status,
             "stop_requested": state.stop_requested,
             "current_artist": state.current_artist,
+            "session_id": state.session_id,
             "last_updated": state.updated_at.isoformat() if state.updated_at else None,
         })
         return result
@@ -99,6 +111,7 @@ def read_progress_states(scan_types: list[str]) -> dict[str, dict[str, Any]]:
                     "status": state.status,
                     "stop_requested": state.stop_requested,
                     "current_artist": state.current_artist,
+                    "session_id": state.session_id,
                     "last_updated": state.updated_at.isoformat() if state.updated_at else None,
                 })
                 result[state.scan_type] = entry
@@ -125,21 +138,38 @@ def write_progress_with_current_artist(
 ) -> None:
     db_scan_type = _extract_scan_type(path, scan_type)
     extra = extra or {}
-    
+    sid = current_scan_session_id()
+
     status = extra.get("status", "running" if is_running else "idle")
     stop_requested = extra.get("stop_requested", False)
-    
+
     with db_session() as session:
         state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
+        # An older session's write must never clobber a newer live session for
+        # the same scan type (e.g. a winding-down worker after a restart).
+        if (
+            sid
+            and state is not None
+            and state.session_id
+            and state.session_id != sid
+        ):
+            owner = session.get(ScanSession, state.session_id)
+            if owner is not None and (owner.status or "") in ACTIVE_STATUSES:
+                return
         was_running = bool(state and state.is_running)
         if not state:
             state = ScanState(scan_type=db_scan_type)
             session.add(state)
-            
+
         state.is_running = is_running
         if is_running and state.stop_requested and status in {"running", "starting"}:
             status = "stopping"
-        state.status = status
+        if sid:
+            state.session_id = sid
+            if state.stop_requested is False:
+                # Prefer the session row's own stop flag; the projection may be
+                # stale after a stop request or a new claim.
+                state.stop_requested = bool(stop_requested)
         
         # Determine the artist priority — the value MUST be a plain string:
         # ``current_artist`` is a VARCHAR column and psycopg2 cannot adapt a
@@ -179,7 +209,30 @@ def write_progress_with_current_artist(
                 current_extra[k] = v
                 
         state.extra_data = current_extra
+        if sid:
+            sess_row = session.get(ScanSession, sid)
+            if sess_row is not None:
+                if state.current_artist:
+                    sess_row.current_artist = state.current_artist
+                if bool(sess_row.stop_requested) and is_running:
+                    state.stop_requested = True
+                    state.status = "stopping"
+                    status = "stopping"
+                    current_extra["status"] = status
+                    current_extra["stop_requested"] = True
+                    state.extra_data = current_extra
+                sess_progress = dict(sess_row.progress or {})
+                sess_progress.update(current_extra)
+                sess_progress["status"] = status
+                sess_progress["scan_type"] = db_scan_type
+                if state.current_artist:
+                    sess_progress["current_artist"] = state.current_artist
+                sess_row.progress = sess_progress
+                if is_running and (sess_row.status or "") in {"", "starting"}:
+                    sess_row.status = "running"
         session.commit()
+    if sid:
+        heartbeat_scan_session(sid)
 
 def clear_progress_file(path: str) -> None:
     """Clear only the progress fields, keeping resume checkpoints intact."""
@@ -218,14 +271,18 @@ def clear_progress_file(path: str) -> None:
 def clear_running_claim(path: str, *, status: str = "stale") -> None:
     """Release a stale running claim without discarding resume checkpoints."""
     db_scan_type = _extract_scan_type(path)
+    session_id: str | None = None
     with db_session() as session:
         state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
         if not state:
             return
+        session_id = state.session_id
         state.is_running = False
         state.stop_requested = False
         state.status = status
         session.commit()
+    if session_id:
+        release_scan_session(session_id, status=status)
 
 
 def scan_state_is_live(
@@ -241,9 +298,12 @@ def scan_state_is_live(
     """
     if not isinstance(state, dict):
         return False
-    return bool(state.get("is_running")) and _state_is_fresh(
-        state, stale_after_seconds=stale_after_seconds
-    )
+    if not state.get("is_running"):
+        return False
+    session_id = state.get("session_id")
+    if session_id:
+        return session_is_live(str(session_id))
+    return _state_is_fresh(state, stale_after_seconds=stale_after_seconds)
 
 
 def _state_is_fresh(
@@ -266,67 +326,25 @@ def _state_is_fresh(
 def reset_stale_scan_states() -> int:
     """Reset scan-state rows left ``running`` by a crash or reboot.
 
-    The ``scan_states`` row is the cross-process "is a scan running?" flag
-    the scheduler and dashboard consult.  When the server is killed mid-scan
-    (reboot, OOM, ``docker stop``) the normal completion path never runs, so
-    ``is_running`` stays ``True`` forever: the dashboard shows the scan as
-    active, scheduled scans are skipped as "already running", and a stale
-    ``stop_requested`` flag can abort the next scan immediately.
-
-    Called once at startup (schema bootstrap — before any worker spawns) and
-    again as a safety net when a worker boots.  Idempotent and safe to call
-    concurrently: it only touches rows that are still flagged running, and no
-    scan can have started yet.
-
-    Returns the number of rows reset.
+    Thin wrapper over the session registry reconciliation. The return value
+    keeps the historical contract: the number of ``scan_states`` rows that were
+    flagged ``is_running`` when the reset ran.
     """
+    interrupted = 0
     try:
         with db_session() as session:
-            stale = session.query(ScanState).filter(
-                ScanState.is_running.is_(True)
-            ).all()
-            for state in stale:
-                state.is_running = False
-                state.status = "interrupted"
-                state.stop_requested = False
-                # current_artist is kept so the dashboard can show where the
-                # interrupted scan stopped (resume uses it as a hint).
-            # A stopped row (is_running=False) can still carry a stale
-            # stop_requested flag from a previous session's "Stop" click.
-            # After a reboot that flag must not abort the next scan the
-            # instant it starts — clear it too.  The count only includes the
-            # is_running rows (the interrupted ones), matching the log line.
-            stopped_stale = session.query(ScanState).filter(
-                ScanState.is_running.is_(False),
-                ScanState.stop_requested.is_(True),
-            ).all()
-            for state in stopped_stale:
-                state.stop_requested = False
-                if state.status == "stop_requested":
-                    state.status = "idle"
-            session.commit()
-            interrupted = len(stale)
+            interrupted = int(
+                session.query(ScanState).filter(ScanState.is_running.is_(True)).count()
+            )
     except Exception as exc:
         logger.warning("Failed to reset stale scan states", error=str(exc))
         return 0
 
-    # ⭐ The scan_history rows for the scans we just interrupted are still
-    # `started`. Left that way, a scan killed by a restart looked like a
-    # completed one (the dashboard renders any non-failed session row as
-    # "completed") and the album it was on was never retried as failed.
-    # Marking them failed is also the requeue: the skip gates only treat
-    # `completed` as done, so the next scan picks them up. Done OUTSIDE the
-    # session above — the test harness uses a single shared SQLite connection,
-    # and opening a nested session on it would collide.
     try:
-        from services.scanning.scan_history_service import (
-            fail_orphaned_started_scans,
-        )
-
-        fail_orphaned_started_scans()
+        reconcile_expired_scan_sessions(fail_all_orphaned_history=True)
     except Exception as exc:
         logger.debug(
-            "Orphaned scan_history rows not marked failed",
+            "Expired scan session reconciliation failed",
             error=str(exc),
         )
     return interrupted
@@ -337,6 +355,13 @@ def reset_stale_scan_states() -> int:
 
 def request_scan_stop(path: str, scan_type: str = "library") -> None:
     db_scan_type = _extract_scan_type(path, scan_type)
+    # Stop the owning session first: the flag is session-scoped, so a stop
+    # click can never leak into the next run of the same scan type.
+    if request_stop_session(
+        db_scan_type, session_id=current_scan_session_id()
+    ):
+        return
+
     with db_session() as session:
         state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
         if not state:
@@ -360,6 +385,11 @@ def request_scan_stop(path: str, scan_type: str = "library") -> None:
 
 def is_stop_requested(path: str) -> bool:
     db_scan_type = _extract_scan_type(path)
+    session_id = current_scan_session_id()
+    if session_id:
+        scoped = stop_requested_for_session(session_id)
+        if scoped is not None:
+            return scoped
     try:
         with db_session() as session:
             state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
@@ -406,8 +436,19 @@ def is_stop_requested(path: str) -> bool:
 
 def clear_stop_request(path: str) -> None:
     db_scan_type = _extract_scan_type(path)
+    session_id = current_scan_session_id()
+    if session_id:
+        clear_stop_for_session(session_id)
     with db_session() as session:
         state = session.query(ScanState).filter_by(scan_type=db_scan_type).first()
+        if (
+            state
+            and state.session_id
+            and session_id
+            and state.session_id != session_id
+            and session_is_live(state.session_id)
+        ):
+            return
         if state:
             state.stop_requested = False
             if state.status in {"stop_requested", "stopping"}:

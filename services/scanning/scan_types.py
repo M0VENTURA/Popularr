@@ -20,6 +20,8 @@ class ScanTypeSpec:
     stoppable: bool = True
     popularity_family: bool = False
     progress_visible: bool = True
+    #: Mutual-exclusion family for the DB-backed scan lease.
+    lock_key: str = "global"
 
 
 _SPECS: tuple[ScanTypeSpec, ...] = (
@@ -28,7 +30,7 @@ _SPECS: tuple[ScanTypeSpec, ...] = (
     # writer path had no _progress.json suffix). Keep it canonical; the old
     # "library_scan" spelling is an alias, not a second row.
     ScanTypeSpec("library", "Library Scan", "library", True, True),
-    ScanTypeSpec("navidrome_scan", "Navidrome Import", "navidrome", True, False),
+    ScanTypeSpec("navidrome_scan", "Navidrome Import", "navidrome", True, False, lock_key="navidrome"),
     ScanTypeSpec("popularity_scan", "Popularity Scan", "popularity", True, True),
     ScanTypeSpec("metadata_lookup_scan", "Metadata Scan", "popularity", True, True),
     ScanTypeSpec("genre_scan", "Genre Scan", "popularity", True, True),
@@ -100,3 +102,34 @@ def is_popularity_family(scan_type: str | None) -> bool:
 
 def stoppable_scan_types() -> set[str]:
     return set(STOPPABLE_SCAN_TYPES)
+
+
+def lock_key_for(scan_type: str | None) -> str:
+    """Scan-family lease key for a scan type (``global`` or ``navidrome``)."""
+    spec = scan_spec(scan_type)
+    return spec.lock_key if spec else "global"
+
+
+#: Session-label aliases: route/mode spellings that are not progress row keys
+#: but should still resolve to a canonical stoppable session type.
+_SESSION_SCAN_ALIASES: dict[str, str] = {
+    "all": "full_scan",
+    "full": "full_scan",
+    "force": "full_scan",
+    "artist": "full_scan",
+    "popularity": "popularity_scan",
+    "metadata": "metadata_lookup_scan",
+    "genres": "genre_scan",
+    "singles": "singles_scan",
+    "singles_detection": "singles_scan",
+    "navidrome": "navidrome_scan",
+    "essentia_mood": "essentia_mood_scan",
+    "mood": "essentia_mood_scan",
+    "mp3": "mp3_import",
+}
+
+
+def session_scan_type_for(scan_type: str | None) -> str:
+    """Canonical scan type used to label a scan session (and match stops)."""
+    raw = canonical_scan_type(scan_type, "full_scan")
+    return _SESSION_SCAN_ALIASES.get(raw, raw)

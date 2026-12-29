@@ -64,9 +64,10 @@ def api_get_navidrome_scan_status() -> Any:
 @navidrome_bp.route("/scan/navidrome", methods=["POST"])
 async def scan_navidrome() -> Any:
     """Start the local Navidrome import-only scan pipeline."""
-    from services.scanning.scan_start_lock import (
-        release_scan_lock,
-        try_acquire_scan_lock,
+    from services.scanning.scan_session_service import (
+        bind_scan_session,
+        claim_scan_session,
+        release_scan_session,
     )
 
     mode = request.args.get("mode", "all")
@@ -75,26 +76,33 @@ async def scan_navidrome() -> Any:
     with runtime_state.scan_lock:
         if is_process_alive(runtime_state.scan_process_navidrome):
             return jsonify({"scan_running": True, "message": "A Navidrome scan is already running."}), 409
-        if not try_acquire_scan_lock("navidrome"):
+        session = claim_scan_session("navidrome_scan")
+        if session is None:
             return jsonify({"scan_running": True, "message": "A Navidrome scan is already running."}), 409
+        session_id = session.session_id
 
         def _worker() -> None:
-            try:
-                run_navidrome_import_scan(
-                    mode=mode,
-                    restart_requested=restart_requested,
-                )
-            finally:
-                runtime_state.scan_process_navidrome = None
-                runtime_state.clear_runtime("navidrome")
-                release_scan_lock("navidrome")
+            outcome = "completed"
+            with bind_scan_session(session_id):
+                try:
+                    run_navidrome_import_scan(
+                        mode=mode,
+                        restart_requested=restart_requested,
+                    )
+                except Exception:
+                    outcome = "failed"
+                    raise
+                finally:
+                    runtime_state.scan_process_navidrome = None
+                    runtime_state.clear_runtime("navidrome")
+                    release_scan_session(session_id, status=outcome)
 
         try:
             thread = run_async(_worker, daemon=False)
         except Exception:
             runtime_state.scan_process_navidrome = None
             runtime_state.clear_runtime("navidrome")
-            release_scan_lock("navidrome")
+            release_scan_session(session_id, status="failed")
             raise
         entry = {"thread": thread, "type": "navidrome"}
         runtime_state.scan_process_navidrome = entry

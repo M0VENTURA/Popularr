@@ -12,10 +12,9 @@ This module owns Last.fm request mechanics only:
 from __future__ import annotations
 
 import hashlib
-import random
 import threading
 import time
-from typing import Any, Callable
+from typing import Any
 
 import httpx
 import structlog
@@ -171,6 +170,32 @@ class LastFmHttpClient:
             timeout=timeout,
         )
 
+    def get_json_checked(
+        self,
+        method: str,
+        *,
+        timeout: float = 10.0,
+        retryable: bool = True,
+        **kwargs: Any,
+    ) -> tuple[dict[str, Any], bool]:
+        """Like ``get_json`` but returns ``(payload, transport_ok)``.
+
+        ``transport_ok=False`` means the request itself failed (network, HTTP
+        5xx after retries, budget exhausted). Candidate-spelling loops must
+        stop on that rather than re-issuing a full retried request per
+        candidate; an API-level empty result is ``({}, True)``.
+        """
+        try:
+            response = self.request(method, timeout=timeout, retryable=retryable, **kwargs)
+            payload = _parse_json_response(response, method)
+            return payload, not (isinstance(payload, dict) and payload.get("error") and payload.get("error_code") not in (6,))
+        except DailyBudgetExhausted as exc:
+            _log_budget_exhausted(exc)
+            return {}, False
+        except Exception as exc:
+            logger.debug("Last.fm GET failed", method=method, error=str(exc))
+            return {}, False
+
     def get_json(
         self,
         method: str,
@@ -179,18 +204,10 @@ class LastFmHttpClient:
         retryable: bool = True,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        try:
-            response = self.request(method, timeout=timeout, retryable=retryable, **kwargs)
-            return _parse_json_response(response, method)
-        except DailyBudgetExhausted as exc:
-            # The empty result is correct (callers keep the stored counts), but
-            # this is not a transient failure and must be visible — at WARNING
-            # once, not at debug on every remaining track of the scan.
-            _log_budget_exhausted(exc)
-            return {}
-        except Exception as exc:
-            logger.debug("Last.fm GET failed", method=method, error=str(exc))
-            return {}
+        payload, _ok = self.get_json_checked(
+            method, timeout=timeout, retryable=retryable, **kwargs
+        )
+        return payload
 
 
 class LastFmAuthClient(LastFmHttpClient):

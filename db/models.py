@@ -374,6 +374,9 @@ class Track(Base):
     originalyear: Mapped[str | None] = mapped_column(String)
     recordlabel: Mapped[str | None] = mapped_column(String)
     release_title: Mapped[str | None] = mapped_column(String)
+    # MusicBrainz release-group disambiguation ("Blue Album" on self-titled
+    # Weezer releases). Display/grouping only — never written into file tags.
+    release_group_disambiguation: Mapped[str | None] = mapped_column(String)
     # Custom albums not on MusicBrainz/Discogs: '1' = skip the album-release
     # lookups (see album_lookup_skip_service).
     album_lookup_skip: Mapped[str | None] = mapped_column(String)
@@ -419,6 +422,7 @@ class ScanHistory(Base):
     duration_seconds: Mapped[float | None] = mapped_column(Double)
     changed_albums: Mapped[int | None] = mapped_column(Integer)
     tracks_added: Mapped[int | None] = mapped_column(Integer)
+    session_id: Mapped[str | None] = mapped_column(String(64), index=True)
 
     def __repr__(self) -> str:
         return f"<ScanHistory(id={self.id}, artist={self.artist!r}, status={self.status!r})>"
@@ -472,6 +476,7 @@ class ScanState(Base):
     current_artist: Mapped[str | None] = mapped_column(String)
     last_scanned_artist: Mapped[str | None] = mapped_column(String)
     extra_data: Mapped[dict[str, Any] | None] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    session_id: Mapped[str | None] = mapped_column(String(64), index=True)
     updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), 
         server_default=text("CURRENT_TIMESTAMP"), 
@@ -480,6 +485,77 @@ class ScanState(Base):
 
     def __repr__(self) -> str:
         return f"<ScanState(scan_type={self.scan_type!r}, status={self.status!r})>"
+
+
+# =============================================================================
+# scan_leases / scan_sessions
+# =============================================================================
+
+class ScanLease(Base):
+    """Cross-process mutual exclusion for a scan family, stored in the DB.
+
+    One row per ``lock_key`` (``global``, ``navidrome``). A lease is claimed,
+    renewed by the owning session's heartbeat, and expires when the worker dies.
+    The row is the sole authority: no process-local registry or host file lock
+    participates in the decision.
+    """
+
+    __tablename__ = "scan_leases"
+
+    lock_key: Mapped[str] = mapped_column(String, primary_key=True)
+    session_id: Mapped[str] = mapped_column(String(64), index=True)
+    owner: Mapped[str | None] = mapped_column(String(255))
+    acquired_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP")
+    )
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP")
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    def __repr__(self) -> str:
+        return f"<ScanLease(lock_key={self.lock_key!r}, session={self.session_id!r})>"
+
+
+class ScanSession(Base):
+    """One scan run: identity, ownership, lease, progress and stop state.
+
+    ``session_id`` keys progress writes and ``scan_history`` rows so an older
+    run can never update or stop a newer run of the same ``scan_type``.
+    """
+
+    __tablename__ = "scan_sessions"
+
+    session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    lock_key: Mapped[str] = mapped_column(String, index=True)
+    scan_type: Mapped[str] = mapped_column(String, index=True)
+    status: Mapped[str | None] = mapped_column(String, server_default=text("'starting'"))
+    stop_requested: Mapped[bool | None] = mapped_column(Boolean, server_default=text("FALSE"))
+    owner: Mapped[str | None] = mapped_column(String(255))
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP")
+    )
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP")
+    )
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    current_artist: Mapped[str | None] = mapped_column(String)
+    progress: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb")
+    )
+    checkpoint: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb")
+    )
+    extra_data: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb")
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<ScanSession(session_id={self.session_id!r}, "
+            f"scan_type={self.scan_type!r}, status={self.status!r})>"
+        )
 
 
 # =============================================================================

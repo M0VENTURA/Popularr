@@ -110,7 +110,7 @@ def _same_value(field: str, local_value: Any, remote_value: Any) -> bool:
         return False
 
 
-def detect_and_record_conflicts(
+def _detect_conflict_rows(
     track_id: str,
     provider: str,
     local_data: dict[str, Any],
@@ -119,8 +119,7 @@ def detect_and_record_conflicts(
     artist_name: str | None = None,
     album_name: str | None = None,
     track_title: str | None = None,
-) -> dict[str, Any]:
-    """Compare incoming provider data against local values and record conflicts."""
+) -> tuple[list[dict[str, Any]], list[str], list[str]]:
     conflicts: list[dict[str, Any]] = []
     safe_updates: list[str] = []
     blocked_fields: list[str] = []
@@ -164,10 +163,34 @@ def detect_and_record_conflicts(
             blocked_fields.append(field)
         else:
             safe_updates.append(field)
+    return conflicts, safe_updates, blocked_fields
+
+
+def detect_and_record_conflicts(
+    track_id: str,
+    provider: str,
+    local_data: dict[str, Any],
+    remote_data: dict[str, Any],
+    *,
+    artist_name: str | None = None,
+    album_name: str | None = None,
+    track_title: str | None = None,
+    session: Any | None = None,
+) -> dict[str, Any]:
+    """Compare incoming provider data against local values and record conflicts."""
+    conflicts, safe_updates, blocked_fields = _detect_conflict_rows(
+        track_id,
+        provider,
+        local_data,
+        remote_data,
+        artist_name=artist_name,
+        album_name=album_name,
+        track_title=track_title,
+    )
 
     recorded = 0
     if conflicts:
-        recorded = _insert_conflicts_batch(conflicts)
+        recorded = _insert_conflicts_batch(conflicts, session=session)
 
     return {
         "conflicts_recorded": recorded,
@@ -176,17 +199,44 @@ def detect_and_record_conflicts(
     }
 
 
-def _insert_conflicts_batch(conflicts: list[dict[str, Any]]) -> int:
+def build_conflict_rows(
+    track_id: str,
+    provider: str,
+    local_data: dict[str, Any],
+    remote_data: dict[str, Any],
+    *,
+    artist_name: str | None = None,
+    album_name: str | None = None,
+    track_title: str | None = None,
+) -> list[dict[str, Any]]:
+    """Pure conflict build (no DB write) for callers batching one transaction."""
+    conflicts, _safe, _blocked = _detect_conflict_rows(
+        track_id,
+        provider,
+        local_data,
+        remote_data,
+        artist_name=artist_name,
+        album_name=album_name,
+        track_title=track_title,
+    )
+    return conflicts
+
+
+def record_conflict_rows(
+    conflicts: list[dict[str, Any]], *, session: Any | None = None
+) -> int:
+    """Insert pre-built conflict rows, optionally into the caller's session."""
+    return _insert_conflicts_batch(conflicts, session=session)
+
+
+def _insert_conflicts_batch(
+    conflicts: list[dict[str, Any]], *, session: Any | None = None
+) -> int:
     """Upsert conflicts into the shadow table."""
     if not conflicts:
         return 0
 
-    count = 0
-    with db_session() as session:
-        for c in conflicts:
-            try:
-                session.execute(
-                    text("""
+    _INSERT_SQL = text("""
                         INSERT INTO metadata_conflicts
                             (track_id, provider, field_name,
                              local_value, remote_value,
@@ -202,25 +252,41 @@ def _insert_conflicts_batch(conflicts: list[dict[str, Any]]) -> int:
                             remote_value = EXCLUDED.remote_value,
                             local_value = EXCLUDED.local_value
                         WHERE metadata_conflicts.status = 'pending'
-                    """),
-                    {
-                        "track_id": c["track_id"],
-                        "provider": c["provider"],
-                        "field_name": c["field_name"],
-                        "local_value": c["local_value"],
-                        "remote_value": c["remote_value"],
-                        "artist_name": c.get("artist_name", ""),
-                        "album_name": c.get("album_name", ""),
-                        "track_title": c.get("track_title", ""),
-                    },
-                )
+                    """)
+
+    def _write(active: Any) -> int:
+        count = 0
+        for c in conflicts:
+            try:
+                params = {
+                    "track_id": c["track_id"],
+                    "provider": c["provider"],
+                    "field_name": c["field_name"],
+                    "local_value": c["local_value"],
+                    "remote_value": c["remote_value"],
+                    "artist_name": c.get("artist_name", ""),
+                    "album_name": c.get("album_name", ""),
+                    "track_title": c.get("track_title", ""),
+                }
+                if session is not None:
+                    # Savepoint so a missing/refused conflict statement cannot
+                    # poison the caller's outer transaction.
+                    with active.begin_nested():
+                        active.execute(_INSERT_SQL, params)
+                else:
+                    active.execute(_INSERT_SQL, params)
                 count += 1
             except Exception as exc:
                 logger.warning(
                     "Failed to record conflict",
                     track_id=c.get("track_id"), field=c.get("field_name"), error=str(exc),
                 )
-    return count
+        return count
+
+    if session is not None:
+        return _write(session)
+    with db_session() as active:
+        return _write(active)
 
 
 # ---------------------------------------------------------------------------

@@ -1,101 +1,48 @@
-"""Cross-process guard for starting a scan.
+"""Legacy compatibility facade over the DB-backed scan lease registry.
 
-The per-process ``runtime_state`` registry is enough when one worker handles
-both clicks, but hypercorn runs several workers. Two clicks can then land in
-different processes, both pass the runtime/DB checks before either writes the
-shared progress row, and both scans run — the reported double Navidrome import.
-
-This lock is held for the lifetime of the scan and released by its ``finally``.
-The OS releases it automatically if the worker dies, so a crash cannot leave a
-permanent block.
+Historically this module held a host-local advisory file lock for the lifetime
+of a scan. Mutual exclusion now lives in ``scan_leases`` (see
+``services.scanning.scan_session_service``), shared across every worker and
+host. This module keeps the old function names for callers/tests that have not
+migrated to session claims yet; the process-local ``_handles`` map only records
+which session id *this* process must release.
 """
 
 from __future__ import annotations
 
-import os
-import tempfile
 import threading
 from typing import Any
 
-_LOCK_NAME = "popularr_scan_active.lock"
+from services.scanning.scan_session_service import (
+    claim_legacy_lock,
+    release_scan_session,
+)
+
+_DEFAULT_LOCK = "global"
 _handles: dict[str, Any] = {}
 _guard = threading.Lock()
-_DEFAULT_LOCK = "global"
-
-
-def _lock_dir() -> str:
-    configured = str(os.environ.get("SPTNR_CONFIG_DIR") or "").strip()
-    if configured and os.path.isdir(configured) and os.access(configured, os.W_OK):
-        return configured
-    if os.path.isdir("/config") and os.access("/config", os.W_OK):
-        return "/config"
-    return tempfile.gettempdir()
-
-
-def _lock_path(name: str = _DEFAULT_LOCK) -> str:
-    if name == _DEFAULT_LOCK:
-        filename = _LOCK_NAME
-    else:
-        filename = f"popularr_scan_{name}.lock"
-    return os.path.join(_lock_dir(), filename)
 
 
 def try_acquire_scan_lock(name: str = _DEFAULT_LOCK) -> bool:
-    """Try to acquire one named scan-family lock; False means it is held."""
-    name = str(name or _DEFAULT_LOCK)
+    """Claim the named scan-family lease; False when another session holds it."""
+    key = str(name or _DEFAULT_LOCK)
     with _guard:
-        if name in _handles:
+        if key in _handles:
             return False
-        path = _lock_path(name)
-        try:
-            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-        except OSError:
+        session_id = claim_legacy_lock(key)
+        if not session_id:
             return False
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                if os.fstat(fd).st_size == 0:
-                    os.write(fd, b"0")
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            return False
-        _handles[name] = fd
+        _handles[key] = session_id
         return True
 
 
 def release_scan_lock(name: str = _DEFAULT_LOCK) -> None:
-    """Release one named scan-family lock. Safe to call more than once."""
-    name = str(name or _DEFAULT_LOCK)
+    """Release the named lease if this process holds it. Safe to call twice."""
+    key = str(name or _DEFAULT_LOCK)
     with _guard:
-        fd = _handles.pop(name, None)
-        if fd is None:
-            return
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        session_id = _handles.pop(key, None)
+    if session_id:
+        release_scan_session(session_id)
 
 
 def try_acquire_scan_start_lock() -> bool:
@@ -104,5 +51,5 @@ def try_acquire_scan_start_lock() -> bool:
 
 
 def release_scan_start_lock() -> None:
-    """Release the global cross-process scan lock."""
+    """Release the global scan-family lease."""
     release_scan_lock(_DEFAULT_LOCK)

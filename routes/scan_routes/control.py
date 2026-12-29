@@ -46,6 +46,12 @@ async def scan_start() -> Any:
 
     logger.info("Scan start requested", scan_type=scan_type, artist=artist, force=force, restart=restart)
 
+    from services.scanning.scan_session_service import (
+        bind_scan_session,
+        claim_scan_session,
+        release_scan_session,
+    )
+
     # -------------------------------------------------
     # Artist-only scan
     # -------------------------------------------------
@@ -54,18 +60,15 @@ async def scan_start() -> Any:
             await flash("Error: No artist name provided", "danger")
             return redirect(url_for("ui.dashboard"))
 
-        from services.scanning.scan_start_lock import (
-            release_scan_start_lock,
-            try_acquire_scan_start_lock,
-        )
-
         with scan_lock:
             if is_runtime_running("artist"):
                 await flash("A scan is already running", "warning")
                 return redirect(url_for("ui.dashboard"))
-            if not try_acquire_scan_start_lock():
+            session = claim_scan_session("artist")
+            if session is None:
                 await flash("A scan is already running", "warning")
                 return redirect(url_for("ui.dashboard"))
+            session_id = session.session_id
 
             try:
                 from services.scanning.scan_state import clear_stop_request
@@ -77,17 +80,22 @@ async def scan_start() -> Any:
                 pass
 
             def _artist_worker() -> None:
-                try:
-                    run_artist_pipeline(artist, force)
-                finally:
-                    clear_runtime("artist")
-                    release_scan_start_lock()
+                outcome = "completed"
+                with bind_scan_session(session_id):
+                    try:
+                        run_artist_pipeline(artist, force)
+                    except Exception:
+                        outcome = "failed"
+                        raise
+                    finally:
+                        clear_runtime("artist")
+                        release_scan_session(session_id, status=outcome)
 
             try:
                 thread = run_async(_artist_worker)
             except Exception:
                 clear_runtime("artist")
-                release_scan_start_lock()
+                release_scan_session(session_id, status="failed")
                 raise
             set_runtime("artist", {"thread": thread, "type": "artist"})
 
@@ -128,34 +136,32 @@ async def scan_start() -> Any:
             _restart = restart
 
             def _full_scan_worker() -> None:
-                try:
-                    start_library_scan(
-                        artist_filter=None,
-                        resume=True,
-                        force=_force,
-                        restart=_restart,
-                    )
-                finally:
-                    clear_runtime("library")
-                    from services.scanning.scan_start_lock import (
-                        release_scan_start_lock,
-                    )
+                outcome = "completed"
+                with bind_scan_session(session_id):
+                    try:
+                        start_library_scan(
+                            artist_filter=None,
+                            resume=True,
+                            force=_force,
+                            restart=_restart,
+                        )
+                    except Exception:
+                        outcome = "failed"
+                        raise
+                    finally:
+                        clear_runtime("library")
+                        release_scan_session(session_id, status=outcome)
 
-                    release_scan_start_lock()
-
-            from services.scanning.scan_start_lock import (
-                release_scan_start_lock,
-                try_acquire_scan_start_lock,
-            )
-
-            if not try_acquire_scan_start_lock():
+            session = claim_scan_session("library")
+            if session is None:
                 await flash("A scan is already running", "warning")
                 return redirect(url_for("ui.dashboard"))
+            session_id = session.session_id
 
             try:
                 thread = run_async(_full_scan_worker)
             except Exception:
-                release_scan_start_lock()
+                release_scan_session(session_id, status="failed")
                 raise
             set_runtime("library", {"thread": thread, "type": "library"})
 
@@ -169,31 +175,33 @@ async def scan_start() -> Any:
     # Navidrome scan
     # -------------------------------------------------
     if scan_type == "navidrome":
-        from services.scanning.scan_start_lock import (
-            release_scan_lock,
-            try_acquire_scan_lock,
-        )
-
         with scan_lock:
             if is_runtime_running("navidrome"):
                 await flash("A Navidrome import scan is already running", "warning")
                 return redirect(url_for("ui.dashboard"))
-            if not try_acquire_scan_lock("navidrome"):
+            session = claim_scan_session("navidrome_scan")
+            if session is None:
                 await flash("A Navidrome import scan is already running", "warning")
                 return redirect(url_for("ui.dashboard"))
+            session_id = session.session_id
 
             def _navidrome_worker() -> None:
-                try:
-                    run_navidrome_import_scan(mode="all")
-                finally:
-                    clear_runtime("navidrome")
-                    release_scan_lock("navidrome")
+                outcome = "completed"
+                with bind_scan_session(session_id):
+                    try:
+                        run_navidrome_import_scan(mode="all")
+                    except Exception:
+                        outcome = "failed"
+                        raise
+                    finally:
+                        clear_runtime("navidrome")
+                        release_scan_session(session_id, status=outcome)
 
             try:
                 thread = run_async(_navidrome_worker)
             except Exception:
                 clear_runtime("navidrome")
-                release_scan_lock("navidrome")
+                release_scan_session(session_id, status="failed")
                 raise
             set_runtime("navidrome", {"thread": thread, "type": "navidrome"})
 

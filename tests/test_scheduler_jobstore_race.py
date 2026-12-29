@@ -127,6 +127,10 @@ class TestStoreAwareRegistration:
     _DISABLED_CFG = {
         "jobs": {
             "navidrome_import": {"enabled": False},
+            "playlist_maintenance": {"enabled": False},
+            "rating_push_drain": {"enabled": False},
+            "cover_retry_drain": {"enabled": False},
+            "musicbrainz_retry_drain": {"enabled": False},
         },
         "watcher": {
             "auto_import_enabled": True,

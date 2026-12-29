@@ -1891,6 +1891,135 @@ def _stored_release_group_mbid(tracks: list[dict[str, Any]] | None) -> str:
     return next(iter(values)) if len(values) == 1 else ""
 
 
+def _stored_release_group_disambiguation(
+    tracks: list[dict[str, Any]] | None,
+) -> str:
+    values = {
+        str(t.get("release_group_disambiguation") or "").strip()
+        for t in tracks or []
+        if str(t.get("release_group_disambiguation") or "").strip()
+    }
+    return next(iter(values)) if len(values) == 1 else ""
+
+
+def _local_album_year_hint(tracks: list[dict[str, Any]] | None) -> int | None:
+    for key in ("originalyear", "year", "release_year", "releasedate"):
+        years: list[int] = []
+        for track in tracks or []:
+            raw = str(track.get(key) or "").strip()
+            if len(raw) >= 4 and raw[:4].isdigit():
+                years.append(int(raw[:4]))
+            elif raw.isdigit() and len(raw) == 4:
+                years.append(int(raw))
+        if years:
+            return Counter(years).most_common(1)[0][0]
+    return None
+
+
+def _local_album_disambiguation_hints(
+    tracks: list[dict[str, Any]] | None, album: str
+) -> list[str]:
+    album_key = str(album or "").strip().casefold()
+    hints: list[str] = []
+
+    def _add(value: Any) -> None:
+        text_value = str(value or "").strip()
+        if text_value and text_value.casefold() != album_key:
+            if text_value.casefold() not in {h.casefold() for h in hints}:
+                hints.append(text_value)
+
+    for track in tracks or []:
+        for key in (
+            "release_group_disambiguation",
+            "albumversion",
+            "release_title",
+        ):
+            _add(track.get(key))
+    # A title that already carries "(Blue Album)" also names its release group.
+    for match in re.finditer(r"\(([^()]+)\)", str(album or "")):
+        candidate = match.group(1).strip()
+        if candidate and not re.fullmatch(r"\d{4}", candidate):
+            _add(candidate)
+    return hints
+
+
+def _stored_release_group_is_ambiguous(
+    artist: str,
+    album: str,
+    tracks: list[dict[str, Any]] | None,
+    stored_rg: str,
+) -> bool:
+    """True when one stored release-group id spans several releases.
+
+    A single album title like "Weezer" was matched once and then fanned out to
+    every row with that artist+album, gluing all the albums onto one release
+    group. Resolving again with the local year/count/subtitle separates them.
+    """
+    if not stored_rg:
+        return False
+    try:
+        release_ids = {
+            str(
+                t.get("musicbrainz_album_mbid")
+                or t.get("musicbrainz_albumid")
+                or ""
+            ).strip().casefold()
+            for t in tracks or []
+        } - {""}
+        if len(release_ids) > 1:
+            return True
+        album_key = str(album or "").strip().casefold()
+        subtitles = {
+            str(
+                t.get("albumversion")
+                or t.get("release_group_disambiguation")
+                or t.get("release_title")
+                or ""
+            ).strip().casefold()
+            for t in tracks or []
+        } - {"", album_key}
+        if len(subtitles) > 1:
+            return True
+    except Exception:
+        pass
+    try:
+        with db_session() as session:
+            row = session.execute(
+                text(
+                    "SELECT COUNT(DISTINCT COALESCE("
+                    "NULLIF(TRIM(musicbrainz_album_mbid), ''), "
+                    "NULLIF(TRIM(musicbrainz_albumid), ''))), "
+                    "COUNT(DISTINCT NULLIF(TRIM(COALESCE("
+                    "NULLIF(TRIM(albumversion), ''), "
+                    "NULLIF(TRIM(release_group_disambiguation), ''), "
+                    "NULLIF(TRIM(release_title), ''))), '')) "
+                    "FROM tracks "
+                    "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
+                    "  AND LOWER(album) = LOWER(:album) "
+                    "  AND LOWER(TRIM(COALESCE(musicbrainz_releasegroupid, ''))) = LOWER(:rg)"
+                ),
+                {"artist": artist, "album": album, "rg": stored_rg},
+            ).first()
+        if not row:
+            return False
+        release_count = int(row[0] or 0)
+        version_count = int(row[1] or 0) if len(row) > 1 else 0
+        return release_count > 1 or version_count > 1
+    except Exception:
+        return False
+
+
+def _mark_tracks_release_group_disambiguation(
+    tracks: list[dict[str, Any]] | None, disambiguation: str
+) -> None:
+    value = str(disambiguation or "").strip()
+    if not value:
+        return
+    for track in tracks or []:
+        if isinstance(track, dict):
+            track["release_group_disambiguation"] = value
+
+
 def _release_group_from_stored_release(
     tracks: list[dict[str, Any]] | None,
     context: dict[str, Any],
@@ -1917,6 +2046,9 @@ def _release_group_from_stored_release(
             log_context=context,
         ) or {}
         release_group_mbid = str(release.get("release_group_mbid") or "").strip()
+        _mark_tracks_release_group_disambiguation(
+            tracks, str(release.get("release_group_disambiguation") or "")
+        )
 
         _release_tracks = sum(
             len(medium.get("tracks") or [])
@@ -1960,6 +2092,9 @@ def _lookup_musicbrainz_album_type(
                 local_track_count > _ALBUM_SIZED_MIN_TRACKS
                 and stored_primary in {"ep", "single"}
             )
+            and not _stored_release_group_is_ambiguous(
+                artist, album, tracks, stored_rg
+            )
         ):
             return stored_type, stored_rg
     except Exception:
@@ -1967,15 +2102,34 @@ def _lookup_musicbrainz_album_type(
 
     try:
         service = get_shared_mb_service()
-        matches = _call_with_heartbeat(
-            "album_type.musicbrainz.release_group_search",
-            service.search_releasegroup_matches,
-            artist,
-            clean_album,
-            limit=5,
-            log_context=context,
-        ) or []
+        local_year = _local_album_year_hint(tracks)
+        local_hints = _local_album_disambiguation_hints(tracks, album)
+        try:
+            matches = _call_with_heartbeat(
+                "album_type.musicbrainz.release_group_search",
+                service.search_releasegroup_matches,
+                artist,
+                clean_album,
+                limit=5,
+                expected_track_count=local_track_count or None,
+                expected_year=local_year,
+                disambiguation_hints=local_hints,
+                log_context=context,
+            ) or []
+        except TypeError:
+            matches = _call_with_heartbeat(
+                "album_type.musicbrainz.release_group_search",
+                service.search_releasegroup_matches,
+                artist,
+                clean_album,
+                limit=5,
+                log_context=context,
+            ) or []
         if not matches:
+            Logger.debug(
+                "MusicBrainz album type had no matches",
+                **context,
+            )
             return _release_group_from_stored_release(tracks, context)
 
         best = matches[0] if isinstance(matches[0], dict) else {}
@@ -2014,6 +2168,11 @@ def _lookup_musicbrainz_album_type(
                     break
 
         if score < 0.6:
+            Logger.debug(
+                "MusicBrainz album type match rejected",
+                score=score,
+                **context,
+            )
             return _release_group_from_stored_release(tracks, context)
 
         if _is_various_artists_compilation(artist, album_artist, album, tracks):
@@ -2025,6 +2184,9 @@ def _lookup_musicbrainz_album_type(
 
         primary = str(best.get("primary_type") or "").casefold()
         release_group_mbid = str(best.get("id") or "").strip() or None
+        _mark_tracks_release_group_disambiguation(
+            tracks, str(best.get("disambiguation") or "")
+        )
         secondary = {
             str(value).casefold()
             for value in (best.get("secondary_types") or [])
@@ -2204,6 +2366,7 @@ def _persist_album_type_to_tracks(
     replace_secondary: bool = False,
     replace_release_group: bool = False,
     replace_ep_marker: bool = False,
+    release_group_disambiguation: str | None = None,
 ) -> None:
     context = {"artist": artist, "album": album, "album_type": album_type}
     if not album_type:
@@ -2282,10 +2445,38 @@ def _persist_album_type_to_tracks(
             pass
 
     if release_group_mbid:
+        disambiguation_value = str(
+            release_group_disambiguation
+            if release_group_disambiguation is not None
+            else _stored_release_group_disambiguation(tracks)
+        ).strip()
+        track_ids = [
+            str(track.get("id"))
+            for track in tracks or []
+            if track.get("id")
+        ]
+        if track_ids:
+            scope_sql = "CAST(id AS TEXT) IN :track_ids"
+            scope_params: dict[str, Any] = {"track_ids": track_ids}
+        else:
+            scope_sql = ""
+            scope_params = {"artist": artist, "album": album}
+
         def _fan_out_release_group() -> None:
             with db_session() as session:
-                session.execute(
-                    text("""
+                if track_ids:
+                    statement = text(f"""
+                        UPDATE tracks
+                        SET musicbrainz_releasegroupid = :release_group_mbid
+                        WHERE {scope_sql}
+                          AND (
+                              :replace_release_group = TRUE
+                              OR musicbrainz_releasegroupid IS NULL
+                              OR TRIM(musicbrainz_releasegroupid) = ''
+                          )
+                    """).bindparams(bindparam("track_ids", expanding=True))
+                else:
+                    statement = text("""
                         UPDATE tracks
                         SET musicbrainz_releasegroupid = :release_group_mbid
                         WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist)
@@ -2295,14 +2486,44 @@ def _persist_album_type_to_tracks(
                               OR musicbrainz_releasegroupid IS NULL
                               OR TRIM(musicbrainz_releasegroupid) = ''
                           )
-                    """),
-                    {
-                        "release_group_mbid": release_group_mbid,
-                        "artist": artist,
-                        "album": album,
-                        "replace_release_group": bool(replace_release_group),
-                    },
-                )
+                    """)
+                params = {
+                    "release_group_mbid": release_group_mbid,
+                    "replace_release_group": bool(replace_release_group),
+                    **scope_params,
+                }
+                session.execute(statement, params)
+
+                if disambiguation_value:
+                    if track_ids:
+                        disamb_statement = text(f"""
+                            UPDATE tracks
+                            SET release_group_disambiguation = :release_group_disambiguation
+                            WHERE {scope_sql}
+                              AND (
+                                  :replace_release_group = TRUE
+                                  OR COALESCE(NULLIF(TRIM(release_group_disambiguation), ''), '') = ''
+                              )
+                        """).bindparams(bindparam("track_ids", expanding=True))
+                    else:
+                        disamb_statement = text("""
+                            UPDATE tracks
+                            SET release_group_disambiguation = :release_group_disambiguation
+                            WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist)
+                              AND LOWER(album) = LOWER(:album)
+                              AND (
+                                  :replace_release_group = TRUE
+                                  OR COALESCE(NULLIF(TRIM(release_group_disambiguation), ''), '') = ''
+                              )
+                        """)
+                    session.execute(
+                        disamb_statement,
+                        {
+                            "release_group_disambiguation": disambiguation_value,
+                            "replace_release_group": bool(replace_release_group),
+                            **scope_params,
+                        },
+                    )
 
         try:
             from db.engine import run_with_deadlock_retry
@@ -2313,6 +2534,8 @@ def _persist_album_type_to_tracks(
             for track in tracks or []:
                 if replace_release_group or not track.get("musicbrainz_releasegroupid"):
                     track["musicbrainz_releasegroupid"] = release_group_mbid
+                    if disambiguation_value:
+                        track["release_group_disambiguation"] = disambiguation_value
         except Exception:
             pass
 
@@ -2361,19 +2584,41 @@ def _persist_album_type_to_tracks(
             provider_outage = False
 
         if release_mbid and release_mbid != str(release_group_mbid).strip():
+            _release_track_ids = [
+                str(track.get("id"))
+                for track in tracks or []
+                if track.get("id")
+            ]
+
             def _fan_out_release_mbid() -> None:
+                if _release_track_ids:
+                    statement = text("""
+                        UPDATE tracks
+                        SET musicbrainz_album_mbid = :release_mbid,
+                            musicbrainz_albumid = :release_mbid
+                        WHERE CAST(id AS TEXT) IN :track_ids
+                          AND (musicbrainz_album_mbid IS NULL OR TRIM(musicbrainz_album_mbid) = '')
+                    """).bindparams(bindparam("track_ids", expanding=True))
+                    params = {
+                        "release_mbid": release_mbid,
+                        "track_ids": _release_track_ids,
+                    }
+                else:
+                    statement = text("""
+                        UPDATE tracks
+                        SET musicbrainz_album_mbid = :release_mbid,
+                            musicbrainz_albumid = :release_mbid
+                        WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist)
+                          AND LOWER(album) = LOWER(:album)
+                          AND (musicbrainz_album_mbid IS NULL OR TRIM(musicbrainz_album_mbid) = '')
+                    """)
+                    params = {
+                        "release_mbid": release_mbid,
+                        "artist": artist,
+                        "album": album,
+                    }
                 with db_session() as session:
-                    session.execute(
-                        text("""
-                            UPDATE tracks
-                            SET musicbrainz_album_mbid = :release_mbid,
-                                musicbrainz_albumid = :release_mbid
-                            WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist)
-                              AND LOWER(album) = LOWER(:album)
-                              AND (musicbrainz_album_mbid IS NULL OR TRIM(musicbrainz_album_mbid) = '')
-                        """),
-                        {"release_mbid": release_mbid, "artist": artist, "album": album},
-                    )
+                    session.execute(statement, params)
 
             try:
                 from db.engine import run_with_deadlock_retry
@@ -2394,20 +2639,35 @@ def _persist_album_type_to_tracks(
             try:
                 from db.engine import run_with_deadlock_retry as _retry_deadlock
 
+                _stamp_track_ids = [
+                    str(track.get("id"))
+                    for track in tracks or []
+                    if track.get("id")
+                ]
+
                 def _stamp_release_checked() -> None:
-                    with db_session() as session:
-                        session.execute(
-                            text(
-                                "UPDATE tracks SET release_mbid_checked_at = :now "
-                                "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
-                                "  AND LOWER(album) = LOWER(:album)"
-                            ),
-                            {
-                                "now": datetime.now(timezone.utc),
-                                "artist": artist,
-                                "album": album,
-                            },
+                    if _stamp_track_ids:
+                        statement = text(
+                            "UPDATE tracks SET release_mbid_checked_at = :now "
+                            "WHERE CAST(id AS TEXT) IN :track_ids"
+                        ).bindparams(bindparam("track_ids", expanding=True))
+                        params = {
+                            "now": datetime.now(timezone.utc),
+                            "track_ids": _stamp_track_ids,
+                        }
+                    else:
+                        statement = text(
+                            "UPDATE tracks SET release_mbid_checked_at = :now "
+                            "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
+                            "  AND LOWER(album) = LOWER(:album)"
                         )
+                        params = {
+                            "now": datetime.now(timezone.utc),
+                            "artist": artist,
+                            "album": album,
+                        }
+                    with db_session() as session:
+                        session.execute(statement, params)
 
                 _retry_deadlock(_stamp_release_checked)
             except Exception:
@@ -2488,20 +2748,34 @@ def _persist_release_extended_fields(
     )
     params: dict[str, Any] = dict(values)
     params.update({"artist": artist, "album": album})
+    track_ids = [
+        str(track.get("id"))
+        for track in tracks or []
+        if track.get("id")
+    ]
+    if track_ids:
+        where_sql = "CAST(id AS TEXT) IN :track_ids"
+        statement = text(
+            f"""
+            UPDATE tracks
+            SET {set_clause}
+            WHERE {where_sql}
+            """
+        ).bindparams(bindparam("track_ids", expanding=True))
+        params["track_ids"] = track_ids
+    else:
+        statement = text(
+            f"""
+            UPDATE tracks
+            SET {set_clause}
+            WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist)
+              AND LOWER(album) = LOWER(:album)
+            """
+        )
 
     try:
         with db_session() as session:
-            result = session.execute(
-                text(
-                    f"""
-                    UPDATE tracks
-                    SET {set_clause}
-                    WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist)
-                      AND LOWER(album) = LOWER(:album)
-                    """
-                ),
-                params,
-            )
+            result = session.execute(statement, params)
             rows_updated = result.rowcount or 0
             
         for track in tracks or []:
@@ -2597,7 +2871,16 @@ def ensure_album_type(album_row: dict[str, Any], options: dict[str, Any] | None 
     stored = set(stored_values)
     stored_rg = _stored_release_group_mbid(tracks)
     _title_ep_marker = _album_title_has_ep_marker(album)
-    if stored and not options.get("force") and stored_rg and not _title_ep_marker:
+    _ambiguous_stored_rg = _stored_release_group_is_ambiguous(
+        artist, album, tracks, stored_rg
+    )
+    if (
+        stored
+        and not options.get("force")
+        and stored_rg
+        and not _title_ep_marker
+        and not _ambiguous_stored_rg
+    ):
         if len(stored) == 1:
             return next(iter(stored))
         # ⭐ MIXED STORED TAGS ARE NOT A REASON TO RE-SEARCH A BOUND RELEASE.
@@ -2647,7 +2930,7 @@ def ensure_album_type(album_row: dict[str, Any], options: dict[str, Any] | None 
 
         _override = bool(
             _mb_type and "+" not in _mb_type and detected == _mb_type
-        )
+        ) or bool(_ambiguous_stored_rg)
         _persist_album_type_to_tracks(
             artist,
             album,

@@ -288,6 +288,7 @@ class ScanHeartbeat:
         stall_cancel_seconds: float | None = None,
         on_stall_cancel: Callable[[str], None] | None = None,
         on_stop: Callable[[], None] | None = None,
+        session_id: str | None = None,
     ):
         cfg = config or _logging_config()
         self._interval = max(
@@ -297,6 +298,21 @@ class ScanHeartbeat:
         self._started_at = time.monotonic()
         self._last_progress = self._started_at
         self._last_heartbeat = self._started_at
+        # Resolve the scan session while still on the scan's thread (the
+        # heartbeat thread does not inherit contextvars).
+        if session_id:
+            self._session_id = session_id
+        else:
+            try:
+                from services.scanning.scan_session_service import (
+                    current_scan_session_id,
+                )
+
+                self._session_id = current_scan_session_id()
+            except Exception:
+                self._session_id = None
+        self._last_session_heartbeat = self._started_at
+        self._lease_lost = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -377,9 +393,41 @@ class ScanHeartbeat:
             return max(self._interval, 120.0)
         return max(self._interval, 300.0)
 
+    def _heartbeat_session_if_due(self) -> None:
+        """Renew the DB scan-session lease independent of progress writes."""
+        if not self._session_id:
+            return
+        now = time.monotonic()
+        if now - self._last_session_heartbeat < self._interval:
+            return
+        self._last_session_heartbeat = now
+        try:
+            from services.scanning.scan_session_service import (
+                heartbeat_scan_session,
+            )
+
+            owned = heartbeat_scan_session(self._session_id, force=True)
+        except Exception:
+            return
+        if owned is False and not self._lease_lost:
+            self._lease_lost = True
+            log_event(
+                "scan.lease_lost",
+                "Scan session lease was reclaimed — stopping this run",
+                level=_WARN,
+                session_id=self._session_id,
+            )
+            callback = self._on_stall_cancel
+            if callback is not None:
+                try:
+                    callback("lease lost")
+                except Exception:
+                    logger.warning("scan.lease_lost_callback_failed")
+
     def _run(self) -> None:
         wait_for = max(0.2, self._interval / 2.0)
         while not self._stop.wait(wait_for):
+            self._heartbeat_session_if_due()
             quiet = time.monotonic() - self._last_progress
             with self._lock:
                 activity = self._activity

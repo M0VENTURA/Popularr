@@ -28,6 +28,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from collections import OrderedDict
 from difflib import SequenceMatcher
 from typing import Any, TypedDict
 
@@ -39,6 +40,7 @@ except ImportError:
     _rapidfuzz_fuzz = None
 
 from api_clients.discogs_http import DiscogsHttpClient
+from helpers.ttl_cache import TTLCache
 from helpers.normalization_service import (
     normalize_title_for_lookup,
     strip_parentheses,
@@ -457,6 +459,26 @@ def resolve_master_formats(releases: list[dict[str, Any]], http: DiscogsHttpClie
 # --- SERVICE -----------------------------------------------------------------
 
 class DiscogsService:
+    #: ``(max_entries, ttl_seconds)`` for each process cache. Lazily created by
+    #: ``__getattr__`` so callers that construct the service via ``__new__``
+    #: (test doubles / smoke probes) still get bounded TTL caches rather than an
+    #: AttributeError.
+    _CACHE_SPECS: dict[str, tuple[int, float]] = {
+        "_single_cache": (5000, 6 * 60 * 60),
+        "_video_cache": (5000, 12 * 60 * 60),
+        "_artist_releases_cache": (1000, 6 * 60 * 60),
+        "_release_tracks_cache": (2000, 24 * 60 * 60),
+        "_release_detail_cache": (2000, 24 * 60 * 60),
+    }
+
+    def __getattr__(self, name: str) -> Any:
+        spec = self._CACHE_SPECS.get(name)
+        if spec is not None:
+            cache = TTLCache(max_entries=spec[0], ttl_seconds=spec[1])
+            object.__setattr__(self, name, cache)
+            return cache
+        raise AttributeError(name)
+
     def __init__(
         self,
         token: str,
@@ -466,10 +488,11 @@ class DiscogsService:
         self.token = token or ""
         self.enabled = enabled
         self.http = http_client or DiscogsHttpClient(token=token)
-        self._single_cache: dict[tuple[str, str], dict[str, Any]] = {}
-        self._video_cache: dict[tuple[str, str], bool] = {}
-        self._artist_releases_cache: dict[str, list[dict[str, Any]]] = {}
-        self._release_tracks_cache: dict[str, list[DiscogsTrack]] = {}
+        self._single_cache = TTLCache(max_entries=5000, ttl_seconds=6 * 60 * 60)
+        self._video_cache = TTLCache(max_entries=5000, ttl_seconds=12 * 60 * 60)
+        self._artist_releases_cache = TTLCache(max_entries=1000, ttl_seconds=6 * 60 * 60)
+        self._release_tracks_cache = TTLCache(max_entries=2000, ttl_seconds=24 * 60 * 60)
+        self._release_detail_cache = TTLCache(max_entries=2000, ttl_seconds=24 * 60 * 60)
         self._lock = threading.Lock()
 
     # -- helpers ----------------------------------------------------------
@@ -497,8 +520,7 @@ class DiscogsService:
         """
         key = _artist_cache_key(artist)
 
-        with self._lock:
-            cached = self._artist_releases_cache.get(key)
+        cached = self._artist_releases_cache.get(key)
         if cached is not None:
             logger.debug("Discogs artist releases cache hit", artist=artist)
             return cached
@@ -566,18 +588,10 @@ class DiscogsService:
                     )
 
         if lookup_succeeded:
-            with self._lock:
-                existing = self._artist_releases_cache.get(key)
-                if existing is not None:
-                    return existing
-                self._artist_releases_cache[key] = releases
-                while len(self._artist_releases_cache) > 1000:
-                    try:
-                        self._artist_releases_cache.pop(
-                            next(iter(self._artist_releases_cache))
-                        )
-                    except (StopIteration, KeyError):
-                        break
+            existing = self._artist_releases_cache.get(key)
+            if existing is not None:
+                return existing
+            self._artist_releases_cache.set(key, releases)
 
         return releases
 
@@ -726,12 +740,12 @@ class DiscogsService:
         call. A failed fetch is NOT cached — the next track may retry once the
         API recovers.
         """
-        cached = rel.get("_detail")
-        if isinstance(cached, dict):
-            return cached or None
         release_id = rel.get("main_release") or rel.get("id")
         if not release_id:
             return None
+        cached = self._release_detail_cache.get(str(release_id))
+        if isinstance(cached, dict):
+            return cached or None
         try:
             detail = self.http.get_release(release_id)
         except Exception as exc:
@@ -743,7 +757,10 @@ class DiscogsService:
             return None
         if not detail:
             return None
-        rel["_detail"] = detail
+        # Stored in its own bounded cache rather than on the cached artist
+        # release row: nested detail payloads no longer keep every artist's
+        # discography resident for the whole process lifetime.
+        self._release_detail_cache.set(str(release_id), detail)
         return detail
 
     def _release_tracklist_contains(
@@ -853,8 +870,7 @@ class DiscogsService:
         if not release_id:
             return []
 
-        with self._lock:
-            cached = self._release_tracks_cache.get(release_id)
+        cached = self._release_tracks_cache.get(release_id)
         if cached is not None:
             logger.debug("Discogs release tracks cache hit", release_id=release_id)
             return cached
@@ -863,15 +879,7 @@ class DiscogsService:
 
         # Only cache a non-empty result so a transient failure is retried.
         if tracks:
-            with self._lock:
-                self._release_tracks_cache[release_id] = tracks
-                while len(self._release_tracks_cache) > 2000:
-                    try:
-                        self._release_tracks_cache.pop(
-                            next(iter(self._release_tracks_cache))
-                        )
-                    except (StopIteration, KeyError):
-                        break
+            self._release_tracks_cache.set(release_id, tracks)
 
         return tracks
 
@@ -945,8 +953,7 @@ class DiscogsService:
         title_key = self._normalize_title(title)
         cache_key = (_artist_cache_key(artist), title_key)
 
-        with self._lock:
-            cached = self._single_cache.get(cache_key)
+        cached = self._single_cache.get(cache_key)
         if cached is not None:
             logger.debug("Discogs single status cache hit", artist=artist, track=title)
             return cached
@@ -1118,15 +1125,8 @@ class DiscogsService:
                 )
 
         if not status.get("error"):
-            with self._lock:
-                self._single_cache[cache_key] = status
-                # Bound the process-lifetime cache; provider answers age out
-                # on rescan and stale entries must not grow without limit.
-                while len(self._single_cache) > 5000:
-                    try:
-                        self._single_cache.pop(next(iter(self._single_cache)))
-                    except (StopIteration, KeyError):
-                        break
+            # TTL-bounded process cache; answers age out on a rescan.
+            self._single_cache.set(cache_key, status)
 
         return status
 
@@ -1191,8 +1191,7 @@ class DiscogsService:
 
         cache_key = (_artist_cache_key(artist), self._normalize_title(title))
 
-        with self._lock:
-            cached = self._video_cache.get(cache_key)
+        cached = self._video_cache.get(cache_key)
         if cached is not None:
             logger.debug("Discogs video cache hit", artist=artist, track=title)
             return cached
@@ -1239,13 +1238,7 @@ class DiscogsService:
 
         # A failed lookup must not become a permanent negative result.
         if lookup_succeeded:
-            with self._lock:
-                self._video_cache[cache_key] = matched
-                while len(self._video_cache) > 5000:
-                    try:
-                        self._video_cache.pop(next(iter(self._video_cache)))
-                    except (StopIteration, KeyError):
-                        break
+            self._video_cache.set(cache_key, matched)
 
         return matched
 
@@ -1377,8 +1370,9 @@ class DiscogsService:
 
 # --- BRIDGE FUNCTIONS --------------------------------------------------------
 
-_SERVICE_REGISTRY: dict[str, DiscogsService] = {}
+_SERVICE_REGISTRY: OrderedDict[str, DiscogsService] = OrderedDict()
 _LAST_GOOD_TOKEN: str | None = None
+_MAX_SERVICE_REGISTRY = 8
 _INIT_LOCK = threading.RLock()
 
 
@@ -1408,6 +1402,16 @@ def _get_service(token: str) -> DiscogsService:
         if service is None:
             service = DiscogsService(token=token)
             _SERVICE_REGISTRY[token] = service
+            while len(_SERVICE_REGISTRY) > _MAX_SERVICE_REGISTRY:
+                oldest = next(iter(_SERVICE_REGISTRY))
+                if oldest == _LAST_GOOD_TOKEN:
+                    # Never evict the working token; drop the next-oldest.
+                    keys = list(_SERVICE_REGISTRY)
+                    if len(keys) < 2:
+                        break
+                    oldest = keys[1]
+                _SERVICE_REGISTRY.pop(oldest, None)
+        _SERVICE_REGISTRY.move_to_end(token)
         if not placeholder:
             _LAST_GOOD_TOKEN = token
         return service

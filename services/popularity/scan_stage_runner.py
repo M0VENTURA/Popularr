@@ -2285,6 +2285,15 @@ def _run_album_cover_detection(artist: str, album: str, tracks: list[dict[str, A
             except (TypeError, ValueError):
                 pass
         _results = detect_covers_for_album(**_cover_kwargs) or []
+        if _results:
+            # Cover verdicts may have changed; mark the covers curated family
+            # dirty so a targeted scan's finalise refresh includes it.
+            try:
+                from services.popularity.scan_scope import mark_curated_dirty
+
+                mark_curated_dirty("covers")
+            except Exception:
+                pass
         _pass_counts = dict(getattr(_results, "pass_counts", None) or {})
         try:
             from services.enrichment.cover_retry_queue import has_pending_for_album

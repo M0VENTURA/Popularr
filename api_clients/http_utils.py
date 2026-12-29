@@ -595,7 +595,7 @@ MINIMUM_TLS_VERSION = ssl.TLSVersion.TLSv1_2
 
 def create_retry_client(
     user_agent: str | None = None,
-    retries: int = 5,
+    retries: int = 3,
     backoff: float = 1.2,
     status_forcelist: tuple[int, ...] = (429, 500, 502, 503, 504),
     verify: bool = True,

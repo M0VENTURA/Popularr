@@ -9391,6 +9391,7 @@ def _create_decade_playlists(
     rows: list[dict[str, Any]] | None = None,
     *,
     playlist_listing: dict[int, list[dict[str, Any]]] | None = None,
+    only_decades: set[int] | None = None,
 ) -> int:
     if not bool(cfg.get("decade_playlists_enabled", False)):
         return 0
@@ -9414,6 +9415,8 @@ def _create_decade_playlists(
 
     written = 0
     for decade in sorted(pools.keys()):
+        if only_decades is not None and decade not in only_decades:
+            continue
         deduped = _dedupe_curated_pool(pools[decade])
         if len(deduped) < min_tracks:
             continue
@@ -10046,6 +10049,7 @@ def _create_genre_covers_playlists(
     pool: list[dict[str, Any]],
     *,
     playlist_listing: dict[int, list[dict[str, Any]]] | None = None,
+    only_genres: set[str] | None = None,
 ) -> int:
     """Create one Great Covers playlist per MAIN genre.
 
@@ -10078,6 +10082,11 @@ def _create_genre_covers_playlists(
     max_genres = _playlist_pool_genre_limit(cfg)
     selected = _covers_genre_selection(cfg)
 
+    wanted_genres_cf = (
+        {str(g).strip().casefold() for g in only_genres if str(g).strip()}
+        if only_genres is not None
+        else None
+    )
     buckets: dict[str, dict[str, Any]] = {}
     for row in pool:
         genres, _owned = _resolve_playlist_genres(row, max_genres=max_genres)
@@ -10089,9 +10098,15 @@ def _create_genre_covers_playlists(
             continue
         if selected is not None and genre_id not in selected:
             continue
+        display_name = str(main.get("display") or genre_id)
+        if wanted_genres_cf is not None and not (
+            genre_id.casefold() in wanted_genres_cf
+            or display_name.casefold() in wanted_genres_cf
+        ):
+            continue
         bucket = buckets.setdefault(
             genre_id,
-            {"display": str(main.get("display") or genre_id), "rows": []},
+            {"display": display_name, "rows": []},
         )
         bucket["rows"].append(row)
 
@@ -10139,7 +10154,8 @@ def _create_genre_covers_playlists(
             f"{min_tracks}-track minimum — " + ", ".join(skipped_below_min)
         )
 
-    _sweep_orphaned_covers_genre_playlists(keep_names, cfg=cfg)
+    if only_genres is None:
+        _sweep_orphaned_covers_genre_playlists(keep_names, cfg=cfg)
     return written
 
 
@@ -10247,6 +10263,7 @@ def _create_covers_playlist(
     rows: list[dict[str, Any]] | None = None,
     *,
     playlist_listing: dict[int, list[dict[str, Any]]] | None = None,
+    only_genres: set[str] | None = None,
 ) -> bool:
     if not bool(cfg.get("covers_playlist_enabled", False)):
         return False
@@ -10284,11 +10301,15 @@ def _create_covers_playlist(
 
     if bool(cfg.get("covers_genre_playlists_enabled", False)):
         _create_genre_covers_playlists(
-            cfg, pool, playlist_listing=playlist_listing,
+            cfg,
+            pool,
+            playlist_listing=playlist_listing,
+            only_genres=only_genres,
         )
-    else:
+    elif only_genres is None:
         # Split mode is off: remove per-genre playlists a previous run created
-        # so switching back cannot leave stale lists behind.
+        # so switching back cannot leave stale lists behind. A targeted
+        # per-genre regenerate must not sweep the other genres away.
         _sweep_orphaned_covers_genre_playlists(set(), cfg=cfg)
 
     return synced
@@ -10375,6 +10396,7 @@ def _create_mood_playlists(
     rows: list[dict[str, Any]] | None = None,
     *,
     playlist_listing: dict[int, list[dict[str, Any]]] | None = None,
+    only_moods: set[str] | None = None,
 ) -> int:
     if not bool(cfg.get("mood_playlists_enabled", False)):
         return 0
@@ -10415,6 +10437,8 @@ def _create_mood_playlists(
         if len(deduped) < min_tracks:
             continue
         display_mood = _display_genre(mood_key)
+        if only_moods is not None and display_mood.casefold() not in only_moods:
+            continue
         pl_name = template.replace("{mood}", display_mood).strip()
         if _sync_single_curated_playlist(
             pl_name,
@@ -10427,7 +10451,18 @@ def _create_mood_playlists(
     return written
 
 
-def _run_curated_playlists(timings: dict[str, float] | None = None) -> None:
+def _run_curated_playlists(
+    timings: dict[str, float] | None = None,
+    *,
+    families: set[str] | None = None,
+    only_genres: set[str] | None = None,
+) -> None:
+    """Rebuild curated playlists; ``families`` limits the pass to dirty ones.
+
+    ``families=None`` keeps the full global rebuild. A targeted scan passes the
+    subset its mutations can affect, so it no longer reruns every curated
+    builder (and the whole per-genre covers family) for one album.
+    """
     try:
         from helpers.config_helpers import get_playlists_config
         cfg = get_playlists_config()
@@ -10435,34 +10470,40 @@ def _run_curated_playlists(timings: dict[str, float] | None = None) -> None:
         logger.debug("Curated playlists config read failed", error=str(exc))
         return
 
-    # Nothing enabled -> no query and no Navidrome listing. Without this the
-    # shared fetch below would run even on installs with every curated
-    # playlist switched off (the default), which the per-builder checks used
-    # to prevent.
-    if not any(
-        bool(cfg.get(key, False))
-        for key in (
-            "decade_playlists_enabled",
-            "hit_singles_playlist_enabled",
-            "hidden_gems_playlist_enabled",
-            "new_releases_playlist_enabled",
-            "covers_playlist_enabled",
-            "acoustic_playlist_enabled",
-            "high_energy_playlist_enabled",
-            "mood_playlists_enabled",
-        )
-    ):
+    wanted_families = (
+        {str(f).strip().lower() for f in families if str(f).strip()}
+        if families is not None
+        else None
+    )
+    if wanted_families is not None and not wanted_families:
         return
 
-    # ── ONE row query for every builder ───────────────────────────────────
-    # Every curated builder used to run its own full-library query (eight in
-    # one pass, and this pass now also runs after targeted scans). The 3★ set
-    # is the superset of the 4★ set — the SQL predicate is exactly
-    # ``stars >= min_stars`` — so ONE query feeds both pools.
+    entries = (
+        ("decade", "decade_playlists_enabled", "decade_playlists", "Decade playlists", _create_decade_playlists),
+        ("hit_singles", "hit_singles_playlist_enabled", "curated", "Hit Singles playlist", _create_hit_singles_playlist),
+        ("hidden_gems", "hidden_gems_playlist_enabled", "curated", "Hidden Gems playlist", _create_hidden_gems_playlist),
+        ("new_releases", "new_releases_playlist_enabled", "curated", "New Releases playlist", _create_new_releases_playlist),
+        ("covers", "covers_playlist_enabled", "curated", "Covers playlist", _create_covers_playlist),
+        ("acoustic", "acoustic_playlist_enabled", "curated", "Acoustic playlist", _create_acoustic_playlist),
+        ("high_energy", "high_energy_playlist_enabled", "curated", "High Energy playlist", _create_high_energy_playlist),
+        ("mood", "mood_playlists_enabled", "curated", "Mood playlists", _create_mood_playlists),
+    )
+    selected = [
+        entry
+        for entry in entries
+        if (wanted_families is None or entry[0] in wanted_families)
+        and bool(cfg.get(entry[1], False))
+    ]
+    if not selected:
+        return
+
+    needs_mature = any(entry[4] is not _create_covers_playlist for entry in selected)
+
+    # ── ONE row query for every selected builder ──────────────────────────
     _rows_started = time.monotonic()
     rows_covers = _fetch_curated_playlist_rows(min_stars=3)
     rows_mature: list[dict[str, Any]] | None = None
-    if rows_covers is not None:
+    if rows_covers is not None and needs_mature:
         rows_mature = []
         for row in rows_covers:
             try:
@@ -10474,10 +10515,6 @@ def _run_curated_playlists(timings: dict[str, float] | None = None) -> None:
         timings["curated_rows"] = time.monotonic() - _rows_started
 
     # ── ONE playlist listing per server ───────────────────────────────────
-    # ``sync_playlist_by_name`` otherwise fetched the server's ENTIRE playlist
-    # list once per playlist. A batch pass shares one listing across all of
-    # them; a client missing from the map (cache expiry) falls back to its own
-    # fetch inside the sync.
     playlist_listing: dict[int, list[dict[str, Any]]] = {}
     for client in _navidrome_clients():
         try:
@@ -10487,21 +10524,19 @@ def _run_curated_playlists(timings: dict[str, float] | None = None) -> None:
                 "Curated playlist listing failed", error=str(exc)
             )
 
-    for timing_key, fn_name, fn, rows in (
-        ("decade_playlists", "Decade playlists", _create_decade_playlists, rows_mature),
-        ("curated", "Hit Singles playlist", _create_hit_singles_playlist, rows_mature),
-        ("curated", "Hidden Gems playlist", _create_hidden_gems_playlist, rows_mature),
-        ("curated", "New Releases playlist", _create_new_releases_playlist, rows_mature),
-        ("curated", "Covers playlist", _create_covers_playlist, rows_covers),
-        ("curated", "Acoustic playlist", _create_acoustic_playlist, rows_mature),
-        ("curated", "High Energy playlist", _create_high_energy_playlist, rows_mature),
-        ("curated", "Mood playlists", _create_mood_playlists, rows_mature),
-    ):
+    for family, _flag, timing_key, fn_name, fn in selected:
+        rows = rows_covers if fn is _create_covers_playlist else rows_mature
+        kwargs: dict[str, Any] = {
+            "rows": rows,
+            "playlist_listing": playlist_listing,
+        }
+        if fn is _create_covers_playlist and only_genres is not None:
+            kwargs["only_genres"] = only_genres
         _started = time.monotonic()
         try:
-            fn(cfg, rows=rows, playlist_listing=playlist_listing)
+            fn(cfg, **kwargs)
         except Exception as exc:
-            logger.warning(f"{fn_name} generation failed", error=str(exc))
+            logger.warning(f"{fn_name} generation failed", family=family, error=str(exc))
         finally:
             if timings is not None:
                 timings[timing_key] = timings.get(timing_key, 0.0) + (
@@ -10509,7 +10544,12 @@ def _run_curated_playlists(timings: dict[str, float] | None = None) -> None:
                 )
 
 
-def refresh_curated_playlists(*, reason: str = "scan") -> dict[str, float]:
+def refresh_curated_playlists(
+    *,
+    reason: str = "scan",
+    families: set[str] | None = None,
+    only_genres: set[str] | None = None,
+) -> dict[str, float]:
     """Rebuild the library-wide curated playlists after a TARGETED scan.
 
     ⭐ WHY THIS EXISTS. Curated playlists (covers, decades, hit singles, mood
@@ -10535,7 +10575,9 @@ def refresh_curated_playlists(*, reason: str = "scan") -> dict[str, float]:
     timings: dict[str, float] = {}
     try:
         with _playlist_mutation_lock():
-            _run_curated_playlists(timings=timings)
+            _run_curated_playlists(
+                timings=timings, families=families, only_genres=only_genres
+            )
     except Exception as exc:
         logger.warning("Curated playlist refresh failed", reason=reason, error=str(exc))
         return timings
@@ -10615,11 +10657,12 @@ def _wanted_artist_key(playlist_name_casefold: str) -> str:
 
 def _regenerate_curated_playlist(playlist_name: str, cfg: dict[str, Any]) -> bool:
     """Rebuild the curated builder that OWNS *playlist_name*."""
-    wanted = str(playlist_name or "").strip().casefold()
+    original_name = str(playlist_name or "").strip()
+    wanted = original_name.casefold()
 
     # Per-genre Great Covers names come from a TEMPLATE, not a fixed name.
-    # Membership is library-wide, so the whole covers family is reconciled
-    # rather than pretending one genre can be rebuilt in isolation.
+    # Rebuild the library-wide covers list plus ONLY this genre — not the whole
+    # per-genre family and not the orphan sweep (which would delete the rest).
     covers_genre_template = _covers_genre_name_template(cfg)
     if "{genre}" in covers_genre_template:
         prefix, suffix = covers_genre_template.split("{genre}", 1)
@@ -10630,7 +10673,15 @@ def _regenerate_curated_playlist(playlist_name: str, cfg: dict[str, Any]) -> boo
             and wanted.endswith(suffix_cf)
             and len(wanted) > len(prefix_cf) + len(suffix_cf)
         ):
-            return bool(_create_covers_playlist(cfg))
+            genre_display = original_name[
+                len(prefix) : (len(original_name) - len(suffix)) if suffix else len(original_name)
+            ].strip()
+            return bool(
+                _create_covers_playlist(
+                    cfg,
+                    only_genres={genre_display} if genre_display else None,
+                )
+            )
 
     for cfg_key, default_name, builder in (
         ("hit_singles_playlist_name", "Hit Singles", _create_hit_singles_playlist),
@@ -10699,7 +10750,11 @@ def regenerate_managed_playlist(
                         _create_genre_top_track_playlists(only_genres=[genre])
                     )
             elif resolved_type == taxonomy.DECADE:
-                synced = bool(_create_decade_playlists(cfg))
+                import re as _re
+
+                _match = _re.search(r"\b(19\d0|20\d0)\b", name)
+                only_decades = {int(_match.group(1))} if _match else None
+                synced = bool(_create_decade_playlists(cfg, only_decades=only_decades))
             elif resolved_type == taxonomy.NEW_MUSIC:
                 synced = bool(_create_new_music_playlist())
             elif resolved_type == taxonomy.ESSENTIAL:
@@ -10720,7 +10775,27 @@ def regenerate_managed_playlist(
             elif resolved_type == taxonomy.CURATED:
                 synced = _regenerate_curated_playlist(name, cfg)
             elif resolved_type == taxonomy.MOOD:
-                synced = bool(_create_mood_playlists(cfg))
+                import re as _re
+
+                template = str(
+                    cfg.get("mood_playlists_name_template") or "{mood} - Mix"
+                ).strip()
+                if "{mood}" not in template:
+                    template = "{mood} - Mix"
+                m_prefix, m_suffix = template.split("{mood}", 1)
+                m_wanted = name.casefold()
+                only_moods = None
+                if (
+                    m_wanted.startswith(m_prefix.casefold())
+                    and m_wanted.endswith(m_suffix.casefold())
+                    and len(m_wanted) > len(m_prefix) + len(m_suffix)
+                ):
+                    display = name[
+                        len(m_prefix) : (len(name) - len(m_suffix)) if m_suffix else len(name)
+                    ].strip()
+                    if display:
+                        only_moods = {display.casefold()}
+                synced = bool(_create_mood_playlists(cfg, only_moods=only_moods))
     except Exception as exc:
         logger.warning("Managed playlist regenerate failed", name=name, error=str(exc))
         return {"ok": False, "name": name, "managed_type": resolved_type, "error": str(exc)}
@@ -10821,6 +10896,12 @@ def _run_global_playlist_rebuild(
             _started = time.monotonic()
             try:
                 _run_curated_playlists(timings=timings)
+                try:
+                    from services.popularity.scan_scope import reset_curated_dirty
+
+                    reset_curated_dirty()
+                except Exception:
+                    pass
             except Exception as exc:
                 logger.warning("Curated playlists generation failed", error=str(exc))
             finally:

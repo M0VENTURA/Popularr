@@ -206,6 +206,7 @@ def _album_fetch_workers() -> int:
 
 def _heal_contaminated_va_album_artist(
     track_payloads: list[dict[str, Any]], album_artist: str,
+    *, session: Any | None = None,
 ) -> int:
     """Correct a stored "Various Artists" on an album that is NOT a compilation.
 
@@ -246,17 +247,19 @@ def _heal_contaminated_va_album_artist(
         return 0
 
     try:
-        with db_session() as session:
-            result = session.execute(
-                text(
-                    "UPDATE tracks SET album_artist = :value "
-                    "WHERE CAST(id AS TEXT) IN :ids "
-                    "AND (LOWER(COALESCE(album_artist, '')) LIKE '%various%' "
-                    "     OR LOWER(COALESCE(album_artist, '')) IN ('va', 'v/a', 'compilation'))"
-                ).bindparams(bindparam("ids", expanding=True)),
-                {"value": resolved, "ids": ids},
-            )
+        _stmt = text(
+            "UPDATE tracks SET album_artist = :value "
+            "WHERE CAST(id AS TEXT) IN :ids "
+            "AND (LOWER(COALESCE(album_artist, '')) LIKE '%various%' "
+            "     OR LOWER(COALESCE(album_artist, '')) IN ('va', 'v/a', 'compilation'))"
+        ).bindparams(bindparam("ids", expanding=True))
+        if session is not None:
+            result = session.execute(_stmt, {"value": resolved, "ids": ids})
             changed = int(result.rowcount or 0)
+        else:
+            with db_session() as active:
+                result = active.execute(_stmt, {"value": resolved, "ids": ids})
+                changed = int(result.rowcount or 0)
         if changed:
             logger.info(
                 "Healed a stale Various Artists album artist",
@@ -271,6 +274,7 @@ def _heal_contaminated_va_album_artist(
 
 def _normalise_va_album_artist(
     track_payloads: list[dict[str, Any]], album_artist: str,
+    *, session: Any | None = None,
 ) -> int:
     """Repair an existing "Various Artists • HIM" album_artist to plain VA.
 
@@ -289,16 +293,18 @@ def _normalise_va_album_artist(
     if not ids:
         return 0
     try:
-        with db_session() as session:
-            result = session.execute(
-                text(
-                    "UPDATE tracks SET album_artist = :value "
-                    "WHERE CAST(id AS TEXT) IN :ids "
-                    "AND COALESCE(album_artist, '') <> :value"
-                ).bindparams(bindparam("ids", expanding=True)),
-                {"value": canonical, "ids": ids},
-            )
+        _stmt = text(
+            "UPDATE tracks SET album_artist = :value "
+            "WHERE CAST(id AS TEXT) IN :ids "
+            "AND COALESCE(album_artist, '') <> :value"
+        ).bindparams(bindparam("ids", expanding=True))
+        if session is not None:
+            result = session.execute(_stmt, {"value": canonical, "ids": ids})
             changed = int(result.rowcount or 0)
+        else:
+            with db_session() as active:
+                result = active.execute(_stmt, {"value": canonical, "ids": ids})
+                changed = int(result.rowcount or 0)
         if changed:
             logger.info(
                 "Normalised Various Artists album artist",
@@ -1883,21 +1889,31 @@ def scan_artist_to_db(
                             # no longer dirty; ordinary rows record the verified
                             # import time. Conflicting dirty rows keep their
                             # authority (and their old navidrome_imported_at).
-                            if _confirmed_ids:
-                                mark_navidrome_import_confirmed(_confirmed_ids)
-                            _normalise_va_album_artist(
-                                _album_payloads, album_artist_value
-                            )
-                            # ⚠️ THE OTHER DIRECTION. A row left as "Various
-                            # Artists" by the old artist-keyed slot is a protected
-                            # local-authority value, so the upsert will NOT correct
-                            # it — it has to be healed explicitly. Safe because it
-                            # only fires when every track artist on the album agrees
-                            # with the resolved specific album artist, which a real
-                            # compilation can never satisfy.
-                            _heal_contaminated_va_album_artist(
-                                _album_payloads, album_artist_value
-                            )
+                            # ONE session for the confirmation/normalisation trio
+                            # instead of a fresh connection per helper.
+                            with db_session() as _post_session:
+                                if _confirmed_ids:
+                                    mark_navidrome_import_confirmed(
+                                        _confirmed_ids, session=_post_session
+                                    )
+                                _normalise_va_album_artist(
+                                    _album_payloads,
+                                    album_artist_value,
+                                    session=_post_session,
+                                )
+                                # ⚠️ THE OTHER DIRECTION. A row left as "Various
+                                # Artists" by the old artist-keyed slot is a protected
+                                # local-authority value, so the upsert will NOT correct
+                                # it — it has to be healed explicitly. Safe because it
+                                # only fires when every track artist on the album agrees
+                                # with the resolved specific album artist, which a real
+                                # compilation can never satisfy.
+                                _heal_contaminated_va_album_artist(
+                                    _album_payloads,
+                                    album_artist_value,
+                                    session=_post_session,
+                                )
+                                _post_session.commit()
                             for _tid in _confirmed_ids:
                                 _row = known_rows_by_id.get(_tid)
                                 if _row is not None:
@@ -2028,14 +2044,17 @@ def scan_artist_to_db(
                     "album_cleanup", artist=artist_name, album=album_name
                 ) as _lock_ok:
                     if _lock_ok:
-                        cleanup_stale_album_tracks_if_needed(
-                            artist_name=artist_name,
-                            album_name=album_name,
-                            cached_ids_for_album=cached_ids_for_album,
-                            navidrome_tracks=tracks,
-                            live_track_ids=_ambiguous_old_ids or None,
-                            allow_cleanup=allow_cleanup,
-                        )
+                        with db_session() as _cleanup_session:
+                            cleanup_stale_album_tracks_if_needed(
+                                artist_name=artist_name,
+                                album_name=album_name,
+                                cached_ids_for_album=cached_ids_for_album,
+                                navidrome_tracks=tracks,
+                                live_track_ids=_ambiguous_old_ids or None,
+                                allow_cleanup=allow_cleanup,
+                                session=_cleanup_session,
+                            )
+                            _cleanup_session.commit()
 
         # Explain any album index that had no "Importing album" line. Fast/
         # fingerprint skips are the normal case for an unchanged library, so a
@@ -2066,17 +2085,20 @@ def scan_artist_to_db(
                     "duplicate_album_cleanup", artist=artist_name, album=_dup_name
                 ) as _lock_ok:
                     if _lock_ok:
-                        cleanup_stale_album_tracks_if_needed(
-                            artist_name=artist_name,
-                            album_name=_dup_name,
-                            cached_ids_for_album=duplicate_cached_ids.get(_dup_name, set()),
-                            navidrome_tracks=[
-                                {"id": track_id}
-                                for track_id in duplicate_nav_ids.get(_dup_name, set())
-                            ],
-                            live_track_ids=_ambiguous_old_ids or None,
-                            allow_cleanup=allow_cleanup,
-                        )
+                        with db_session() as _cleanup_session:
+                            cleanup_stale_album_tracks_if_needed(
+                                artist_name=artist_name,
+                                album_name=_dup_name,
+                                cached_ids_for_album=duplicate_cached_ids.get(_dup_name, set()),
+                                navidrome_tracks=[
+                                    {"id": track_id}
+                                    for track_id in duplicate_nav_ids.get(_dup_name, set())
+                                ],
+                                live_track_ids=_ambiguous_old_ids or None,
+                                allow_cleanup=allow_cleanup,
+                                session=_cleanup_session,
+                            )
+                            _cleanup_session.commit()
 
         # An album_filter that matches nothing used to return silently, so the
         # callers (album pipeline step 1/3) moved on to the popularity scan
@@ -2119,17 +2141,20 @@ def scan_artist_to_db(
                     "artist_cleanup", artist=artist_name
                 ) as _lock_ok:
                     if _lock_ok:
-                        cleanup_stale_artist_tracks_if_needed(
-                            artist_name=artist_name,
-                            # Only rows this artist OWNS may be pruned. The prefetch also
-                            # loads rows where the artist is merely a guest contributor on
-                            # a compilation or collaboration; passing those as "existing"
-                            # deleted them whenever the artist's own view lacked them, and
-                            # the compilation re-imported them on the next pass.
-                            existing_track_ids=existing_owned_track_ids,
-                            navidrome_track_ids=navidrome_track_ids | _ambiguous_old_ids,
-                            allow_cleanup=allow_cleanup,
-                        )
+                        with db_session() as _cleanup_session:
+                            cleanup_stale_artist_tracks_if_needed(
+                                artist_name=artist_name,
+                                # Only rows this artist OWNS may be pruned. The prefetch also
+                                # loads rows where the artist is merely a guest contributor on
+                                # a compilation or collaboration; passing those as "existing"
+                                # deleted them whenever the artist's own view lacked them, and
+                                # the compilation re-imported them on the next pass.
+                                existing_track_ids=existing_owned_track_ids,
+                                navidrome_track_ids=navidrome_track_ids | _ambiguous_old_ids,
+                                allow_cleanup=allow_cleanup,
+                                session=_cleanup_session,
+                            )
+                            _cleanup_session.commit()
             else:
                 log_unified(
                     f"Navidrome Import - {artist_name}: no tracks returned for any "
@@ -2156,17 +2181,20 @@ def scan_artist_to_db(
                         "removed_album_cleanup", artist=artist_name, album=removed_album
                     ) as _lock_ok:
                         if _lock_ok:
-                            cleanup_stale_album_tracks_if_needed(
-                                artist_name=artist_name,
-                                album_name=removed_album,
-                                cached_ids_for_album=removed_cached_ids,
-                                navidrome_tracks=[],
-                                # A renamed album keeps its track ids under the NEW
-                                # name; they are alive, so they must not be deleted
-                                # just because the old NAME is gone.
-                                live_track_ids=navidrome_track_ids | _ambiguous_old_ids,
-                                allow_cleanup=allow_cleanup,
-                            )
+                            with db_session() as _cleanup_session:
+                                cleanup_stale_album_tracks_if_needed(
+                                    artist_name=artist_name,
+                                    album_name=removed_album,
+                                    cached_ids_for_album=removed_cached_ids,
+                                    navidrome_tracks=[],
+                                    # A renamed album keeps its track ids under the NEW
+                                    # name; they are alive, so they must not be deleted
+                                    # just because the old NAME is gone.
+                                    live_track_ids=navidrome_track_ids | _ambiguous_old_ids,
+                                    allow_cleanup=allow_cleanup,
+                                    session=_cleanup_session,
+                                )
+                                _cleanup_session.commit()
 
         # ⚠️ THIS IMPORT MAY HAVE JUST REWRITTEN ``tracks.id`` — the id IS the
         # Navidrome song id, so a 0.64 re-encoding or a re-adopted row changes

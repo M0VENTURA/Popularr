@@ -489,6 +489,10 @@
       const date = release.first_release_date || 'Unknown';
       const category = release.category || release.primary_type || 'Release';
       const artist = releaseArtist(release);
+      const disambiguation = String(release.disambiguation || '').trim();
+      const displayTitle = disambiguation && disambiguation.toLowerCase() !== String(release.title || '').trim().toLowerCase()
+        ? `${release.title || ''} (${disambiguation})`
+        : (release.title || '');
 
       const image = cover
         ? `<img src="${esc(cover)}" class="rounded shadow-sm" style="width:80px;height:80px;object-fit:cover;" alt="">`
@@ -532,7 +536,7 @@
           <div class="d-flex gap-3 align-items-start">
             ${image}
             <div class="flex-grow-1">
-              <h6 class="mb-1 fw-bold">${esc(release.title)}</h6>
+              <h6 class="mb-1 fw-bold">${esc(displayTitle)}</h6>
               <p class="mb-1 text-muted small">${esc(artist)}</p>
               <div class="d-flex gap-2 align-items-center mb-2 flex-wrap">
                 <span class="badge bg-secondary">${esc(category)}</span>

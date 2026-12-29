@@ -89,21 +89,44 @@ async def scan_essentia_mood():
             await flash("Essentia mood scan is already running", "warning")
             return redirect(redirect_target)
 
+        from services.scanning.scan_session_service import (
+            bind_scan_session,
+            claim_scan_session,
+            release_scan_session,
+        )
+
+        session = claim_scan_session("essentia_mood_scan")
+        if session is None:
+            await flash("A scan is already running", "warning")
+            return redirect(redirect_target)
+        session_id = session.session_id
+
         clear_stop_request(progress_file)
 
         def _worker():
-            try:
-                run_essentia_pipeline(
-                    progress_file=progress_file,
-                    force=force_scan,
-                    artist_filter=artist_filter,
-                    album_filter=album_filter,
-                    track_id_filter=track_id_filter,
-                )
-            finally:
-                clear_runtime("essentia_mood")
+            outcome = "completed"
+            with bind_scan_session(session_id):
+                try:
+                    run_essentia_pipeline(
+                        progress_file=progress_file,
+                        force=force_scan,
+                        artist_filter=artist_filter,
+                        album_filter=album_filter,
+                        track_id_filter=track_id_filter,
+                    )
+                except Exception:
+                    outcome = "failed"
+                    raise
+                finally:
+                    clear_runtime("essentia_mood")
+                    release_scan_session(session_id, status=outcome)
 
-        thread = run_async(_worker, daemon=False)
+        try:
+            thread = run_async(_worker, daemon=False)
+        except Exception:
+            clear_runtime("essentia_mood")
+            release_scan_session(session_id, status="failed")
+            raise
         set_runtime("essentia_mood", {"thread": thread, "type": "essentia_mood"})
 
     await flash("✅ Essentia scan started", "success")

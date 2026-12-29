@@ -98,7 +98,7 @@ def _wait_for_wiki_retry_after(retry_state) -> float:
         retry_after = exc.response.headers.get("Retry-After")
         if retry_after:
             try:
-                return max(0.0, float(retry_after))
+                return min(60.0, max(0.0, float(retry_after)))
             except ValueError:
                 pass
     return wait_exponential(multiplier=1.0, min=1.0, max=8.0)(retry_state)
@@ -108,9 +108,11 @@ class WikidataHttpClient:
     """Wikidata Action API + Wikipedia REST summary client."""
 
     def __init__(self, http_session: Any = None):
+        # The tenacity ``@retry`` on ``_get`` is the ONLY retry layer for
+        # Wikidata; transport-level retries would multiply 4 attempts into 12.
         self.session = http_session or create_retry_client(
             user_agent=USER_AGENT,
-            retries=2,
+            retries=0,
             backoff=1.0,
         )
 

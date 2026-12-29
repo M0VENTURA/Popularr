@@ -25,7 +25,9 @@ from helpers.logging_config import log_unified
 logger = structlog.get_logger(__name__)
 
 
-def _ids_with_unconfirmed_local_edits(track_ids: Iterable[str]) -> set[str]:
+def _ids_with_unconfirmed_local_edits(
+    track_ids: Iterable[str], *, session: Any | None = None
+) -> set[str]:
     """Fail-safe wrapper: if the query fails, preserve every candidate.
 
     Deleting on an unknown state is how the reported database edit was lost.
@@ -34,7 +36,7 @@ def _ids_with_unconfirmed_local_edits(track_ids: Iterable[str]) -> set[str]:
     if not candidates:
         return set()
     try:
-        return get_ids_with_unconfirmed_local_edits(candidates)
+        return get_ids_with_unconfirmed_local_edits(candidates, session=session)
     except Exception as exc:
         logger.warning(
             "Could not check local-edit protection — preserving stale rows",
@@ -123,6 +125,7 @@ def cleanup_stale_album_tracks_if_needed(
     navidrome_tracks: list[dict[str, Any]],
     live_track_ids: set[str] | None = None,
     allow_cleanup: bool = True,
+    session: Any | None = None,
 ) -> None:
     """Delete DB tracks that no longer exist in a Navidrome album.
 
@@ -148,7 +151,11 @@ def cleanup_stale_album_tracks_if_needed(
     if not stale_ids:
         return
 
-    protected = _ids_with_unconfirmed_local_edits(stale_ids)
+    try:
+        protected = _ids_with_unconfirmed_local_edits(stale_ids, session=session)
+    except TypeError:
+        # Older/test doubles accept only the positional id list.
+        protected = _ids_with_unconfirmed_local_edits(stale_ids)
     if protected:
         try:
             from services.scanning.stale_reconciliation import enqueue
@@ -176,7 +183,16 @@ def cleanup_stale_album_tracks_if_needed(
     # albums still need pruning), but it must NOT be silent either — the
     # repository re-raises, so log the failure loudly and carry on.
     try:
-        removed = delete_tracks_by_id(stale_ids, context=f"album '{album_name}' (diff_mode)")
+        try:
+            removed = delete_tracks_by_id(
+                stale_ids,
+                context=f"album '{album_name}' (diff_mode)",
+                session=session,
+            )
+        except TypeError:
+            removed = delete_tracks_by_id(
+                stale_ids, context=f"album '{album_name}' (diff_mode)"
+            )
     except Exception as err:
         logger.error(
             "Failed to remove stale album tracks — rows were NOT deleted",
@@ -198,6 +214,7 @@ def cleanup_stale_artist_tracks_if_needed(
     existing_track_ids: set[str],
     navidrome_track_ids: set[str],
     allow_cleanup: bool = True,
+    session: Any | None = None,
 ) -> None:
     """Delete DB tracks that no longer exist in Navidrome for an artist."""
     if not allow_cleanup:
@@ -220,7 +237,10 @@ def cleanup_stale_artist_tracks_if_needed(
     if not stale_ids:
         return
 
-    protected = _ids_with_unconfirmed_local_edits(stale_ids)
+    try:
+        protected = _ids_with_unconfirmed_local_edits(stale_ids, session=session)
+    except TypeError:
+        protected = _ids_with_unconfirmed_local_edits(stale_ids)
     if protected:
         logger.warning(
             "[NAVIDROME_IMPORT] Preserving stale rows with unconfirmed local edits",
@@ -233,7 +253,14 @@ def cleanup_stale_artist_tracks_if_needed(
             return
 
     try:
-        removed = delete_tracks_by_id(stale_ids, context=f"artist '{artist_name}'")
+        try:
+            removed = delete_tracks_by_id(
+                stale_ids, context=f"artist '{artist_name}'", session=session
+            )
+        except TypeError:
+            removed = delete_tracks_by_id(
+                stale_ids, context=f"artist '{artist_name}'"
+            )
     except Exception as err:
         logger.error(
             "Failed to remove stale artist tracks — rows were NOT deleted",

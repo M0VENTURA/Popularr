@@ -486,12 +486,17 @@ def _run_ordered_track_updates(
     *,
     extra_params: dict[str, Any] | None = None,
     chunk_size: int = 500,
+    session: Any | None = None,
 ) -> int:
     """Run a single-row UPDATE per id in deterministic id order.
 
     Bulk ``WHERE id IN (...)`` updates lock rows in scan order, which can
     interleave with album-wide writers and deadlock PostgreSQL. Sorting ids and
     issuing one statement per row gives every writer the same lock order.
+
+    When ``session`` is supplied the caller owns the transaction (used inside
+    ``catalogue_mutation_lock`` so one session is reused per album/job instead
+    of opening a fresh connection per call).
     """
     ids = sorted({
         str(value).strip() for value in track_ids or [] if str(value or "").strip()
@@ -499,22 +504,29 @@ def _run_ordered_track_updates(
     if not ids:
         return 0
 
-    def _apply() -> int:
+    def _apply_on(active_session: Any) -> int:
         from sqlalchemy import text
 
         total = 0
-        with db_session() as session:
-            for start in range(0, len(ids), max(1, chunk_size)):
-                for track_id in ids[start:start + chunk_size]:
-                    params = {"track_id": track_id}
-                    if extra_params:
-                        params.update(extra_params)
-                    result = session.execute(text(sql), params)
-                    total += max(int(result.rowcount or 0), 0)
-            session.commit()
+        for start in range(0, len(ids), max(1, chunk_size)):
+            for track_id in ids[start:start + chunk_size]:
+                params: dict[str, Any] = {"track_id": track_id}
+                if extra_params:
+                    params.update(extra_params)
+                result = active_session.execute(text(sql), params)
+                total += max(int(result.rowcount or 0), 0)
         return total
 
     try:
+        if session is not None:
+            return _apply_on(session)
+
+        def _apply() -> int:
+            with db_session() as active_session:
+                total = _apply_on(active_session)
+                active_session.commit()
+            return total
+
         from db.engine import run_with_deadlock_retry
 
         return run_with_deadlock_retry(_apply)
@@ -523,7 +535,9 @@ def _run_ordered_track_updates(
         return 0
 
 
-def confirm_local_writes(track_ids: Iterable[Any]) -> int:
+def confirm_local_writes(
+    track_ids: Iterable[Any], *, session: Any | None = None
+) -> int:
     """Retire the dirty flag once the local files hold the stored values.
 
     The dirty flag exists to stop a stale Navidrome import overwriting a newer
@@ -540,6 +554,7 @@ def confirm_local_writes(track_ids: Iterable[Any]) -> int:
         track_ids,
         "UPDATE tracks SET metadata_dirty_for_navidrome = FALSE "
         "WHERE CAST(id AS TEXT) = :track_id",
+        session=session,
     )
 
 
@@ -599,7 +614,9 @@ def mark_local_tags_written_for_path(file_path: str) -> int:
         return 0
 
 
-def mark_local_tags_written_for_paths(file_paths: list[str]) -> int:
+def mark_local_tags_written_for_paths(
+    file_paths: list[str], *, session: Any | None = None
+) -> int:
     """``mark_local_tags_written_for_path`` for MANY files in ONE statement.
 
     ⚠️ THIS IS A PERFORMANCE FUNCTION, not a convenience wrapper.
@@ -623,8 +640,11 @@ def mark_local_tags_written_for_paths(file_paths: list[str]) -> int:
     if not keys:
         return 0
 
+    from sqlalchemy import text
+
     ordered = sorted(keys)
     total = 0
+
     # Chunked so the placeholder list stays well under any driver's limit.
     for start in range(0, len(ordered), 500):
         chunk = ordered[start: start + 500]
@@ -633,21 +653,21 @@ def mark_local_tags_written_for_paths(file_paths: list[str]) -> int:
             f"p{i}": key.replace("\\", "/").casefold()
             for i, key in enumerate(chunk)
         }
+        statement = text(
+            "UPDATE tracks SET "
+            "local_tags_written_at = CURRENT_TIMESTAMP, "
+            "metadata_dirty_for_navidrome = TRUE, "
+            "metadata_source = 'popularr' "
+            "WHERE LOWER(REPLACE(COALESCE(file_path, ''), '\\', '/')) "
+            f"IN ({placeholders})"
+        )
         try:
-            from sqlalchemy import text
-
-            with db_session() as session:
-                result = session.execute(
-                    text(
-                        "UPDATE tracks SET "
-                        "local_tags_written_at = CURRENT_TIMESTAMP, "
-                        "metadata_dirty_for_navidrome = TRUE, "
-                        "metadata_source = 'popularr' "
-                        "WHERE LOWER(REPLACE(COALESCE(file_path, ''), '\\', '/')) "
-                        f"IN ({placeholders})"
-                    ),
-                    params,
-                )
+            if session is not None:
+                result = session.execute(statement, params)
+                total += int(result.rowcount or 0)
+                continue
+            with db_session() as active_session:
+                result = active_session.execute(statement, params)
                 total += int(result.rowcount or 0)
         except Exception as exc:
             logger.debug("Batched local tag stamp failed", error=str(exc))
@@ -673,7 +693,9 @@ def has_dirty_navidrome_metadata() -> bool:
         return True
 
 
-def mark_navidrome_import_confirmed(track_ids: Iterable[Any]) -> int:
+def mark_navidrome_import_confirmed(
+    track_ids: Iterable[Any], *, session: Any | None = None
+) -> int:
     return _run_ordered_track_updates(
         track_ids,
         "UPDATE tracks SET "
@@ -681,16 +703,20 @@ def mark_navidrome_import_confirmed(track_ids: Iterable[Any]) -> int:
         "navidrome_imported_at = CURRENT_TIMESTAMP, "
         "metadata_source = 'navidrome_confirmed' "
         "WHERE CAST(id AS TEXT) = :track_id",
+        session=session,
     )
 
 
-def mark_navidrome_import_seen(track_ids: Iterable[Any]) -> int:
+def mark_navidrome_import_seen(
+    track_ids: Iterable[Any], *, session: Any | None = None
+) -> int:
     return _run_ordered_track_updates(
         track_ids,
         "UPDATE tracks SET "
         "navidrome_imported_at = CURRENT_TIMESTAMP "
         "WHERE CAST(id AS TEXT) = :track_id "
         "AND COALESCE(metadata_dirty_for_navidrome, FALSE) = FALSE",
+        session=session,
     )
 
 
@@ -1169,90 +1195,104 @@ def find_adoptable_track_id(
     return None
 
 
-def adopt_navidrome_track_id(old_id: str, new_id: str) -> bool:
+def adopt_navidrome_track_id(
+    old_id: str, new_id: str, *, session: Any | None = None
+) -> bool:
     """Move an existing logical row to the new Navidrome song ID.
 
     Preserves every Popularr-owned column because only the primary key is
     changed. ID-bearing references are migrated in the same transaction.
+    When ``session`` is supplied the caller owns the transaction.
     """
     old_id = _text(old_id)
     new_id = _text(new_id)
     if not old_id or not new_id or old_id == new_id:
         return False
-    try:
+
+    def _migrate(active: Any) -> bool:
         from sqlalchemy import text
 
-        with db_session() as session:
-            existing_new = session.execute(
-                text("SELECT 1 FROM tracks WHERE CAST(id AS TEXT) = :id"),
-                {"id": new_id},
-            ).fetchone()
-            if existing_new:
-                logger.warning(
-                    "Refusing Navidrome ID adoption — new ID already has a row",
-                    old_id=old_id, new_id=new_id,
-                )
-                return False
+        existing_new = active.execute(
+            text("SELECT 1 FROM tracks WHERE CAST(id AS TEXT) = :id"),
+            {"id": new_id},
+        ).fetchone()
+        if existing_new:
+            logger.warning(
+                "Refusing Navidrome ID adoption — new ID already has a row",
+                old_id=old_id, new_id=new_id,
+            )
+            return False
 
-            # ``metadata_conflicts.track_id`` has a foreign key to tracks(id)
-            # WITHOUT ON UPDATE CASCADE. Retire the old conflict rows BEFORE
-            # moving the primary key, or PostgreSQL rejects the parent update.
-            try:
-                with session.begin_nested():
-                    _removed_conflicts = session.execute(
-                        text("DELETE FROM metadata_conflicts WHERE track_id = :old"),
-                        {"old": old_id},
-                    ).rowcount or 0
-            except Exception:
-                _removed_conflicts = 0
-            if _removed_conflicts:
-                logger.info(
-                    "Retired metadata conflicts for adopted Navidrome ID",
-                    old_id=old_id, new_id=new_id, count=_removed_conflicts,
-                )
+        # ``metadata_conflicts.track_id`` has a foreign key to tracks(id)
+        # WITHOUT ON UPDATE CASCADE. Retire the old conflict rows BEFORE
+        # moving the primary key, or PostgreSQL rejects the parent update.
+        try:
+            with active.begin_nested():
+                _removed_conflicts = active.execute(
+                    text("DELETE FROM metadata_conflicts WHERE track_id = :old"),
+                    {"old": old_id},
+                ).rowcount or 0
+        except Exception:
+            _removed_conflicts = 0
+        if _removed_conflicts:
+            logger.info(
+                "Retired metadata conflicts for adopted Navidrome ID",
+                old_id=old_id, new_id=new_id, count=_removed_conflicts,
+            )
 
-            session.execute(
-                text("UPDATE tracks SET id = :new WHERE CAST(id AS TEXT) = :old"),
-                {"new": new_id, "old": old_id},
-            )
-            session.execute(
-                text("UPDATE playlist_entries SET track_id = :new WHERE track_id = :old"),
-                {"new": new_id, "old": old_id},
-            )
-            session.execute(
-                text("UPDATE genre_updates SET track_id = :new WHERE track_id = :old"),
-                {"new": new_id, "old": old_id},
-            )
+        active.execute(
+            text("UPDATE tracks SET id = :new WHERE CAST(id AS TEXT) = :old"),
+            {"new": new_id, "old": old_id},
+        )
+        active.execute(
+            text("UPDATE playlist_entries SET track_id = :new WHERE track_id = :old"),
+            {"new": new_id, "old": old_id},
+        )
+        active.execute(
+            text("UPDATE genre_updates SET track_id = :new WHERE track_id = :old"),
+            {"new": new_id, "old": old_id},
+        )
+        try:
+            with active.begin_nested():
+                active.execute(
+                    text(
+                        "UPDATE user_favourites SET entity_id = :new "
+                        "WHERE entity_type = 'track' AND entity_id = :old"
+                    ),
+                    {"new": new_id, "old": old_id},
+                )
+                active.execute(
+                    text("UPDATE user_favourites SET navidrome_id = :new WHERE navidrome_id = :old"),
+                    {"new": new_id, "old": old_id},
+                )
+        except Exception:
+            # A unique favourite for the NEW id already exists; retire the
+            # old pointer instead of aborting the ID migration.
             try:
-                with session.begin_nested():
-                    session.execute(
+                with active.begin_nested():
+                    active.execute(
                         text(
-                            "UPDATE user_favourites SET entity_id = :new "
+                            "DELETE FROM user_favourites "
                             "WHERE entity_type = 'track' AND entity_id = :old"
                         ),
-                        {"new": new_id, "old": old_id},
-                    )
-                    session.execute(
-                        text("UPDATE user_favourites SET navidrome_id = :new WHERE navidrome_id = :old"),
-                        {"new": new_id, "old": old_id},
+                        {"old": old_id},
                     )
             except Exception:
-                # A unique favourite for the NEW id already exists; retire the
-                # old pointer instead of aborting the ID migration.
-                try:
-                    with session.begin_nested():
-                        session.execute(
-                            text(
-                                "DELETE FROM user_favourites "
-                                "WHERE entity_type = 'track' AND entity_id = :old"
-                            ),
-                            {"old": old_id},
-                        )
-                except Exception:
-                    logger.debug(
-                        "Could not retire old user_favourites pointer",
-                        old_id=old_id,
-                    )
+                logger.debug(
+                    "Could not retire old user_favourites pointer",
+                    old_id=old_id,
+                )
+        return True
+
+    try:
+        if session is not None:
+            if not _migrate(session):
+                return False
+        else:
+            with db_session() as active_session:
+                if not _migrate(active_session):
+                    return False
+                active_session.commit()
         logger.info(
             "[NAVIDROME_IMPORT] track ID adopted",
             old_id=old_id, new_id=new_id,

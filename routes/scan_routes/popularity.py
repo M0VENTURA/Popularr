@@ -231,20 +231,32 @@ async def api_scan_from_artist():
             if is_popularity_scan_active():
                 return jsonify({"success": False, "error": "Popularity scan is already running"}), 400
 
-            write_progress_with_current_artist(
-                progress_file,
-                "popularity_scan",
-                True,
-                current_artist=artist,
-                extra={
-                    "status": "starting",
-                    "resume_from": artist,
-                    "current_artist": artist,
-                    "processed_artists": 0,
-                    "total_artists": len(letter_artists),
-                    "percent_complete": 0,
-                },
+            from services.scanning.scan_session_service import (
+                bind_scan_session,
+                claim_scan_session,
+                release_scan_session,
             )
+
+            session = claim_scan_session("popularity_scan")
+            if session is None:
+                return jsonify({"success": False, "error": "Popularity scan is already running"}), 400
+            session_id = session.session_id
+
+            with bind_scan_session(session_id):
+                write_progress_with_current_artist(
+                    progress_file,
+                    "popularity_scan",
+                    True,
+                    current_artist=artist,
+                    extra={
+                        "status": "starting",
+                        "resume_from": artist,
+                        "current_artist": artist,
+                        "processed_artists": 0,
+                        "total_artists": len(letter_artists),
+                        "percent_complete": 0,
+                    },
+                )
 
             logger.info(
                 "Starting popularity scan from artist '%s' (%s)%s",
@@ -253,17 +265,31 @@ async def api_scan_from_artist():
                 message_suffix,
             )
 
-            thread = run_async(
-                run_popularity_from_artist,
-                artist=artist,
-                # None for a plain "from artist" scan (resume semantics: run to
-                # the end of the library). A letter scan passes the exact list.
-                artists=letter_artists or None,
-                force_rescan=force_rescan,
-                progress_file=progress_file,
-                caller_scan_type="popularity",
-                daemon=False,
-            )
+            def _worker():
+                outcome = "completed"
+                with bind_scan_session(session_id):
+                    try:
+                        run_popularity_from_artist(
+                            artist=artist,
+                            # None for a plain "from artist" scan (resume semantics: run to
+                            # the end of the library). A letter scan passes the exact list.
+                            artists=letter_artists or None,
+                            force_rescan=force_rescan,
+                            progress_file=progress_file,
+                            caller_scan_type="popularity",
+                        )
+                    except Exception:
+                        outcome = "failed"
+                        raise
+                    finally:
+                        runtime_state.scan_process_popularity = None
+                        release_scan_session(session_id, status=outcome)
+
+            try:
+                thread = run_async(_worker, daemon=False)
+            except Exception:
+                release_scan_session(session_id, status="failed")
+                raise
 
             runtime_state.scan_process_popularity = {"thread": thread, "type": "popularity"}
 

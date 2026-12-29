@@ -607,6 +607,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
         return {
             "id": rgid,
             "title": rg.get("title", ""),
+            "disambiguation": str(rg.get("disambiguation") or "").strip(),
             "primary_type": primary_type,
             "secondary_types": [str(s) for s in (secondary_types or [])],
             "category": _category_from_types(str(primary_type), secondary_types),

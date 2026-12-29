@@ -183,7 +183,8 @@ def _recreate_test_schema():
                 id INTEGER PRIMARY KEY AUTOINCREMENT, scan_type TEXT, artist TEXT,
                 album TEXT, status TEXT, message TEXT,
                 started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                completed_at TIMESTAMP, duration_seconds DOUBLE PRECISION
+                completed_at TIMESTAMP, duration_seconds DOUBLE PRECISION,
+                changed_albums INTEGER, tracks_added INTEGER, session_id TEXT
             )
         """,
         # The production DDL uses PostgreSQL's ``'{}'::jsonb`` cast and
@@ -196,8 +197,37 @@ def _recreate_test_schema():
                 stop_requested BOOLEAN DEFAULT 0,
                 current_artist TEXT,
                 last_scanned_artist TEXT,
+                session_id TEXT,
                 extra_data TEXT DEFAULT '{}',
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """,
+        "scan_leases": """
+            CREATE TABLE IF NOT EXISTS scan_leases (
+                lock_key TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                owner TEXT,
+                acquired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                heartbeat_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                expires_at TIMESTAMP
+            )
+        """,
+        "scan_sessions": """
+            CREATE TABLE IF NOT EXISTS scan_sessions (
+                session_id TEXT PRIMARY KEY,
+                lock_key TEXT NOT NULL,
+                scan_type TEXT NOT NULL,
+                status TEXT DEFAULT 'starting',
+                stop_requested BOOLEAN DEFAULT 0,
+                owner TEXT,
+                started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                heartbeat_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                lease_expires_at TIMESTAMP,
+                completed_at TIMESTAMP,
+                current_artist TEXT,
+                progress TEXT DEFAULT '{}',
+                checkpoint TEXT DEFAULT '{}',
+                extra_data TEXT DEFAULT '{}'
             )
         """,
     }
@@ -228,6 +258,8 @@ def _recreate_test_schema():
                       # raised OperationalError, which disposed the shared engine
                       # and wiped every later table mid-test.
                       "scan_states",
+                      "scan_leases",
+                      "scan_sessions",
                       # Rating V2 crash-resume checkpoint (migration 046).
                       "rating_v2_progress"):
             _ddl = _sqlite_ddl_overrides.get(_name) or TABLES_TO_ENSURE.get(_name)
@@ -245,6 +277,16 @@ def _recreate_test_schema():
         with engine.begin() as conn:
             conn.execute(_text("DELETE FROM cover_retry_queue"))
             conn.execute(_text("DELETE FROM musicbrainz_retry_queue"))
+            for _scan_table in (
+                "scan_leases",
+                "scan_sessions",
+                "scan_states",
+                "scan_history",
+            ):
+                try:
+                    conn.execute(_text(f"DELETE FROM {_scan_table}"))
+                except Exception:
+                    pass
     except Exception:
         pass
     yield

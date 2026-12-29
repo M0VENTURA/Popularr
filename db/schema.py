@@ -209,7 +209,8 @@ TABLES_TO_ENSURE: dict[str, str] = {
         CREATE TABLE IF NOT EXISTS scan_history (
             id BIGSERIAL PRIMARY KEY, scan_type TEXT, artist TEXT, album TEXT, 
             status TEXT, message TEXT, started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, 
-            completed_at TIMESTAMP, duration_seconds DOUBLE PRECISION
+            completed_at TIMESTAMP, duration_seconds DOUBLE PRECISION,
+            changed_albums INTEGER, tracks_added INTEGER, session_id TEXT
         )
     """,
     #: One row per (scan_type, artist, album): when it last COMPLETED.
@@ -480,7 +481,40 @@ TABLES_TO_ENSURE: dict[str, str] = {
             current_artist TEXT,
             last_scanned_artist TEXT,
             extra_data JSONB DEFAULT '{}'::jsonb,
+            session_id TEXT,
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
+    # Cross-process scan mutual exclusion. One row per lock family (``global``,
+    # ``navidrome``); expires_at is the crash-recovery contract.
+    "scan_leases": """
+        CREATE TABLE IF NOT EXISTS scan_leases (
+            lock_key TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            owner TEXT,
+            acquired_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+            heartbeat_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+            expires_at TIMESTAMP WITH TIME ZONE
+        )
+    """,
+    # One row per scan run. Progress, stop ownership and history key off
+    # ``session_id`` so an older run cannot touch a newer one.
+    "scan_sessions": """
+        CREATE TABLE IF NOT EXISTS scan_sessions (
+            session_id TEXT PRIMARY KEY,
+            lock_key TEXT NOT NULL,
+            scan_type TEXT NOT NULL,
+            status TEXT DEFAULT 'starting',
+            stop_requested BOOLEAN DEFAULT FALSE,
+            owner TEXT,
+            started_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+            heartbeat_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+            lease_expires_at TIMESTAMP WITH TIME ZONE,
+            completed_at TIMESTAMP WITH TIME ZONE,
+            current_artist TEXT,
+            progress JSONB DEFAULT '{}'::jsonb,
+            checkpoint JSONB DEFAULT '{}'::jsonb,
+            extra_data JSONB DEFAULT '{}'::jsonb
         )
     """,
     "artist_images": """
@@ -522,6 +556,10 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         # (Remixes and B-Sides)".  The release-GROUP name (the album's main
         # identity) stays in ``album``; this is the tagline shown beneath it.
         "release_title": "TEXT",
+        # MusicBrainz release-group disambiguation, e.g. "Blue Album" for a
+        # self-titled Weezer release. Distinguishes same-title releases in the
+        # UI/grouping without changing the stored album title or file tags.
+        "release_group_disambiguation": "TEXT",
         "work": "TEXT", "isrc": "TEXT", "base_track_id": "TEXT",
         "is_single": "BOOLEAN DEFAULT FALSE",
         "is_cover": "BIGINT DEFAULT 0", "is_cover_reason": "TEXT", "original_cover_artist": "TEXT",
@@ -840,7 +878,11 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
     "scan_history": {
         "scan_type": "TEXT", "artist": "TEXT", "album": "TEXT", "status": "TEXT", "message": "TEXT",
         "started_at": "TIMESTAMP DEFAULT CURRENT_TIMESTAMP", "completed_at": "TIMESTAMP", 
-        "duration_seconds": "DOUBLE PRECISION",
+        "duration_seconds": "DOUBLE PRECISION", "changed_albums": "INTEGER",
+        "tracks_added": "INTEGER", "session_id": "TEXT",
+    },
+    "scan_states": {
+        "session_id": "TEXT",
     },
     "slskd_search_logs": {
         "search_type": "TEXT", "query": "TEXT", "queue_id": "INTEGER",
@@ -929,6 +971,9 @@ INDEXES_TO_ENSURE: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_playlist_entries_playlist_id ON playlist_entries (playlist_id)",
     "CREATE INDEX IF NOT EXISTS idx_playlists_name ON playlists (LOWER(name))",
     "CREATE INDEX IF NOT EXISTS idx_scan_history_scope ON scan_history (scan_type, artist, album, status, started_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_scan_history_session ON scan_history (session_id)",
+    "CREATE INDEX IF NOT EXISTS idx_scan_sessions_scope ON scan_sessions (scan_type, started_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_scan_sessions_lock ON scan_sessions (lock_key, status)",
     "CREATE INDEX IF NOT EXISTS idx_tracks_album_scope ON tracks (LOWER(COALESCE(NULLIF(album_artist, ''), artist)), LOWER(COALESCE(album, '')))",
     "CREATE INDEX IF NOT EXISTS idx_tracks_artist_norm ON tracks (LOWER(COALESCE(NULLIF(album_artist, ''), artist)))",
     "CREATE INDEX IF NOT EXISTS idx_tracks_album_norm ON tracks (LOWER(COALESCE(album, '')))",

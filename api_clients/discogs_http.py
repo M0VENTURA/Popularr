@@ -77,9 +77,13 @@ def _normalize_release_title(value: str) -> str:
 
 
 def build_discogs_session() -> Any:
+    # Retry exactly ONCE per logical request: the outer ``_request`` loop owns
+    # Discogs retries (429 Retry-After, cooldown, circuit breaker, budget).
+    # Leaving transport retries on top multiplied one request into up to 12
+    # HTTP calls with two independent backoffs.
     return create_retry_client(
         user_agent=DEFAULT_USER_AGENT,
-        retries=3,
+        retries=0,
         backoff=1.0,
         status_forcelist=(500, 502, 503, 504),
     )
@@ -505,7 +509,7 @@ def fetch_image_bytes(client_or_token: Any, image_url: str) -> bytes | None:
             session = client_or_token.session
         else:
             from api_clients.http_utils import create_retry_client
-            session = create_retry_client()
+            session = create_retry_client(retries=2)
             headers = {"Authorization": f"Discogs token={client_or_token}", "User-Agent": DEFAULT_USER_AGENT}
 
         response = session.get(image_url, headers=headers, timeout=15)

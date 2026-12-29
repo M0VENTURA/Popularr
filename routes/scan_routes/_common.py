@@ -255,75 +255,77 @@ def guard_and_launch_popularity_scan(
                 "(resume checkpoint preserved)"
             )
 
-        def _worker() -> None:
-            try:
-                runner(*args, **_runner_kwargs)
-            except Exception as exc:
-                # A daemon-thread exception would otherwise be swallowed by
-                # ``run_async`` (no handler) — the route returns "started",
-                # the worker dies silently, and the Unified Scan log shows
-                # nothing at all for the requested artist.  Surface it so the
-                # failure is diagnosable (mirrors the dashboard API worker).
-                import traceback
+        from services.scanning.scan_session_service import (
+            bind_scan_session,
+            claim_scan_session,
+            release_scan_session,
+        )
 
-                from db.engine import DatabaseUnavailable
-
-                if isinstance(exc, DatabaseUnavailable):
-                    # Infrastructure, not this scan: the artist wrapper already
-                    # retried until its cap. Record DEFERRED so the dashboard
-                    # does not flash a red Failed badge after a PG restart.
-                    log_unified(
-                        f"[POPULARITY] Targeted worker deferred: {exc} — "
-                        "it will retry on the next scan"
-                    )
-                    logger.warning(
-                        "[POPULARITY] Targeted worker deferred", error=str(exc)
-                    )
-                    try:
-                        from services.scanning.scan_history_service import record_scan
-                        record_scan(
-                            _scan_type,
-                            "deferred",
-                            message=f"targeted scan deferred: {exc}",
-                            artist=str(args[0] if args else kwargs.get("artist") or ""),
-                            album="",
-                        )
-                    except Exception:
-                        pass
-                    return
-
-                log_unified(f"[POPULARITY] Targeted worker failed: {exc}")
-                logger.error(
-                    "[POPULARITY] Targeted worker failed",
-                    error=str(exc),
-                    traceback=traceback.format_exc(),
-                )
-                try:
-                    from services.scanning.scan_history_service import record_scan
-                    record_scan(
-                        _scan_type,
-                        "failed",
-                        message=f"targeted scan failed: {exc}",
-                        artist=str(args[0] if args else kwargs.get("artist") or ""),
-                        album="",
-                    )
-                except Exception:
-                    pass
-            finally:
-                clear_runtime("popularity")
-                from services.scanning.scan_start_lock import (
-                    release_scan_start_lock,
-                )
-
-                release_scan_start_lock()
-
-        # Clean up this worker's runtime only after the worker has finished and
-        # released its shared start lock. Stop routes must not erase runtime
-        # eager: progress/preflight must keep seeing the scan while it winds down.
-        from services.scanning.scan_start_lock import try_acquire_scan_start_lock
-
-        if not try_acquire_scan_start_lock():
+        session = claim_scan_session(_scan_type)
+        if session is None:
             return False
+        session_id = session.session_id
+
+        def _worker() -> None:
+            outcome = "completed"
+            with bind_scan_session(session_id):
+                try:
+                    runner(*args, **_runner_kwargs)
+                except Exception as exc:
+                    # A daemon-thread exception would otherwise be swallowed by
+                    # ``run_async`` (no handler) — the route returns "started",
+                    # the worker dies silently, and the Unified Scan log shows
+                    # nothing at all for the requested artist.  Surface it so the
+                    # failure is diagnosable (mirrors the dashboard API worker).
+                    import traceback
+
+                    from db.engine import DatabaseUnavailable
+
+                    if isinstance(exc, DatabaseUnavailable):
+                        outcome = "deferred"
+                        # Infrastructure, not this scan: the artist wrapper already
+                        # retried until its cap. Record DEFERRED so the dashboard
+                        # does not flash a red Failed badge after a PG restart.
+                        log_unified(
+                            f"[POPULARITY] Targeted worker deferred: {exc} — "
+                            "it will retry on the next scan"
+                        )
+                        logger.warning(
+                            "[POPULARITY] Targeted worker deferred", error=str(exc)
+                        )
+                        try:
+                            from services.scanning.scan_history_service import record_scan
+                            record_scan(
+                                _scan_type,
+                                "deferred",
+                                message=f"targeted scan deferred: {exc}",
+                                artist=str(args[0] if args else kwargs.get("artist") or ""),
+                                album="",
+                            )
+                        except Exception:
+                            pass
+                    else:
+                        outcome = "failed"
+                        log_unified(f"[POPULARITY] Targeted worker failed: {exc}")
+                        logger.error(
+                            "[POPULARITY] Targeted worker failed",
+                            error=str(exc),
+                            traceback=traceback.format_exc(),
+                        )
+                        try:
+                            from services.scanning.scan_history_service import record_scan
+                            record_scan(
+                                _scan_type,
+                                "failed",
+                                message=f"targeted scan failed: {exc}",
+                                artist=str(args[0] if args else kwargs.get("artist") or ""),
+                                album="",
+                            )
+                        except Exception:
+                            pass
+                finally:
+                    clear_runtime("popularity")
+                    release_scan_session(session_id, status=outcome)
 
         # Starting a new scan is the top-level boundary allowed to clear stale
         # stop flags; inner passes use clear_stop=False and must preserve a
@@ -340,9 +342,7 @@ def guard_and_launch_popularity_scan(
         try:
             thread = run_async(_worker)
         except Exception:
-            from services.scanning.scan_start_lock import release_scan_start_lock
-
-            release_scan_start_lock()
+            release_scan_session(session_id, status="failed")
             raise
         set_runtime("popularity", {"thread": thread, "type": _scan_type})
     return True

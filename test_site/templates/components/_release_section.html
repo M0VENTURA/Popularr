@@ -46,6 +46,10 @@
 {{- album.album or album.title or '' -}}
 {% endmacro %}
 
+{% macro _display_title_of(album) -%}
+{{- album.album_display_title or album.display_title or album.album or album.title or '' -}}
+{% endmacro %}
+
 {% macro _year_of(album) -%}
 {%- set _y = album.album_year or album.release_year or album.year or album.originalyear -%}
 {%- if _y -%}
@@ -81,6 +85,7 @@
 {% macro render_release_row(album, artist_name, section_id) %}
 {%- set year = _year_of(album)|trim -%}
 {%- set title = _title_of(album)|trim -%}
+{%- set display_title = _display_title_of(album)|trim -%}
 {%- set mbid = _mbid_of(album)|trim -%}
 {%- set rgid = _rgid_of(album)|trim -%}
 {#-
@@ -96,6 +101,9 @@
   album page honours; the year survives only as a legacy address.
 -#}
 {%- set scope = ('/' ~ rgid) if rgid else (('/' ~ year) if year else '') -%}
+{%- if album.album_scope -%}
+{%- set scope = '/' ~ (album.album_scope|path_segment) -%}
+{%- endif -%}
 {%- set cover = _cover_of(album, artist_name)|trim -%}
 {%- set is_missing = album.is_missing -%}
 {#-
@@ -139,7 +147,7 @@
     {% endif %}
     <div class="release-meta">
       <div class="release-title-row">
-        <span class="release-title">{{ title }}</span>
+        <span class="release-title">{{ display_title }}</span>
         {% if is_upcoming %}
         {#- Not yet released. A distinct badge, because "Missing" would be
             misleading: the user cannot own something not yet released, and the

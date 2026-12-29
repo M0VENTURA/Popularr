@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}{{ album_name }} · {{ artist_name }} · Popularr{% endblock %}
+{% block title %}{{ album_display_title or album_name }} · {{ artist_name }} · Popularr{% endblock %}
 
 {% block content %}
 {#
@@ -34,7 +34,7 @@
       <li class="breadcrumb-item"><a href="{{ url_for('ui.dashboard') }}">Dashboard</a></li>
       <li class="breadcrumb-item"><a href="{{ url_for('ui.artists') }}">Artists</a></li>
       <li class="breadcrumb-item"><a href="{{ url_for('ui.artist_detail', name=artist_name) }}">{{ artist_name }}</a></li>
-      <li class="breadcrumb-item active" aria-current="page">{{ album_name }}</li>
+      <li class="breadcrumb-item active" aria-current="page">{{ album_display_title or album_name }}</li>
     </ol>
   </nav>
 
@@ -66,7 +66,7 @@
 
         <div class="overflow-hidden flex-grow-1 min-w-0 pe-4">
           <h1 class="h5 fw-bold mb-1 album-hero-title text-truncate">
-            {{ album_name }}{% if album_data and album_data.album_year %} <span class="text-muted fw-normal" style="font-size:0.85rem;">({{ album_data.album_year }})</span>{% endif %}
+            {{ album_display_title or album_name }}{% if album_data and album_data.album_year %} <span class="text-muted fw-normal" style="font-size:0.85rem;">({{ album_data.album_year }})</span>{% endif %}
           </h1>
           {# Edition tagline: the specific release this collection actually
              holds, plus its own year when that differs from the original.

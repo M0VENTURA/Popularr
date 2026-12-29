@@ -116,28 +116,36 @@ async def api_scan_single_artist():
                 "error": "An artist scan is already running",
             }), 409
 
-        from services.scanning.scan_start_lock import (
-            release_scan_start_lock,
-            try_acquire_scan_start_lock,
+        from services.scanning.scan_session_service import (
+            bind_scan_session,
+            claim_scan_session,
+            release_scan_session,
         )
 
-        if not try_acquire_scan_start_lock():
+        session = claim_scan_session("artist")
+        if session is None:
             return jsonify({
                 "success": False,
                 "error": "A scan is already running",
             }), 409
+        session_id = session.session_id
 
         def _worker():
-            try:
-                run_artist_pipeline(artist, force)
-            finally:
-                clear_runtime("artist")
-                release_scan_start_lock()
+            outcome = "completed"
+            with bind_scan_session(session_id):
+                try:
+                    run_artist_pipeline(artist, force)
+                except Exception:
+                    outcome = "failed"
+                    raise
+                finally:
+                    clear_runtime("artist")
+                    release_scan_session(session_id, status=outcome)
 
         try:
             thread = run_async(_worker)
         except Exception:
-            release_scan_start_lock()
+            release_scan_session(session_id, status="failed")
             raise
         set_runtime("artist", {"thread": thread, "type": "artist"})
 
@@ -503,68 +511,81 @@ async def api_popularity_run_compat():
 
         # Cross-process guard: two hypercorn workers can both pass the
         # runtime/DB checks before either writes the shared progress row.
-        from services.scanning.scan_start_lock import (
-            release_scan_start_lock,
-            try_acquire_scan_start_lock,
+        from services.scanning.scan_session_service import (
+            bind_scan_session,
+            claim_scan_session,
+            release_scan_session,
         )
 
-        if not try_acquire_scan_start_lock():
+        session = claim_scan_session(mode)
+        if session is None:
             return jsonify({
                 "success": False,
                 "error": "A scan is already running",
             }), 409
+        session_id = session.session_id
 
-        record_scan(mode, "started", message=f"{mode} scan started", artist="_SCAN_SESSION_", album=mode)
+        record_scan(
+            mode,
+            "started",
+            message=f"{mode} scan started",
+            artist="_SCAN_SESSION_",
+            album=mode,
+            session_id=session_id,
+        )
 
         def _worker():
-            try:
-                # ── Clear STALE stop flags before the scan runs ──────────
-                # A previous "Stop" left ``scan_states.stop_requested=True``
-                # on the scan type; without clearing it here the new scan is
-                # IMMEDIATELY stopped again (the reported "any scan after
-                # Stop is stopped at once").  Clear both the "all" full-scan
-                # flag and the per-mode popularity flag.
+            outcome = "completed"
+            with bind_scan_session(session_id):
                 try:
-                    from services.scanning.scan_state import clear_stop_request
-                    for _st in ("full_scan", "popularity_scan", "singles_scan",
-                                "metadata_lookup_scan"):
-                        clear_stop_request(_st)
-                except Exception as _clear_exc:
-                    logger.debug("Stop-flag clear failed before scan", error=str(_clear_exc))
+                    # ── Clear STALE stop flags before the scan runs ──────────
+                    # A previous "Stop" left ``scan_states.stop_requested=True``
+                    # on the scan type; without clearing it here the new scan is
+                    # IMMEDIATELY stopped again (the reported "any scan after
+                    # Stop is stopped at once").  Clear both the "all" full-scan
+                    # flag and the per-mode popularity flag.
+                    try:
+                        from services.scanning.scan_state import clear_stop_request
+                        for _st in ("full_scan", "popularity_scan", "singles_scan",
+                                    "metadata_lookup_scan"):
+                            clear_stop_request(_st)
+                    except Exception as _clear_exc:
+                        logger.debug("Stop-flag clear failed before scan", error=str(_clear_exc))
 
-                log_unified(f"[POPULARITY] Worker starting mode={mode} force={force} restart={restart} resume_from={resume_from or 'top'}")
-                run_popularity_mode(
-                    mode=mode,
-                    force_rescan=force,
-                    resume_from=resume_from,
-                    stage_options=_stage_options,
-                    artist_filter=(str(raw.get("artist") or getattr(params, "artist", "") or "").strip() or None),
-                    album_filter=(str(raw.get("album") or getattr(params, "album", "") or "").strip() or None),
-                )
-                log_unified(f"[POPULARITY] Worker finished mode={mode}")
-            except Exception as exc:
-                # A daemon-thread exception would otherwise be swallowed by
-                # ``run_async`` (no handler) — the route returns "started",
-                # the worker dies silently, and the dashboard shows an
-                # orphaned "started" record as "completed" with the footer
-                # idle and nothing in the logs.  Surface it so the failure is
-                # diagnosable.
-                import traceback
-                log_unified(f"[POPULARITY] Worker failed: {exc}")
-                logger.error("[POPULARITY] Worker failed: %s\n%s", exc, traceback.format_exc())
-                try:
-                    record_scan(mode, "failed", message=f"{mode} scan failed: {exc}", artist="_SCAN_SESSION_", album=mode)
-                except Exception:
-                    pass
-            finally:
-                clear_runtime("popularity")
-                runtime_state.scan_process_popularity = None
-                release_scan_start_lock()
+                    log_unified(f"[POPULARITY] Worker starting mode={mode} force={force} restart={restart} resume_from={resume_from or 'top'}")
+                    run_popularity_mode(
+                        mode=mode,
+                        force_rescan=force,
+                        resume_from=resume_from,
+                        stage_options=_stage_options,
+                        artist_filter=(str(raw.get("artist") or getattr(params, "artist", "") or "").strip() or None),
+                        album_filter=(str(raw.get("album") or getattr(params, "album", "") or "").strip() or None),
+                    )
+                    log_unified(f"[POPULARITY] Worker finished mode={mode}")
+                except Exception as exc:
+                    # A daemon-thread exception would otherwise be swallowed by
+                    # ``run_async`` (no handler) — the route returns "started",
+                    # the worker dies silently, and the dashboard shows an
+                    # orphaned "started" record as "completed" with the footer
+                    # idle and nothing in the logs.  Surface it so the failure is
+                    # diagnosable.
+                    import traceback
+                    outcome = "failed"
+                    log_unified(f"[POPULARITY] Worker failed: {exc}")
+                    logger.error("[POPULARITY] Worker failed: %s\n%s", exc, traceback.format_exc())
+                    try:
+                        record_scan(mode, "failed", message=f"{mode} scan failed: {exc}", artist="_SCAN_SESSION_", album=mode)
+                    except Exception:
+                        pass
+                finally:
+                    clear_runtime("popularity")
+                    runtime_state.scan_process_popularity = None
+                    release_scan_session(session_id, status=outcome)
 
         try:
             thread = run_async(_worker)
         except Exception:
-            release_scan_start_lock()
+            release_scan_session(session_id, status="failed")
             raise
         set_runtime("popularity", {"thread": thread, "type": mode})
         runtime_state.scan_process_popularity = {"thread": thread, "type": mode}
@@ -584,9 +605,10 @@ async def api_popularity_run_compat():
 async def api_essentia_run():
     """Start an Essentia mood/genre scan via JSON API."""
     from services.scanning.pipelines.essentia_pipeline import run_essentia_pipeline
-    from services.scanning.scan_start_lock import (
-        release_scan_start_lock,
-        try_acquire_scan_start_lock,
+    from services.scanning.scan_session_service import (
+        bind_scan_session,
+        claim_scan_session,
+        release_scan_session,
     )
     from services.scanning.scan_state import clear_stop_request
 
@@ -596,27 +618,34 @@ async def api_essentia_run():
                 "success": False,
                 "error": "An Essentia scan is already running",
             }), 409
-        if not try_acquire_scan_start_lock():
+        session = claim_scan_session("essentia_mood_scan")
+        if session is None:
             return jsonify({
                 "success": False,
                 "error": "A scan is already running",
             }), 409
+        session_id = session.session_id
 
         progress_file = get_scan_progress_path("essentia_mood_scan")
         clear_stop_request(progress_file)
 
         def _worker():
-            try:
-                run_essentia_pipeline(progress_file=progress_file)
-            finally:
-                clear_runtime("essentia_mood")
-                release_scan_start_lock()
+            outcome = "completed"
+            with bind_scan_session(session_id):
+                try:
+                    run_essentia_pipeline(progress_file=progress_file)
+                except Exception:
+                    outcome = "failed"
+                    raise
+                finally:
+                    clear_runtime("essentia_mood")
+                    release_scan_session(session_id, status=outcome)
 
         try:
             thread = run_async(_worker)
         except Exception:
             clear_runtime("essentia_mood")
-            release_scan_start_lock()
+            release_scan_session(session_id, status="failed")
             raise
         set_runtime("essentia_mood", {"thread": thread, "type": "essentia_mood"})
 
@@ -634,9 +663,10 @@ async def api_essentia_run():
 async def api_navidrome_import():
     """Start the local Navidrome import pipeline via JSON API."""
     from services.scanning.pipelines.navidrome_pipeline import run_navidrome_import_scan
-    from services.scanning.scan_start_lock import (
-        release_scan_lock,
-        try_acquire_scan_lock,
+    from services.scanning.scan_session_service import (
+        bind_scan_session,
+        claim_scan_session,
+        release_scan_session,
     )
 
     data = (await request.get_json(silent=True)) or {}
@@ -648,28 +678,35 @@ async def api_navidrome_import():
                 "success": False,
                 "error": "A Navidrome import scan is already running",
             }), 409
-        if not try_acquire_scan_lock("navidrome"):
+        session = claim_scan_session("navidrome_scan")
+        if session is None:
             return jsonify({
                 "success": False,
                 "error": "A Navidrome import scan is already running",
             }), 409
+        session_id = session.session_id
 
         progress_file = get_scan_progress_path("navidrome_scan")
 
         def _worker():
-            try:
-                run_navidrome_import_scan(mode=mode, progress_file=progress_file)
-            finally:
-                clear_runtime("navidrome")
-                runtime_state.scan_process_navidrome = None
-                release_scan_lock("navidrome")
+            outcome = "completed"
+            with bind_scan_session(session_id):
+                try:
+                    run_navidrome_import_scan(mode=mode, progress_file=progress_file)
+                except Exception:
+                    outcome = "failed"
+                    raise
+                finally:
+                    clear_runtime("navidrome")
+                    runtime_state.scan_process_navidrome = None
+                    release_scan_session(session_id, status=outcome)
 
         try:
             thread = run_async(_worker)
         except Exception:
             clear_runtime("navidrome")
             runtime_state.scan_process_navidrome = None
-            release_scan_lock("navidrome")
+            release_scan_session(session_id, status="failed")
             raise
         entry = {"thread": thread, "type": "navidrome"}
         set_runtime("navidrome", entry)

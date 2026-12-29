@@ -460,6 +460,15 @@ def process_queue_item(
         # look like real work, and it used up a slot.
         return _ok(skipped=True, queue_id=queue_id, reason="not_claimable")
 
+    return _process_claimed_item(claimed, resolved_processor)
+
+
+def _process_claimed_item(
+    claimed: dict[str, Any],
+    resolved_processor: ProcessorFunc,
+) -> tuple[dict[str, Any], int]:
+    """Run the processor for an item the caller already claimed."""
+    queue_id = _item_id(claimed)
     try:
         from services.foreground_priority import (
             PRIORITY_DOWNLOAD_QUEUE,
@@ -537,19 +546,22 @@ def process_next_batch(
                 ),
             )
 
-        def _run_batch() -> tuple[dict[str, Any], int]:
+        def _claim_phase() -> dict[str, Any]:
+            """Selection + conditional claim ONLY (runs under the cycle lock)."""
             try:
                 from db.engine import is_db_outage_active
 
                 if is_db_outage_active():
-                    return _fail(
-                        "Database unavailable",
-                        503,
-                        db_outage=True,
-                        throttled=True,
-                        more_ready=False,
-                        elapsed_seconds=round(time.time() - started_at, 3),
-                    )
+                    return {
+                        "early": _fail(
+                            "Database unavailable",
+                            503,
+                            db_outage=True,
+                            throttled=True,
+                            more_ready=False,
+                            elapsed_seconds=round(time.time() - started_at, 3),
+                        )
+                    }
             except Exception:
                 pass
 
@@ -566,46 +578,51 @@ def process_next_batch(
                     _ready_waiting = 0
                 if _ready_waiting:
                     _log_in_flight_saturation(max_in_flight, _ready_waiting)
-                return _ok(
-                    total=0,
-                    processed=0,
-                    succeeded=0,
-                    skipped=0,
-                    failed=0,
-                    throttled=True,
-                    more_ready=False,
-                    elapsed_seconds=round(time.time() - started_at, 3),
-                    results=[],
-                )
+                return {
+                    "early": _ok(
+                        total=0,
+                        processed=0,
+                        succeeded=0,
+                        skipped=0,
+                        failed=0,
+                        throttled=True,
+                        more_ready=False,
+                        elapsed_seconds=round(time.time() - started_at, 3),
+                        results=[],
+                    )
+                }
 
             items = _get_ready_items(limit)
             if not items:
-                return _ok(
-                    total=0,
-                    processed=0,
-                    succeeded=0,
-                    skipped=0,
-                    failed=0,
-                    throttled=False,
-                    more_ready=False,
-                    elapsed_seconds=round(time.time() - started_at, 3),
-                    results=[],
-                )
+                return {
+                    "early": _ok(
+                        total=0,
+                        processed=0,
+                        succeeded=0,
+                        skipped=0,
+                        failed=0,
+                        throttled=False,
+                        more_ready=False,
+                        elapsed_seconds=round(time.time() - started_at, 3),
+                        results=[],
+                    )
+                }
 
-            return _process_batch(
-                items=items,
-                processor=processor,
-                inter_item_delay_seconds=inter_item_delay_seconds,
-                started_at=started_at,
-                max_to_start=available_slots,
-                fetch_limit=limit,
+            outcomes, reached_end = _claim_batch_items(
+                items, available_slots=available_slots
             )
+            return {
+                "outcomes": outcomes,
+                "reached_end": reached_end,
+                "fetched_count": len(items),
+                "max_to_start": available_slots,
+            }
 
         if use_cycle_lock:
             from services.queue.queue_lock import queue_cycle_lock
 
             with queue_cycle_lock() as acquired:
-                if not acquired:
+                if acquired is False:
                     # DEBUG: with the standalone worker AND the scheduler
                     # thread both driving cycles, this fires for every other
                     # driver on every tick. It is expected contention.
@@ -622,9 +639,25 @@ def process_next_batch(
                         elapsed_seconds=round(time.time() - started_at, 3),
                         results=[],
                     )
-                return _run_batch()
+                phase = _claim_phase()
+        else:
+            phase = _claim_phase()
 
-        return _run_batch()
+        if "early" in phase:
+            return phase["early"]
+
+        # Lock released: claimed items are processed OUTSIDE the cycle lock so
+        # one slow search/download never blocks every other driver.
+        return _process_batch(
+            outcomes=phase["outcomes"],
+            processor=processor,
+            inter_item_delay_seconds=inter_item_delay_seconds,
+            started_at=started_at,
+            max_to_start=phase["max_to_start"],
+            fetch_limit=limit,
+            reached_end=phase["reached_end"],
+            fetched_count=phase["fetched_count"],
+        )
 
     except Exception as exc:
         logger.exception("process_next_batch failed", error=str(exc))
@@ -704,22 +737,20 @@ def _process_item_with_timeout(
     *,
     processor: ProcessorFunc,
 ) -> tuple[dict[str, Any], int]:
-    """Run one queue item with a bounded wall-clock timeout.
+    """Run one ALREADY-CLAIMED queue item with a bounded wall-clock timeout.
 
-    A truly hung provider/filesystem call used to hold the cross-process cycle
-    lock forever, blocking every other worker. The timed-out item is reported
-    as a failure so the batch can continue; its daemon thread cannot prevent
-    process shutdown.
+    Claiming happens inside the narrow cycle lock; this runs outside it, so a
+    slow search/download no longer blocks every other worker.
     """
     timeout = _ITEM_PROCESS_TIMEOUT_SECONDS
     if timeout <= 0:
-        return process_queue_item(item, processor=processor)
+        return _process_claimed_item(item, processor)
     box: dict[str, Any] = {}
     done = threading.Event()
 
     def _run() -> None:
         try:
-            box["result"] = process_queue_item(item, processor=processor)
+            box["result"] = _process_claimed_item(item, processor)
         except BaseException as exc:  # noqa: BLE001
             box["error"] = exc
         finally:
@@ -740,34 +771,108 @@ def _process_item_with_timeout(
     return box.get("result", ({}, 500))
 
 
+def _claim_batch_items(
+    items: list[dict[str, Any]], *, available_slots: int
+) -> tuple[list[dict[str, Any]], bool]:
+    """Selection + conditional claim outcomes for one fetched batch.
+
+    Called while the queue cycle lock is held. Every outcome is either an
+    already-claimed row (processed outside the lock) or a pre-resolved result
+    for an item that was skipped/refused during claiming.
+    """
+    outcomes: list[dict[str, Any]] = []
+    started = 0
+    reached_end = True
+    for item in items:
+        if started >= available_slots:
+            reached_end = False
+            break
+        raw_item = _as_dict(item)
+        queue_id = _item_id(raw_item)
+        if not queue_id:
+            fail_payload, fail_status = _fail(
+                "Queue item has no id", 400, item=raw_item
+            )
+            outcomes.append({
+                "kind": "result",
+                "queue_id": None,
+                "payload": fail_payload,
+                "status": fail_status,
+            })
+            started += 1
+            continue
+        if not _should_process(raw_item):
+            ok_payload, ok_status = _ok(
+                skipped=True,
+                queue_id=queue_id,
+                reason="Item is not eligible for processing",
+                status=_item_status(raw_item),
+            )
+            outcomes.append({
+                "kind": "result",
+                "queue_id": queue_id,
+                "payload": ok_payload,
+                "status": ok_status,
+            })
+            continue
+        claimed = _claim_item(raw_item)
+        if not claimed:
+            ok_payload, ok_status = _ok(
+                skipped=True, queue_id=queue_id, reason="not_claimable"
+            )
+            outcomes.append({
+                "kind": "result",
+                "queue_id": queue_id,
+                "payload": ok_payload,
+                "status": ok_status,
+            })
+            continue
+        outcomes.append({
+            "kind": "claimed",
+            "queue_id": queue_id,
+            "item": dict(claimed),
+        })
+        started += 1
+    return outcomes, reached_end
+
+
 def _process_batch(
     *,
-    items: list[dict[str, Any]],
+    outcomes: list[dict[str, Any]],
     processor: ProcessorFunc,
     inter_item_delay_seconds: float | None,
     started_at: float,
     max_to_start: int | None = None,
     fetch_limit: int | None = None,
+    reached_end: bool = True,
+    fetched_count: int | None = None,
 ) -> tuple[dict[str, Any], int]:
     processed = 0
     succeeded = 0
     skipped = 0
     failed = 0
     started = 0
-    reached_end = True
+    reached_end = bool(reached_end)
     results: list[dict[str, Any]] = []
+    total_fetched = int(fetched_count) if fetched_count is not None else len(outcomes)
 
-    for index, item in enumerate(items):
+    for index, outcome in enumerate(outcomes):
         if max_to_start is not None and started >= max_to_start:
             reached_end = False
             break
 
-        queue_id = _item_id(item)
+        queue_id = outcome.get("queue_id")
 
         try:
-            payload, status = _process_item_with_timeout(
-                item, processor=processor
-            )
+            if outcome.get("kind") == "result":
+                payload = outcome.get("payload") or {}
+                status = int(outcome.get("status") or 200)
+            else:
+                item = outcome.get("item") or {}
+                queue_id = _item_id(item) or queue_id
+                payload, status = _process_item_with_timeout(
+                    item, processor=processor
+                )
 
             if payload.get("skipped"):
                 # A skip used no slot and did no network work: no delay, and it
@@ -811,8 +916,9 @@ def _process_batch(
             failed += 1
             started += 1
 
+            _failed_item = outcome.get("item") or {"id": queue_id}
             if queue_id and _still_claimed(queue_id):
-                _mark_failed(item, str(exc))
+                _mark_failed(_failed_item, str(exc))
 
             results.append({
                 "queue_id": queue_id,
@@ -827,16 +933,16 @@ def _process_batch(
         if (
             inter_item_delay_seconds
             and inter_item_delay_seconds > 0
-            and index < len(items) - 1
+            and index < len(outcomes) - 1
         ):
             time.sleep(float(inter_item_delay_seconds))
 
     elapsed_seconds = round(time.time() - started_at, 3)
 
-    if items and processed == 0 and skipped:
+    if total_fetched and processed == 0 and skipped:
         logger.warning(
             "Queue cycle fetched ready items but started none",
-            fetched=len(items),
+            fetched=total_fetched,
             skipped=skipped,
             reached_end=reached_end,
         )
@@ -847,12 +953,12 @@ def _process_batch(
     more_ready = bool(
         reached_end
         and fetch_limit is not None
-        and len(items) >= fetch_limit
+        and total_fetched >= fetch_limit
         and (max_to_start is None or started < max_to_start)
     )
 
     return _ok(
-        total=len(items),
+        total=total_fetched,
         processed=processed,
         succeeded=succeeded,
         skipped=skipped,
@@ -981,50 +1087,37 @@ def process_cycle(
 ) -> tuple[dict[str, Any], int]:
     """Full worker cycle (optional maintenance + queue batch processing).
 
-    ⚠️ The maintenance pass is INSIDE the cycle lock, so the standalone worker
-    and the APScheduler thread never both run it (two
-    ``check_completed_downloads`` passes could reconcile the same transfer).
+    Maintenance runs under its OWN lock (``queue_maintenance_lock``) so the
+    standalone worker and the APScheduler thread never both reconcile the same
+    transfer, while a slow maintenance hook cannot serialize the batch. The
+    batch itself holds the cycle lock only for selection + claiming; the
+    claimed items are processed outside the lock.
 
     A database outage found by maintenance ends the cycle before the batch:
     the batch would only fail every item against the same missing database.
     """
-    from services.queue.queue_lock import queue_cycle_lock
+    from services.queue.queue_lock import queue_maintenance_lock
 
-    started_at = time.time()
-    with queue_cycle_lock() as acquired:
-        if not acquired:
-            logger.debug("Another queue cycle holds the lock — skipping cycle")
-            return _ok(
-                total=0,
-                processed=0,
-                succeeded=0,
-                skipped=0,
-                failed=0,
-                throttled=True,
-                more_ready=False,
-                reason="Another queue cycle is running",
-                elapsed_seconds=round(time.time() - started_at, 3),
-            )
-
-        maintenance_payload: dict[str, Any] | None = None
-        if run_maintenance_hooks:
-            maintenance_payload, _ = run_maintenance()
-            if (maintenance_payload or {}).get("db_outage"):
-                return _fail(
-                    "Database unavailable",
-                    503,
-                    db_outage=True,
-                    more_ready=False,
-                    maintenance=maintenance_payload,
+    maintenance_payload: dict[str, Any] | None = None
+    if run_maintenance_hooks:
+        with queue_maintenance_lock() as acquired:
+            if acquired is False:
+                logger.debug(
+                    "Another queue cycle holds the maintenance lock — skipping maintenance"
                 )
+            else:
+                maintenance_payload, _ = run_maintenance()
+                if (maintenance_payload or {}).get("db_outage"):
+                    return _fail(
+                        "Database unavailable",
+                        503,
+                        db_outage=True,
+                        more_ready=False,
+                        maintenance=maintenance_payload,
+                    )
 
-        # The lock is already held by this function — taking it again inside
-        # ``process_next_batch`` would wait the full attempt budget and then
-        # report itself as throttled.
-        batch_payload, batch_status = process_next_batch(
-            batch_size, use_cycle_lock=False
-        )
-
+    batch_payload, batch_status = process_next_batch(
+        batch_size, use_cycle_lock=True
+    )
     batch_payload["maintenance"] = maintenance_payload
-
     return batch_payload, batch_status

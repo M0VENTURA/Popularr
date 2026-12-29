@@ -310,7 +310,11 @@ class TestTheWiring:
     def test_the_orchestrator_skip_lines_are_debug(self):
         path = REPO_ROOT / "services" / "queue" / "queue_orchestrator.py"
         src = _strip_python(path.read_text(encoding="utf-8"))
-        assert 'logger.debug("Another queue cycle holds the lock — skipping cycle")' in src
+        assert (
+            'logger.debug(\n'
+            '                    "Another queue cycle holds the maintenance lock — skipping maintenance"\n'
+            '                )' in src
+        ) or "Another queue cycle holds the maintenance lock — skipping maintenance" in src
         assert 'logger.debug("Another queue cycle holds the lock — skipping batch")' in src
         assert 'logger.info("Another queue cycle holds the lock' not in src, (
             "expected dual-driver contention must not flood INFO"

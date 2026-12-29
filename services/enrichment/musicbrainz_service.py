@@ -865,17 +865,20 @@ _RELEASE_GROUP_HIT_CACHE_MAX = 1000
 _RELEASE_GROUP_HIT_TTL_SECONDS = 6 * 60 * 60  # six hours
 
 
-def _release_group_hit_key(artist: str, album: str, limit: int) -> str:
-    return (
+def _release_group_hit_key(
+    artist: str, album: str, limit: int, context_key: str = ""
+) -> str:
+    base = (
         f"{str(artist or '').casefold().strip()}|"
         f"{str(album or '').casefold().strip()}|{int(limit)}"
     )
+    return f"{base}|{context_key}" if context_key else base
 
 
 def _release_group_hit_get(
-    artist: str, album: str, limit: int
+    artist: str, album: str, limit: int, context_key: str = ""
 ) -> list[dict[str, Any]] | None:
-    key = _release_group_hit_key(artist, album, limit)
+    key = _release_group_hit_key(artist, album, limit, context_key)
     if not key.strip("|"):
         return None
     now = time.monotonic()
@@ -892,11 +895,15 @@ def _release_group_hit_get(
 
 
 def _release_group_hit_remember(
-    artist: str, album: str, limit: int, matches: list[dict[str, Any]]
+    artist: str,
+    album: str,
+    limit: int,
+    matches: list[dict[str, Any]],
+    context_key: str = "",
 ) -> None:
     if not matches:
         return
-    key = _release_group_hit_key(artist, album, limit)
+    key = _release_group_hit_key(artist, album, limit, context_key)
     if not key.strip("|"):
         return
     with _RELEASE_GROUP_HIT_LOCK:
@@ -1609,6 +1616,14 @@ class MusicBrainzService:
             if isinstance(_release_group, dict)
             else ""
         )
+        specific_release_group_disambiguation = (
+            str(_release_group.get("disambiguation") or "").strip()
+            if isinstance(_release_group, dict)
+            else ""
+        )
+        specific_release_disambiguation = str(
+            specific_release.get("disambiguation") or ""
+        ).strip()
         version_release_year = _year_of(specific_release.get("date"))
 
         release_group_title = _release_group_title_of(specific_release)
@@ -1732,6 +1747,8 @@ class MusicBrainzService:
             # recording from a release tracklist.
             "release_mbid": specific_release_mbid or None,
             "release_group_mbid": specific_release_group_mbid or None,
+            "release_group_disambiguation": specific_release_group_disambiguation,
+            "release_disambiguation": specific_release_disambiguation,
             "is_live": is_live_recording,
             "video": bool(recording.get("video")),
             "vocalists": _vocalists_from_recording(recording),
@@ -2033,6 +2050,37 @@ class MusicBrainzService:
         if not self.enabled or not artist_name or not album_name:
             return []
 
+        def _normalise_hint(value: Any) -> str:
+            return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+
+        # Local album hints let one shared TITLE (all the Weezer albums) pick
+        # the right release group. Without them every candidate tied on
+        # title/artist and the first answer was fanned out to every album.
+        expected_track_count = kwargs.get("expected_track_count")
+        if expected_track_count in (None, ""):
+            expected_track_count = _get_local_track_count(artist_name, album_name) or None
+        try:
+            expected_count = int(expected_track_count) if expected_track_count else 0
+        except (TypeError, ValueError):
+            expected_count = 0
+        expected_year = _as_int(kwargs.get("expected_year"), 0) or None
+        disambiguation_hints = [
+            _normalise_hint(h)
+            for h in (kwargs.get("disambiguation_hints") or [])
+            if _normalise_hint(h)
+        ]
+        context_key = "|".join(
+            part
+            for part in (
+                f"y={expected_year}" if expected_year else "",
+                f"n={expected_count}" if expected_count else "",
+                ("h=" + ",".join(disambiguation_hints))
+                if disambiguation_hints
+                else "",
+            )
+            if part
+        )
+
         # ⭐ A RECENTLY CONFIRMED MISS SHORT-CIRCUITS BOTH QUERIES.
         #
         # This is the most expensive MusicBrainz call the scan makes, and an
@@ -2059,7 +2107,7 @@ class MusicBrainzService:
                 )
                 return []
             _cached_matches = _release_group_hit_get(
-                artist_name, album_name, limit
+                artist_name, album_name, limit, context_key
             )
             if _cached_matches is not None:
                 Logger.debug(
@@ -2068,7 +2116,6 @@ class MusicBrainzService:
                 )
                 return _cached_matches
 
-        expected_count = _get_local_track_count(artist_name, album_name) or None
         clean_album = Strip_search_keywords(album_name)
         escaped_artist = Escape_lucene_special_chars(artist_name)
         exact_query = (
@@ -2179,9 +2226,36 @@ class MusicBrainzService:
                     if not secondary_types and primary_lower == "album":
                         score *= 1.15
 
+                    group_disambiguation = str(
+                        group.get("disambiguation") or ""
+                    ).strip()
+                    group_disambiguation_norm = _normalise_hint(
+                        group_disambiguation
+                    )
+                    group_year = _year_of(group.get("first-release-date"))
+                    if expected_year and group_year:
+                        year_diff = abs(int(group_year) - int(expected_year))
+                        if year_diff == 0:
+                            score += 0.25
+                        elif year_diff == 1:
+                            score += 0.08
+                        elif year_diff >= 4:
+                            score = max(0.05, score - 0.30)
+                        elif year_diff > 1:
+                            score = max(0.05, score - 0.12)
+                    if group_disambiguation_norm and disambiguation_hints:
+                        if any(
+                            hint == group_disambiguation_norm
+                            or hint in group_disambiguation_norm
+                            or group_disambiguation_norm in hint
+                            for hint in disambiguation_hints
+                        ):
+                            score += 0.35
+
                     matches.append({
                         "id": group.get("id"),
                         "title": group_title,
+                        "disambiguation": group_disambiguation,
                         "primary_type": group.get("primary-type"),
                         "match_score": score,
                         "secondary_types": secondary_types,
@@ -2219,7 +2293,9 @@ class MusicBrainzService:
         # negative can never shadow a real answer.
         if matches:
             _release_group_miss_forget(artist_name, album_name)
-            _release_group_hit_remember(artist_name, album_name, limit, matches)
+            _release_group_hit_remember(
+                artist_name, album_name, limit, matches, context_key
+            )
         elif search_ok:
             _release_group_miss_remember(artist_name, album_name)
             Logger.debug(
@@ -3181,7 +3257,11 @@ def _flatten_release(release: dict[str, Any], release_id: str) -> dict[str, Any]
         "release_mbid": str(release.get("id") or release_id),
         "release_group_mbid": str(release_group.get("id") or ""),
         "release_group_title": str(release_group.get("title") or ""),
+        "release_group_disambiguation": str(
+            release_group.get("disambiguation") or ""
+        ).strip(),
         "release_title": str(release.get("title") or ""),
+        "release_disambiguation": str(release.get("disambiguation") or "").strip(),
         # Fields the album page exposes and a Lookup MBID should be able to
         # propose. ``tracktotal`` is the RELEASE's track count (all media),
         # ``script`` and ``asin`` come off the release itself.

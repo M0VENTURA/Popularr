@@ -43,9 +43,16 @@ STALE_AFTER_SECONDS = 6 * 60 * 60
 
 
 def _state_is_fresh(state: dict) -> bool:
+    session_id = state.get("session_id")
+    if session_id:
+        from services.scanning.scan_session_service import session_is_live
+
+        return session_is_live(str(session_id))
     raw = state.get("last_updated")
     if not raw:
-        return True
+        # No timestamp is no evidence of life — the same rule as
+        # ``scan_state.scan_state_is_live`` (the two used to disagree).
+        return False
     try:
         stamp = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
         if stamp.tzinfo is None:
@@ -54,9 +61,7 @@ def _state_is_fresh(state: dict) -> bool:
             seconds=STALE_AFTER_SECONDS
         )
     except Exception:
-        # Unparseable timestamp: fail open (treat as live) so a writer's
-        # formatting change cannot make background work run during a scan.
-        return True
+        return False
 
 
 def active_scan_types(*, scan_types: tuple[str, ...] = SCAN_TYPES) -> set[str]:

@@ -399,56 +399,60 @@ def _execute_batched_update(
     """
     total = 0
     batch_size = _write_batch_size()
-    for start in range(0, len(params), batch_size):
-        chunk = params[start:start + batch_size]
+    cursor = 0
+    while cursor < len(params):
         deadline = _time.monotonic() + _V2_WRITE_RETRY_BUDGET_SECONDS
         attempt = 0
-        while True:
-            try:
-                with db_session() as session:
+        try:
+            # One session/connection for every batch in this segment; a
+            # commit per batch keeps the retry granularity and does not churn
+            # pooled connections while the mutation lock is held.
+            with db_session() as session:
+                while cursor < len(params):
+                    chunk = params[cursor:cursor + batch_size]
                     session.execute(stmt, chunk)
                     session.commit()
-                total += len(chunk)
-                if on_batch is not None:
-                    try:
-                        on_batch(total, str(chunk[-1].get("b_id") or ""))
-                    except Exception as exc:
-                        logger.debug(
-                            "Rating V2 batch progress callback failed",
-                            label=label, error=str(exc),
-                        )
-                break
-            except Exception as exc:
-                if (
-                    not _is_retryable_write_error(exc)
-                    or _time.monotonic() >= deadline
-                ):
-                    raise
-                attempt += 1
-                # Honour the breaker's own advertised pause when it has one, so
-                # we do not hammer a database that is still recovering.
-                try:
-                    from db.engine import db_outage_retry_after
+                    total += len(chunk)
+                    if on_batch is not None:
+                        try:
+                            on_batch(total, str(chunk[-1].get("b_id") or ""))
+                        except Exception as exc:
+                            logger.debug(
+                                "Rating V2 batch progress callback failed",
+                                label=label, error=str(exc),
+                            )
+                    cursor += len(chunk)
+        except Exception as exc:
+            if (
+                not _is_retryable_write_error(exc)
+                or _time.monotonic() >= deadline
+            ):
+                raise
+            attempt += 1
+            # Honour the breaker's own advertised pause when it has one, so
+            # we do not hammer a database that is still recovering.
+            try:
+                from db.engine import db_outage_retry_after
 
-                    retry_after = float(db_outage_retry_after() or 0.0)
-                except Exception:
-                    retry_after = 0.0
-                delay = min(
-                    _V2_WRITE_BACKOFF_CAP_SECONDS,
-                    max(retry_after, 2 ** min(attempt, 5)),
-                )
-                remaining = max(0.0, deadline - _time.monotonic())
-                logger.warning(
-                    "Rating V2 write batch waiting for the database",
-                    label=label,
-                    batch_start=start,
-                    batch_size=len(chunk),
-                    attempt=attempt,
-                    retry_in_s=round(delay, 1),
-                    remaining_s=round(remaining, 0),
-                    error=str(exc).splitlines()[0],
-                )
-                _time.sleep(min(delay, remaining) if remaining else delay)
+                retry_after = float(db_outage_retry_after() or 0.0)
+            except Exception:
+                retry_after = 0.0
+            delay = min(
+                _V2_WRITE_BACKOFF_CAP_SECONDS,
+                max(retry_after, 2 ** min(attempt, 5)),
+            )
+            remaining = max(0.0, deadline - _time.monotonic())
+            logger.warning(
+                "Rating V2 write batch waiting for the database",
+                label=label,
+                batch_start=cursor,
+                batch_size=min(batch_size, len(params) - cursor),
+                attempt=attempt,
+                retry_in_s=round(delay, 1),
+                remaining_s=round(remaining, 0),
+                error=str(exc).splitlines()[0],
+            )
+            _time.sleep(min(delay, remaining) if remaining else delay)
     return total
 
 

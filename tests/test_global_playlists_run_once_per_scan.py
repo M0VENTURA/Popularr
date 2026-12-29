@@ -232,11 +232,14 @@ def _patch_orchestrator(monkeypatch, artists, *, run_artist=None):
     import services.popularity.stages.load_stage as load_stage_mod
 
     monkeypatch.setattr(library_mod, "get_all_artists", lambda: list(artists))
+    monkeypatch.setattr(pp, "get_all_artists", lambda: list(artists))
+    _runner = run_artist or (lambda artist, force=False, progress_callback=None, **kwargs: None)
     monkeypatch.setattr(
         pipeline_mod,
         "run_artist_scan_pipeline",
-        run_artist or (lambda artist, force=False, progress_callback=None, **kwargs: None),
+        _runner,
     )
+    monkeypatch.setattr(pp, "run_artist_scan_pipeline", _runner)
     monkeypatch.setattr(
         load_stage_mod, "_artist_key",
         lambda v: re.sub(r"[^a-z0-9]+", "", (v or "").lower()),

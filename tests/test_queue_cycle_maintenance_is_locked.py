@@ -1,31 +1,16 @@
-"""The queue cycle's maintenance pass must run under the cycle lock.
+"""Queue maintenance and batch processing use separate, narrow locks.
 
 REPORTED
 --------
 > Fix Duplicate Logger Output — double `[QUEUE] Checking X completed
-> download(s)` lines indicate a Python `logging` configuration issue where a
-> handler is either registered twice, or child logs are incorrectly propagating
-> to the root handler.
+> download(s)` lines ...
 
-The logging config was already correct (`popularr.unified` has ONE handler and
-`propagate: False` in dictConfig, re-asserted at emit time), so `propagate =
-False` would have been a no-op. The real cause was **execution, not logging**:
-
-* `services/queue/queue_lock.py` documents that the standalone ``queue_worker``
-  process (started by ``entrypoint.sh`` and ``popularr-queue-worker.service``)
-  and the APScheduler ``download_queue_processor`` thread **both dispatch queue
-  items independently**.
-* `process_cycle()` ran ``run_maintenance()`` **before** taking the lock, and
-  only ``process_next_batch()`` took it. So BOTH drivers executed every
-  maintenance hook — including ``check_completed_downloads``, whose
-  ``[QUEUE] Checking N completed download(s)`` line therefore printed twice per
-  interval.
-* It is not merely cosmetic: that hook moves files and writes rows, so two
-  processes could reconcile the same transfer concurrently — exactly the hazard
-  the lock module exists for.
-
-These tests pin the FIX: maintenance only ever runs while the lock is held, and
-a contended lock skips the whole cycle.
+The standalone ``queue_worker`` process and the APScheduler
+``download_queue_processor`` thread both dispatch queue items independently, so
+maintenance must be serialised cross-process. It runs under its OWN lock
+(``queue_maintenance_lock``), separate from the batch cycle lock: a slow
+maintenance hook must not block the batch, and the cycle lock spans only
+selection + claiming, never item processing.
 """
 
 from __future__ import annotations
@@ -34,12 +19,10 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-def _wire(monkeypatch, *, acquired: bool, calls: list[str]):
+def _wire(monkeypatch, *, acquired: bool | str, calls: list[str]):
     """Replace the lock, the maintenance hooks and the batch with recorders."""
     import services.queue.queue_orchestrator as orch
 
@@ -65,8 +48,8 @@ def _wire(monkeypatch, *, acquired: bool, calls: list[str]):
     return orch
 
 
-class TestMaintenanceRunsUnderTheCycleLock:
-    def test_the_lock_is_taken_before_maintenance_runs(self, monkeypatch):
+class TestMaintenanceRunsUnderItsOwnLock:
+    def test_the_maintenance_lock_is_taken_before_maintenance_runs(self, monkeypatch):
         calls: list[str] = []
         orch = _wire(monkeypatch, acquired=True, calls=calls)
 
@@ -74,55 +57,40 @@ class TestMaintenanceRunsUnderTheCycleLock:
 
         assert status == 200
         assert calls[0] == "lock", (
-            "the lock must be taken first, or both drivers run maintenance "
-            f"concurrently. Order: {calls}"
+            "maintenance must be serialised under the maintenance lock. "
+            f"Order: {calls}"
         )
         assert calls.index("maintenance") > calls.index("lock")
         assert payload["maintenance"] == {"hooks": 1, "failures": 0}, (
             "the maintenance payload must still reach the response"
         )
 
-    def test_the_batch_does_not_take_the_lock_a_second_time(self, monkeypatch):
-        """Taking it twice inside one cycle waits out the whole attempt budget
-        and then reports the cycle as throttled — a silent self-DDoS."""
+    def test_the_batch_uses_its_own_cycle_lock(self, monkeypatch):
+        """The cycle lock must NOT be held around the whole batch, so the batch
+        takes it itself for claiming only (``use_cycle_lock=True``)."""
         calls: list[str] = []
         orch = _wire(monkeypatch, acquired=True, calls=calls)
 
         orch.process_cycle()
 
-        assert "batch:False" in calls, (
-            f"process_next_batch must be told not to re-acquire: {calls}"
+        assert "batch:True" in calls, (
+            f"process_next_batch must take the cycle lock itself: {calls}"
         )
 
-    def test_a_contended_lock_skips_maintenance(self, monkeypatch):
-        """THE DUPLICATE-LINE GUARD.
-
-        Another driver already owns the cycle; running maintenance here would
-        print `[QUEUE] Checking N completed download(s)` a second time for the
-        same interval.
-        """
+    def test_a_contended_maintenance_lock_skips_maintenance_but_runs_batch(
+        self, monkeypatch
+    ):
         calls: list[str] = []
         orch = _wire(monkeypatch, acquired=False, calls=calls)
 
         payload, status = orch.process_cycle()
 
         assert status == 200
-        assert calls == ["lock"], (
-            f"maintenance ran while another driver held the lock: {calls}"
+        assert "maintenance" not in calls, (
+            f"maintenance ran while another driver held its lock: {calls}"
         )
-        assert payload.get("throttled") is True
-        assert payload.get("processed") == 0
-
-    def test_a_contended_lock_skips_the_batch_too(self, monkeypatch):
-        """CONTROL — the contended path must not do half the work either."""
-        calls: list[str] = []
-        orch = _wire(monkeypatch, acquired=False, calls=calls)
-
-        orch.process_cycle()
-
-        assert not [c for c in calls if c.startswith("batch")], (
-            f"the batch ran without the lock: {calls}"
-        )
+        assert calls == ["lock", "batch:True"]
+        assert payload.get("maintenance") is None
 
     def test_the_hooks_can_be_skipped_without_taking_the_lock(self, monkeypatch):
         """CONTROL — ``run_maintenance_hooks=False`` still runs the batch."""
@@ -131,8 +99,9 @@ class TestMaintenanceRunsUnderTheCycleLock:
 
         payload, _status = orch.process_cycle(run_maintenance_hooks=False)
 
+        assert "lock" not in calls
         assert "maintenance" not in calls
-        assert [c for c in calls if c.startswith("batch")]
+        assert "batch:True" in calls
         assert payload["maintenance"] is None
 
 

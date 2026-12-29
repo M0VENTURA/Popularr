@@ -80,7 +80,36 @@ def _fresh_db() -> None:
                 current_artist TEXT,
                 last_scanned_artist TEXT,
                 extra_data TEXT,
+                session_id TEXT,
                 updated_at TEXT
+            )
+        """))
+        session.execute(text("""
+            CREATE TABLE scan_leases (
+                lock_key TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                owner TEXT,
+                acquired_at TEXT,
+                heartbeat_at TEXT,
+                expires_at TEXT
+            )
+        """))
+        session.execute(text("""
+            CREATE TABLE scan_sessions (
+                session_id TEXT PRIMARY KEY,
+                lock_key TEXT NOT NULL,
+                scan_type TEXT NOT NULL,
+                status TEXT,
+                stop_requested BOOLEAN DEFAULT FALSE,
+                owner TEXT,
+                started_at TEXT,
+                heartbeat_at TEXT,
+                lease_expires_at TEXT,
+                completed_at TEXT,
+                current_artist TEXT,
+                progress TEXT DEFAULT '{}',
+                checkpoint TEXT DEFAULT '{}',
+                extra_data TEXT DEFAULT '{}'
             )
         """))
 

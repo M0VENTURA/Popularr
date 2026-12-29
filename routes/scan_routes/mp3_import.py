@@ -45,32 +45,40 @@ async def scan_mp3_import():
             await flash("MP3 metadata import scan is already running", "warning")
             return redirect(url_for("ui.dashboard"))
 
-        from services.scanning.scan_start_lock import (
-            release_scan_start_lock,
-            try_acquire_scan_start_lock,
+        from services.scanning.scan_session_service import (
+            bind_scan_session,
+            claim_scan_session,
+            release_scan_session,
         )
 
-        if not try_acquire_scan_start_lock():
+        session = claim_scan_session("mp3_import")
+        if session is None:
             await flash("A scan is already running", "warning")
             return redirect(url_for("ui.dashboard"))
+        session_id = session.session_id
 
         clear_stop_request(progress_file)
 
         def _worker():
-            try:
-                run_mp3_import_pipeline(
-                    directory=directory,
-                    dry_run=dry_run,
-                )
-            finally:
-                clear_runtime("mp3_import")
-                release_scan_start_lock()
+            outcome = "completed"
+            with bind_scan_session(session_id):
+                try:
+                    run_mp3_import_pipeline(
+                        directory=directory,
+                        dry_run=dry_run,
+                    )
+                except Exception:
+                    outcome = "failed"
+                    raise
+                finally:
+                    clear_runtime("mp3_import")
+                    release_scan_session(session_id, status=outcome)
 
         try:
             thread = run_async(_worker)
         except Exception:
             clear_runtime("mp3_import")
-            release_scan_start_lock()
+            release_scan_session(session_id, status="failed")
             raise
         set_runtime("mp3_import", {"thread": thread, "type": "mp3_import"})
 

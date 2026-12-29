@@ -9,8 +9,18 @@ from typing import Any
 
 from api_clients import session
 from helpers.config_helpers import get_audiodb_config
+from helpers.ttl_cache import TTLCache
 
 logger = logging.getLogger(__name__)
+
+#: AudioDB responses are static artist/album metadata. Cache at the request
+#: layer so search + fanart/biography/genres calls share one HTTP lookup;
+#: misses are short-lived so a newly-added artist is picked up quickly.
+_AUDIODB_RESPONSE_CACHE = TTLCache(
+    max_entries=2048,
+    ttl_seconds=6 * 60 * 60,
+    negative_ttl_seconds=5 * 60,
+)
 
 DEFAULT_API_KEY = ""
 
@@ -60,14 +70,26 @@ class AudioDbClient:
         self.base_url = "https://www.theaudiodb.com/api/v1/json"
 
     def _get(self, endpoint: str, params: dict[str, Any], timeout: float = 10.0) -> dict[str, Any]:
-        """GET an AudioDB endpoint and return a JSON dict."""
+        """GET an AudioDB endpoint and return a JSON dict (cached with TTL)."""
         if not self.enabled or not _valid_api_key(self.api_key):
             return {}
+        cache_key = (
+            str(self.api_key),
+            str(endpoint),
+            tuple(sorted((str(k), str(v)) for k, v in (params or {}).items())),
+        )
+        cached = _AUDIODB_RESPONSE_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
         url = f"{self.base_url}/{self.api_key}/{endpoint}"
         response = self.session.get(url, params=params, timeout=timeout)
         response.raise_for_status()
         payload = response.json()
-        return payload if isinstance(payload, dict) else {}
+        result = payload if isinstance(payload, dict) else {}
+        _AUDIODB_RESPONSE_CACHE.set(
+            cache_key, result, negative=not result
+        )
+        return result
 
     def search_artist(self, artist_name: str, timeout: float = 10.0) -> dict[str, Any] | None:
         """Return first TheAudioDB artist match."""

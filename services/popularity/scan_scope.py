@@ -59,6 +59,12 @@ __all__ = [
     "rating_v2_deferred",
     "mark_rating_v2_pending",
     "rating_v2_has_pending",
+    "mark_curated_dirty",
+    "curated_dirty_families",
+    "reset_curated_dirty",
+    "curated_families_for_scan_result",
+    "CURATED_FAMILIES",
+    "SCORE_DRIVEN_CURATED_FAMILIES",
     "reset",
 ]
 
@@ -78,6 +84,63 @@ _LOCK = threading.Lock()
 _deferred: bool = False
 _v2_deferred: bool = False
 _v2_pending: set[tuple[str, str]] = set()
+
+#: Curated-playlist builders that can be refreshed independently. A targeted
+#: scan marks only the families its mutations can actually affect, instead of
+#: rebuilding every builder in the family.
+CURATED_FAMILIES: frozenset[str] = frozenset(
+    {
+        "decade",
+        "hit_singles",
+        "hidden_gems",
+        "new_releases",
+        "covers",
+        "acoustic",
+        "high_energy",
+        "mood",
+    }
+)
+SCORE_DRIVEN_CURATED_FAMILIES: frozenset[str] = frozenset(
+    {"decade", "hit_singles", "hidden_gems", "acoustic", "high_energy", "mood"}
+)
+_curated_dirty: set[str] = set()
+
+
+def mark_curated_dirty(*families: str) -> None:
+    """Record that a curated playlist family needs reconciling."""
+    with _LOCK:
+        for family in families:
+            key = str(family or "").strip().lower()
+            if key:
+                _curated_dirty.add(key)
+
+
+def curated_dirty_families() -> set[str]:
+    with _LOCK:
+        return set(_curated_dirty)
+
+
+def reset_curated_dirty() -> None:
+    with _LOCK:
+        _curated_dirty.clear()
+
+
+def curated_families_for_scan_result(result: object) -> set[str]:
+    """Families a targeted scan's result indicates may have changed.
+
+    Score/star changes feed every score-driven curated builder; nothing in a
+    popularity re-score touches release dates, so ``new_releases`` stays clean.
+    Cover verdict changes mark ``covers`` from the cover pass itself.
+    """
+    families: set[str] = set()
+    if isinstance(result, dict):
+        try:
+            tracks = int(result.get("tracks_processed") or 0)
+        except (TypeError, ValueError):
+            tracks = 0
+        if tracks > 0:
+            families |= SCORE_DRIVEN_CURATED_FAMILIES
+    return families
 
 
 def defer_rating_v2() -> None:
@@ -141,3 +204,4 @@ def reset() -> None:
     """Drop the deferral. For tests and for a clean start of a new scan."""
     resume_global_playlists()
     resume_rating_v2()
+    reset_curated_dirty()

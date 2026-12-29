@@ -2331,6 +2331,17 @@ def _resolve_track_mb_metadata(
             ):
                 payload["release_title"] = _mb_release_title
 
+            _mb_rg_disamb = _as_str(
+                mb_data.get("release_group_disambiguation") or ""
+            ).strip()
+            if _release_title_trusted and _mb_rg_disamb and (
+                _force_meta
+                or not _as_str(
+                    track.get("release_group_disambiguation") or ""
+                ).strip()
+            ):
+                payload["release_group_disambiguation"] = _mb_rg_disamb
+
             _mb_release_year = mb_data.get("release_year")
             if _release_title_trusted and _mb_release_year and (
                 _force_meta or not _as_str(track.get("release_year") or "").strip()

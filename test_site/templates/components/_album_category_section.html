@@ -42,7 +42,7 @@
    tracks carry the years of their source recordings). Fall back to the year
    only when there is no release-group data at all. #}
 {% set album_rg = (album.get('release_group_mbid') or '')|trim %}
-{% set album_scope = ('/' ~ album_rg) if album_rg else (('/' ~ album.get('album_year')) if album.get('album_year') else '') %}{# Include the year in the accordion id so self-titled albums (three
+{% set album_scope = ('/' ~ (album.get('album_scope')|path_segment)) if album.get('album_scope') else (('/' ~ album_rg) if album_rg else (('/' ~ album.get('album_year')) if album.get('album_year') else '')) %}{# Include the year in the accordion id so self-titled albums (three
    "Weezer" albums, one per year) don't collide on the same collapse id. #}
 {% set album_id = safe_artist + '_' + safe_album + '_' + album_release_year %}
 {% set album_is_downloading = album.get('is_downloading') %}
@@ -95,7 +95,7 @@
             <span class="fw-semibold">{{ album.get('title', '') }}</span>
           {% else %}
             <a href="/album/{{ artist_name|path_segment }}/{{ (album.get('album') or album.get('title') or '')|path_segment }}{{ album_scope }}" class="fw-semibold text-decoration-none">
-              {{ album.get('album') or album.get('title') }}
+              {{ album.get('album_display_title') or album.get('album') or album.get('title') }}
             </a>
           {% endif %}
           {# Edition tagline: the SPECIFIC release this collection actually

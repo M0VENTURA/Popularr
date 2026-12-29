@@ -23,6 +23,7 @@ import structlog
 logger = structlog.get_logger(__name__)
 
 _LOCK_KEY = "popularr_queue_cycle"
+_MAINTENANCE_LOCK_KEY = "popularr_queue_maintenance"
 
 #: One-shot guard: the degradation below is a per-process fact, not an event.
 _FCNTL_UNAVAILABLE_WARNED = False
@@ -183,12 +184,32 @@ def queue_cycle_lock(
     key: str = _LOCK_KEY,
     max_attempts: int = 20,
     attempt_interval: float = 0.5,
-) -> Iterator[bool]:
-    """Best-effort cross-process mutual exclusion for queue cycles."""
+) -> Iterator[bool | str]:
+    """Best-effort cross-process mutual exclusion for queue cycles.
+
+    Yields ``True`` when acquired, ``False`` when another worker holds the
+    lock, and ``"error"`` on a database failure while acquiring. Callers MUST
+    test ``is True`` / ``is False`` rather than truthiness — ``"error"`` is
+    truthy but is not ownership.
+    """
     if _using_postgres():
         with _pg_advisory_lock(key, max_attempts, attempt_interval) as acquired:
             yield acquired
         return
-        
+
     with _file_lock(key, max_attempts, attempt_interval) as acquired:
+        yield acquired
+
+
+@contextmanager
+def queue_maintenance_lock(
+    max_attempts: int = 20,
+    attempt_interval: float = 0.5,
+) -> Iterator[bool | str]:
+    """Separate lock for the maintenance pass (never spans item processing)."""
+    with queue_cycle_lock(
+        key=_MAINTENANCE_LOCK_KEY,
+        max_attempts=max_attempts,
+        attempt_interval=attempt_interval,
+    ) as acquired:
         yield acquired
