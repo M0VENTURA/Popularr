@@ -48,20 +48,27 @@ def _seed(db_session):
     db_session.commit()
 
 
-def test_preview_persists_diagnostics_but_not_stars(db_session):
+def test_preview_writes_snapshot_but_not_diagnostics(db_session):
     _seed(db_session)
     result = run_rating_v2(apply=False, config=_cfg())
     assert result["engine"] == "v2"
     assert result["changed"] > 0
+    assert result["preview_snapshot_rows"] == 3
+    assert result["diagnostics_persisted"] == 0
 
     row = db_session.execute(text(
         "SELECT stars, v2_stars, v2_catalogue_percentile, v2_diagnostic "
         "FROM tracks WHERE id='v2a'"
     )).fetchone()
     assert row[0] == 1, "preview must not change production stars"
-    assert row[1] == 5
-    assert row[2] == 1.0
+    assert row[1] is None, "preview must not rewrite the production diagnostics"
+    assert row[2] is None
     assert row[3] is None
+
+    csv_text = build_rating_v2_comparison_csv()
+    assert "Current Stars" in csv_text
+    assert "One" in csv_text
+    assert ",5," in csv_text, "the preview snapshot still exposes V2 stars"
 
 
 def test_preview_confidence_gate_matches_apply(db_session, monkeypatch):
@@ -92,8 +99,10 @@ def test_preview_confidence_gate_matches_apply(db_session, monkeypatch):
         "FROM tracks WHERE id='v2a'"
     )).fetchone()
     assert row[0] == 1, "preview must not change production stars"
-    assert row[1] == 1, "preview must show the gated result Apply would write"
-    assert row[2] == "REVIEW_LOW_CONFIDENCE"
+    assert row[1] is None, "preview must not rewrite the production diagnostics"
+    assert row[2] is None
+    preview_csv = build_rating_v2_comparison_csv(artist="Artist", album="Album")
+    assert "REVIEW_LOW_CONFIDENCE" in preview_csv
 
     applied = run_rating_v2(
         apply=True,
@@ -107,6 +116,8 @@ def test_preview_confidence_gate_matches_apply(db_session, monkeypatch):
         "SELECT stars, v2_stars FROM tracks WHERE id='v2a'"
     )).fetchone()
     assert after[0] == 1 and after[1] == 1
+    # Apply clears the preview snapshot so the report reads the applied rows.
+    assert "REVIEW_LOW_CONFIDENCE" in build_rating_v2_comparison_csv()
 
 
 def test_preview_reports_progress_stages(db_session):
@@ -123,7 +134,7 @@ def test_preview_reports_progress_stages(db_session):
     assert [pct for pct, _ in stages] == sorted(pct for pct, _ in stages)
     assert any("Loading scored tracks" in detail for _, detail in stages)
     assert any("rating catalogue" in detail for _, detail in stages)
-    assert any("Writing V2 diagnostics" in detail for _, detail in stages)
+    assert any("Writing V2 preview snapshot" in detail for _, detail in stages)
 
 
 def test_apply_writes_stars_and_keeps_diagnostics(db_session):
@@ -191,8 +202,13 @@ def test_artist_scope_writes_only_that_artist(db_session):
     untouched = db_session.execute(text(
         "SELECT v2_stars FROM tracks WHERE id='other-artist'"
     )).fetchone()
-    assert target[0] == 5
-    assert untouched[0] is None, "a scoped scan must not write another artist's diagnostics"
+    assert target[0] is None
+    assert untouched[0] is None
+    csv_text = build_rating_v2_comparison_csv(artist="Artist")
+    assert "One" in csv_text
+    assert "Other Song" not in csv_text, (
+        "a scoped preview snapshot must not include another artist"
+    )
 
 
 def test_albums_scope_writes_only_listed_albums(db_session):
@@ -222,8 +238,13 @@ def test_albums_scope_writes_only_listed_albums(db_session):
     other = db_session.execute(text(
         "SELECT v2_stars FROM tracks WHERE id='v2-other'"
     )).fetchone()
-    assert target[0] == 5
+    assert target[0] is None
     assert other[0] is None
+    csv_text = build_rating_v2_comparison_csv(album="Album")
+    assert "One" in csv_text
+    assert "Other Song" not in csv_text, (
+        "a scoped preview snapshot must not include another album"
+    )
 
 
 def test_report_contains_current_and_v2(db_session):

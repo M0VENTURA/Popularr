@@ -100,11 +100,10 @@ class TestTheMissCallbackIsThreaded:
         idx = src.index("def lookup_recording_metadata(")
         window = src[idx: idx + 3500]
         assert "on_miss = kwargs.get(\"on_miss\")" in window
-        # THREE forward sites: the initial search, the retry after a failed
-        # recording.get, and the video-recording retry (a stored video MBID is
-        # discarded and re-resolved through the filtered search).
-        assert window.count("on_miss=on_miss") == 3, (
-            "every internal get_suggested_mbid call must forward the callback"
+        # A known MBID lookup is direct-only; the remaining internal search is
+        # when no MBID exists, and it must still forward the callback.
+        assert window.count("on_miss=on_miss") == 1, (
+            "the only internal get_suggested_mbid call is the no-MBID search"
         )
 
     def test_track_stage_stamps_via_the_callback(self) -> None:

@@ -1612,26 +1612,36 @@ def _build_album_recording_batch(
     if not identities:
         return {}
 
-    # Metadata the release snapshot already supplied. A bulk search is a fallback
-    # for legacy callers and for identities from a non-MusicBrainz source.
+    # Metadata the release snapshot already supplied. Identities whose snapshot
+    # entry is only a bare identity still get ONE bulk lookup for the whole
+    # album instead of triggering a per-track recording.get on a forced scan.
     metadata: dict[str, dict[str, Any]] = {}
     if snapshot is not None:
         metadata.update(getattr(snapshot, "recordings", {}) or {})
-    if snapshot is None or getattr(snapshot, "source", "") == "missing":
-        _bulk_ids = [mbid for mbid in seen_mbids if mbid not in metadata]
-        if _bulk_ids:
-            try:
-                from services.enrichment.musicbrainz_service import get_shared_mb_service
-                metadata.update(
-                    get_shared_mb_service().lookup_recordings_by_mbid_bulk(
-                        _bulk_ids,
-                        album_name=album,
-                    ) or {}
-                )
-            except Exception as exc:
-                logger.debug(
-                    "Bulk recording lookup for the album failed", album=album, error=str(exc)
-                )
+    _rich_keys = (
+        "artist_mbid", "writer", "work_mbid", "is_cover",
+        "is_cover_relation", "genres",
+    )
+    _bulk_ids = [
+        mbid for mbid in seen_mbids
+        if not any(
+            (metadata.get(mbid) or {}).get(key)
+            for key in _rich_keys
+        )
+    ]
+    if _bulk_ids:
+        try:
+            from services.enrichment.musicbrainz_service import get_shared_mb_service
+            metadata.update(
+                get_shared_mb_service().lookup_recordings_by_mbid_bulk(
+                    _bulk_ids,
+                    album_name=album,
+                ) or {}
+            )
+        except Exception as exc:
+            logger.debug(
+                "Bulk recording lookup for the album failed", album=album, error=str(exc)
+            )
 
     batch: dict[str, dict[str, Any]] = {}
     for identity in identities:

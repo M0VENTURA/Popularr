@@ -252,9 +252,11 @@ def _live_recording_single_result(
 ) -> dict[str, Any] | None:
     """Confirm a live recording is itself issued on a MusicBrainz single/EP.
 
-    ONLY the recording's own release list is consulted (recording MBID or
-    ISRC). A title lookup would match the studio single for a live rendition
-    of a studio song; that is exactly the false positive this path must avoid.
+    ONLY the recording's own release list is consulted. A known recording MBID
+    is fetched directly first; ISRC is only a fallback when there is no MBID or
+    the direct lookup returned no release data. A title lookup would match the
+    studio single for a live rendition of a studio song; that is exactly the
+    false positive this path must avoid.
     """
     rec_mbid = str(recording_mbid or "").strip()
     isrc_value = str(isrc or "").strip()
@@ -268,18 +270,25 @@ def _live_recording_single_result(
             return None
 
     recordings: list[dict[str, Any]] = []
-    if isrc_value and hasattr(mb_client, "lookup_by_isrc"):
-        try:
-            recordings = list(mb_client.lookup_by_isrc(isrc_value, inc="releases") or [])
-        except Exception as exc:
-            logger.debug("Live single ISRC lookup failed", isrc=isrc_value, error=str(exc))
-    if not recordings and rec_mbid and hasattr(mb_client, "get_recording"):
+    if rec_mbid and hasattr(mb_client, "get_recording"):
         try:
             recording = mb_client.get_recording(rec_mbid)
             if recording:
                 recordings = [recording]
         except Exception as exc:
             logger.debug("Live single recording lookup failed", recording_mbid=rec_mbid, error=str(exc))
+    direct_has_releases = bool(
+        recordings and (recordings[0] or {}).get("releases")
+    )
+    if (
+        not direct_has_releases
+        and isrc_value
+        and hasattr(mb_client, "lookup_by_isrc")
+    ):
+        try:
+            recordings = list(mb_client.lookup_by_isrc(isrc_value, inc="releases") or [])
+        except Exception as exc:
+            logger.debug("Live single ISRC lookup failed", isrc=isrc_value, error=str(exc))
 
     matched = False
     resolved_mbid = rec_mbid

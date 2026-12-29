@@ -89,6 +89,26 @@ _ACTIVE_LOOKUP_ID: ContextVar[str] = ContextVar(
 _DEFERRED_LOOKUP_OUTCOME: ContextVar[dict[str, Any] | None] = ContextVar(
     "musicbrainz_deferred_lookup_outcome", default=None
 )
+_LAST_LOOKUP_OUTCOME: ContextVar[dict[str, Any] | None] = ContextVar(
+    "musicbrainz_last_lookup_outcome", default=None
+)
+
+
+def last_lookup_outcome() -> dict[str, Any]:
+    """Outcome metadata for the most recent HTTP lookup in this context."""
+    try:
+        return dict(_LAST_LOOKUP_OUTCOME.get() or {})
+    except Exception:
+        return {}
+
+
+def clear_last_lookup_outcome() -> None:
+    try:
+        _LAST_LOOKUP_OUTCOME.set(None)
+    except Exception:
+        pass
+
+
 _LOOKUP_CONTEXT_SKIP_MODULES = frozenset({
     "api_clients.musicbrainz_http",
     "services.enrichment.musicbrainz_request_dispatcher",
@@ -345,6 +365,12 @@ _TRANSPORT_FAILURES = 0
 #: after a consecutive run of 5xx responses.
 _HTTP_FAILURE_THRESHOLD = 3
 _HTTP_FAILURES = 0
+#: Sustained overload can interleave 5xx responses with successful requests,
+#: resetting the consecutive counter while the provider is still unhealthy.
+#: Also open after this many 5xx responses inside the rolling window.
+_HTTP_FAILURE_WINDOW_SECONDS = 180.0
+_HTTP_FAILURE_WINDOW_THRESHOLD = 5
+_HTTP_FAILURE_EVENTS: list[float] = []
 #: Cooldown ladder for provider failures. Bounded by MusicBrainz's rate-limit
 #: guidance: the shared limiter already enforces 1 req/s, and a rate-limit
 #: block is seconds, not minutes. A server ``Retry-After`` header longer than
@@ -639,6 +665,7 @@ def _reset_http_failures() -> None:
     global _HTTP_FAILURES
     with _CIRCUIT_LOCK:
         _HTTP_FAILURES = 0
+        _HTTP_FAILURE_EVENTS.clear()
 
 
 def _record_transport_failure(
@@ -1114,6 +1141,11 @@ class MusicBrainzHttpClient:
             status_code: int | None = None,
             error: str | None = None,
         ) -> dict[str, Any]:
+            _LAST_LOOKUP_OUTCOME.set({
+                "outcome": outcome,
+                "status_code": status_code,
+                "error": error,
+            })
             log_musicbrainz_lookup_outcome(
                 request_id=lookup_id,
                 outcome=outcome,
@@ -1396,8 +1428,22 @@ class MusicBrainzHttpClient:
                     with _CIRCUIT_LOCK:
                         _HTTP_FAILURES += 1
                         _http_failure_count = _HTTP_FAILURES
-                        if _http_failure_count >= _http_threshold:
+                        _now_mono = time.monotonic()
+                        _HTTP_FAILURE_EVENTS[:] = [
+                            ts for ts in _HTTP_FAILURE_EVENTS
+                            if (_now_mono - ts) <= _HTTP_FAILURE_WINDOW_SECONDS
+                        ]
+                        _HTTP_FAILURE_EVENTS.append(_now_mono)
+                        _window_failure_count = len(_HTTP_FAILURE_EVENTS)
+                        _window_threshold = max(
+                            2, int(_HTTP_FAILURE_WINDOW_THRESHOLD)
+                        )
+                        _window_tripped = (
+                            _window_failure_count >= _window_threshold
+                        )
+                        if _http_failure_count >= _http_threshold or _window_tripped:
                             _HTTP_FAILURES = 0
+                            _HTTP_FAILURE_EVENTS.clear()
                             _triggers_breaker = True
                             if not (_breaker_was_open and foreground):
                                 _circuit_until, _cooldown, _should_warn, _open_count = (
@@ -1415,6 +1461,7 @@ class MusicBrainzHttpClient:
                             endpoint=endpoint,
                             status_code=exc.response.status_code,
                             consecutive=_http_failure_count,
+                            window_failures=_window_failure_count,
                             threshold=_http_threshold,
                         )
                     else:

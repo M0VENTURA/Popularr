@@ -110,19 +110,36 @@ def test_unknown_track_still_searches() -> None:
 # 3. A stored MBID that no longer resolves recovers with ONE search
 # ---------------------------------------------------------------------------
 
-def test_stale_mbid_falls_back_to_search_once() -> None:
+def test_stale_mbid_returns_empty_without_a_search_fallback() -> None:
     svc, http = _service(resolve_known=False)
     result = svc.lookup_recording_metadata(
         "Enter Sandman", "Metallica", mbid=KNOWN_MBID,
     )
 
-    # The known MBID was tried first, then one recovery search.
-    assert http.get_calls[0] == KNOWN_MBID
-    assert len(http.search_calls) == 1
-    assert result.get("recording_mbid") == SEARCHED_MBID
+    # A known MBID is authoritative. An empty/failed get must not burn a
+    # recording.search (which is especially harmful for live recordings).
+    assert http.get_calls == [KNOWN_MBID]
+    assert http.search_calls == []
+    assert result == {}
 
 
-def test_stale_mbid_that_search_also_misses_returns_empty() -> None:
+def test_failed_known_mbid_is_backed_off_without_searching() -> None:
+    svc, http = _service(resolve_known=False)
+
+    svc.lookup_recording_metadata(
+        "Enter Sandman", "Metallica", mbid=KNOWN_MBID,
+    )
+    svc.lookup_recording_metadata(
+        "Enter Sandman", "Metallica", mbid=KNOWN_MBID,
+    )
+
+    assert http.get_calls == [KNOWN_MBID], (
+        "the same failed known MBID must not be retried again immediately"
+    )
+    assert http.search_calls == []
+
+
+def test_known_mbid_that_search_also_misses_returns_empty() -> None:
     svc, http = _service(resolve_known=False)
 
     class _NoResults(_FakeHttp):
@@ -139,8 +156,7 @@ def test_stale_mbid_that_search_also_misses_returns_empty() -> None:
         "Enter Sandman", "Metallica", mbid=KNOWN_MBID,
     )
     assert result == {}
-    # One get (the known) + one search; no second get.
-    assert len(http2.search_calls) == 1
+    assert http2.search_calls == [], "known MBID lookups stay direct-only"
 
 
 # ---------------------------------------------------------------------------

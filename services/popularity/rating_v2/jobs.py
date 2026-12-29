@@ -248,7 +248,7 @@ def start_rating_v2(
         from helpers.logging_config import log_unified
 
         log_unified(
-            "[RATING_V2] Preview started — diagnostics only"
+            "[RATING_V2] Preview started — snapshot only"
             if preview else
             "[RATING_V2] Apply started — ratings, files and Navidrome"
         )
@@ -264,6 +264,7 @@ def start_rating_v2(
                     apply=False,
                     config=cfg,
                     progress=_progress,
+                    persist_diagnostics=False,
                 )
 
             from helpers.config_helpers import get_star_resync_config

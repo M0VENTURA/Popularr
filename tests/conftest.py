@@ -81,6 +81,26 @@ def _reset_single_verdict_cache():
     sds.reset_negative_single_verdict_cache()
 
 
+@pytest.fixture(autouse=True)
+def _reset_rating_v2_preview_snapshot():
+    """Keep the latest preview snapshot isolated between tests."""
+    from services.popularity.rating_v2.report_service import clear_preview_snapshot
+
+    clear_preview_snapshot()
+    yield
+    clear_preview_snapshot()
+
+
+@pytest.fixture(autouse=True)
+def _reset_musicbrainz_http_failure_window():
+    """Reset the rolling 5xx failure window between tests."""
+    from api_clients import musicbrainz_http as mbhttp
+
+    mbhttp._HTTP_FAILURE_EVENTS.clear()
+    yield
+    mbhttp._HTTP_FAILURE_EVENTS.clear()
+
+
 def register_sqlite_regexp_replace(engine) -> None:
     """Register a ``REGEXP_REPLACE`` function on a SQLite engine.
 

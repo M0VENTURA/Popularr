@@ -952,18 +952,25 @@ def run_rating_v2(
     quiet: bool = False,
     reconciled: bool = True,
 ) -> dict[str, Any]:
-    """Load, rate, persist diagnostics, and optionally apply stars.
+    """Load, rate, write the preview snapshot or apply ratings.
 
-    ``apply=False`` is the safe preview: diagnostics are recorded, but stars,
-    audio files and Navidrome are untouched.
+    ``apply=False`` is the safe preview: results go to the preview snapshot
+    file, and stars / diagnostics / audio files / Navidrome are untouched
+    unless a caller explicitly opts into ``persist_diagnostics=True``.
 
     ``progress`` receives ``(percent, detail)`` at each stage. Both the preview
     and apply run long enough that a silent background job looks hung.
     """
     cfg = config or get_rating_v2_config()
     if persist_diagnostics is None:
-        persist_diagnostics = bool(
-            (cfg.get("apply") or {}).get("persist_diagnostics", True)
+        # A preview must not rewrite the production diagnostic columns: those
+        # describe the last APPLIED V2 rating. Preview output goes to a
+        # run snapshot file instead. Callers can still opt into the old
+        # behaviour explicitly with persist_diagnostics=True.
+        persist_diagnostics = (
+            bool((cfg.get("apply") or {}).get("persist_diagnostics", True))
+            if apply
+            else False
         )
     target_albums = {str(a).strip() for a in (albums or ()) if str(a).strip()}
     if album:
@@ -1170,31 +1177,67 @@ def run_rating_v2(
     # resync writes a few rows even though it rated 68k for cohort context, and
     # a bar reading "3/68,625" would never reach its end.
     _item_total[0] = len(scoped_results)
-    _stage(
-        60.0,
-        (
-            f"Writing V2 diagnostics for {len(scoped_results):,} track(s)…"
-            if persist_diagnostics
-            else f"Skipping the {len(scoped_results):,}-row diagnostics rewrite "
-                 "(fast apply)"
-        ),
-    )
-    persisted = (
-        persist_v2_diagnostics(
-            scoped_results,
-            computed_at=computed_at,
-            state_key=diagnostics_state_key,
-            on_progress=_write_progress_cb,
+    preview_snapshot_rows = 0
+    persisted = 0
+    if apply:
+        _stage(
+            60.0,
+            (
+                f"Writing V2 diagnostics for {len(scoped_results):,} track(s)…"
+                if persist_diagnostics
+                else f"Skipping the {len(scoped_results):,}-row diagnostics rewrite "
+                     "(fast apply)"
+            ),
         )
-        if persist_diagnostics
-        else 0
-    )
+        if persist_diagnostics:
+            persisted = persist_v2_diagnostics(
+                scoped_results,
+                computed_at=computed_at,
+                state_key=diagnostics_state_key,
+                on_progress=_write_progress_cb,
+            )
+    else:
+        _stage(
+            60.0,
+            f"Writing V2 preview snapshot for {len(scoped_results):,} track(s)…",
+        )
+        from services.popularity.rating_v2.report_service import (
+            PREVIEW_SNAPSHOT_KEYS,
+            write_preview_snapshot,
+        )
+
+        _rows_by_id = {track_id(row): row for row in rows}
+        snapshot_rows: list[dict[str, Any]] = []
+        for rid, result in scoped_results.items():
+            row = _rows_by_id.get(rid)
+            if row is None:
+                continue
+            values = _diagnostic_values(result, computed_at)
+            snapshot_row: dict[str, Any] = {}
+            for key in PREVIEW_SNAPSHOT_KEYS:
+                if key == "artist":
+                    snapshot_row[key] = str(
+                        row.get("album_artist") or row.get("artist") or ""
+                    )
+                elif key in values:
+                    snapshot_row[key] = values[key]
+                else:
+                    snapshot_row[key] = row.get(key)
+            snapshot_rows.append(snapshot_row)
+        preview_snapshot_rows = write_preview_snapshot(snapshot_rows)
+        if persist_diagnostics:
+            persisted = persist_v2_diagnostics(
+                scoped_results,
+                computed_at=computed_at,
+                state_key=diagnostics_state_key,
+                on_progress=_write_progress_cb,
+            )
     changed = _changed_rows(rows, results)
     _stage_items(
         80.0,
         f"{len(changed):,} rating(s) would change; "
         + (f"{confidence_held:,} proposed change(s) held by confidence gate; " if confidence_held else "")
-        + ("applying stars/files/Navidrome…" if apply else "preview complete in memory"),
+        + ("applying stars/files/Navidrome…" if apply else "preview snapshot complete"),
         len(scoped_results),
     )
     _migration_id = f"v2-{datetime.now().strftime('%Y%m%d%H%M%S')}"
@@ -1240,6 +1283,13 @@ def run_rating_v2(
             f"{stats.get('files', 0):,} file(s), "
             f"{stats.get('navidrome', 0):,} Navidrome rating(s)…",
         )
+        # The applied state is now in `tracks`; the old preview snapshot would
+        # otherwise make the comparison report read stale "Current Stars".
+        from services.popularity.rating_v2.report_service import (
+            clear_preview_snapshot,
+        )
+
+        clear_preview_snapshot()
 
     diagnostics = Counter(
         str(result.diagnostic or "OK") for result in scoped_results.values()
@@ -1258,6 +1308,7 @@ def run_rating_v2(
         "albums": albums,
         "tracks": len(rows),
         "diagnostics_persisted": persisted,
+        "preview_snapshot_rows": preview_snapshot_rows,
         "changed": len(changed),
         "confidence_held": confidence_held,
         "changed_tracks": changed[:500],

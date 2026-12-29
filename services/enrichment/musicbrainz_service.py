@@ -149,6 +149,9 @@ _MB_BATCH_SIMILARITY_FLOOR = 0.6
 _MBID_CACHE_SIMILARITY_FLOOR = 0.6
 _MBID_CACHE_TTL_SECONDS = 30 * 24 * 3600
 _MBID_NEGATIVE_TTL_SECONDS = 7 * 24 * 3600
+#: Short backoff after a KNOWN recording MBID lookup fails transiently. This
+#: stops a forced scan from retrying the same live recording 60s at a time.
+_KNOWN_MBID_TRANSIENT_BACKOFF_SECONDS = 300.0
 #: Ranking has never needed more than the top ten candidates, and the search
 #: payload carries ``releases+release-groups`` for EVERY result — so the page
 #: size is the per-call server cost. The cache key still records the caller's
@@ -1018,6 +1021,7 @@ class MusicBrainzService:
         self._artist_singles_cache: "dict[str, list[dict[str, Any]]]" = _BoundedDict()
         self._album_year_cache: "dict[str, int | None]" = _BoundedDict()
         self._single_result_cache: "dict[str, bool]" = _BoundedDict()
+        self._known_mbid_transient_until: "dict[str, float]" = _BoundedDict()
         self._mem_lock = threading.Lock()
         self._cache_dirty = False
         self._cache_last_save = time.monotonic()
@@ -1350,6 +1354,20 @@ class MusicBrainzService:
         except Exception:
             return "", 0.0
 
+    def _known_mbid_backoff_active(self, mbid: str) -> bool:
+        if not mbid:
+            return False
+        with self._mem_lock:
+            return float(self._known_mbid_transient_until.get(mbid, 0.0)) > time.monotonic()
+
+    def _remember_known_mbid_transient_failure(self, mbid: str) -> None:
+        if not mbid:
+            return
+        with self._mem_lock:
+            self._known_mbid_transient_until[mbid] = (
+                time.monotonic() + _KNOWN_MBID_TRANSIENT_BACKOFF_SECONDS
+            )
+
     def lookup_recording_metadata(
         self,
         title: str,
@@ -1373,8 +1391,15 @@ class MusicBrainzService:
             return {}
         on_miss = kwargs.get("on_miss")
         duration_seconds = kwargs.get("duration_seconds")
+        _known_mbid = str(kwargs.get("mbid") or "").strip()
+        if _known_mbid and self._known_mbid_backoff_active(_known_mbid):
+            Logger.debug(
+                "Saved recording lookup skipped during transient backoff",
+                mbid=_known_mbid,
+                **context,
+            )
+            return {}
         try:
-            _known_mbid = str(kwargs.get("mbid") or "").strip()
             if _known_mbid:
                 mbid, confidence = _known_mbid, 1.0
             else:
@@ -1389,6 +1414,12 @@ class MusicBrainzService:
                 )
             if not mbid:
                 return {}
+            try:
+                from api_clients.musicbrainz_http import clear_last_lookup_outcome
+
+                clear_last_lookup_outcome()
+            except Exception:
+                pass
             recording = _call_with_heartbeat(
                 "recording.get",
                 self.http.get_recording,
@@ -1396,52 +1427,47 @@ class MusicBrainzService:
                 inc="artist-credits+releases+release-groups+work-rels+work-level-rels+artist-rels+genres",
                 log_context={**context, "mbid": mbid},
             )
-            if not recording and _known_mbid:
-                mbid, confidence = self.get_suggested_mbid(
-                    title,
-                    artist,
-                    is_live_release=is_live_release,
-                    is_remix_release=is_remix_release,
-                    edition_annotation=edition_annotation,
-                    on_miss=on_miss,
-                )
-                if not mbid:
-                    return {}
-                recording = _call_with_heartbeat(
-                    "recording.get",
-                    self.http.get_recording,
-                    mbid,
-                    inc="artist-credits+releases+release-groups+work-rels+genres",
-                    log_context={**context, "mbid": mbid},
-                )
             if not recording:
+                if _known_mbid:
+                    # A KNOWN MBID IS AUTHORITATIVE. Never turn an empty
+                    # response (503, timeout, breaker, 404) into a title
+                    # search: that burns another provider call, can return the
+                    # wrong studio recording for a live track, and on a 503
+                    # simply fails again. Back off so the next forced scan does
+                    # not retry the same MBID immediately.
+                    from api_clients.musicbrainz_http import last_lookup_outcome
+
+                    outcome = last_lookup_outcome()
+                    raw_outcome = str(outcome.get("outcome") or "").strip()
+                    status_code = outcome.get("status_code")
+                    transient = raw_outcome in {
+                        "http_5xx", "transport_error", "error", "failed",
+                        "dropped_breaker", "queue_deferred_breaker",
+                    }
+                    try:
+                        transient = transient or int(status_code or 0) >= 500
+                    except (TypeError, ValueError):
+                        pass
+                    self._remember_known_mbid_transient_failure(_known_mbid)
+                    Logger.debug(
+                        "Known recording MBID did not resolve — no title search fallback",
+                        mbid=_known_mbid,
+                        outcome=raw_outcome or "empty",
+                        transient=transient,
+                        **context,
+                    )
                 return {}
             if bool(recording.get("video")):
                 # A stored/searched music-video MBID is not the audio track.
-                # Discard it and re-resolve with the video-filtered search.
+                # Known MBIDs are not re-searched; the caller can repair the
+                # identity explicitly if needed.
                 if _known_mbid:
-                    mbid, confidence = self.get_suggested_mbid(
-                        title,
-                        artist,
-                        is_live_release=is_live_release,
-                        is_remix_release=is_remix_release,
-                        edition_annotation=edition_annotation,
-                        duration_seconds=duration_seconds,
-                        on_miss=on_miss,
-                    )
-                    if not mbid:
-                        return {}
-                    recording = _call_with_heartbeat(
-                        "recording.get",
-                        self.http.get_recording,
-                        mbid,
-                        inc="artist-credits+releases+release-groups+work-rels+genres",
-                        log_context={**context, "mbid": mbid},
-                    )
-                if not recording or bool(recording.get("video")):
-                    return {}
+                    self._remember_known_mbid_transient_failure(_known_mbid)
+                return {}
             return self._recording_to_metadata(recording, mbid, confidence, album_name=album)
         except Exception:
+            if _known_mbid:
+                self._remember_known_mbid_transient_failure(_known_mbid)
             return {}
 
     def lookup_recordings_by_mbid_bulk(self, mbids: list[str], *, album_name: str | None = None, original_release_year: int | None = None, **kwargs: Any) -> dict[str, dict[str, Any]]:

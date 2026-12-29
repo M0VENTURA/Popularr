@@ -1650,15 +1650,27 @@ def _resolve_track_mb_metadata(
     _stored_work_mbid = _as_str(
         track.get("musicbrainz_workid") or track.get("work_mbid")
     ).strip()
+    _stored_mbid = _as_str(
+        track.get("recording_mbid") or track.get("mbid") or track.get("musicbrainz_trackid")
+    ).strip()
     title = _as_str(track_title or "")
     artist = _as_str(track_artist or "")
 
-    _has_mbid = bool(
-        _as_str(track.get("recording_mbid") or track.get("mbid") or track.get("musicbrainz_trackid"))
-    )
+    _has_mbid = bool(_stored_mbid)
     _has_genres = _has_real_genres(track)
     _needs_enrichment = _track_needs_metadata_enrichment(track)
+    _is_live_release = bool(
+        _album_type_indicates_live(track, album_context, album_result)
+        or is_live_or_alternate_track_title(title)
+    )
     _force_meta = bool(force_meta) or _needs_enrichment
+    if _is_live_release and _stored_mbid:
+        # A live performance's stored MBID is authoritative, and forced scans
+        # must not turn into one full recording.get per live track (S&M had 21
+        # live tracks each waiting 60s on MusicBrainz). The album snapshot /
+        # batch identity is used when available; any genuinely missing field
+        # still resolves through a single direct MBID lookup without a search.
+        _force_meta = False
 
     mb_data = None
     # An unconfirmed batch title match (see the deferred-to-approval branch
@@ -1681,9 +1693,6 @@ def _resolve_track_mb_metadata(
                 break
 
         _batch_mbid = _as_str((mb_data or {}).get("recording_mbid")).strip()
-        _stored_mbid = _as_str(
-            track.get("recording_mbid") or track.get("mbid") or track.get("musicbrainz_trackid")
-        ).strip()
         _batch_corrects = bool(_batch_mbid) and _batch_mbid != _stored_mbid
 
         # ⚠️ A RESOLVED RECORDING IS NOT A RESOLVED ROW.
@@ -1738,6 +1747,7 @@ def _resolve_track_mb_metadata(
         # a recording genuinely without a work is not re-fetched forever.
         _needs_work_lookup = (
             bool(_stored_mbid)
+            and not _is_live_release
             and not _stored_work_mbid
             and not _batch_fills_work
             and not bool(options.get("metadata_only"))
@@ -1813,10 +1823,6 @@ def _resolve_track_mb_metadata(
                 _album_anchor = _as_str(
                     album_context.get("album") if isinstance(album_context, dict) else ""
                 ).strip()
-                _is_live_release = bool(
-                    _album_type_indicates_live(track, album_context, album_result)
-                    or is_live_or_alternate_track_title(title)
-                )
                 # The album stage already classified a remix collection
                 # ("album+remix"); carry that into the recording search, plus a
                 # per-track title marker for a remix queued outside one.

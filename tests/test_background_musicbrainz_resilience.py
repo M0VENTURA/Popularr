@@ -363,6 +363,58 @@ def test_a_success_resets_the_consecutive_5xx_counter(monkeypatch, tmp_path):
     assert mb._CIRCUIT_OPEN_UNTIL == 0.0, "a broken streak must not trip the breaker"
 
 
+def test_rolling_5xx_window_opens_breaker_despite_interleaved_successes(
+    monkeypatch, tmp_path
+):
+    import contextlib
+
+    import httpx
+
+    mb, mp, path = _reset_breaker(monkeypatch, tmp_path)
+    path.write_text(json.dumps({"open_until": 0, "pid": 0}), encoding="utf-8")
+    monkeypatch.setattr(mb, "_strict_throttle", lambda: None)
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_AT", 0.0)
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_EPOCH", 0.0)
+
+    @contextlib.contextmanager
+    def _noop_scheduled_turn(*_args, **_kwargs):
+        yield
+
+    monkeypatch.setattr(mb, "_scheduled_turn", _noop_scheduled_turn)
+    threshold = int(mb._HTTP_FAILURE_WINDOW_THRESHOLD)
+    responses = [
+        httpx.Response(503),
+        httpx.Response(503),
+        httpx.Response(200, json={"artists": []}),
+        httpx.Response(503),
+        httpx.Response(503),
+        httpx.Response(200, json={"artists": []}),
+        httpx.Response(503),
+    ]
+    assert sum(1 for r in responses if r.status_code == 503) == threshold
+    iterator = iter(responses)
+
+    class _Session:
+        def get(self, url, **_kwargs):
+            response = next(iterator)
+            response.request = httpx.Request("GET", url)
+            return response
+
+    client = mb.MusicBrainzHttpClient(http_session=_Session())
+    params = {"query": 'artist:"Adele"', "fmt": "json"}
+    for _ in range(len(responses) - 1):
+        client.get("artist/", params=params)
+    assert mb._CIRCUIT_OPEN_UNTIL == 0.0, (
+        "four 5xx responses in the window must not trip it yet"
+    )
+
+    client.get("artist/", params=params)
+    assert mb._CIRCUIT_OPEN_UNTIL > 0.0, (
+        "the fifth 5xx response inside the rolling window must open the "
+        "breaker even with interleaved successful requests"
+    )
+
+
 def test_foreground_transport_failure_does_not_escalate_breaker(monkeypatch, tmp_path):
     import httpx
 
