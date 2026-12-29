@@ -1686,13 +1686,33 @@ def _link_moved_file_to_queue_item(
         album_norm = normalize_match_text(queue_album)
         file_num, _ = extract_track_disc(str(track_number or ""))
 
+        def _credit_norms(value: str) -> set[str]:
+            raw = str(value or "").strip()
+            if not raw:
+                return set()
+            names = [raw]
+            try:
+                from services.metadata.artist_alias_service import get_artist_match_names
+
+                names = get_artist_match_names(
+                    raw,
+                    include_musicbrainz=True,
+                    allow_network=True,
+                    require_known_mbid=True,
+                ) or [raw]
+            except Exception:
+                names = [raw]
+            return {normalize_artist(name) for name in names if normalize_artist(name)}
+
+        file_credit_norms = _credit_norms(file_artist)
+
         def _credit_matches(q: dict[str, Any]) -> bool:
             if not file_artist_norm:
                 return False
-            return file_artist_norm in {
-                normalize_artist(str(q.get("artist") or "")),
-                normalize_artist(str(q.get("album_artist") or "")),
-            }
+            queue_norms = _credit_norms(str(q.get("artist") or "")) | _credit_norms(
+                str(q.get("album_artist") or "")
+            )
+            return bool(file_credit_norms & queue_norms)
 
         def _same_album(q: dict[str, Any]) -> bool:
             return bool(album_norm) and (

@@ -469,6 +469,32 @@ def _release_group_primary_type(group: Any) -> str:
         or ""
     ).casefold()
 
+
+def release_group_statuses(group: Any) -> list[str]:
+    """Statuses carried by a release-group payload's nested releases."""
+    if not isinstance(group, dict):
+        return []
+    releases = group.get("releases") or []
+    statuses: list[str] = []
+    for release in releases:
+        if not isinstance(release, dict):
+            continue
+        status = str(release.get("status") or "").strip().casefold()
+        if status:
+            statuses.append(status)
+    return statuses
+
+
+def release_group_is_promotion_only(group: Any) -> bool:
+    """True when every release in this group is a Promotion release.
+
+    MusicBrainz's "official release groups" discography filter hides groups
+    whose releases are all Promotion; these are still valid singles for single
+    detection, but only at medium confidence (same cap as Discogs promos).
+    """
+    statuses = release_group_statuses(group)
+    return bool(statuses) and all(status == "promotion" for status in statuses)
+
 def _country_area_name(area: Any) -> str:
     if not isinstance(area, dict):
         return ""
@@ -1041,6 +1067,7 @@ class MusicBrainzService:
         self._artist_singles_cache: "dict[str, list[dict[str, Any]]]" = _BoundedDict()
         self._album_year_cache: "dict[str, int | None]" = _BoundedDict()
         self._single_result_cache: "dict[str, bool]" = _BoundedDict()
+        self._single_promo_cache: "dict[str, bool]" = _BoundedDict()
         self._known_mbid_transient_until: "dict[str, float]" = _BoundedDict()
         self._mem_lock = threading.Lock()
         self._cache_dirty = False
@@ -1954,18 +1981,29 @@ class MusicBrainzService:
 
         return results
 
-    def is_single(self, title: str, artist: str, album_track_count: int | None = None, **kwargs: Any) -> bool:
-        del album_track_count
+    def single_match_details(
+        self,
+        title: str,
+        artist: str,
+        album_track_count: int | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """``{"matched": bool, "promo_only": bool}`` for a MusicBrainz single."""
+        del album_track_count, kwargs
         if not self.enabled or not title or not artist:
-            return False
+            return {"matched": False, "promo_only": False}
 
         result_key = self._cache_key(title, artist)
         with self._mem_lock:
             if result_key in self._single_result_cache:
-                return self._single_result_cache[result_key]
+                return {
+                    "matched": bool(self._single_result_cache[result_key]),
+                    "promo_only": bool(self._single_promo_cache.get(result_key, False)),
+                }
 
         try:
             outcome = False
+            promo_only = False
             _search_failed = False
             for candidate in _artist_lookup_candidates(artist):
                 try:
@@ -1974,16 +2012,30 @@ class MusicBrainzService:
                     _drops_before = int(_mb.circuit_drop_count() or 0)
                 except Exception:
                     _drops_before = 0
-                if self._recording_search_has_single_release(title, candidate):
-                    outcome = True
+
+                matched, promo = self._recording_search_has_single_release_details(
+                    title, candidate
+                )
+                if matched:
+                    outcome, promo_only = True, promo
                     break
+
                 mbid, _ = self.get_suggested_mbid(title, candidate)
-                if mbid and self._recording_has_single_release(mbid, title):
-                    outcome = True
+                if mbid:
+                    matched, promo = self._recording_has_single_release_details(
+                        mbid, title
+                    )
+                    if matched:
+                        outcome, promo_only = True, promo
+                        break
+
+                matched, promo = self._release_group_has_single_release_details(
+                    title, candidate
+                )
+                if matched:
+                    outcome, promo_only = True, promo
                     break
-                if self._release_group_has_single_release(title, candidate):
-                    outcome = True
-                    break
+
                 try:
                     from api_clients import musicbrainz_http as _mb
 
@@ -1997,9 +2049,16 @@ class MusicBrainzService:
             if outcome or not _search_failed:
                 with self._mem_lock:
                     self._single_result_cache[result_key] = outcome
-            return outcome
+                    self._single_promo_cache[result_key] = bool(promo_only)
+            return {"matched": outcome, "promo_only": bool(outcome and promo_only)}
         except Exception:
-            return False
+            return {"matched": False, "promo_only": False}
+
+    def is_single(self, title: str, artist: str, album_track_count: int | None = None, **kwargs: Any) -> bool:
+        details = self.single_match_details(
+            title, artist, album_track_count=album_track_count, **kwargs
+        )
+        return bool(details.get("matched"))
 
     def get_artist_country(self, artist: str, **kwargs: Any) -> str:
         if not self.enabled or not artist:
@@ -2618,7 +2677,39 @@ class MusicBrainzService:
                 self._artist_singles_cache[key] = groups
         return groups
 
-    def _release_group_has_single_release(self, title: str, artist: str) -> bool:
+    def _promo_detail_group(self, group: Any) -> dict[str, Any] | None:
+        if not isinstance(group, dict):
+            return None
+        if release_group_statuses(group):
+            return group
+        group_id = str(group.get("id") or "").strip()
+        getter = getattr(self.http, "get_release_group", None)
+        if not group_id or not callable(getter):
+            return None
+        try:
+            try:
+                detail = getter(group_id, inc="releases")
+            except TypeError:
+                detail = getter(group_id, inc="releases", timeout=10.0)
+        except Exception:
+            return None
+        if isinstance(detail, dict) and detail:
+            return {**group, **detail}
+        return None
+
+    def _release_is_promotion_only(self, release: Any) -> bool:
+        if not isinstance(release, dict):
+            return False
+        status = str(release.get("status") or "").strip().casefold()
+        if status:
+            return status == "promotion"
+        group = release.get("release-group") or {}
+        detail = self._promo_detail_group(group)
+        return bool(detail and release_group_is_promotion_only(detail))
+
+    def _release_group_has_single_release_details(
+        self, title: str, artist: str
+    ) -> tuple[bool, bool]:
         query_title = Normalize_title_for_lucene_query(Strip_search_keywords(title))
         query = (
             f'releasegroup:"{Escape_lucene_special_chars(query_title)}" '
@@ -2635,6 +2726,7 @@ class MusicBrainzService:
         if not groups:
             groups = self._artist_singles_fallback(artist)
         normalized = Normalize_title_for_lookup(title)
+        matched_groups: list[dict[str, Any]] = []
         for group in groups:
             if not isinstance(group, dict):
                 continue
@@ -2644,10 +2736,24 @@ class MusicBrainzService:
             if not Edition_annotations_compatible(title, group_title):
                 continue
             if _similarity(normalized, Normalize_title_for_lookup(group_title)) >= 0.7:
-                return True
-        return False
+                matched_groups.append(group)
+        if not matched_groups:
+            return False, False
+        promo_only = True
+        for group in matched_groups:
+            detail = self._promo_detail_group(group)
+            if not (detail and release_group_is_promotion_only(detail)):
+                promo_only = False
+                break
+        return True, promo_only
 
-    def _recording_search_has_single_release(self, title: str, artist: str) -> bool:
+    def _release_group_has_single_release(self, title: str, artist: str) -> bool:
+        matched, _promo = self._release_group_has_single_release_details(title, artist)
+        return matched
+
+    def _recording_search_has_single_release_details(
+        self, title: str, artist: str
+    ) -> tuple[bool, bool]:
         query_title = Normalize_title_for_lucene_query(Strip_search_keywords(title))
         query = (
             f'recording:"{Escape_lucene_special_chars(query_title)}" '
@@ -2660,6 +2766,7 @@ class MusicBrainzService:
             limit=10,
             log_context={"artist": artist, "title": title},
         ) or []
+        matched_releases: list[dict[str, Any]] = []
         for recording in recordings:
             if not isinstance(recording, dict):
                 continue
@@ -2671,8 +2778,14 @@ class MusicBrainzService:
                     "single",
                     "ep",
                 } and self._rg_title_matches(title, str(group.get("title") or "")):
-                    return True
-        return False
+                    matched_releases.append(release)
+        if not matched_releases:
+            return False, False
+        return True, all(self._release_is_promotion_only(r) for r in matched_releases)
+
+    def _recording_search_has_single_release(self, title: str, artist: str) -> bool:
+        matched, _promo = self._recording_search_has_single_release_details(title, artist)
+        return matched
 
     @staticmethod
     def _rg_title_matches(title: str, release_group_title: str) -> bool:
@@ -2686,7 +2799,9 @@ class MusicBrainzService:
         )
         return left == right or _similarity(left, right) >= 0.85
 
-    def _recording_has_single_release(self, mbid: str, title: str = "") -> bool:
+    def _recording_has_single_release_details(
+        self, mbid: str, title: str = ""
+    ) -> tuple[bool, bool]:
         recording = _call_with_heartbeat(
             "single.recording_get",
             self.http.get_recording,
@@ -2695,7 +2810,7 @@ class MusicBrainzService:
             log_context={"mbid": mbid, "title": title},
         )
         releases = (recording or {}).get("releases") or []
-
+        matched_releases: list[dict[str, Any]] = []
         for release in releases:
             if not isinstance(release, dict):
                 continue
@@ -2705,14 +2820,21 @@ class MusicBrainzService:
             if not title or self._rg_title_matches(
                 title, str(group.get("title") or "")
             ):
-                return True
-        return False
+                matched_releases.append(release)
+        if not matched_releases:
+            return False, False
+        return True, all(self._release_is_promotion_only(r) for r in matched_releases)
+
+    def _recording_has_single_release(self, mbid: str, title: str = "") -> bool:
+        matched, _promo = self._recording_has_single_release_details(mbid, title)
+        return matched
 
     def clear_transient_caches(self) -> None:
         with self._mem_lock:
             self._mbid_cache.clear()
             self._album_year_cache.clear()
             self._single_result_cache.clear()
+            self._single_promo_cache.clear()
         clear_release_caches()
         clearer = getattr(self.http, "clear_caches", None)
         if callable(clearer):

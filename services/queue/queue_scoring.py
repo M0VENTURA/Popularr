@@ -76,6 +76,29 @@ def _tokenize_meaningful(value: str):
 # ✅ NORMALIZATION PHASE
 # =============================================================================
 
+def _artist_norms(value: str) -> list[str]:
+    raw = str(value or "").strip()
+    if not raw:
+        return []
+    try:
+        from services.metadata.artist_alias_service import get_artist_match_names
+
+        names = get_artist_match_names(
+            raw,
+            include_musicbrainz=True,
+            allow_network=True,
+            require_known_mbid=True,
+        )
+    except Exception:
+        names = [raw]
+    out: list[str] = []
+    for name in names or [raw]:
+        normalized = normalize_artist(name)
+        if normalized and normalized not in out:
+            out.append(normalized)
+    return out
+
+
 def _normalize_inputs(filename: str, queue_item: dict):
     """
     Normalize all reusable inputs ONCE.
@@ -90,6 +113,8 @@ def _normalize_inputs(filename: str, queue_item: dict):
         "basename_norm": normalize_string(basename),
         "artist_norm": normalize_artist(queue_item.get("artist")),
         "album_artist_norm": normalize_artist(queue_item.get("album_artist")),
+        "artist_norms": _artist_norms(queue_item.get("artist")),
+        "album_artist_norms": _artist_norms(queue_item.get("album_artist")),
         "title_norm": normalize_string(queue_item.get("title")),
         "album_norm": normalize_album(queue_item.get("album")),
     }
@@ -120,10 +145,14 @@ def _score_soulseek_candidate(filename, queue_item, candidate_duration=None):
 
     artist_norm = norm["artist_norm"]
     album_artist_norm = norm["album_artist_norm"]
+    artist_norms = norm.get("artist_norms") or ([artist_norm] if artist_norm else [])
+    album_artist_norms = norm.get("album_artist_norms") or (
+        [album_artist_norm] if album_artist_norm else []
+    )
     title_norm = norm["title_norm"]
     album_norm = norm["album_norm"]
 
-    if not artist_norm or not title_norm:
+    if not artist_norms or not title_norm:
         return 0.0
 
     # ------------------------------------------------------------------
@@ -156,9 +185,10 @@ def _score_soulseek_candidate(filename, queue_item, candidate_duration=None):
     # Similarity scoring
     # ------------------------------------------------------------------
 
-    artist_match = (
-        artist_norm in basename_norm
-        or (album_artist_norm and album_artist_norm in basename_norm)
+    artist_match = any(
+        name in basename_norm
+        for name in [*artist_norms, *album_artist_norms]
+        if name
     )
 
     title_norm_col = _collapsed(title_norm)
@@ -189,6 +219,7 @@ def _score_soulseek_candidate(filename, queue_item, candidate_duration=None):
 
     explained = (
         set(_tokenize_meaningful(artist_norm))
+        | {tok for name in artist_norms for tok in _tokenize_meaningful(name)}
         | set(_tokenize_meaningful(core_title_norm))
         | set(_tokenize_meaningful(album_norm or ""))
     )

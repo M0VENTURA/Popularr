@@ -130,27 +130,55 @@ def _file_duration_seconds(file_path: str, db_duration: Any) -> float | None:
 
 def _candidate_rows(item: dict[str, Any]) -> list[dict[str, Any]]:
     """Library rows whose TRACK ARTIST + TITLE identify this queue item."""
-    artist = normalize_artist(str(item.get("artist") or ""))
+    raw_artist = str(item.get("artist") or "")
+    artist = normalize_artist(raw_artist)
     title = normalize_title_for_lookup(str(item.get("title") or ""))
     if not artist or not title:
         return []
 
+    artist_names = [raw_artist]
+    try:
+        from services.metadata.artist_alias_service import get_artist_match_names
+
+        artist_names = get_artist_match_names(
+            raw_artist,
+            include_musicbrainz=True,
+            allow_network=True,
+            require_known_mbid=True,
+        ) or [raw_artist]
+    except Exception:
+        artist_names = [raw_artist]
+    artist_norms = [
+        name
+        for name in dict.fromkeys(
+            normalize_artist(str(candidate or "")) for candidate in artist_names
+        )
+        if name
+    ] or [artist]
+
     try:
         with db_session() as session:
+            params: dict[str, Any] = {}
+            clauses: list[str] = []
+            for idx, candidate in enumerate(artist_norms):
+                key = f"artist{idx}"
+                params[key] = candidate
+                clauses.append(
+                    f"(LOWER(COALESCE(NULLIF(artist, ''), album_artist)) = :{key} "
+                    f"OR LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = :{key})"
+                )
+            where_artist = " OR ".join(clauses)
             rows = session.execute(
-                text("""
+                text(f"""
                     SELECT id, title, artist, album_artist, album, file_path, duration
                     FROM tracks
-                    WHERE (
-                            LOWER(COALESCE(NULLIF(artist, ''), album_artist)) = :artist
-                         OR LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = :artist
-                    )
+                    WHERE ({where_artist})
                       AND file_path IS NOT NULL
                       AND TRIM(file_path) <> ''
                       AND file_path NOT LIKE '__queued_for_download__%%'
                     ORDER BY id
                 """),
-                {"artist": artist},
+                params,
             ).mappings().all() or []
     except Exception as exc:
         logger.debug("Library-copy candidate lookup failed", error=str(exc))

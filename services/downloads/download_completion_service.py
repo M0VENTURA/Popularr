@@ -571,7 +571,20 @@ def _fuzzy_candidates(
         return []
 
     tokens: set[str] = set(_tokenize_meaningful(normalize_core_title(item.get("title") or "")))
-    tokens |= set(_tokenize_meaningful(normalize_artist(item.get("artist") or "") or ""))
+    artist_names = [item.get("artist") or ""]
+    try:
+        from services.metadata.artist_alias_service import get_artist_match_names
+
+        artist_names = get_artist_match_names(
+            item.get("artist") or "",
+            include_musicbrainz=True,
+            allow_network=True,
+            require_known_mbid=True,
+        ) or artist_names
+    except Exception:
+        pass
+    for _artist_name in artist_names:
+        tokens |= set(_tokenize_meaningful(normalize_artist(_artist_name or "") or ""))
 
     if not tokens:
         return []
@@ -687,14 +700,30 @@ def _file_artist_matches_queue_item(file_path: str, queue_item: dict[str, Any]) 
 
     def _artist_keys(*values: str) -> list[str]:
         keys: list[str] = []
+        try:
+            from services.metadata.artist_alias_service import get_artist_match_names
+        except Exception:
+            get_artist_match_names = None  # type: ignore[assignment]
         for value in values:
             raw = str(value or "").strip()
             if not raw:
                 continue
-            for candidate in [raw, *split_artist_credit(raw)]:
-                key = normalize_artist(candidate)
-                if key and key not in keys:
-                    keys.append(key)
+            names = [raw]
+            if get_artist_match_names is not None:
+                try:
+                    names = get_artist_match_names(
+                        raw,
+                        include_musicbrainz=True,
+                        allow_network=True,
+                        require_known_mbid=True,
+                    ) or [raw]
+                except Exception:
+                    names = [raw]
+            for name in names:
+                for candidate in [name, *split_artist_credit(name)]:
+                    key = normalize_artist(candidate)
+                    if key and key not in keys:
+                        keys.append(key)
         return keys
 
     file_artists = _artist_keys(file_artist, file_album_artist)

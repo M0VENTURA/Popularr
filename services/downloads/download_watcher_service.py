@@ -114,19 +114,37 @@ def _find_queue_match(
 ) -> dict[str, Any] | None:
     """Find an active queue item matching artist/album/title."""
     try:
+        from services.metadata.artist_alias_service import get_artist_match_names
+
+        artist_names = get_artist_match_names(
+            artist,
+            include_musicbrainz=True,
+            allow_network=True,
+            require_known_mbid=True,
+        ) or [artist]
+    except Exception:
+        artist_names = [artist]
+    try:
         with db_session() as session:
+            artist_clauses = []
+            params: dict[str, Any] = {"album": album, "title": title}
+            for idx, name in enumerate(artist_names):
+                key = f"artist{idx}"
+                params[key] = name
+                artist_clauses.append(f"LOWER(COALESCE(artist, '')) = LOWER(:{key})")
+            where_artists = " OR ".join(dict.fromkeys(artist_clauses))
             result = session.execute(
-                text("""
+                text(f"""
                     SELECT *
                     FROM download_queue
-                    WHERE LOWER(COALESCE(artist, '')) = LOWER(:artist)
+                    WHERE ({where_artists})
                       AND LOWER(COALESCE(album, '')) = LOWER(:album)
                       AND LOWER(COALESCE(title, '')) = LOWER(:title)
                       AND status IN ('queued', 'searching', 'downloading')
                     ORDER BY updated_at DESC
                     LIMIT 1
                 """),
-                {"artist": artist, "album": album, "title": title},
+                params,
             )
             row = result.fetchone()
             return dict(row._mapping) if row else None
@@ -161,6 +179,35 @@ def _handle_queue_match(
 
     if queue_artist.lower() not in file_artist.lower():
         artist_score = _similarity(file_artist, queue_artist)
+        try:
+            from services.metadata.artist_alias_service import get_artist_match_names
+
+            queue_names = get_artist_match_names(
+                queue_artist,
+                include_musicbrainz=True,
+                allow_network=True,
+                require_known_mbid=True,
+            ) or [queue_artist]
+            file_names = get_artist_match_names(
+                file_artist,
+                include_musicbrainz=True,
+                allow_network=True,
+                require_known_mbid=True,
+            ) or [file_artist]
+            file_keys = {name.casefold().strip() for name in file_names if name}
+            if any(name.casefold().strip() in file_keys for name in queue_names):
+                artist_score = 1.0
+            else:
+                artist_score = max(
+                    artist_score,
+                    *(
+                        _similarity(a, b)
+                        for a in file_names
+                        for b in queue_names
+                    ),
+                )
+        except Exception:
+            pass
         if artist_score < 0.55:
             return {
                 "status": "skipped",

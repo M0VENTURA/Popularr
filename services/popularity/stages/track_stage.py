@@ -2399,6 +2399,7 @@ def process_track(
     artist_lf_context: dict[str, Any] | None = None,
     album_tracks: list[dict[str, Any]] | None = None,
     mb_cached_singles: set | None = None,
+    mb_cached_promos: set | None = None,
     discogs_cached_singles: set | None = None,
     discogs_cached_promos: set | None = None,
     prefetched_popularity: dict[str, dict[str, Any]] | None = None,
@@ -3658,6 +3659,7 @@ def process_track(
                     use_advanced_detection=True,
                     persist_result=False,
                     mb_cached_singles=mb_cached_singles,
+                    mb_cached_promos=mb_cached_promos,
                     discogs_cached_singles=discogs_cached_singles,
                     discogs_cached_promos=discogs_cached_promos,
                     artist_mbid=(

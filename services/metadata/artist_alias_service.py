@@ -23,6 +23,7 @@ behaviour (two names compared as two names), never to a crash.
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from typing import Any
@@ -38,9 +39,21 @@ logger = structlog.get_logger(__name__)
 #: OUTSIDE the app (a manual SQL fix) — it is not the freshness mechanism.
 _CACHE_TTL_SECONDS = 30.0
 
+#: MusicBrainz artist aliases change rarely; the identity group is stable.
+_MB_ALIAS_TTL_SECONDS = 24.0 * 60.0 * 60.0
+#: A failed lookup is retried after a short cooldown instead of on every item.
+_MB_ALIAS_FAILURE_TTL_SECONDS = 5.0 * 60.0
+
 _CACHE_LOCK = threading.Lock()
 _alias_map: dict[str, str] | None = None
+_alias_rows: list[dict[str, Any]] | None = None
 _alias_map_at: float = 0.0
+
+_MB_ALIAS_LOCK = threading.Lock()
+_mb_alias_cache: dict[str, tuple[float, tuple[str, ...]]] = {}
+_mb_alias_failed: dict[str, float] = {}
+_artist_mbid_cache: dict[str, tuple[float, str]] = {}
+_MBID_CACHE_TTL_SECONDS = 5.0 * 60.0
 
 
 def _key(name: str) -> str:
@@ -48,11 +61,25 @@ def _key(name: str) -> str:
     return str(name or "").strip().lower()
 
 
+def _musicbrainz_key(name: str) -> str:
+    """Spacing/punctuation-insensitive key for MusicBrainz artist names."""
+    return re.sub(r"[\W_]+", " ", str(name or "").casefold()).strip()
+
+
 def invalidate_alias_cache() -> None:
     """Drop the cached map — called after every write."""
-    global _alias_map
+    global _alias_map, _alias_rows
     with _CACHE_LOCK:
         _alias_map = None
+        _alias_rows = None
+
+
+def clear_musicbrainz_alias_cache() -> None:
+    """Drop cached MusicBrainz alias groups (tests / explicit refreshes)."""
+    with _MB_ALIAS_LOCK:
+        _mb_alias_cache.clear()
+        _mb_alias_failed.clear()
+        _artist_mbid_cache.clear()
 
 
 def _get_map() -> dict[str, str]:
@@ -63,13 +90,14 @@ def _get_map() -> dict[str, str]:
     (stamped, so a persistent failure costs one query per TTL, not one per
     comparison).
     """
-    global _alias_map, _alias_map_at
+    global _alias_map, _alias_rows, _alias_map_at
     with _CACHE_LOCK:
         now = time.monotonic()
         if _alias_map is not None and (now - _alias_map_at) < _CACHE_TTL_SECONDS:
             return _alias_map
         try:
             rows = repo.load_all_aliases()
+            _alias_rows = [dict(row) for row in rows]
             _alias_map = {
                 _key(row.get("alias_key")): str(row.get("artist") or "")
                 for row in rows
@@ -79,6 +107,7 @@ def _get_map() -> dict[str, str]:
             logger.debug("Artist alias cache load failed", error=str(exc))
             if _alias_map is None:
                 _alias_map = {}
+                _alias_rows = []
         _alias_map_at = now
         return _alias_map
 
@@ -106,6 +135,262 @@ def resolve_artist_alias(name: str) -> str:
         seen.add(next_key)
         resolved = alias_map[next_key]
     return resolved
+
+
+def _local_group_names(name: str) -> list[str]:
+    """Input, its canonical name, and every local alternate name in its group."""
+    raw = str(name or "").strip()
+    if not raw:
+        return []
+    canonical = resolve_artist_alias(raw)
+    canonical_key = _key(canonical)
+    _get_map()
+    with _CACHE_LOCK:
+        rows = list(_alias_rows or [])
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(value: Any) -> None:
+        display = str(value or "").strip()
+        key = _key(display)
+        if display and key not in seen:
+            seen.add(key)
+            out.append(display)
+
+    _add(raw)
+    _add(canonical)
+    for row in rows:
+        display = str(row.get("alias") or "").strip()
+        if not display:
+            continue
+        if _key(resolve_artist_alias(display)) == canonical_key:
+            _add(display)
+    return out
+
+
+def _cached_mb_group(names: list[str]) -> list[str]:
+    now = time.monotonic()
+    with _MB_ALIAS_LOCK:
+        for name in names:
+            entry = _mb_alias_cache.get(_musicbrainz_key(name))
+            if not entry:
+                continue
+            cached_at, group = entry
+            if now - cached_at < _MB_ALIAS_TTL_SECONDS and group:
+                return list(group)
+    return []
+
+
+def _remember_mb_group(group: list[str], aliases_for_lookup: list[str]) -> None:
+    now = time.monotonic()
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for value in group:
+        display = str(value or "").strip()
+        key = _key(display)
+        if display and key not in seen:
+            seen.add(key)
+            cleaned.append(display)
+    if not cleaned:
+        return
+    stored = tuple(cleaned)
+    keys = {_musicbrainz_key(name) for name in [*cleaned, *aliases_for_lookup]}
+    keys = {key for key in keys if key}
+    with _MB_ALIAS_LOCK:
+        for key in keys:
+            _mb_alias_cache[key] = (now, stored)
+            _mb_alias_failed.pop(key, None)
+
+
+def _musicbrainz_data_names(data: dict[str, Any]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(value: Any) -> None:
+        display = str(value or "").strip()
+        key = _key(display)
+        if display and key not in seen:
+            seen.add(key)
+            out.append(display)
+
+    _add(data.get("name"))
+    for alias in data.get("aliases") or []:
+        if isinstance(alias, dict):
+            _add(alias.get("name"))
+    return out
+
+
+def _fetch_mb_artist_data(client: Any, mbid: str) -> dict[str, Any]:
+    if not mbid:
+        return {}
+    try:
+        data = client.get_artist(mbid, inc="aliases", timeout=10.0)
+    except TypeError:
+        try:
+            data = client.get_artist(mbid, inc="aliases")
+        except Exception:
+            return {}
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _matches_mb_artist(query: str, data: dict[str, Any]) -> bool:
+    target = _musicbrainz_key(query)
+    if not target:
+        return False
+    candidates = [
+        data.get("name"),
+        data.get("sort-name"),
+        *[
+            alias.get("name")
+            for alias in (data.get("aliases") or [])
+            if isinstance(alias, dict)
+        ],
+    ]
+    return any(_musicbrainz_key(value) == target for value in candidates if value)
+
+
+def _lookup_mb_alias_group(
+    names: list[str],
+    *,
+    allow_search: bool,
+    require_known_mbid: bool,
+) -> tuple[list[str], bool]:
+    attempted = False
+    try:
+        client = None
+        mbid = ""
+        now = time.monotonic()
+        for name in names:
+            key = _key(name)
+            cached_mbid = None
+            with _MB_ALIAS_LOCK:
+                entry = _artist_mbid_cache.get(key)
+                if entry and (now - entry[0]) < _MBID_CACHE_TTL_SECONDS:
+                    cached_mbid = entry[1]
+            if cached_mbid is not None:
+                mbid = cached_mbid
+            else:
+                try:
+                    from db.repositories.metadata import fetch_artist_mbid
+
+                    mbid = fetch_artist_mbid(None, name) or ""
+                except Exception:
+                    mbid = ""
+                with _MB_ALIAS_LOCK:
+                    _artist_mbid_cache[key] = (now, mbid)
+            if mbid:
+                break
+
+        if not mbid and not require_known_mbid and allow_search:
+            from api_clients.musicbrainz_http import escape_lucene_special_chars
+            from services.enrichment.musicbrainz_service import get_shared_mb_client
+
+            client = get_shared_mb_client()
+            if callable(getattr(client, "is_available", None)) and not client.is_available():
+                return [], False
+            attempted = True
+            for query_name in names[:2]:
+                escaped = escape_lucene_special_chars(query_name)
+                for query in (f'artist:"{escaped}"', f'alias:"{escaped}"'):
+                    try:
+                        results = client.search_artists(query, limit=5) or []
+                    except Exception:
+                        results = []
+                    for result in results[:2]:
+                        if not isinstance(result, dict):
+                            continue
+                        candidate_mbid = str(result.get("id") or "").strip()
+                        if not candidate_mbid:
+                            continue
+                        result_names = _musicbrainz_data_names(result)
+                        if any(
+                            _musicbrainz_key(value) == _musicbrainz_key(query_name)
+                            for value in [*result_names, result.get("sort-name")]
+                            if value
+                        ):
+                            detail = _fetch_mb_artist_data(client, candidate_mbid)
+                            if detail and _matches_mb_artist(query_name, detail):
+                                return _musicbrainz_data_names(detail), True
+                        else:
+                            detail = _fetch_mb_artist_data(client, candidate_mbid)
+                            if detail and _matches_mb_artist(query_name, detail):
+                                return _musicbrainz_data_names(detail), True
+        elif mbid:
+            from services.enrichment.musicbrainz_service import get_shared_mb_client
+
+            client = get_shared_mb_client()
+            if callable(getattr(client, "is_available", None)) and not client.is_available():
+                return [], False
+            attempted = bool(getattr(client, "enabled", True))
+            detail = _fetch_mb_artist_data(client, mbid)
+            if detail:
+                return _musicbrainz_data_names(detail), True
+    except Exception as exc:
+        logger.debug("MusicBrainz artist alias lookup failed", error=str(exc))
+    return [], attempted
+
+
+def get_artist_match_names(
+    name: str,
+    *,
+    include_musicbrainz: bool = True,
+    allow_network: bool = False,
+    search_musicbrainz: bool = False,
+    require_known_mbid: bool = False,
+) -> list[str]:
+    """Every artist name that can refer to ``name`` for matching/search.
+
+    Includes the input, its locally configured canonical name and Alternate
+    Names, plus MusicBrainz artist aliases when available. Network lookup is
+    opt-in: callers pass ``allow_network=True`` (and ``search_musicbrainz=True``
+    to resolve an artist by name when no library MBID is known). The result is
+    cached in memory, so hot matching loops pay nothing after the first lookup.
+    """
+    raw = str(name or "").strip()
+    if not raw:
+        return []
+
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(value: Any) -> None:
+        display = str(value or "").strip()
+        key = _key(display)
+        if display and key not in seen:
+            seen.add(key)
+            out.append(display)
+
+    local = _local_group_names(raw)
+    for value in local:
+        _add(value)
+
+    if include_musicbrainz:
+        cached = _cached_mb_group(out)
+        if cached:
+            for value in cached:
+                _add(value)
+        elif allow_network:
+            cache_key = _musicbrainz_key(raw)
+            failed_at = 0.0
+            with _MB_ALIAS_LOCK:
+                failed_at = _mb_alias_failed.get(cache_key, 0.0)
+            if not failed_at or (time.monotonic() - failed_at) >= _MB_ALIAS_FAILURE_TTL_SECONDS:
+                mb_names, attempted = _lookup_mb_alias_group(
+                    out,
+                    allow_search=bool(search_musicbrainz),
+                    require_known_mbid=bool(require_known_mbid),
+                )
+                if mb_names:
+                    _remember_mb_group(mb_names, out)
+                    for value in mb_names:
+                        _add(value)
+                elif attempted:
+                    with _MB_ALIAS_LOCK:
+                        _mb_alias_failed[cache_key] = time.monotonic()
+
+    return out
 
 
 def get_alias_group(artist: str) -> tuple[dict[str, Any], int]:

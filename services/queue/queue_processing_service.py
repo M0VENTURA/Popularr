@@ -74,13 +74,44 @@ def calculate_artist_similarity_score(expected_artist: str, candidate_artist: st
     if not expected_norm or not candidate_norm:
         return 0.0
 
-    if expected_norm == candidate_norm:
+    expected_names = [expected_artist]
+    candidate_names = [candidate_artist]
+    try:
+        from services.metadata.artist_alias_service import get_artist_match_names
+
+        expected_names = get_artist_match_names(
+            expected_artist,
+            include_musicbrainz=True,
+            allow_network=True,
+            require_known_mbid=True,
+        ) or expected_names
+        candidate_names = get_artist_match_names(
+            candidate_artist,
+            include_musicbrainz=True,
+            allow_network=True,
+            require_known_mbid=True,
+        ) or candidate_names
+    except Exception:
+        pass
+
+    expected_variants = {
+        normalize_artist(name) for name in expected_names if normalize_artist(name)
+    }
+    candidate_variants = {
+        normalize_artist(name) for name in candidate_names if normalize_artist(name)
+    }
+
+    if expected_norm == candidate_norm or expected_variants & candidate_variants:
         return 1.0
 
-    ratio = difflib.SequenceMatcher(None, expected_norm, candidate_norm).ratio()
-    if expected_norm in candidate_norm or candidate_norm in expected_norm:
-        ratio = max(ratio, 0.92)
-    return ratio
+    best = 0.0
+    for exp in expected_variants or {expected_norm}:
+        for cand in candidate_variants or {candidate_norm}:
+            ratio = difflib.SequenceMatcher(None, exp, cand).ratio()
+            if exp in cand or cand in exp:
+                ratio = max(ratio, 0.92)
+            best = max(best, ratio)
+    return best
 
 
 # =============================================================================

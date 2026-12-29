@@ -200,6 +200,54 @@ def _similarity(a: str, b: str) -> float:
     return SequenceMatcher(None, _normalise(a), _normalise(b)).ratio()
 
 
+def _expanded_artist_names(value: str) -> list[str]:
+    """A credit's participants plus every local/MusicBrainz alias name."""
+    raw = str(value or "").strip()
+    if not raw:
+        return []
+    try:
+        from helpers.normalization_service import split_artist_credit
+
+        seeds = [raw, *(split_artist_credit(raw) or [])]
+    except Exception:
+        seeds = [raw]
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(name: Any) -> None:
+        text = str(name or "").strip()
+        key = text.casefold()
+        if text and key not in seen:
+            seen.add(key)
+            out.append(text)
+
+    try:
+        from services.metadata.artist_alias_service import get_artist_match_names
+    except Exception:
+        get_artist_match_names = None  # type: ignore[assignment]
+
+    for seed in seeds:
+        names = [seed]
+        if get_artist_match_names is not None:
+            try:
+                names = get_artist_match_names(
+                    seed,
+                    include_musicbrainz=True,
+                    allow_network=True,
+                    require_known_mbid=True,
+                ) or [seed]
+            except Exception:
+                names = [seed]
+        for name in names:
+            _add(name)
+            try:
+                for part in split_artist_credit(name) or []:
+                    _add(part)
+            except Exception:
+                pass
+    return out
+
+
 def _length_tolerance_seconds() -> float:
     """The shared length tolerance (``matching.duration_tolerance_seconds``).
 
@@ -962,6 +1010,40 @@ def _build_fallback_search_queries(item: dict, primary_query: str) -> list[str]:
             fallbacks.append(query)
 
     core_title = strip_brackets(title).strip()
+
+    # Alternate names and MusicBrainz aliases: search the release under the
+    # name peers actually tag it with. Only names that resolve to the same
+    # artist group are included; unknown/ordinary artists add nothing.
+    alias_names: list[str] = []
+    if artist or album_artist:
+        try:
+            from services.metadata.artist_alias_service import get_artist_match_names
+
+            for _base in (artist, album_artist):
+                if not _base:
+                    continue
+                for _alias in get_artist_match_names(
+                    _base,
+                    include_musicbrainz=True,
+                    allow_network=True,
+                    require_known_mbid=True,
+                ) or []:
+                    _alias_text = str(_alias or "").strip()
+                    if (
+                        _alias_text
+                        and _alias_text.casefold() != artist.casefold()
+                        and _alias_text.casefold() != album_artist.casefold()
+                        and _alias_text.casefold() not in {
+                            a.casefold() for a in alias_names
+                        }
+                    ):
+                        alias_names.append(_alias_text)
+        except Exception:
+            alias_names = []
+    _alias_title = core_title or title
+    for _alias_name in alias_names[:2]:
+        _add(f"{_alias_name} - {_alias_title}")
+
     if core_title and core_title.lower() != title.lower():
         if artist:
             _add(f"{artist} - {core_title}")
@@ -1154,12 +1236,7 @@ def _score_result(
     # searched and scored as that ONE string, so the correct BTOB file was
     # rejected for ``no_artist_evidence`` — no candidate's artist ever equals the
     # whole joined credit. Score against the strongest single credit.
-    try:
-        from helpers.normalization_service import split_artist_credit
-
-        credit_names = split_artist_credit(credit_artist) or [credit_artist]
-    except Exception:
-        credit_names = [credit_artist]
+    credit_names = _expanded_artist_names(credit_artist) or [credit_artist]
 
     art_score = max(
         (_similarity(str(parts.get("artist") or ""), name) for name in credit_names),
@@ -1381,33 +1458,6 @@ def _score_result(
         "unknown", "unidentified", "unidentified artist", "various", "various artists", "-",
     }:
         gate_artist = credit_artist
-        norm_gate = _normalise(gate_artist)
-
-        # The gate must accept a match on ANY credited artist, for the same
-        # reason the score does: the file is named after one of them.
-        try:
-            from helpers.normalization_service import (
-                artist_name_key as _artist_key,
-                split_artist_credit as _split_credits,
-            )
-
-            _gate_keys = [
-                _artist_key(n) for n in (_split_credits(gate_artist) or [gate_artist])
-            ]
-        except Exception:
-            _gate_keys = []
-        _gate_keys = [k for k in _gate_keys if k]
-
-        norm_filename = _normalise(filename)
-        path_scope = norm_filename
-        if parsed_title:
-            path_scope = path_scope.replace(_normalise(parsed_title), " ")
-            
-        artist_scope = f"{parsed_artist} {path_scope}"
-        # Trusted embedded metadata is evidence too. A peer can name the file
-        # "01-01. Shout.flac" while the tags carry the performer; the artist gate
-        # must see that, or a confirmed recording is rejected for
-        # ``no_artist_evidence`` before the feature check can look at it.
         _cand_metadata = result.get("metadata")
         if isinstance(_cand_metadata, dict):
             _meta_artist_values = [
@@ -1418,52 +1468,77 @@ def _score_result(
                 )
             ]
             _meta_artist_text = " ".join(v for v in _meta_artist_values if v)
-            if _meta_artist_text:
-                artist_scope = f"{artist_scope} {_meta_artist_text}"
-        artist_scope_tokens = set(re.findall(r"[a-z0-9]+", _normalise(artist_scope)))
-        significant_words = [
-            w for w in re.findall(r"[a-z0-9]+", norm_gate)
-            if len(w) >= 4
-        ]
-        artist_words_3plus = [
-            w for w in re.findall(r"[a-z0-9]+", norm_gate)
-            if len(w) >= 3
-        ]
-
-        # "Pitch Shifter" vs "Pitchshifter": the key ignores spacing entirely,
-        # which is the reported false "artist mismatch" (the peer's folder was
-        # literally "Pitchshifter/Pitch Shifter").
-        #
-        # ⚠️ Only the REQUESTED artist's keys count. Testing the PARSED artist
-        # against the filename is always true — it is the filename — and it
-        # would accept "A Pretty Song - Heaven Knows.flac" for "The Pretty
-        # Reckless", which is the exact wrong-artist grab this gate exists for.
-        try:
-            from helpers.normalization_service import artist_name_key as _key
-
-            _scope_key = re.sub(r"\s+", "", _normalise(artist_scope))
-        except Exception:
-            _scope_key = ""
-
-        _key_evidenced = bool(
-            _scope_key
-            and any(k and k in _scope_key for k in _gate_keys)
-        )
-
-        if _artist_script_ambiguous:
-            artist_evidenced = (
-                art_score >= 0.4
-                or _title_core_match
-                or norm_gate in norm_filename
-                or _key_evidenced
-                or _normalise(parsed_artist) in norm_filename
-                or (
-                    _HANGUL_CJK_RE.search(norm_gate or "")
-                    and _normalise(gate_artist) in norm_filename
-                )
-            )
         else:
-            artist_evidenced = (
+            _meta_artist_text = ""
+
+        norm_filename = _normalise(filename)
+        path_scope = norm_filename
+        if parsed_title:
+            path_scope = path_scope.replace(_normalise(parsed_title), " ")
+
+        artist_scope = f"{parsed_artist} {path_scope}"
+        # Trusted embedded metadata is evidence too. A peer can name the file
+        # "01-01. Shout.flac" while the tags carry the performer; the artist gate
+        # must see that, or a confirmed recording is rejected for
+        # ``no_artist_evidence`` before the feature check can look at it.
+        if _meta_artist_text:
+            artist_scope = f"{artist_scope} {_meta_artist_text}"
+        artist_scope_tokens = set(re.findall(r"[a-z0-9]+", _normalise(artist_scope)))
+
+        def _name_is_evidenced(candidate_name: str) -> bool:
+            norm_gate = _normalise(candidate_name)
+            if not norm_gate:
+                return False
+            # "Pitch Shifter" vs "Pitchshifter": the key ignores spacing entirely,
+            # which is the reported false "artist mismatch" (the peer's folder was
+            # literally "Pitchshifter/Pitch Shifter").
+            #
+            # ⚠️ Only the REQUESTED artist's keys count. Testing the PARSED artist
+            # against the filename is always true — it is the filename — and it
+            # would accept "A Pretty Song - Heaven Knows.flac" for "The Pretty
+            # Reckless", which is the exact wrong-artist grab this gate exists for.
+            try:
+                from helpers.normalization_service import (
+                    artist_name_key as _artist_key,
+                    split_artist_credit as _split_credits,
+                )
+
+                _gate_keys = [
+                    _artist_key(n) for n in (_split_credits(candidate_name) or [candidate_name])
+                ]
+            except Exception:
+                _gate_keys = []
+            _gate_keys = [k for k in _gate_keys if k]
+            try:
+                from helpers.normalization_service import artist_name_key as _key
+
+                _scope_key = re.sub(r"\s+", "", _normalise(artist_scope))
+            except Exception:
+                _scope_key = ""
+            _key_evidenced = bool(
+                _scope_key and any(k and k in _scope_key for k in _gate_keys)
+            )
+            significant_words = [
+                w for w in re.findall(r"[a-z0-9]+", norm_gate)
+                if len(w) >= 4
+            ]
+            artist_words_3plus = [
+                w for w in re.findall(r"[a-z0-9]+", norm_gate)
+                if len(w) >= 3
+            ]
+            if _artist_script_ambiguous:
+                return bool(
+                    art_score >= 0.4
+                    or _title_core_match
+                    or norm_gate in norm_filename
+                    or _key_evidenced
+                    or _normalise(parsed_artist) in norm_filename
+                    or (
+                        _HANGUL_CJK_RE.search(norm_gate or "")
+                        and _normalise(candidate_name) in norm_filename
+                    )
+                )
+            return bool(
                 art_score >= 0.6
                 or _key_evidenced
                 or norm_gate in _normalise(artist_scope)
@@ -1475,6 +1550,8 @@ def _score_result(
                     and significant_words[0] in artist_scope_tokens
                 )
             )
+
+        artist_evidenced = any(_name_is_evidenced(name) for name in credit_names)
         
     if not artist_evidenced:
         logger.debug("Rejected candidate — no artist evidence", filename=filename[:180], expected_artist=expected_artist)
@@ -2155,6 +2232,23 @@ def process_queue_item(item: dict, slskd: SlskdService) -> dict:
         return {"success": False, "status": "search_service_down", "skipped": True}
 
     query = build_search_query(item)
+    # Discover MusicBrainz artist aliases once per artist before the search
+    # runs, so fallback queries can search the alternate name. A real search
+    # client is required: with no slskd client there is no search to widen.
+    if slskd is not None:
+        try:
+            from services.metadata.artist_alias_service import get_artist_match_names
+
+            for _alias_artist in (expected_artist, expected_album_artist):
+                if _alias_artist:
+                    get_artist_match_names(
+                        _alias_artist,
+                        include_musicbrainz=True,
+                        allow_network=True,
+                        search_musicbrainz=True,
+                    )
+        except Exception:
+            pass
     fallback_queries = _build_fallback_search_queries(item, query)
     started_at = time.time()
 

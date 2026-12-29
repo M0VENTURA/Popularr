@@ -696,6 +696,26 @@ def _find_matching_queue_item(
     album_norm = normalize_match_text(album)
     track_artist_norm = normalize_match_text(track.get("artist") or "")
 
+    def _artist_keys(value: str) -> set[str]:
+        raw = str(value or "").strip()
+        if not raw:
+            return set()
+        names = [raw]
+        try:
+            from services.metadata.artist_alias_service import get_artist_match_names
+
+            names = get_artist_match_names(
+                raw,
+                include_musicbrainz=True,
+                allow_network=True,
+                require_known_mbid=True,
+            ) or [raw]
+        except Exception:
+            names = [raw]
+        return {normalize_match_text(name) for name in names if normalize_match_text(name)}
+
+    track_artist_keys = _artist_keys(track.get("artist") or "")
+
     def _same_album(candidate: dict[str, Any]) -> bool:
         return bool(album_norm) and (
             normalize_match_text(candidate.get("album") or "") == album_norm
@@ -704,10 +724,12 @@ def _find_matching_queue_item(
     def _artist_matches(candidate: dict[str, Any]) -> bool:
         if not track_artist_norm:
             return True
-        return track_artist_norm in {
-            normalize_match_text(candidate.get("artist") or ""),
-            normalize_match_text(candidate.get("album_artist") or ""),
-        }
+        candidate_keys = _artist_keys(candidate.get("artist") or "") | _artist_keys(
+            candidate.get("album_artist") or ""
+        )
+        return track_artist_norm in candidate_keys or bool(
+            track_artist_keys & candidate_keys
+        )
 
     # 1. Same album + same position (the strongest same-album evidence).
     if track_num is not None:

@@ -282,16 +282,28 @@ def _filename_path_norms(file_path: str) -> list[str]:
 
 
 def _filename_artist_candidates(artist: str, album_artist: str) -> list[str]:
-    """Whole credit plus each credited participant, normalized for path checks."""
+    """Whole credit, each credited participant, and known artist aliases."""
     out: list[str] = []
     for value in (artist, album_artist):
         raw = str(value or "").strip()
         if not raw:
             continue
-        for candidate in [raw, *split_artist_credit(raw)]:
-            normalized = normalize_match_text(candidate)
-            if normalized and normalized not in out:
-                out.append(normalized)
+        try:
+            from services.metadata.artist_alias_service import get_artist_match_names
+
+            expanded = get_artist_match_names(
+                raw,
+                include_musicbrainz=True,
+                allow_network=True,
+                require_known_mbid=True,
+            )
+        except Exception:
+            expanded = [raw]
+        for name in expanded or [raw]:
+            for candidate in [name, *split_artist_credit(name)]:
+                normalized = normalize_match_text(candidate)
+                if normalized and normalized not in out:
+                    out.append(normalized)
     return out
 
 

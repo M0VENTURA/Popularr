@@ -2092,6 +2092,16 @@ def _load_discogs_promo_titles(artist: str) -> set[str]:
         return set()
 
 
+def _load_mb_promo_titles(artist: str) -> set[str]:
+    if not artist:
+        return set()
+    try:
+        return get_artist_promo_titles(artist, source="musicbrainz") or set()
+    except Exception as exc:
+        logger.debug("Could not pre-load MusicBrainz promos", artist=artist, error=str(exc))
+        return set()
+
+
 def _close_artist_essential_section(artist_name: str | None, options: dict[str, Any], done: set[str], featured_rows: list | None) -> tuple[set[str], list | None]:
     if not artist_name or options.get("metadata_only"):
         return done, featured_rows
@@ -3004,6 +3014,7 @@ def _execute_track_jobs_safely(
                     artist_lf_context=_opts.get("artist_lf_context", {}),
                     album_tracks=_opts.get("album_tracks", []),
                     mb_cached_singles=_opts.get("mb_cached_singles", set()),
+                    mb_cached_promos=_opts.get("mb_cached_promos", set()),
                     discogs_cached_singles=_opts.get("discogs_cached_singles", set()),
                     discogs_cached_promos=_opts.get("discogs_cached_promos", set()),
                     prefetched_popularity=_opts.get("prefetched_popularity", {}),
@@ -3403,6 +3414,7 @@ def run_scan(
 
     artist_lf_context_cache: dict[str, dict[str, Any]] = {}
     artist_mb_singles_cache: dict[str, set[str]] = {}
+    artist_mb_promo_cache: dict[str, set[str]] = {}
     artist_discogs_singles_cache: dict[str, set[str]] = {}
     artist_discogs_promo_cache: dict[str, set[str]] = {}
     artist_all_tracks: dict[str, list[dict[str, Any]]] = {}
@@ -4193,6 +4205,10 @@ def run_scan(
                 artist_mb_singles_cache[artist] = _load_mb_single_titles(artist)
             mb_cached_singles = artist_mb_singles_cache.get(artist) or set()
 
+            if artist and artist not in artist_mb_promo_cache and not _is_compilation_artist:
+                artist_mb_promo_cache[artist] = _load_mb_promo_titles(artist)
+            mb_cached_promos = artist_mb_promo_cache.get(artist) or set()
+
             if artist and artist not in artist_discogs_singles_cache and not _is_compilation_artist:
                 artist_discogs_singles_cache[artist] = _load_discogs_single_titles(artist)
             discogs_cached_singles = artist_discogs_singles_cache.get(artist) or set()
@@ -4945,6 +4961,8 @@ def run_scan(
                         if artist and not _is_compilation_artist:
                             artist_mb_singles_cache[artist] = _load_mb_single_titles(artist)
                             mb_cached_singles = artist_mb_singles_cache.get(artist) or set()
+                            artist_mb_promo_cache[artist] = _load_mb_promo_titles(artist)
+                            mb_cached_promos = artist_mb_promo_cache.get(artist) or set()
                             artist_discogs_singles_cache[artist] = _load_discogs_single_titles(artist)
                             discogs_cached_singles = artist_discogs_singles_cache.get(artist) or set()
                             artist_discogs_promo_cache[artist] = _load_discogs_promo_titles(artist)
@@ -5565,6 +5583,7 @@ def run_scan(
                     _track_options["artist_lf_context"] = artist_lf_context
                     _track_options["album_tracks"] = track_dicts
                     _track_options["mb_cached_singles"] = mb_cached_singles
+                    _track_options["mb_cached_promos"] = mb_cached_promos
                     _track_options["discogs_cached_singles"] = discogs_cached_singles
                     _track_options["discogs_cached_promos"] = discogs_cached_promos
                     # ⚠️ The ALBUM-SCOPED dict (see the seeding block above the

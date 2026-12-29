@@ -133,24 +133,43 @@ def _meaningful_tokens(value: str) -> set[str]:
 
 
 def _artist_credit_keys(value: str) -> list[str]:
-    """Normalized keys for a credit and each individual credited artist.
+    """Normalized keys for a credit, its participants, and known aliases.
 
     ``normalize_artist`` strips a trailing ``& ...`` feature-style credit, so
     ``"Adele & The Raconteurs"`` collapsed to ``"adele"`` and a file correctly
     tagged ``The Raconteurs`` scored 0.0 (reported as wrong artist). Splitting
     first keeps both the whole credit and each participant as valid evidence.
+    Alternate Names and MusicBrainz aliases contribute their names to the same
+    group, so a file tagged under a renamed artist still matches.
     """
     text = str(value or "").strip()
     if not text:
         return []
     keys: list[str] = []
-    raw = normalize_artist(text)
-    if raw:
-        keys.append(raw)
-    for part in split_artist_credit(text):
-        key = normalize_artist(part)
-        if key and key not in keys:
-            keys.append(key)
+
+    def _add_parts(raw_value: str) -> None:
+        raw = normalize_artist(raw_value)
+        if raw and raw not in keys:
+            keys.append(raw)
+        for part in split_artist_credit(raw_value):
+            key = normalize_artist(part)
+            if key and key not in keys:
+                keys.append(key)
+
+    names: list[str] = [text]
+    try:
+        from services.metadata.artist_alias_service import get_artist_match_names
+
+        names = get_artist_match_names(
+            text,
+            include_musicbrainz=True,
+            allow_network=True,
+            require_known_mbid=True,
+        ) or [text]
+    except Exception:
+        names = [text]
+    for name in names:
+        _add_parts(name)
     return keys
 
 

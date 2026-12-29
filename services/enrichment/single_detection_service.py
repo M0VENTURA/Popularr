@@ -753,7 +753,40 @@ def _get_lb_artist_context_cached(artist_mbid: str) -> dict[str, Any]:
     return ctx
 
 
-def _is_promo_only_group(group: dict[str, Any]) -> bool:
+def _is_promo_only_group(group: dict[str, Any], mb_client: Any = None) -> bool:
+    """True when every MusicBrainz release in this release group is Promotion.
+
+    The search index sometimes omits nested release statuses, so a matched
+    group without statuses is resolved through its release-group detail
+    (``inc=releases``) before deciding. Promo-only singles still count for
+    single detection, but are capped at medium confidence downstream.
+    """
+    if not isinstance(group, dict):
+        return False
+    try:
+        from services.enrichment.musicbrainz_service import (
+            release_group_is_promotion_only,
+            release_group_statuses,
+        )
+
+        if release_group_statuses(group):
+            return release_group_is_promotion_only(group)
+        group_id = str(group.get("id") or "").strip()
+        getter = getattr(mb_client, "get_release_group", None) if mb_client else None
+        if group_id and callable(getter):
+            try:
+                detail = getter(group_id, inc="releases")
+            except TypeError:
+                try:
+                    detail = getter(group_id, inc="releases", timeout=10.0)
+                except Exception:
+                    detail = {}
+            except Exception:
+                detail = {}
+            if isinstance(detail, dict) and release_group_statuses(detail):
+                return release_group_is_promotion_only(detail)
+    except Exception:
+        pass
     releases = group.get("releases") or []
     statuses = [
         str(r.get("status") or "").strip().lower()
@@ -761,6 +794,18 @@ def _is_promo_only_group(group: dict[str, Any]) -> bool:
         if isinstance(r, dict) and r.get("status")
     ]
     return bool(statuses) and all(s == "promotion" for s in statuses)
+
+
+def _release_is_promo_only(release: Any, mb_client: Any = None) -> bool:
+    if not isinstance(release, dict):
+        return False
+    status = str(release.get("status") or "").strip().lower()
+    if status:
+        return status == "promotion"
+    group = release.get("release-group") or {}
+    if isinstance(group, dict) and group:
+        return _is_promo_only_group(group, mb_client)
+    return False
 
 
 def _release_group_is_single_or_ep(group: Any) -> bool:
@@ -846,14 +891,21 @@ def _cached_mb_release_group_search(query: str, limit: int, mb_client: Any) -> l
 def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
                         album_track_count: int | None, mb_client: Any = None,
                         mb_cached_singles: set[str] | None = None,
+                        mb_cached_promos: set[str] | None = None,
                         recording_mbid: str | None = None,
                         duration: float | None = None) -> dict[str, Any]:
                         
     if mb_cached_singles:
         normalized = single_match_key(title)
         if normalized in {single_match_key(t) for t in mb_cached_singles}:
+            is_promo = normalized in {
+                single_match_key(t) for t in (mb_cached_promos or set())
+            }
+            metadata = {"match_quality": "exact"}
+            if is_promo:
+                metadata["is_promo"] = True
             return {"source": "musicbrainz", "matched": True, "confidence": 0.9,
-                    "metadata": {"match_quality": "exact"}, "cached": True}
+                    "metadata": metadata, "cached": True}
     try:
         if mb_client is None:
             from services.enrichment.musicbrainz_service import get_shared_mb_client
@@ -931,17 +983,22 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
                         )
                     )
                     if _title_ok:
+                        _matched_release_flags: list[bool] = []
                         for _rel in _rec.get("releases") or []:
                             if not isinstance(_rel, dict):
                                 continue
                             _rg = _rel.get("release-group") or {}
                             _pt = str(_rg.get("primary-type") or "").lower()
                             if _pt in ("single", "ep"):
-                                matched = True
-                                match_quality = (
-                                    "exact" if _norm_rec == _norm_track else "fuzzy"
+                                _matched_release_flags.append(
+                                    _release_is_promo_only(_rel, mb_client)
                                 )
-                                break
+                        if _matched_release_flags:
+                            matched = True
+                            match_quality = (
+                                "exact" if _norm_rec == _norm_track else "fuzzy"
+                            )
+                            promo_only = all(_matched_release_flags)
                     if matched:
                         logger.debug("Recording release-group confirms single", recording_mbid=recording_mbid, artist=artist, track=title)
             except Exception as exc:
@@ -981,6 +1038,8 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
                         if not candidates and not _mb_search_cache_is_clean(_mb_drops_before):
                             break
 
+                _matched_groups: list[dict[str, Any]] = []
+                _matched_exact = False
                 for group in candidates:
                     rg_title = str(group.get("title") or "")
                     if not edition_annotations_compatible(title, rg_title):
@@ -992,10 +1051,16 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
                         if _HAVE_RAPIDFUZZ
                         else _SM(None, norm_rg, target).ratio() >= 0.85
                     ):
-                        matched = True
-                        match_quality = "exact" if norm_rg == target else "fuzzy"
-                        promo_only = _is_promo_only_group(group)
-                        break
+                        _matched_groups.append(group)
+                        if norm_rg == target:
+                            _matched_exact = True
+                if _matched_groups:
+                    matched = True
+                    match_quality = "exact" if _matched_exact else "fuzzy"
+                    promo_only = all(
+                        _is_promo_only_group(group, mb_client)
+                        for group in _matched_groups
+                    )
                 if _mb_search_cache_is_clean(_mb_drops_before):
                     _artist_scoped_search_done = True
             except Exception as exc:
@@ -1009,7 +1074,14 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
         ):
             from services.enrichment.musicbrainz_service import get_shared_mb_service
             svc = get_shared_mb_service()
-            matched = bool(svc.is_single(clean_title, artist, album_track_count=album_track_count))
+            if hasattr(svc, "single_match_details"):
+                _details = svc.single_match_details(
+                    clean_title, artist, album_track_count=album_track_count
+                )
+                matched = bool((_details or {}).get("matched"))
+                promo_only = bool((_details or {}).get("promo_only"))
+            else:
+                matched = bool(svc.is_single(clean_title, artist, album_track_count=album_track_count))
             if matched:
                 # The service falls back to text search; it cannot prove an
                 # exact release-group match here.
@@ -1322,6 +1394,7 @@ def detect_single_for_track(
     track_repo: Any = None,
     persist_result: bool = True,
     mb_cached_singles: set[str] | None = None,
+    mb_cached_promos: set[str] | None = None,
     discogs_cached_singles: set[str] | None = None,
     discogs_cached_promos: set[str] | None = None,
     artist_mbid: str | None = None,
@@ -1512,6 +1585,7 @@ def detect_single_for_track(
     else:
         mr = _detect_musicbrainz(lookup_title, artist, artist_mbid, album_track_count, mb_client=mb_client,
                                  mb_cached_singles=mb_cached_singles,
+                                 mb_cached_promos=mb_cached_promos,
                                  recording_mbid=recording_mbid,
                                  duration=duration)
         sources.append(mr)

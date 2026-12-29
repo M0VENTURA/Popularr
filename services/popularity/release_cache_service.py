@@ -382,9 +382,15 @@ def _upsert_releases(artist: str, rows: list[dict[str, Any]]) -> None:
 def _fetch_musicbrainz_releases(artist: str) -> list[dict[str, Any]]:
     """Release-groups for singles/EPs and albums (two throttled calls)."""
     try:
+        from services.enrichment.musicbrainz_service import (
+            release_group_is_promotion_only,
+            release_group_statuses,
+        )
+
         client = MusicBrainzHttpClient(enabled=True)
         escaped = escape_lucene_special_chars(artist)
-        out: list[dict[str, Any]] = []
+        merged: dict[tuple[str, str], dict[str, Any]] = {}
+        status_unknown_singles: list[dict[str, Any]] = []
         queries = {
             "single": f'artist:"{escaped}" AND (primarytype:single OR primarytype:ep)',
             "album": f'artist:"{escaped}" AND primarytype:album',
@@ -399,15 +405,71 @@ def _fetch_musicbrainz_releases(artist: str) -> list[dict[str, Any]]:
                 fdate = str(rg.get("first-release-date") or "")
                 if len(fdate) >= 4 and fdate[:4].isdigit():
                     year = int(fdate[:4])
-                out.append({
+                row = {
                     "title": title,
                     "release_type": primary,
                     "category": _derive_musicbrainz_category(rg),
                     "source": "musicbrainz",
                     "release_id": str(rg.get("id") or "").strip() or None,
                     "year": year,
-                })
-        return out
+                    "is_promo": release_group_is_promotion_only(rg),
+                }
+                key = (title.casefold(), primary)
+                previous = merged.get(key)
+                if previous is None or (previous.get("is_promo") and not row["is_promo"]):
+                    merged[key] = row
+                if primary in ("single", "ep") and not release_group_statuses(rg):
+                    status_unknown_singles.append(rg)
+
+        # The release-group search index does not always carry nested release
+        # statuses. Promotion release-groups must still be flagged so promo
+        # singles are capped at medium confidence, not silently promoted high.
+        if status_unknown_singles:
+            promo_group_ids: set[str] = set()
+            promo_titles: set[str] = set()
+            try:
+                promo_releases = client.search_releases(
+                    f'artist:"{escaped}" AND status:promotion', limit=100
+                ) or []
+                group_ids: list[str] = []
+                for rel in promo_releases:
+                    if not isinstance(rel, dict):
+                        continue
+                    rg = rel.get("release-group")
+                    if isinstance(rg, dict):
+                        gid = str(rg.get("id") or "").strip()
+                    else:
+                        gid = str(
+                            rel.get("release-group-id")
+                            or (rg if isinstance(rg, str) else "")
+                            or ""
+                        ).strip()
+                    if gid and gid not in group_ids:
+                        group_ids.append(gid)
+                for gid in group_ids[:50]:
+                    try:
+                        detail = client.get_release_group(gid, inc="releases")
+                    except Exception:
+                        continue
+                    if not isinstance(detail, dict):
+                        continue
+                    if release_group_is_promotion_only(detail):
+                        promo_group_ids.add(gid)
+                        detail_title = str(detail.get("title") or "").strip()
+                        if detail_title:
+                            promo_titles.add(detail_title.casefold())
+            except Exception:
+                promo_group_ids.clear()
+                promo_titles.clear()
+            for row in merged.values():
+                if row.get("release_type") not in ("single", "ep"):
+                    continue
+                if (
+                    (row.get("release_id") and row["release_id"] in promo_group_ids)
+                    or row.get("title", "").casefold() in promo_titles
+                ):
+                    row["is_promo"] = True
+        return list(merged.values())
     except Exception as exc:
         logger.debug(
             "[RELEASE_CACHE] MB fetch failed",
