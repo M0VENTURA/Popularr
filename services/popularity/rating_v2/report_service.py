@@ -44,7 +44,19 @@ _COLUMNS = (
 )
 
 #: Metadata plus every report field stored in the preview snapshot.
-PREVIEW_SNAPSHOT_KEYS = _COLUMNS + ("disc_number", "track_number")
+PREVIEW_SNAPSHOT_KEYS = _COLUMNS + (
+    "id",
+    "disc_number",
+    "track_number",
+    "v2_proposed_stars",
+    "rating_confidence",
+)
+_DB_COLUMNS = _COLUMNS + (
+    "id",
+    "disc_number",
+    "track_number",
+    "rating_confidence",
+)
 
 
 def preview_snapshot_path() -> str:
@@ -154,7 +166,7 @@ def build_rating_v2_comparison_csv(
             where.append("album = :album")
             params["album"] = album
         sql = (
-            "SELECT " + ", ".join(_COLUMNS) + " FROM tracks WHERE "
+            "SELECT " + ", ".join(_DB_COLUMNS) + " FROM tracks WHERE "
             + " AND ".join(where)
             + " ORDER BY COALESCE(NULLIF(album_artist, ''), artist), album, disc_number, track_number"
         )
@@ -167,14 +179,20 @@ def build_rating_v2_comparison_csv(
         "Artist",
         "Album",
         "Track",
+        "Track ID",
+        "Disc #",
+        "Track #",
         "Current Stars",
+        "Proposed Stars (pre-gate)",
         "V2 Stars",
+        "Delta",
+        "Held By Confidence Gate",
+        "Rating Confidence",
         "V2 Base Stars",
         "V2 Demotion",
         "Catalogue Identity",
         "Catalogue Size",
         "Single Override",
-        "Delta",
         "Catalogue Percentile",
         "Album Percentile",
         "Album Tier",
@@ -196,18 +214,31 @@ def build_rating_v2_comparison_csv(
             get_value = lambda key, default=None: row[key] if key in row else default
         current = int(get_value("stars") or 0)
         v2 = int(get_value("v2_stars") or 0)
+        proposed = get_value("v2_proposed_stars")
+        if proposed is None:
+            proposed = v2
+        demotion = str(get_value("v2_demotion_reason") or "")
+        held = "yes" if demotion in {
+            "REVIEW_LOW_CONFIDENCE", "REVIEW_NO_MATERIAL_EVIDENCE",
+        } else ""
         writer.writerow([
             get_value("artist") or "",
             get_value("album") or "",
             get_value("title") or "",
+            get_value("id") or "",
+            get_value("disc_number") if get_value("disc_number") is not None else "",
+            get_value("track_number") if get_value("track_number") is not None else "",
             current,
+            proposed,
             v2,
+            v2 - current if current or v2 else 0,
+            held,
+            _num(get_value("rating_confidence")),
             get_value("v2_base_stars") or "",
-            get_value("v2_demotion_reason") or "",
+            demotion,
             get_value("v2_catalogue_identity") or "",
             get_value("v2_catalogue_size") or "",
             get_value("v2_single_override") or "",
-            v2 - current if current or v2 else 0,
             _pct(get_value("v2_catalogue_percentile")),
             _pct(get_value("v2_album_percentile")),
             get_value("v2_album_tier") or "",

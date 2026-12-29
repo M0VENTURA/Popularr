@@ -1152,6 +1152,7 @@ def run_rating_v2(
                 _previous = int(_row.get("stars") or 0)
                 if _previous <= 0:
                     continue
+                _result.pre_gate_stars = int(_result.stars)
                 _material = material_evidence_change(_row, _result)
                 _new, _reason = confidence_gate(
                     _previous,
@@ -1169,6 +1170,11 @@ def run_rating_v2(
                         _result.five_star_route = None
                         _result.five_star_slot_rank = None
                         _result.five_star_candidate = False
+                    elif not _result.five_star_route:
+                        # The engine proposed a lower star and cleared its route;
+                        # the gate restored the previous 5★. Name WHY the row is
+                        # still 5★ instead of leaving the comparison CSV blank.
+                        _result.five_star_route = f"PRESERVED_{_reason}"
                     confidence_held += 1
         except Exception as _gate_exc:  # pragma: no cover - defensive
             logger.warning("Rating confidence gate failed", error=str(_gate_exc))

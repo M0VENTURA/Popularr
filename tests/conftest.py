@@ -85,10 +85,15 @@ def _reset_single_verdict_cache():
 def _reset_rating_v2_preview_snapshot():
     """Keep the latest preview snapshot isolated between tests."""
     from services.popularity.rating_v2.report_service import clear_preview_snapshot
+    from services.enrichment.genre_playlist_resync_service import (
+        clear_preview_snapshot as clear_genre_preview_snapshot,
+    )
 
     clear_preview_snapshot()
+    clear_genre_preview_snapshot()
     yield
     clear_preview_snapshot()
+    clear_genre_preview_snapshot()
 
 
 @pytest.fixture(autouse=True)

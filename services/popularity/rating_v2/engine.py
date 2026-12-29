@@ -97,6 +97,8 @@ class RatingV2Result:
     diagnostic: str | None = None
     base_star: int = 0
     demotion_reason: str | None = None
+    #: Rating the engine proposed before the confidence/hysteresis gate ran.
+    pre_gate_stars: int | None = None
     catalogue_identity: str | None = None
     catalogue_size: int | None = None
     single_override: str | None = None
@@ -136,6 +138,7 @@ class RatingV2Result:
     def as_dict(self) -> dict[str, Any]:
         return {
             "v2_stars": self.stars,
+            "v2_proposed_stars": self.pre_gate_stars,
             "v2_base_stars": self.base_star or None,
             "v2_demotion_reason": self.demotion_reason,
             "v2_catalogue_identity": self.catalogue_identity,

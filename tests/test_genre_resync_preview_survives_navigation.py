@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import pathlib
 
+import pytest
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 CONFIG_JS = REPO_ROOT / "test_site" / "static" / "js" / "pages" / "config.js"
 SERVICE = REPO_ROOT / "services" / "enrichment" / "genre_playlist_resync_service.py"
@@ -52,12 +54,58 @@ class TestTheRestoreIsSafeBecauseApplyRecomputes:
         body = _src(SERVICE)
         assert "_genre_changes(dry_run=False" in body
 
-    def test_the_preview_result_is_persisted_on_the_progress_row(self):
+    def test_the_preview_result_is_persisted_as_a_snapshot(self):
         body = _src(SERVICE)
-        assert "result=result" in body, (
-            "the result rides on the progress row — that is what makes a "
-            "restore possible at all"
+        assert "write_preview_snapshot(result)" in body, (
+            "the full preview result must go to the compressed snapshot, not "
+            "the scan_states JSON column"
         )
+        assert "result=None if snapshot_saved else result" in body, (
+            "once the snapshot is written the progress row must stay small"
+        )
+
+    def test_the_status_endpoint_injects_the_preview_snapshot(self):
+        source = _src(REPO_ROOT / "routes" / "misc_routes.py")
+        start = source.index("def api_genre_playlist_resync_preview_status")
+        body = source[start:start + 1800]
+        assert "load_preview_snapshot()" in body
+        assert 'state["resync_result"] = snapshot' in body
+
+    def test_preview_snapshot_round_trip(self, tmp_path, monkeypatch):
+        import pytest
+        from services.enrichment import genre_playlist_resync_service as svc
+
+        monkeypatch.setenv("SCAN_STATE_DIR", str(tmp_path))
+        payload = {
+            "ok": True,
+            "dry_run": True,
+            "summary": {"playlists_touched": 2},
+            "genre_changes": {"tracks_detail": [{"track_id": "t1"}]},
+        }
+        svc.write_preview_snapshot(payload)
+        assert svc.load_preview_snapshot() == payload
+        svc.clear_preview_snapshot()
+        assert svc.load_preview_snapshot() is None
+
+    @pytest.mark.asyncio
+    async def test_preview_status_returns_snapshot_result(self, client, monkeypatch):
+        import services.scanning.scan_state as scan_state
+        from services.enrichment import genre_playlist_resync_service as svc
+
+        monkeypatch.setattr(
+            scan_state,
+            "read_progress_file",
+            lambda path: {"status": "complete", "is_running": False, "last_updated": "now"},
+        )
+        monkeypatch.setattr(
+            svc,
+            "load_preview_snapshot",
+            lambda: {"ok": True, "dry_run": True, "summary": {"playlists_touched": 1}},
+        )
+        response = await client.get("/api/genres/playlist-resync/preview/status")
+        assert response.status_code == 200
+        data = await response.get_json()
+        assert data["resync_result"]["summary"]["playlists_touched"] == 1
 
 
 class TestThePreviewIsRestoredOnReturn:

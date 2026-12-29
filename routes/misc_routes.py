@@ -2930,9 +2930,14 @@ def api_genre_playlist_resync_preview_status() -> Any:
         from services.scanning.scan_state import read_progress_file
         from services.enrichment.genre_playlist_resync_service import (
             PREVIEW_PROGRESS_FILE,
+            load_preview_snapshot,
         )
 
         state = read_progress_file(PREVIEW_PROGRESS_FILE) or {}
+        if state.get("status") == "complete" and not state.get("resync_result"):
+            snapshot = load_preview_snapshot()
+            if snapshot is not None:
+                state["resync_result"] = snapshot
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
     if not state:

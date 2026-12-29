@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import csv
+import io
+
 from sqlalchemy import text
 
 from services.popularity.rating_v2.config import get_rating_v2_config
@@ -69,6 +72,15 @@ def test_preview_writes_snapshot_but_not_diagnostics(db_session):
     assert "Current Stars" in csv_text
     assert "One" in csv_text
     assert ",5," in csv_text, "the preview snapshot still exposes V2 stars"
+    for header in (
+        "Track ID",
+        "Disc #",
+        "Track #",
+        "Proposed Stars (pre-gate)",
+        "Held By Confidence Gate",
+        "Rating Confidence",
+    ):
+        assert header in csv_text
 
 
 def test_preview_confidence_gate_matches_apply(db_session, monkeypatch):
@@ -135,6 +147,45 @@ def test_preview_reports_progress_stages(db_session):
     assert any("Loading scored tracks" in detail for _, detail in stages)
     assert any("rating catalogue" in detail for _, detail in stages)
     assert any("Writing V2 preview snapshot" in detail for _, detail in stages)
+
+
+def test_confidence_gate_held_five_star_keeps_a_route(db_session, monkeypatch):
+    from services.popularity.rating_v2 import service as v2_service
+    from services.popularity.rating_v2.engine import RatingV2Result
+    from services.popularity.rating_v2.report_service import load_preview_snapshot
+
+    _seed(db_session)
+    db_session.execute(text("UPDATE tracks SET stars = 5 WHERE id = 'v2a'"))
+    db_session.commit()
+
+    def _low_confidence(rows, cfg):
+        return {
+            r["track_id"]: RatingV2Result(
+                track_id=r["track_id"],
+                stars=1,
+                base_star=1,
+                rating_confidence=0.2,
+                reason="BASE_CURVE",
+            )
+            for r in rows
+        }
+
+    monkeypatch.setattr(v2_service, "rate_library", _low_confidence)
+    preview = run_rating_v2(apply=False, config=_cfg())
+    assert preview["confidence_held"] >= 1
+
+    snapshot = load_preview_snapshot() or []
+    target = next(r for r in snapshot if r.get("title") == "One")
+    assert target["v2_stars"] == 5, "the gate keeps the previous five-star rating"
+    assert target["v2_five_star_route"] == "PRESERVED_REVIEW_LOW_CONFIDENCE"
+    assert target["v2_proposed_stars"] == 1
+    assert target["rating_confidence"] == 0.2
+    csv_rows = list(csv.DictReader(io.StringIO(build_rating_v2_comparison_csv())))
+    csv_target = next(r for r in csv_rows if r["Track"] == "One")
+    assert csv_target["Proposed Stars (pre-gate)"] == "1"
+    assert csv_target["V2 Stars"] == "5"
+    assert csv_target["Held By Confidence Gate"] == "yes"
+    assert csv_target["Track ID"] == "v2a"
 
 
 def test_apply_writes_stars_and_keeps_diagnostics(db_session):
@@ -253,5 +304,6 @@ def test_report_contains_current_and_v2(db_session):
     csv_text = build_rating_v2_comparison_csv()
     assert "Current Stars" in csv_text
     assert "V2 Stars" in csv_text
-    assert "v2a" not in csv_text  # id is not a report column
+    assert "Track ID" in csv_text
+    assert "v2a" in csv_text  # Track ID disambiguates same-titled library rows
     assert "One" in csv_text

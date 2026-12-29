@@ -44,8 +44,12 @@ silent spinner.
 
 from __future__ import annotations
 
+import gzip
+import json
+import os
 import re
 from contextvars import ContextVar
+import threading
 import time
 import unicodedata
 from typing import Any
@@ -83,6 +87,7 @@ _PROGRESS_FILE = f"{SCAN_TYPE}_progress.json"
 #: the apply's state.
 PREVIEW_SCAN_TYPE = "genre_playlist_resync_preview"
 PREVIEW_PROGRESS_FILE = f"{PREVIEW_SCAN_TYPE}_progress.json"
+_PREVIEW_SNAPSHOT_FILE = "genre_playlist_resync_preview_snapshot.json.gz"
 
 #: Phrases the phases report. Short: they render in the dashboard's one-line
 #: status bar next to the percentage.
@@ -95,6 +100,53 @@ PHASE_DONE = "Complete"
 # ---------------------------------------------------------------------------
 # Progress plumbing
 # ---------------------------------------------------------------------------
+
+def preview_snapshot_path() -> str:
+    from helpers.config_helpers import get_state_directory
+
+    return os.path.join(get_state_directory(), _PREVIEW_SNAPSHOT_FILE)
+
+
+def write_preview_snapshot(result: dict[str, Any]) -> None:
+    """Atomically persist the full preview payload outside the database."""
+    path = preview_snapshot_path()
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with gzip.open(tmp_path, "wt", encoding="utf-8", compresslevel=1) as handle:
+            json.dump(result, handle, ensure_ascii=False, default=str)
+        os.replace(tmp_path, path)
+    finally:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+
+
+def load_preview_snapshot() -> dict[str, Any] | None:
+    path = preview_snapshot_path()
+    if not os.path.exists(path):
+        return None
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        return payload if isinstance(payload, dict) else None
+    except Exception as exc:
+        logger.warning("Genre/playlist preview snapshot unreadable", error=str(exc))
+        return None
+
+
+def clear_preview_snapshot() -> None:
+    try:
+        os.remove(preview_snapshot_path())
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.debug("Genre/playlist preview snapshot clear failed", error=str(exc))
+
 
 def _write_progress(
     *,
@@ -129,9 +181,10 @@ def _write_progress(
             "total_artists": int(total),
             "current_stage": phase,
             "current_item": detail,
+            # Explicitly overwrite even when None: this removes a large/old
+            # resync_result inherited from a previous run in extra_data.
+            "resync_result": result,
         }
-        if result is not None:
-            extra["resync_result"] = result
         if error:
             extra["error"] = error
         write_progress_with_current_artist(
@@ -739,6 +792,18 @@ def preview_genre_playlist_resync(
     }
 
     if report_progress:
+        # The full result can contain tens of thousands of changed tracks. It
+        # goes to an atomic snapshot file, not the scan_states JSON column; the
+        # status route injects it back into the response for the UI.
+        snapshot_saved = False
+        try:
+            write_preview_snapshot(result)
+            snapshot_saved = True
+        except Exception as exc:
+            logger.warning(
+                "Genre/playlist preview snapshot write failed — falling back to progress payload",
+                error=str(exc),
+            )
         # The full result rides on the row: this is how a poll-only client gets
         # the payload, since the originating request returned 202 long ago.
         _write_progress(
@@ -752,7 +817,7 @@ def preview_genre_playlist_resync(
                 f"{totals['playlists_touched']} playlist(s) would change"
             ),
             status="complete",
-            result=result,
+            result=None if snapshot_saved else result,
             scan_type=PREVIEW_SCAN_TYPE,
             progress_file=PREVIEW_PROGRESS_FILE,
         )
@@ -1231,6 +1296,7 @@ def apply_genre_playlist_resync(*, limit_tracks: int | None = None) -> dict[str,
             ),
             status="complete", result=result,
         )
+        clear_preview_snapshot()
         logger.info(
             "Genre/playlist resync complete",
             genres_changed=changed,
