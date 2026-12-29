@@ -2837,9 +2837,9 @@ def process_track(
                 _stored_score = float(effective_track.get("final_score") or effective_track.get("popularity") or 0)
                 score_data = {
                     "combined_score": _stored_score,
-                    "lastfm_score": float(effective_track.get("lastfm_score", 0)),
-                    "listenbrainz_score": float(effective_track.get("listenbrainz_score", 0)),
-                    "age_score": float(effective_track.get("age_score", 0)),
+                    "lastfm_score": float(effective_track.get("lastfm_score") or 0),
+                    "listenbrainz_score": float(effective_track.get("listenbrainz_score") or 0),
+                    "age_score": float(effective_track.get("age_score") or 0),
                 }
                 update_payload["_cached"] = True
                 # Prefer the PERSISTED pre-remap blend (migration 016).
@@ -4857,8 +4857,8 @@ def process_track(
         "popularity_score": _result_final_score,
         "final_score": _result_final_score,
         "_raw_combined": _ret_raw_combined,
-        "lastfm_score": float(score_data.get("lastfm_score", 0)),
-        "listenbrainz_score": float(score_data.get("listenbrainz_score", 0)),
+        "lastfm_score": float(score_data.get("lastfm_score") or 0),
+        "listenbrainz_score": float(score_data.get("listenbrainz_score") or 0),
         "is_single": _ret_is_single,
         "single_confidence": _ret_single_conf,
         "single_sources": _ret_single_srcs,
