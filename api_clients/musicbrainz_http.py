@@ -661,11 +661,16 @@ def _reset_transport_failures() -> None:
 
 
 def _reset_http_failures() -> None:
-    """A non-5xx response breaks the consecutive-5xx run."""
+    """A non-5xx response breaks the consecutive-5xx run.
+
+    The rolling window is deliberately NOT cleared here: a 4xx or other
+    non-5xx response is not evidence that MusicBrainz is healthy, and clearing
+    it let interleaved 404s erase the overload history before the breaker could
+    trip. The window clears only when the breaker actually opens.
+    """
     global _HTTP_FAILURES
     with _CIRCUIT_LOCK:
         _HTTP_FAILURES = 0
-        _HTTP_FAILURE_EVENTS.clear()
 
 
 def _record_transport_failure(

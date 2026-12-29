@@ -36,3 +36,26 @@ def test_duplicate_targeted_navidrome_scan_is_still_refused(monkeypatch):
         assert routes._launch_navidrome_guarded(lambda: None) is False
     finally:
         runtime_state.clear_runtime("navidrome")
+
+
+def test_targeted_imports_defer_while_rating_v2_is_running(monkeypatch):
+    import services.popularity.rating_v2.jobs as jobs
+    from services.scanning.pipelines import navidrome_targeted_pipeline as targeted
+
+    monkeypatch.setattr(jobs, "is_rating_v2_running", lambda: True)
+    resolved: list[str] = []
+    monkeypatch.setattr(
+        targeted,
+        "_resolve_artist_id",
+        lambda artist: resolved.append(artist) or "artist-id",
+    )
+    monkeypatch.setattr(targeted, "log_unified", lambda *a, **k: None)
+
+    artist_result = targeted.run_navidrome_artist_pipeline("Artist")
+    album_result = targeted.run_navidrome_album_pipeline("Artist", "Album")
+
+    assert artist_result["deferred"] is True
+    assert "Rating V2" in artist_result["reason"]
+    assert album_result["deferred"] is True
+    assert album_result["album"] == "Album"
+    assert resolved == [], "must defer before touching Navidrome"

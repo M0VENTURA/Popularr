@@ -299,7 +299,7 @@ def requeue_request(request_id: str) -> bool:
 
 def peek_next_pending() -> dict[str, Any] | None:
     try:
-        with db_session() as session:
+        with _queue_dispatcher_session() as session:
             row = session.execute(
                 text(
                     "SELECT request_id, priority, endpoint, params, timeout, status "

@@ -415,6 +415,53 @@ def test_rolling_5xx_window_opens_breaker_despite_interleaved_successes(
     )
 
 
+def test_rolling_5xx_window_is_not_cleared_by_404s(monkeypatch, tmp_path):
+    import contextlib
+
+    import httpx
+
+    mb, mp, path = _reset_breaker(monkeypatch, tmp_path)
+    path.write_text(json.dumps({"open_until": 0, "pid": 0}), encoding="utf-8")
+    monkeypatch.setattr(mb, "_strict_throttle", lambda: None)
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_AT", 0.0)
+    monkeypatch.setattr(mb, "_SHARED_BREAKER_CACHE_EPOCH", 0.0)
+
+    @contextlib.contextmanager
+    def _noop_scheduled_turn(*_args, **_kwargs):
+        yield
+
+    monkeypatch.setattr(mb, "_scheduled_turn", _noop_scheduled_turn)
+    threshold = int(mb._HTTP_FAILURE_WINDOW_THRESHOLD)
+    responses = [
+        httpx.Response(503),
+        httpx.Response(404),
+        httpx.Response(503),
+        httpx.Response(503),
+        httpx.Response(200, json={"artists": []}),
+        httpx.Response(503),
+        httpx.Response(503),
+    ]
+    assert sum(1 for r in responses if r.status_code == 503) == threshold
+    iterator = iter(responses)
+
+    class _Session:
+        def get(self, url, **_kwargs):
+            response = next(iterator)
+            response.request = httpx.Request("GET", url)
+            return response
+
+    client = mb.MusicBrainzHttpClient(http_session=_Session())
+    for index in range(len(responses)):
+        client.get(
+            "artist/",
+            params={"query": f'artist:"Adele {index}"', "fmt": "json"},
+        )
+
+    assert mb._CIRCUIT_OPEN_UNTIL > 0.0, (
+        "a 404 between 5xx responses must not erase the rolling overload window"
+    )
+
+
 def test_foreground_transport_failure_does_not_escalate_breaker(monkeypatch, tmp_path):
     import httpx
 

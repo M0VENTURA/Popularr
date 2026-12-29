@@ -72,6 +72,34 @@ def test_pending_requests_are_claimed_in_priority_order():
     assert repo.get_request("bg")["status"] == "pending"
 
 
+def test_peek_next_pending_uses_the_dedicated_dispatcher_session(monkeypatch):
+    import contextlib
+
+    class _Result:
+        def mappings(self):
+            return self
+
+        def first(self):
+            return {"request_id": "r1"}
+
+    class _Session:
+        def execute(self, *_args, **_kwargs):
+            return _Result()
+
+    @contextlib.contextmanager
+    def _dispatcher_session():
+        yield _Session()
+
+    monkeypatch.setattr(repo, "_queue_dispatcher_session", _dispatcher_session)
+
+    def _main_pool(*_args, **_kwargs):
+        raise AssertionError("peek_next_pending must not use the saturated main pool")
+
+    monkeypatch.setattr(repo, "db_session", _main_pool)
+
+    assert repo.peek_next_pending() == {"request_id": "r1"}
+
+
 def test_discovery_priority_4_waits_behind_scan_priority_3():
     from services.foreground_priority import PRIORITY_BACKGROUND_RELEASE_DISCOVERY
 

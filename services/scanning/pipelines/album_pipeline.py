@@ -175,6 +175,20 @@ def run_album_pipeline(
         log_unified(f"💿 Album scan pipeline started for: {album_display}")
         _progress("Navidrome import", 1)
 
+        try:
+            from services.popularity.rating_v2.jobs import is_rating_v2_running
+
+            if is_rating_v2_running():
+                _final_status = "deferred"
+                _final_message = "Rating V2 job is running — Navidrome import deferred"
+                log_unified(
+                    f"Navidrome Import - skipped for '{album_display}': "
+                    f"{_final_message}"
+                )
+                return
+        except Exception:
+            pass
+
         artist_id = lookup_artist_id(artist_name)
 
         if not artist_id:

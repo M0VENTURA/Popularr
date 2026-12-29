@@ -17,6 +17,32 @@ from helpers.logging_config import log_unified
 from services.scanning.navidrome_import import scan_artist_to_db
 
 
+def _rating_v2_running() -> bool:
+    try:
+        from services.popularity.rating_v2.jobs import is_rating_v2_running
+
+        return bool(is_rating_v2_running())
+    except Exception:
+        return False
+
+
+def _deferred_for_rating_v2(*, artist: str, album: str | None = None) -> dict[str, Any] | None:
+    if not _rating_v2_running():
+        return None
+    label = f"{artist} - {album}" if album else artist
+    reason = "Rating V2 job is running — Navidrome import deferred"
+    log_unified(f"Navidrome Import - skipped for '{label}': {reason}")
+    payload: dict[str, Any] = {
+        "success": False,
+        "deferred": True,
+        "reason": reason,
+        "artist": artist,
+    }
+    if album is not None:
+        payload["album"] = album
+    return payload
+
+
 def _resolve_artist_id(artist: str) -> str | None:
     """Resolve a Navidrome artist id, falling back to the live Navidrome index.
 
@@ -49,6 +75,9 @@ def run_navidrome_artist_pipeline(
     """
     Run Navidrome import for a single artist.
     """
+    deferred = _deferred_for_rating_v2(artist=artist)
+    if deferred is not None:
+        return deferred
     artist_id = _resolve_artist_id(artist)
 
     if not artist_id:
@@ -96,6 +125,9 @@ def run_navidrome_album_pipeline(
     """
     Run Navidrome import for a specific album.
     """
+    deferred = _deferred_for_rating_v2(artist=artist, album=album)
+    if deferred is not None:
+        return deferred
     artist_id = _resolve_artist_id(artist)
 
     if not artist_id:

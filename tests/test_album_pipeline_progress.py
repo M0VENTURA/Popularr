@@ -104,3 +104,23 @@ def test_an_exception_clears_the_running_row(calls, monkeypatch):
     assert final["running"] is False
     assert final["extra"]["status"] == "error"
     assert "import exploded" in final["extra"]["message"]
+
+
+def test_album_scan_defers_its_import_while_rating_v2_is_running(calls, monkeypatch):
+    import services.popularity.rating_v2.jobs as jobs
+
+    monkeypatch.setattr(jobs, "is_rating_v2_running", lambda: True)
+    imported: list[tuple] = []
+    monkeypatch.setattr(
+        ap,
+        "scan_artist_to_db",
+        lambda *args, **kwargs: imported.append((args, kwargs)) or {"success": True},
+    )
+
+    ap.run_album_pipeline("Artist", "Album")
+
+    assert imported == []
+    final = calls[-1]
+    assert final["running"] is False
+    assert final["extra"]["status"] == "deferred"
+    assert "Rating V2" in final["extra"]["message"]
