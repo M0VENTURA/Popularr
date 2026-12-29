@@ -71,6 +71,144 @@ class TestLiveOnlyAlbumCurve:
         assert "DEEP_CUT_2" not in results["3"].reason
 
 
+def _live_coverage_cfg():
+    return get_rating_v2_config(
+        {
+            "rating_v2": {
+                "coverage": {
+                    "artist_min": 0.70,
+                    "album_min": 0.70,
+                    "album_tracks_min": 3,
+                    "minimum_catalogue_tracks": 1,
+                },
+                "age_normalisation": {"enabled": False},
+            }
+        }
+    )
+
+
+class TestLiveAlbumCoverage:
+    def _album_rows(self):
+        live = {
+            "album": "The Last Tour on Earth",
+            "artist": "Marilyn Manson",
+            "album_artist": "Marilyn Manson",
+            "is_live": 1,
+            "album_context_live": 1,
+            "musicbrainz_albumtype": "album+live",
+        }
+        rows = [
+            _row(
+                f"signal-{i}",
+                title=f"Plain Live Title {i}",
+                listens=100_000 - i * 25_000,
+                users=10_000 - i * 2_500,
+                recording_mbid=f"live-rec-{i}",
+                stars=5,
+                **live,
+            )
+            for i in range(4)
+        ]
+        rows.append(
+            _row(
+                "missing",
+                title="Zero LB Live Title",
+                listens=0,
+                users=0,
+                recording_mbid="live-rec-missing",
+                stars=4,
+                **live,
+            )
+        )
+        rows.append(
+            _row(
+                "user",
+                title="User Rated Live Title",
+                listens=0,
+                users=0,
+                recording_mbid="live-rec-user",
+                stars=4,
+                rating_source="user",
+                **live,
+            )
+        )
+        return rows
+
+    def test_low_coverage_live_album_rerates_instead_of_preserving_stale_stars(self):
+        rows = self._album_rows()
+        results = rate_library(rows, _live_coverage_cfg())
+
+        signal_result = results["signal-0"]
+        assert not signal_result.preserved
+        assert signal_result.diagnostic != "LOW_LB_COVERAGE"
+        assert signal_result.stars < 5
+
+        signal_low = results["signal-3"]
+        assert not signal_low.preserved
+        assert "LIVE_ALBUM_LOW_COVERAGE_RERATE" in signal_low.reason
+
+        # Missing LB must not retain a stale pre-live 4★ on a live album.
+        missing = results["missing"]
+        assert missing.stars == 1
+        assert "LIVE_ALBUM_NO_LB_FLOOR" in missing.reason
+        assert not missing.preserved
+
+        # A genuine user rating stays protected.
+        assert results["user"].preserved
+        assert results["user"].stars == 4
+
+    def test_plain_live_titles_do_not_inherit_studio_catalogue_percentiles(self):
+        live = {
+            "album": "The Last Tour on Earth",
+            "artist": "Marilyn Manson",
+            "album_artist": "Marilyn Manson",
+            "is_live": 1,
+            "album_context_live": 1,
+            "musicbrainz_albumtype": "album+live",
+        }
+        rows = [
+            _row(
+                f"live-{i}",
+                title=f"Plain Live Title {i}",
+                listens=10 - i,
+                users=2,
+                recording_mbid=f"live-rec-{i}",
+                **live,
+            )
+            for i in range(5)
+        ]
+        # The same song as a very popular studio recording in the catalogue.
+        rows.append(
+            _row(
+                "studio",
+                title="Plain Live Title 0",
+                listens=500_000,
+                users=50_000,
+                album="Studio Album",
+                artist="Marilyn Manson",
+                album_artist="Marilyn Manson",
+                recording_mbid="studio-rec-0",
+            )
+        )
+        cfg = get_rating_v2_config(
+            {
+                "rating_v2": {
+                    "coverage": {
+                        "artist_min": 0.0,
+                        "album_min": 0.0,
+                        "album_tracks_min": 1,
+                        "minimum_catalogue_tracks": 1,
+                    },
+                    "age_normalisation": {"enabled": False},
+                }
+            }
+        )
+        results = rate_library(rows, cfg)
+        assert results["studio"].catalogue_percentile == 1.0
+        assert results["live-0"].catalogue_percentile < results["studio"].catalogue_percentile
+        assert "CATALOGUE_STANDOUT" not in results["live-0"].reason
+
+
 class TestStaleFiveStarRoutes:
     def test_a_live_track_capped_to_four_has_no_five_star_route(self):
         rows = [

@@ -499,6 +499,21 @@ def canonical_key(row: Mapping[str, Any]) -> tuple[str, str]:
     return artist, canonical_title(str(_get(row, "title") or ""))
 
 
+def _catalogue_version_title(row: Mapping[str, Any]) -> tuple[str, str]:
+    """Title + version for catalogue identity.
+
+    A live album routinely ships plainly titled tracks ("Enter Sandman") whose
+    only version evidence is ``is_live`` / ``album_context_live``. Keying the
+    catalogue by title alone let those rows collide with the studio song, so
+    they inherited the studio recording's catalogue percentile instead of being
+    ranked from their own signal.
+    """
+    return (
+        canonical_title(str(_get(row, "title") or "")),
+        version_kind(row) or "",
+    )
+
+
 def album_key(row: Mapping[str, Any]) -> tuple[str, str]:
     release = str(
         _get(row, "musicbrainz_albumid")
@@ -526,6 +541,64 @@ def _canonical_preference(row: Mapping[str, Any]) -> tuple[Any, ...]:
 
 def choose_canonical(rows: Iterable[Mapping[str, Any]]) -> Mapping[str, Any]:
     return min(rows, key=_canonical_preference)
+
+
+_ALBUM_TYPE_FIELDS = (
+    "musicbrainz_albumtype",
+    "musicbrainz_album_type",
+    "spotify_album_type",
+    "releasetype",
+    "detected_album_type",
+    "album_type",
+)
+
+
+def _album_is_live_album(rows: list[Mapping[str, Any]]) -> bool:
+    """True when this album group is a live release, not just a live cut.
+
+    Reuses the central ``is_live_album_context`` rule: an explicit live album
+    type wins, otherwise at least 60% of the album's rows must be live. Live
+    albums routinely have low ListenBrainz coverage, so V2 must not treat that
+    coverage gap as a reason to keep pre-live/stale stars.
+    """
+    if not rows:
+        return False
+    type_text = " ".join(
+        sorted(
+            {
+                str(_get(row, field) or "").strip().casefold()
+                for row in rows
+                for field in _ALBUM_TYPE_FIELDS
+                if str(_get(row, field) or "").strip()
+            }
+        )
+    )
+    try:
+        from services.popularity.popularity_math import (
+            LIVE_ALBUM_TRACK_FRACTION,
+            is_live_album_context,
+        )
+
+        return is_live_album_context(
+            rows,
+            album_type=type_text,
+            fraction=LIVE_ALBUM_TRACK_FRACTION,
+        )
+    except Exception:
+        if "live" in type_text:
+            return True
+        live_count = sum(
+            1 for row in rows
+            if _flag(row, "is_live") or _flag(row, "album_context_live")
+        )
+        return live_count >= math.ceil(len(rows) * 0.6)
+
+
+def _is_user_manual_rating(row: Mapping[str, Any]) -> bool:
+    return (
+        str(_get(row, "rating_source") or "").strip().casefold() == "user"
+        or str(_get(row, "single_confidence") or "").strip().casefold() == "user"
+    )
 
 
 def _album_is_compilation(rows: list[Mapping[str, Any]]) -> bool:
@@ -1043,8 +1116,8 @@ def rate_library(
             continue
         if is_various_artists_album(row, cfg):
             continue
-        artist_groups[catalogue_artist(row, cfg).casefold()][canonical_key(row)].append(row)
-    # ⭐ GROUP BY (CATALOGUE ARTIST, TITLE) BEFORE CHOOSING THE CANONICAL ROW.
+        artist_groups[catalogue_artist(row, cfg).casefold()][_catalogue_version_title(row)].append(row)
+    # ⭐ GROUP BY (CATALOGUE ARTIST, TITLE, VERSION) BEFORE CHOOSING THE CANONICAL ROW.
     #
     # The inner keys carry the TRACK artist (``canonical_key(row)``), so a live
     # or collaboration copy with a different credit but the same album artist
@@ -1054,12 +1127,13 @@ def rate_library(
     # rows are credited "Metallica & San Francisco Symphony" with album_artist
     # "Metallica" and plain titles). Merging all candidates for the catalogue
     # title means ``choose_canonical`` compares them together and picks the
-    # studio copy.
-    _catalogue_candidates: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    # studio copy; the version component keeps plain-titled live tracks from
+    # inheriting that studio copy's percentile.
+    _catalogue_candidates: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for artist, keys in artist_groups.items():
-        for key, candidates in keys.items():
-            _catalogue_candidates[(artist, key[1])].extend(candidates)
-    canonical_rows: dict[tuple[str, str], dict[str, Any]] = {
+        for (_title, _kind), candidates in keys.items():
+            _catalogue_candidates[(artist, _title, _kind)].extend(candidates)
+    canonical_rows: dict[tuple[str, str, str], dict[str, Any]] = {
         key: choose_canonical(candidates)
         for key, candidates in _catalogue_candidates.items()
     }
@@ -1143,7 +1217,7 @@ def rate_library(
     catalogue_size_by_artist: dict[str, int] = {}
     artist_population: dict[str, list[float]] = {}
     _canonical_by_artist: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for (artist, _title), row in canonical_rows.items():
+    for (artist, _title, _kind), row in canonical_rows.items():
         _canonical_by_artist[artist].append(row)
     for artist, canonical in _canonical_by_artist.items():
         values = [
@@ -1165,7 +1239,8 @@ def rate_library(
     # Every copy of a canonical recording shares the catalogue position.
     for row in prepared:
         _artist_key = catalogue_artist(row, cfg).casefold()
-        canonical = canonical_rows.get((_artist_key, canonical_key(row)[1]))
+        _title_key, _kind_key = _catalogue_version_title(row)
+        canonical = canonical_rows.get((_artist_key, _title_key, _kind_key))
         cid = track_id(canonical) if canonical else ""
         if cid in catalogue_pct:
             # Thresholds use the MEASURED percentile (the 0.90/0.60 cut points
@@ -1238,6 +1313,7 @@ def rate_library(
         album_meta[key] = {
             "core_count": len(core),
             "is_compilation": is_comp,
+            "is_live_album": _album_is_live_album(group),
             "single_artist_compilation": _single_artist_comp,
             "ranked": ranked,
             "strength": strength,
@@ -1284,6 +1360,7 @@ def rate_library(
                 (
                     track_artist(row).casefold(),
                     canonical_title(str(_get(row, "title") or "")),
+                    version_kind(row) or "",
                 )
             )
             if (
@@ -1520,8 +1597,34 @@ def rate_library(
             and album_cov >= coverage_cfg["album_min"]
             and album_totals[key] >= coverage_cfg["album_tracks_min"]
         )
+        _live_album = bool(meta.get("is_live_album"))
         if signal is None:
             diagnostic = "LB_VERSION_COLLISION" if row.get("_v2_collision") else "NO_LB_DATA"
+            if _live_album and not _is_user_manual_rating(row):
+                # A live album's coverage gap must not preserve the stale stars
+                # that predate live-album classification. Fill from whatever
+                # fallback evidence exists, capped at 3★ for missing LB; with
+                # none at all, treat the unknown recording as 1★ rather than
+                # carrying forward an old zero-LB 4★.
+                result = _preserved(row, diagnostic, diagnostic, None)
+                result.stars = 0
+                result.coverage_ok = coverage_ok
+                _fill_unrated_preserved(
+                    result,
+                    row,
+                    cfg,
+                    _va_population,
+                    _fallback_scores,
+                    _fallback_listeners,
+                    catalogue_too_small,
+                )
+                if result.stars <= 0:
+                    result.stars = 1
+                    result.base_star = 1
+                    result.preserved = False
+                    result.tokens.append("LIVE_ALBUM_NO_LB_FLOOR")
+                results[rid] = result
+                continue
             result = _preserved(row, diagnostic, diagnostic, None)
             result.coverage_ok = coverage_ok
             _fill_unrated_preserved(
@@ -1535,7 +1638,11 @@ def rate_library(
             )
             results[rid] = result
             continue
-        if not coverage_ok and coverage_cfg["preserve_existing_below_coverage"]:
+        if (
+            not coverage_ok
+            and coverage_cfg["preserve_existing_below_coverage"]
+            and not _live_album
+        ):
             result = _preserved(
                 row, "LOW_LB_COVERAGE", "LOW_LB_COVERAGE", float(signal)
             )
@@ -1562,10 +1669,7 @@ def rate_library(
             #     inferred it from a file/Navidrome rating, which is not provenance.
             #   * any other frozen row is a LEGACY_POPULARR_RATING — migrated when
             #     ``legacy_frozen.migrate`` is on (the default now).
-            _user_manual = (
-                str(_get(row, "rating_source") or "").strip().casefold() == "user"
-                or str(_get(row, "single_confidence") or "").strip().casefold() == "user"
-            )
+            _user_manual = _is_user_manual_rating(row)
             if _user_manual:
                 results[rid] = _preserved(row, "USER_MANUAL_RATING", "", float(signal))
                 results[rid].coverage_ok = True
@@ -1621,6 +1725,8 @@ def rate_library(
         result.tokens.append("BASE_CURVE")
         if catalogue_too_small:
             result.tokens.append("INSUFFICIENT_CATALOGUE")
+        if _live_album and not coverage_ok:
+            row["_v2_live_album_low_coverage"] = True
         if row.get("_v2_legacy_frozen"):
             result.tokens.append("LEGACY_FROZEN_MIGRATED")
         results[rid] = result
@@ -2291,6 +2397,16 @@ def rate_library(
             # "N rows would be migrated" before anything is applied.
             if not result.diagnostic:
                 result.diagnostic = "LEGACY_FROZEN_MIGRATED"
+
+    for row in prepared:
+        result = results.get(track_id(row))
+        if (
+            result is not None
+            and row.get("_v2_live_album_low_coverage")
+            and not result.preserved
+            and "LIVE_ALBUM_LOW_COVERAGE_RERATE" not in result.tokens
+        ):
+            result.tokens.append("LIVE_ALBUM_LOW_COVERAGE_RERATE")
 
     for result in results.values():
         result.reason = _result_tokens(result)
