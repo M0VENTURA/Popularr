@@ -96,18 +96,46 @@ def get_cached_missing_releases(artist: str) -> tuple[dict[str, Any], int]:
             return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
 
         with db_session() as session:
-            # Library album titles for this artist (normalised).
-            lib_albums = {
-                _norm(str(r[0] or ""))
-                for r in session.execute(
+            # Library album titles, release-group ids and subtitles for this
+            # artist. Same-title releases (the self-titled albums) are distinct
+            # when their release-group identity / subtitle differs.
+            lib_rgids: set[str] = set()
+            lib_album_subs: dict[str, set[str]] = {}
+            try:
+                lib_rows = session.execute(
                     text("""
-                        SELECT DISTINCT album FROM tracks
+                        SELECT album, musicbrainz_releasegroupid,
+                               release_group_disambiguation, albumversion, release_title
+                        FROM tracks
                         WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist
                     """),
                     {"artist": artist},
                 ).fetchall() or []
-                if r[0]
-            }
+                lib_albums = set()
+                for row in lib_rows:
+                    if row[0]:
+                        norm_title = _norm(str(row[0]))
+                        if norm_title:
+                            lib_albums.add(norm_title)
+                            rgid = str(row[1] or "").strip()
+                            if rgid:
+                                lib_rgids.add(rgid)
+                            for raw_sub in (row[2], row[3], row[4]):
+                                sub = _norm(str(raw_sub or ""))
+                                if sub and sub != norm_title:
+                                    lib_album_subs.setdefault(norm_title, set()).add(sub)
+            except Exception:
+                lib_albums = {
+                    _norm(str(r[0] or ""))
+                    for r in session.execute(
+                        text("""
+                            SELECT DISTINCT album FROM tracks
+                            WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist
+                        """),
+                        {"artist": artist},
+                    ).fetchall() or []
+                    if r[0]
+                }
 
             # Library TRACK titles — a SINGLE whose track is already on an
             # owned album is not missing (e.g. "Queen Dies" when the album
@@ -129,8 +157,8 @@ def get_cached_missing_releases(artist: str) -> tuple[dict[str, Any], int]:
 
             result = session.execute(
                 text("""
-                    SELECT release_id, title, primary_type, first_release_date,
-                           cover_art_url, category, last_checked
+                    SELECT release_id, title, disambiguation, primary_type,
+                           first_release_date, cover_art_url, category, last_checked
                     FROM missing_releases
                     WHERE artist = :artist
                     ORDER BY first_release_date DESC
@@ -143,13 +171,23 @@ def get_cached_missing_releases(artist: str) -> tuple[dict[str, Any], int]:
             still_missing = []
             for r in rows:
                 title_norm = _norm(str(r.get("title") or ""))
+                release_id = str(r.get("release_id") or "").strip()
+                disambig_norm = _norm(str(r.get("disambiguation") or ""))
                 category = str(r.get("category") or "")
                 covered_by_library_track = (
                     category.lower() == "single"
                     and title_norm
                     and title_norm in lib_track_titles
                 )
-                if (title_norm and title_norm in lib_albums) or covered_by_library_track:
+                covered_by_album = False
+                if release_id and release_id in lib_rgids:
+                    covered_by_album = True
+                elif title_norm in lib_albums:
+                    if disambig_norm and lib_album_subs.get(title_norm):
+                        covered_by_album = disambig_norm in lib_album_subs[title_norm]
+                    elif not disambig_norm:
+                        covered_by_album = True
+                if covered_by_album or covered_by_library_track:
                     try:
                         session.execute(
                             text("DELETE FROM missing_releases WHERE release_id = :rid AND artist = :artist"),
@@ -166,6 +204,7 @@ def get_cached_missing_releases(artist: str) -> tuple[dict[str, Any], int]:
                 {
                     "id": r.get("release_id", ""),
                     "title": r.get("title", ""),
+                    "disambiguation": r.get("disambiguation", ""),
                     "primary_type": r.get("primary_type", "Album"),
                     "first_release_date": str(r.get("first_release_date", "")),
                     "cover_art_url": r.get("cover_art_url", ""),

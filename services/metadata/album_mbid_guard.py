@@ -448,7 +448,13 @@ def resolve_mbid_text(mbid: str = "", rg_mbid: str = "") -> dict[str, str]:
             title = group.get("title") or release.get("title") or ""
             artist = _artist_credit_name(release.get("artist-credit") or [])
             if title:
-                return {"title": str(title), "artist": artist, "kind": "release"}
+                return {
+                    "title": str(title),
+                    "artist": artist,
+                    "kind": "release",
+                    "release_group_mbid": str(group.get("id") or ""),
+                    "disambiguation": str(group.get("disambiguation") or "").strip(),
+                }
         except Exception as exc:
             logger.debug("[MB-GUARD] release lookup failed", mbid=mbid, error=str(exc))
 
@@ -461,6 +467,8 @@ def resolve_mbid_text(mbid: str = "", rg_mbid: str = "") -> dict[str, str]:
                     "title": str(title),
                     "artist": _artist_credit_name(group.get("artist-credit") or []),
                     "kind": "release-group",
+                    "release_group_mbid": str(group.get("id") or rg_mbid),
+                    "disambiguation": str(group.get("disambiguation") or "").strip(),
                 }
         except Exception as exc:
             logger.debug("[MB-GUARD] release-group lookup failed", rg_mbid=rg_mbid, error=str(exc))

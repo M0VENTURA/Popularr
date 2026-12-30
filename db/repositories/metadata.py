@@ -279,7 +279,8 @@ def update_track_genres(
 
 def update_album_mbid_fields(conn: Any = None, artist: str = "", album: str = "",
                               mbid: str | None = None, rg_mbid: str | None = None,
-                              cover_url: str | None = None) -> int:
+                              cover_url: str | None = None,
+                              release_group_disambiguation: str | None = None) -> int:
     with db_session() as session:
         updates = []
         params: dict[str, Any] = {"artist": artist, "album": album}
@@ -295,6 +296,12 @@ def update_album_mbid_fields(conn: Any = None, artist: str = "", album: str = ""
         if cover_url:
             updates.append("cover_art_url = :cover_url")
             params["cover_url"] = cover_url
+
+        if release_group_disambiguation is not None:
+            updates.append("release_group_disambiguation = :rg_disambiguation")
+            params["rg_disambiguation"] = (
+                str(release_group_disambiguation).strip() or None
+            )
 
         if not updates:
             return 0

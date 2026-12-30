@@ -26,6 +26,7 @@ from collections.abc import Iterable, Mapping
 from datetime import date
 from typing import Any
 
+from helpers.album_titles import album_display_title
 from helpers.normalization_service import normalize_title_for_lookup
 from services.catalog.release_categories import (
     UPCOMING_KEY,
@@ -58,6 +59,8 @@ def build_missing_and_upcoming_entries(
     missing_rows: Iterable[Mapping[str, Any]] = (),
     upcoming_rows: Iterable[Mapping[str, Any]] = (),
     owned_titles: Iterable[str] = (),
+    owned_release_ids: Iterable[str] = (),
+    owned_album_subtitles: Mapping[str, Iterable[str]] | None = None,
     today: date | None = None,
 ) -> list[dict[str, Any]]:
     """Release entries for the artist page, missing + upcoming merged.
@@ -93,8 +96,33 @@ def build_missing_and_upcoming_entries(
         key = normalize_title_for_lookup(str(title or ""))
         if key:
             seen.add(key)
+    owned_ids = {
+        str(value or "").strip()
+        for value in owned_release_ids
+        if str(value or "").strip()
+    }
+    owned_subs: dict[str, set[str]] = {}
+    for title, subtitles in (owned_album_subtitles or {}).items():
+        title_key = normalize_title_for_lookup(str(title or ""))
+        if not title_key:
+            continue
+        for subtitle in subtitles or ():
+            sub_key = normalize_title_for_lookup(str(subtitle or ""))
+            if sub_key:
+                owned_subs.setdefault(title_key, set()).add(sub_key)
+
+    def _is_owned(title_key: str, disambiguation_key: str, release_id: str) -> bool:
+        if release_id and release_id in owned_ids:
+            return True
+        if title_key not in seen:
+            return False
+        if disambiguation_key:
+            return disambiguation_key in (owned_subs.get(title_key) or set())
+        return True
 
     entries: list[dict[str, Any]] = []
+    seen_titles: set[str] = set()
+    seen_identity_keys: set[str] = set()
 
     # ── Cached missing releases (authoritative: art, id, category) ──────────
     for row in missing_rows or ():
@@ -102,9 +130,20 @@ def build_missing_and_upcoming_entries(
         if not title:
             continue
         key = normalize_title_for_lookup(title)
-        if not key or key in seen:
+        if not key:
             continue
-        seen.add(key)
+        disambiguation = str(row.get("disambiguation") or "").strip()
+        disambiguation_key = normalize_title_for_lookup(disambiguation)
+        release_id = str(row.get("release_id") or "")
+        if _is_owned(key, disambiguation_key, release_id):
+            continue
+        identity_key = release_id or f"{key}|{disambiguation_key}"
+        if identity_key in seen_identity_keys:
+            continue
+        if not disambiguation_key and key in seen_titles:
+            continue
+        seen_identity_keys.add(identity_key)
+        seen_titles.add(key)
 
         first_release = str(row.get("first_release_date") or "")
         is_upcoming = is_upcoming_date(first_release, today=today)
@@ -126,6 +165,9 @@ def build_missing_and_upcoming_entries(
         entries.append({
             "album": title,
             "title": title,
+            "disambiguation": disambiguation,
+            "release_group_disambiguation": disambiguation,
+            "album_display_title": album_display_title(title, disambiguation),
             "album_year": _year_of(first_release) or _as_int(row.get("release_year")),
             "track_count": 0,
             "avg_stars": None,
@@ -134,7 +176,7 @@ def build_missing_and_upcoming_entries(
             "is_upcoming": is_upcoming,
             "first_release_date": first_release,
             "cover_art_url": row.get("cover_art_url") or "",
-            "release_id": str(row.get("release_id") or ""),
+            "release_id": release_id,
             "_category": category,
         })
 
@@ -144,9 +186,21 @@ def build_missing_and_upcoming_entries(
         if not title:
             continue
         key = normalize_title_for_lookup(title)
+        release_id = str(row.get("release_group_mbid") or "")
+        if _is_owned(key, "", release_id):
+            # Existing behaviour: an upcoming row with no disambiguation is
+            # considered covered once the same title is already owned, unless
+            # its explicit release-group id proves a different release.
+            if not (
+                release_id
+                and release_id not in owned_ids
+                and owned_album_subtitles is not None
+                and key in seen
+            ):
+                continue
         # Rule 5: already rendered from the cached missing list, or already
         # owned. Either way it must not appear twice.
-        if not key or key in seen:
+        if not key or key in seen_titles:
             continue
 
         release_date = str(row.get("release_date") or "").strip()
@@ -158,6 +212,7 @@ def build_missing_and_upcoming_entries(
             continue
 
         seen.add(key)
+        seen_titles.add(key)
         entries.append({
             "album": title,
             "title": title,
@@ -171,7 +226,7 @@ def build_missing_and_upcoming_entries(
             # The upcoming pipeline stores no art, and inventing a URL here
             # would request a file that does not exist.
             "cover_art_url": "",
-            "release_id": str(row.get("release_group_mbid") or ""),
+            "release_id": release_id,
             "_category": UPCOMING_KEY,
         })
 

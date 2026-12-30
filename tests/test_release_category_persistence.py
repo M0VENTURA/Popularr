@@ -120,7 +120,8 @@ def release_cache_db(tmp_path):
                 release_id TEXT,
                 year INTEGER,
                 is_promo BOOLEAN DEFAULT FALSE,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                disambiguation TEXT
             )
         """))
         conn.execute(text("""
@@ -129,6 +130,7 @@ def release_cache_db(tmp_path):
                 artist TEXT NOT NULL,
                 release_id TEXT NOT NULL,
                 title TEXT,
+                disambiguation TEXT,
                 primary_type TEXT,
                 first_release_date TEXT,
                 cover_art_url TEXT,

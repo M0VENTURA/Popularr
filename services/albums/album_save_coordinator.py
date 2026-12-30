@@ -221,6 +221,8 @@ def fetch_album_mb_backfill(
         "albumstatus": release_values.get("releasestatus") or "",
         "releasecountry": release_values.get("releasecountry") or "",
         "originalyear": release_values.get("originalyear") or "",
+        "release_group_mbid": "",
+        "release_group_disambiguation": "",
         "track_map": {},
     }
     if not album_mbid:
@@ -234,6 +236,12 @@ def fetch_album_mb_backfill(
         mb_release = fetch_musicbrainz_release_metadata(album_mbid)
         if not mb_release:
             return out
+        out["release_group_disambiguation"] = str(
+            mb_release.get("release_group_disambiguation") or ""
+        ).strip()
+        out["release_group_mbid"] = str(
+            mb_release.get("release_group_mbid") or ""
+        ).strip()
 
         # Re-fetch the raw release for artist-credit MBIDs (the metadata helper
         # returns display names only).
@@ -252,6 +260,10 @@ def fetch_album_mb_backfill(
                     ((raw.get("release-group") or {}).get("primary-type") or "")
                     or album_type
                 )
+            if not out["release_group_disambiguation"]:
+                out["release_group_disambiguation"] = str(
+                    ((raw.get("release-group") or {}).get("disambiguation") or "")
+                ).strip()
             if not out["albumstatus"]:
                 out["albumstatus"] = str(raw.get("status") or "")
             if not out["releasecountry"]:
@@ -396,6 +408,7 @@ class AlbumSaveCoordinator:
         _mb_albumstatus = context.release_values.get("releasestatus") or ""
         _mb_releasecountry = context.release_values.get("releasecountry") or ""
         _mb_originalyear = context.release_values.get("originalyear") or ""
+        _mb_rg_disambiguation: str | None = None
         # recording_mbid → {writer, is_cover, original_cover_artist,
         # musicbrainz_genres, work_mbid} — used to update covers + writers on
         # every track of the album when saving from the release picker.
@@ -417,12 +430,28 @@ class AlbumSaveCoordinator:
         # dropped, so nothing is left half-written. Losing it costs only the
         # additive enrichment — the form already carries the album-level
         # fields, and a later save or scan fills the rest.
+        _prev_rgs = {
+            str(
+                t.get("musicbrainz_releasegroupid")
+                or t.get("musicbrainz_release_group_id")
+                or ""
+            ).strip()
+            for t in context.tracks
+        }
+        _prev_rg = next((rg for rg in sorted(_prev_rgs) if rg), "")
+        _release_group_changed = bool(
+            context.album_rg_mbid
+            and context.album_rg_mbid.strip() != _prev_rg
+        )
         _prev_mbids = {
             str(t.get("musicbrainz_album_mbid") or "").strip()
             for t in context.tracks
         }
         _prev_mbid = next((m for m in sorted(_prev_mbids) if m), "")
-        if context.album_mbid and context.album_mbid != _prev_mbid:
+        _release_changed = bool(context.album_mbid and context.album_mbid != _prev_mbid)
+        if _release_group_changed or _release_changed:
+            _mb_rg_disambiguation = ""
+        if _release_changed:
             _mb_started = time.monotonic()
             try:
                 _back = await asyncio.wait_for(
@@ -447,6 +476,13 @@ class AlbumSaveCoordinator:
             _mb_releasecountry = _back.get("releasecountry") or _mb_releasecountry
             _mb_originalyear = _back.get("originalyear") or _mb_originalyear
             _mb_track_map = _back.get("track_map") or _mb_track_map
+            if "release_group_disambiguation" in _back:
+                _mb_rg_disambiguation = str(
+                    _back.get("release_group_disambiguation") or ""
+                ).strip()
+            _back_rg = str(_back.get("release_group_mbid") or "").strip()
+            if _back_rg and not _release_group_changed and _back_rg != _prev_rg:
+                _release_group_changed = True
 
         outcome.mb_albumartist_mbid = _mb_albumartist_mbid
         outcome.mb_albumtype = _mb_albumtype
@@ -465,6 +501,8 @@ class AlbumSaveCoordinator:
             mb_releasecountry=_mb_releasecountry,
             mb_originalyear=_mb_originalyear,
             mb_track_map=_mb_track_map,
+            release_group_changed=_release_group_changed,
+            mb_release_group_disambiguation=_mb_rg_disambiguation,
         )
 
         _write_loop_started = time.monotonic()

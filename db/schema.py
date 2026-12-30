@@ -279,7 +279,8 @@ TABLES_TO_ENSURE: dict[str, str] = {
             year INTEGER,
             is_promo BOOLEAN DEFAULT FALSE,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            CONSTRAINT uq_artist_release_artist_title_source UNIQUE (artist, title, source)
+            disambiguation TEXT,
+            CONSTRAINT uq_artist_release_artist_title_source_release UNIQUE (artist, title, source, release_id)
         )
     """,
     "single_verdict_cache": """
@@ -377,8 +378,8 @@ TABLES_TO_ENSURE: dict[str, str] = {
     "missing_releases": """
         CREATE TABLE IF NOT EXISTS missing_releases (
             id BIGSERIAL PRIMARY KEY, artist TEXT NOT NULL, release_id TEXT NOT NULL, 
-            title TEXT, primary_type TEXT, first_release_date TEXT, cover_art_url TEXT, 
-            category TEXT, last_checked TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            title TEXT, disambiguation TEXT, primary_type TEXT, first_release_date TEXT,
+            cover_art_url TEXT, category TEXT, last_checked TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             tracklist TEXT
         )
     """,
@@ -856,8 +857,9 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         # sync only adds registry-listed columns. Without it the release-cache
         # freshness check (``MAX(updated_at)``) fails and every scan re-fetches.
         "updated_at": "TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
+        "disambiguation": "TEXT",
     },
-    "missing_releases": {"tracklist": "TEXT"},
+    "missing_releases": {"tracklist": "TEXT", "disambiguation": "TEXT"},
     "track_popularity_cache": {
         "lastfm_tags": "JSONB",
         # Migration 018 adds this column, but the entrypoint swallows a failed

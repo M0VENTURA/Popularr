@@ -52,6 +52,7 @@ def cache_db(tmp_path, monkeypatch):
                 year INTEGER,
                 is_promo BOOLEAN DEFAULT FALSE,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                disambiguation TEXT,
                 CONSTRAINT uq_artist_release_artist_title_source UNIQUE (artist, title, source)
             )
         """))

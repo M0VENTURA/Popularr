@@ -38,10 +38,26 @@ def cleanup_false_positive_missing(artist: str) -> tuple[dict[str, Any], int]:
     try:
         with db_session() as session:
             result = session.execute(
-                text(
-                    "DELETE FROM missing_releases WHERE LOWER(artist) = LOWER(:artist) AND title IN "
-                    "(SELECT DISTINCT album FROM tracks WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist))"
-                ),
+                text("""
+                    DELETE FROM missing_releases mr
+                    WHERE LOWER(mr.artist) = LOWER(:artist)
+                      AND EXISTS (
+                          SELECT 1 FROM tracks t
+                          WHERE LOWER(COALESCE(NULLIF(t.album_artist, ''), t.artist)) = LOWER(:artist)
+                            AND LOWER(TRIM(t.album)) = LOWER(TRIM(mr.title))
+                            AND (
+                                (
+                                    COALESCE(NULLIF(TRIM(t.musicbrainz_releasegroupid), ''), '') <> ''
+                                    AND COALESCE(NULLIF(TRIM(mr.release_id), ''), '') <> ''
+                                    AND LOWER(TRIM(t.musicbrainz_releasegroupid)) = LOWER(TRIM(mr.release_id))
+                                )
+                                OR (
+                                    COALESCE(NULLIF(TRIM(t.musicbrainz_releasegroupid), ''), '') = ''
+                                    AND COALESCE(NULLIF(TRIM(mr.disambiguation), ''), '') = ''
+                                )
+                            )
+                      )
+                """),
                 {"artist": artist},
             )
             removed = result.rowcount or 0

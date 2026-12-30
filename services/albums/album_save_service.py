@@ -196,6 +196,11 @@ class AlbumSaveContext:
     mb_albumstatus: str = ""
     mb_releasecountry: str = ""
     mb_originalyear: str = ""
+    #: ``None`` = the release did not change (leave the subtitle alone);
+    #: ``""`` or text = the new release-group disambiguation.
+    mb_release_group_disambiguation: str | None = None
+    #: True when the save moved the album to a different release-group.
+    release_group_changed: bool = False
     #: ``recording_mbid -> {writer, is_cover, original_cover_artist,
     #: musicbrainz_genres, work_mbid}``.
     mb_track_map: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -272,6 +277,19 @@ class AlbumSaveService:
                 continue
 
             payload: dict[str, Any] = {"id": track_id}
+
+            if context.mb_release_group_disambiguation is not None:
+                payload["release_group_disambiguation"] = (
+                    context.mb_release_group_disambiguation.strip() or None
+                )
+            if (
+                context.release_group_changed
+                and "album_albumversion" not in form_fields
+                and not str(context.release_values.get("albumversion") or "").strip()
+            ):
+                # The old Navidrome edition tagline belongs to the previous
+                # release group and would otherwise title the new one.
+                payload["albumversion"] = None
 
             if context.new_title and context.new_title != track.get("album"):
                 payload["album"] = context.new_title
@@ -756,6 +774,9 @@ class AlbumSaveService:
                         and not context.album_mbid
                     ),
                     previous_release_group_mbid=_prev_rg or None,
+                    release_group_disambiguation=(
+                        context.mb_release_group_disambiguation
+                    ),
                     # DB phase only. The bounded/background file phase writes
                     # the files; doing 100 file writes here exceeded the save
                     # budget and caused a second 100-file sync to be queued.

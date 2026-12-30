@@ -1521,8 +1521,8 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
                 dict(r._mapping)
                 for r in session.execute(
                     text("""
-                        SELECT title, release_id, primary_type, first_release_date,
-                               cover_art_url, category
+                        SELECT title, disambiguation, release_id, primary_type,
+                               first_release_date, cover_art_url, category
                         FROM missing_releases
                         WHERE LOWER(artist) = LOWER(:name)
                         ORDER BY first_release_date DESC NULLS LAST
@@ -1558,12 +1558,34 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
             "Failed to load upcoming releases", artist=name, error=str(exc),
         )
 
+    _owned_release_ids = []
+    _owned_album_subtitles: dict[str, list[str]] = {}
+    for _owned in albums:
+        _rid = str(
+            _owned.get("release_group_mbid")
+            or _owned.get("release_id")
+            or _owned.get("mbid")
+            or ""
+        ).strip()
+        if _rid:
+            _owned_release_ids.append(_rid)
+        _subtitle = str(
+            _owned.get("release_group_disambiguation")
+            or _owned.get("albumversion")
+            or ""
+        ).strip()
+        if _subtitle:
+            _owned_album_subtitles.setdefault(
+                str(_owned.get("album") or _owned.get("title") or ""), []
+            ).append(_subtitle)
     missing_entries = build_missing_and_upcoming_entries(
         missing_rows=missing_rows,
         upcoming_rows=upcoming_rows,
         owned_titles=[
             str(a.get("album") or "") for a in albums
         ] + [str(a.get("title") or "") for a in albums],
+        owned_release_ids=_owned_release_ids,
+        owned_album_subtitles=_owned_album_subtitles,
     )
 
     all_albums = albums + missing_entries

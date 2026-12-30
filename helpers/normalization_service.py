@@ -813,6 +813,21 @@ def _title_annotation_markers(title: str) -> list[tuple[str, frozenset[str]]]:
     return markers
 
 
+def _performance_title_markers(title: str) -> list[tuple[str, frozenset[str]]]:
+    """Non-cover version annotations on a title, in order."""
+    return [
+        (raw, tokens)
+        for raw, tokens in _title_annotation_markers(title)
+        if tokens - {"cover"}
+    ]
+
+
+def _has_stacked_performance_markers(title: str) -> bool:
+    """True when a title repeats/stack performance annotations (e.g. a verbose
+    live descriptor plus the canonical ``(Live)`` marker)."""
+    return len(_performance_title_markers(title)) > 1
+
+
 def preserve_title_performance_markers(
     local_title: str,
     proposed_title: str,
@@ -824,8 +839,10 @@ def preserve_title_performance_markers(
     MusicBrainz recordings on live releases often carry no ``(Live)`` suffix,
     so using the bare MB title would erase a local performance marker during a
     metadata lookup. Copy any local non-cover version markers that are missing
-    from the proposed title. A confirmed cover can also retain its ``(X Cover)``
-    annotation when its base wording changes.
+    from the proposed title, normalising live/acoustic annotations to their
+    canonical labels instead of copying an old venue descriptor verbatim. A
+    confirmed cover can also retain its ``(X Cover)`` annotation when its base
+    wording changes.
     """
     local = str(local_title or "").strip()
     proposed = str(proposed_title or "").strip()
@@ -847,6 +864,12 @@ def preserve_title_performance_markers(
         if "cover" in tokens:
             continue
         if tokens <= existing_tokens:
+            continue
+        if tokens <= {"live", "acoustic"}:
+            for token, label in (("live", "(Live)"), ("acoustic", "(Acoustic)")):
+                if token in tokens and token not in existing_tokens:
+                    _append(label)
+            existing_tokens |= tokens
             continue
         _append(raw)
         existing_tokens |= tokens
@@ -915,7 +938,14 @@ def titles_match_for_review(
     right = normalize_title_for_compare(proposed_text)
     if not left or not right:
         return False
-    return left == right
+    if left != right:
+        return False
+    if _has_stacked_performance_markers(current_text):
+        current_markers = _performance_title_markers(current_text)
+        proposed_markers = _performance_title_markers(proposed_text)
+        if len(proposed_markers) < len(current_markers):
+            return False
+    return True
 
 
 def strip_remaster_suffix(value: str) -> str:

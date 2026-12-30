@@ -343,6 +343,7 @@ def _upsert_releases(artist: str, rows: list[dict[str, Any]]) -> None:
                 params = {
                     "artist": artist,
                     "title": row.get("title"),
+                    "disambiguation": row.get("disambiguation"),
                     "rtype": str(_type or "").strip(),
                     "category": row.get("category", "Album"),
                     "source": row.get("source", "musicbrainz"),
@@ -350,27 +351,50 @@ def _upsert_releases(artist: str, rows: list[dict[str, Any]]) -> None:
                     "year": row.get("year"),
                     "is_promo": bool(row.get("is_promo", False)),
                 }
-                session.execute(
+                existing = session.execute(
                     text("""
-                        INSERT INTO artist_release_cache
-                            (artist, title, release_type, category, source, release_id, year, is_promo, updated_at)
-                        VALUES (:artist, :title, :rtype, :category, :source, :release_id, :year, :is_promo, CURRENT_TIMESTAMP)
-                        ON CONFLICT (artist, title, source) DO UPDATE SET
-                            release_type = CASE
-                                WHEN EXCLUDED.release_type = '' THEN artist_release_cache.release_type
-                                ELSE EXCLUDED.release_type
-                            END,
-                            category = EXCLUDED.category,
-                            release_id = EXCLUDED.release_id,
-                            year = EXCLUDED.year,
-                            is_promo = CASE
-                                WHEN EXCLUDED.release_type = '' THEN artist_release_cache.is_promo
-                                ELSE EXCLUDED.is_promo
-                            END,
-                            updated_at = CURRENT_TIMESTAMP
+                        SELECT id FROM artist_release_cache
+                        WHERE artist = :artist
+                          AND title = :title
+                          AND source = :source
+                          AND COALESCE(release_id, '') = COALESCE(:release_id, '')
+                        LIMIT 1
                     """),
                     params,
-                )
+                ).fetchone()
+                if existing:
+                    session.execute(
+                        text("""
+                            UPDATE artist_release_cache
+                            SET disambiguation = :disambiguation,
+                                release_type = CASE
+                                    WHEN :rtype = '' THEN release_type
+                                    ELSE :rtype
+                                END,
+                                category = :category,
+                                year = :year,
+                                is_promo = CASE
+                                    WHEN :rtype = '' THEN is_promo
+                                    ELSE :is_promo
+                                END,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE id = :id
+                        """),
+                        {**params, "id": existing[0]},
+                    )
+                else:
+                    session.execute(
+                        text("""
+                            INSERT INTO artist_release_cache
+                                (artist, title, disambiguation, release_type,
+                                 category, source, release_id, year, is_promo,
+                                 updated_at)
+                            VALUES (:artist, :title, :disambiguation, :rtype,
+                                    :category, :source, :release_id, :year,
+                                    :is_promo, CURRENT_TIMESTAMP)
+                        """),
+                        params,
+                    )
     except Exception as exc:
         logger.debug(
             "[RELEASE_CACHE] Upsert failed",
@@ -407,6 +431,7 @@ def _fetch_musicbrainz_releases(artist: str) -> list[dict[str, Any]]:
                     year = int(fdate[:4])
                 row = {
                     "title": title,
+                    "disambiguation": str(rg.get("disambiguation") or "").strip(),
                     "release_type": primary,
                     "category": _derive_musicbrainz_category(rg),
                     "source": "musicbrainz",
@@ -414,7 +439,11 @@ def _fetch_musicbrainz_releases(artist: str) -> list[dict[str, Any]]:
                     "year": year,
                     "is_promo": release_group_is_promotion_only(rg),
                 }
-                key = (title.casefold(), primary)
+                key = (
+                    str(row["release_id"] or title.casefold()),
+                    primary,
+                    row["disambiguation"].casefold(),
+                )
                 previous = merged.get(key)
                 if previous is None or (previous.get("is_promo") and not row["is_promo"]):
                     merged[key] = row
@@ -607,16 +636,36 @@ def _mark_discogs_checked(artist: str) -> None:
     """
     try:
         with db_session() as session:
-            session.execute(
+            existing = session.execute(
                 text("""
-                    INSERT INTO artist_release_cache
-                        (artist, title, release_type, category, source, release_id, year, is_promo, updated_at)
-                    VALUES (:artist, :title, '', '', 'discogs', NULL, NULL, FALSE, CURRENT_TIMESTAMP)
-                    ON CONFLICT (artist, title, source) DO UPDATE SET
-                        updated_at = CURRENT_TIMESTAMP
+                    SELECT id FROM artist_release_cache
+                    WHERE artist = :artist
+                      AND title = :title
+                      AND source = 'discogs'
+                    LIMIT 1
                 """),
                 {"artist": artist, "title": _DISCOGS_CHECKED_SENTINEL},
-            )
+            ).fetchone()
+            if existing:
+                session.execute(
+                    text("""
+                        UPDATE artist_release_cache
+                        SET updated_at = CURRENT_TIMESTAMP
+                        WHERE id = :id
+                    """),
+                    {"id": existing[0]},
+                )
+            else:
+                session.execute(
+                    text("""
+                        INSERT INTO artist_release_cache
+                            (artist, title, disambiguation, release_type, category,
+                             source, release_id, year, is_promo, updated_at)
+                        VALUES (:artist, :title, '', '', '', 'discogs', NULL, NULL,
+                                FALSE, CURRENT_TIMESTAMP)
+                    """),
+                    {"artist": artist, "title": _DISCOGS_CHECKED_SENTINEL},
+                )
     except Exception as exc:
         logger.debug(
             "[RELEASE_CACHE] Discogs-checked marker write failed",
@@ -749,6 +798,61 @@ def _library_albums(artist: str) -> set[str]:
         return set()
 
 
+def _library_album_context(
+    artist: str,
+) -> tuple[set[str], set[str], dict[str, set[str]]]:
+    """Library album titles, release-group ids and subtitles for *artist*."""
+    try:
+        with db_session() as session:
+            result = session.execute(
+                text("""
+                    SELECT album, musicbrainz_releasegroupid,
+                           release_group_disambiguation, albumversion, release_title
+                    FROM tracks
+                    WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist)
+                      AND album IS NOT NULL AND TRIM(album) <> ''
+                """),
+                {"artist": artist},
+            )
+            titles: set[str] = set()
+            rgids: set[str] = set()
+            subtitles: dict[str, set[str]] = {}
+            for row in result.fetchall() or []:
+                title = str(row[0] or "").strip()
+                norm = _norm_release_title(title)
+                if not norm:
+                    continue
+                titles.add(norm)
+                rgid = str(row[1] or "").strip()
+                if rgid:
+                    rgids.add(rgid)
+                for raw_sub in (row[2], row[3], row[4]):
+                    sub = _norm_release_title(str(raw_sub or ""))
+                    if sub and sub != norm:
+                        subtitles.setdefault(norm, set()).add(sub)
+            return titles, rgids, subtitles
+    except Exception:
+        return _library_albums(artist), set(), {}
+
+
+def _release_identity_is_owned(
+    norm_title: str,
+    disambiguation: str,
+    release_id: str,
+    library_titles: set[str],
+    library_rgids: set[str],
+    library_subtitles: dict[str, set[str]],
+) -> bool:
+    if release_id and release_id in library_rgids:
+        return True
+    if norm_title not in library_titles:
+        return False
+    disambiguation_norm = _norm_release_title(disambiguation)
+    if disambiguation_norm:
+        return disambiguation_norm in (library_subtitles.get(norm_title) or set())
+    return True
+
+
 def _library_track_titles(artist: str) -> set[str]:
     """Normalised titles of every track by the artist already in the library."""
     try:
@@ -770,12 +874,13 @@ def refresh_missing_releases_for_artist(artist: str) -> dict[str, Any]:
     """Compare the cached artist releases against the library and persist gaps."""
     if not artist:
         return {"missing": 0}
-    library = _library_albums(artist)
+    library, library_rgids, library_subtitles = _library_album_context(artist)
     try:
         with db_session() as session:
             result = session.execute(
                 text("""
-                    SELECT DISTINCT title, release_type, category, year, release_id, source
+                    SELECT DISTINCT title, disambiguation, release_type, category,
+                                    year, release_id, source
                     FROM artist_release_cache
                     WHERE LOWER(artist) = LOWER(:artist)
                       AND source = 'musicbrainz'
@@ -822,9 +927,18 @@ def refresh_missing_releases_for_artist(artist: str) -> dict[str, Any]:
         if not title:
             continue
         norm = _norm_release_title(title)
-        if norm in library or norm in seen:
+        disambiguation = str(row.get("disambiguation") or "").strip()
+        release_id = str(row.get("release_id") or "").strip()
+        if _release_identity_is_owned(
+            norm, disambiguation, release_id,
+            library, library_rgids, library_subtitles,
+        ):
             continue
-        seen.add(norm)
+        identity_key = release_id or f"{norm}|{_norm_release_title(disambiguation)}"
+        if identity_key in seen:
+            continue
+        seen.add(identity_key)
+        status_key = f"{norm}|{_norm_release_title(disambiguation)}"
         rtype = str(row.get("release_type") or "album").lower()
         year = row.get("year")
         if rtype == "single":
@@ -838,12 +952,13 @@ def refresh_missing_releases_for_artist(artist: str) -> dict[str, Any]:
             if not category:
                 category = _fallback_release_category(title)
             if category.lower() == "album":
-                existing = existing_categories.get(norm)
+                existing = existing_categories.get(status_key) or existing_categories.get(norm)
                 if existing and existing.lower() != "album":
                     category = existing
         missing_rows.append({
-            "release_id": str(row.get("release_id") or "").strip() or f"{artist}-{norm}",
+            "release_id": release_id or f"{artist}-{norm}",
             "title": title,
+            "disambiguation": disambiguation,
             "primary_type": rtype,
             "first_release_date": str(year) if isinstance(year, int) else None,
             "category": category,
@@ -854,18 +969,31 @@ def refresh_missing_releases_for_artist(artist: str) -> dict[str, Any]:
         with db_session() as session:
             existing = session.execute(
                 text("""
-                    SELECT id, title FROM missing_releases
+                    SELECT id, title, disambiguation, release_id, category
+                    FROM missing_releases
                     WHERE LOWER(artist) = LOWER(:artist)
                 """),
                 {"artist": artist},
             )
             replace_ids: list[int] = []
             for row in existing.fetchall() or []:
-                rid, rtitle = row[0], str(row[1] or "")
+                rid = row[0]
+                rtitle = str(row[1] or "")
                 if not rtitle:
                     continue
                 norm = _norm_release_title(rtitle)
-                if norm in seen or norm in library or norm in library_tracks:
+                rdisambig = str(row[2] or "").strip()
+                rrelease_id = str(row[3] or "").strip()
+                rcategory = str(row[4] or "").strip().lower()
+                identity_key = rrelease_id or f"{norm}|{_norm_release_title(rdisambig)}"
+                if (
+                    identity_key in seen
+                    or _release_identity_is_owned(
+                        norm, rdisambig, rrelease_id,
+                        library, library_rgids, library_subtitles,
+                    )
+                    or (rcategory == "single" and norm in library_tracks)
+                ):
                     replace_ids.append(rid)
             for rid in replace_ids:
                 session.execute(
@@ -876,10 +1004,10 @@ def refresh_missing_releases_for_artist(artist: str) -> dict[str, Any]:
                 session.execute(
                     text("""
                         INSERT INTO missing_releases
-                            (artist, release_id, title, primary_type, first_release_date,
-                             category, last_checked)
-                        VALUES (:artist, :release_id, :title, :primary_type, :fdate,
-                                :category, CURRENT_TIMESTAMP)
+                            (artist, release_id, title, disambiguation, primary_type,
+                             first_release_date, category, last_checked)
+                        VALUES (:artist, :release_id, :title, :disambiguation,
+                                :primary_type, :fdate, :category, CURRENT_TIMESTAMP)
                     """),
                     {**item, "artist": artist, "fdate": item.get("first_release_date")},
                 )

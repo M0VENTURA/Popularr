@@ -262,6 +262,8 @@ def _build_missing_release_items(
     existing_norm: set[str],
     include_singles_current_year_only: bool = False,
     library_track_titles: set[str] | None = None,
+    existing_release_ids: set[str] | None = None,
+    existing_subtitles: dict[str, set[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Filter release-groups into missing-release items.
 
@@ -270,17 +272,35 @@ def _build_missing_release_items(
     library album is NOT missing — e.g. the "Queen Dies" single is already
     covered by "The Realms of Fire and Death", so it must not appear as a
     missing single.
+
+    ``existing_release_ids`` and ``existing_subtitles`` distinguish same-title
+    releases (self-titled albums) so owning one does not hide every other
+    release-group with the same title.
     """
     now_year = datetime.now().year
     library_tracks = library_track_titles or set()
+    owned_ids = existing_release_ids or set()
     missing: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[str] = set()
 
     for rg in release_groups:
         title = rg.get("title") or ""
         norm_title = _normalize_release_title(title)
-        if not norm_title or norm_title in existing_norm:
+        if not norm_title:
             continue
+        rg_id = str(rg.get("id") or "").strip()
+        disambiguation = str(
+            rg.get("disambiguation") or rg.get("release_group_disambiguation") or ""
+        ).strip()
+        if rg_id and rg_id in owned_ids:
+            continue
+        if norm_title in existing_norm:
+            if disambiguation and existing_subtitles is not None:
+                owned_subtitles = existing_subtitles.get(norm_title) or set()
+                if _normalize_release_title(disambiguation) in owned_subtitles:
+                    continue
+            elif not disambiguation or existing_subtitles is None:
+                continue
 
         primary_type = (rg.get("primary-type") or rg.get("primary_type") or "").lower()
         if primary_type not in ("album", "ep", "single"):
@@ -301,15 +321,18 @@ def _build_missing_release_items(
         if category == "single" and norm_title in library_tracks:
             continue
 
-        dedupe_key = (norm_title, category)
+        dedupe_key = rg_id or (
+            f"{norm_title}|{category}|{_normalize_release_title(disambiguation)}"
+        )
         if dedupe_key in seen:
             continue
         seen.add(dedupe_key)
 
-        release_id = rg.get("id", "") or f"{norm_title}-{category.lower()}"
+        release_id = rg_id or f"{norm_title}-{category.lower()}"
         missing.append({
             "id": release_id,
             "title": title,
+            "disambiguation": disambiguation,
             "primary_type": rg.get("primary-type", rg.get("primary_type", "")),
             "first_release_date": rg.get("first-release-date", rg.get("first_release_date", "")),
             "cover_art_url": _release_cover_art_url(rg),
@@ -371,16 +394,18 @@ def _persist_missing_releases(artist: str, missing_items: list[dict[str, Any]]) 
             session.execute(
                 text("""
                     INSERT INTO missing_releases
-                        (artist, release_id, title, primary_type, first_release_date,
-                         cover_art_url, category, tracklist, last_checked)
-                    VALUES (:artist, :release_id, :title, :primary_type,
-                            :first_release_date, :cover_art_url, :category,
-                            :tracklist, CURRENT_TIMESTAMP)
+                        (artist, release_id, title, disambiguation, primary_type,
+                         first_release_date, cover_art_url, category, tracklist,
+                         last_checked)
+                    VALUES (:artist, :release_id, :title, :disambiguation,
+                            :primary_type, :first_release_date, :cover_art_url,
+                            :category, :tracklist, CURRENT_TIMESTAMP)
                 """),
                 {
                     "artist": artist,
                     "release_id": release_id,
                     "title": item.get("title", ""),
+                    "disambiguation": item.get("disambiguation", ""),
                     "primary_type": item.get("primary_type", "Album"),
                     "first_release_date": item.get("first_release_date", ""),
                     "cover_art_url": item.get("cover_art_url", ""),
@@ -643,6 +668,25 @@ def _cleanup_imported_releases() -> int:
                 SELECT 1 FROM tracks t
                 WHERE LOWER(COALESCE(NULLIF(t.album_artist, ''), t.artist)) = LOWER(mr.artist)
                   AND LOWER(REGEXP_REPLACE(TRIM(t.album), '[^a-z0-9]+', ' ', 'g')) = LOWER(REGEXP_REPLACE(TRIM(mr.title), '[^a-z0-9]+', ' ', 'g'))
+                  AND (
+                    (
+                        COALESCE(NULLIF(TRIM(mr.release_id), ''), '') <> ''
+                        AND COALESCE(NULLIF(TRIM(t.musicbrainz_releasegroupid), ''), '') <> ''
+                        AND LOWER(TRIM(t.musicbrainz_releasegroupid)) = LOWER(TRIM(mr.release_id))
+                    )
+                    OR (
+                        COALESCE(NULLIF(TRIM(t.musicbrainz_releasegroupid), ''), '') = ''
+                        AND (
+                            COALESCE(NULLIF(TRIM(mr.disambiguation), ''), '') = ''
+                            OR LOWER(TRIM(COALESCE(
+                                NULLIF(TRIM(t.release_group_disambiguation), ''),
+                                NULLIF(TRIM(t.albumversion), ''),
+                                NULLIF(TRIM(t.release_title), ''),
+                                ''
+                            ))) = LOWER(TRIM(mr.disambiguation))
+                        )
+                    )
+                  )
             )
             OR (
                 LOWER(COALESCE(mr.category, '')) = 'single'
@@ -655,6 +699,46 @@ def _cleanup_imported_releases() -> int:
             )
         """))
         return result.rowcount or 0
+
+
+def _library_album_context(
+    artist: str,
+) -> tuple[set[str], set[str], dict[str, set[str]]]:
+    """Normalized library album titles, release-group ids, and subtitles."""
+    if not artist:
+        return set(), set(), {}
+    try:
+        with db_session() as session:
+            rows = session.execute(
+                text("""
+                    SELECT album, musicbrainz_releasegroupid,
+                           release_group_disambiguation, albumversion, release_title
+                    FROM tracks
+                    WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist
+                      AND album IS NOT NULL AND TRIM(album) <> ''
+                """),
+                {"artist": artist},
+            ).fetchall() or []
+        titles: set[str] = set()
+        rgids: set[str] = set()
+        subtitles: dict[str, set[str]] = {}
+        for row in rows:
+            title = str(row[0] or "").strip()
+            norm = _normalize_release_title(title)
+            if not norm:
+                continue
+            titles.add(norm)
+            rgid = str(row[1] or "").strip()
+            if rgid:
+                rgids.add(rgid)
+            for raw_sub in (row[2], row[3], row[4]):
+                sub = _normalize_release_title(str(raw_sub or ""))
+                if sub and sub != norm:
+                    subtitles.setdefault(norm, set()).add(sub)
+        return titles, rgids, subtitles
+    except Exception as exc:
+        logger.debug("Library album context fetch failed", artist=artist, error=str(exc))
+        return set(), set(), {}
 
 
 def _library_track_titles(artist: str) -> set[str]:
@@ -748,8 +832,8 @@ def _cached_missing_releases(artist: str) -> list[dict[str, Any]]:
     with db_session() as session:
         result = session.execute(
             text("""
-                SELECT release_id, title, primary_type, first_release_date,
-                       cover_art_url, category, last_checked
+                SELECT release_id, title, disambiguation, primary_type,
+                       first_release_date, cover_art_url, category, last_checked
                 FROM missing_releases
                 WHERE LOWER(artist) = LOWER(:artist)
                 ORDER BY first_release_date DESC NULLS LAST, title ASC
@@ -768,6 +852,7 @@ def _cached_missing_payload(artist: str, **extra: Any) -> dict[str, Any]:
             {
                 "id": r.get("release_id", ""),
                 "title": r.get("title", ""),
+                "disambiguation": r.get("disambiguation", ""),
                 "primary_type": r.get("primary_type", "Album"),
                 "first_release_date": str(r.get("first_release_date", "")),
                 "cover_art_url": r.get("cover_art_url", ""),
@@ -808,6 +893,8 @@ def get_missing_releases(artist: str, background: bool = False) -> tuple[dict[st
         return {"artist": artist, "missing": [], "existing_albums": [], "info": str(exc)}, 500
 
     existing_norm = {_normalize_release_title(a) for a in existing_albums if a}
+    library_titles, existing_rgids, existing_subtitles = _library_album_context(artist)
+    existing_norm |= library_titles
 
     # Normalised titles of tracks the artist already owns — a SINGLE whose
     # track is on a library album is not missing.
@@ -842,6 +929,8 @@ def get_missing_releases(artist: str, background: bool = False) -> tuple[dict[st
     missing_items = _build_missing_release_items(
         release_groups, existing_norm,
         library_track_titles=library_track_titles,
+        existing_release_ids=existing_rgids,
+        existing_subtitles=existing_subtitles,
     )
 
     try:
@@ -993,6 +1082,8 @@ def _run_missing_releases_scan() -> None:
 
                 existing_albums = fetch_artist_albums(None, artist)
                 existing_norm = {_normalize_release_title(a) for a in existing_albums if a}
+                library_titles, existing_rgids, existing_subtitles = _library_album_context(artist)
+                existing_norm |= library_titles
 
                 # Normalised titles of tracks the artist already owns — a
                 # SINGLE whose track is on a library album is not missing.
@@ -1013,6 +1104,8 @@ def _run_missing_releases_scan() -> None:
                 missing_items = _build_missing_release_items(
                     release_groups, existing_norm,
                     library_track_titles=library_track_titles,
+                    existing_release_ids=existing_rgids,
+                    existing_subtitles=existing_subtitles,
                 )
                 # Persist even when empty: the lookup SUCCEEDED, so an empty
                 # result genuinely means nothing is missing and stale rows

@@ -416,7 +416,7 @@ def _dedupe_owned_releases(releases: list[dict[str, Any]]) -> list[dict[str, Any
             return releases
 
         owned_rgids: set[str] = set()
-        owned_pairs: set[tuple[str, str]] = set()
+        owned_pairs: dict[tuple[str, str], bool] = {}
         candidates = [
             (
                 _normalise_search_key(r.get("artist")),
@@ -451,24 +451,34 @@ def _dedupe_owned_releases(releases: list[dict[str, Any]]) -> list[dict[str, Any
                     pair_params[f"b{i}"] = b
                 rows = session.execute(
                     _lib_text(
-                        "SELECT DISTINCT "
+                        "SELECT "
                         "LOWER(REGEXP_REPLACE(COALESCE(NULLIF(album_artist, ''), artist), "
-                        "'[^a-zA-Z0-9]', '', 'g')), "
-                        "LOWER(REGEXP_REPLACE(album, '[^a-zA-Z0-9]', '', 'g')) "
-                        f"FROM tracks WHERE {conds}"
+                        "'[^a-zA-Z0-9]', '', 'g')) AS a, "
+                        "LOWER(REGEXP_REPLACE(album, '[^a-zA-Z0-9]', '', 'g')) AS b, "
+                        "MAX(CASE WHEN COALESCE(TRIM(musicbrainz_releasegroupid), '') <> '' "
+                        "THEN 1 ELSE 0 END) AS has_rgid "
+                        f"FROM tracks WHERE {conds} GROUP BY a, b"
                     ),
                     pair_params,
                 ).fetchall()
-                owned_pairs = {(str(r[0]), str(r[1])) for r in rows}
+                owned_pairs = {
+                    (str(r[0]), str(r[1])): bool(r[2])
+                    for r in rows
+                }
 
         def _is_owned(r: dict[str, Any]) -> bool:
             rgid = str(r.get("id") or "").strip()
-            if rgid and rgid in owned_rgids:
-                return True
             pair = (
                 _normalise_search_key(r.get("artist")),
                 _normalise_search_key(r.get("title")),
             )
+            if rgid:
+                if rgid in owned_rgids:
+                    return True
+                # A title-only match may only stand in when the library holds
+                # that album without a release-group id. Owning one self-titled
+                # album (with an MBID) must not hide the other same-title ones.
+                return pair in owned_pairs and not owned_pairs[pair]
             return pair in owned_pairs
 
         return [r for r in releases if r.get("source") != "musicbrainz" or not _is_owned(r)]
@@ -972,7 +982,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                 if artist_only:
                     result = session.execute(
                         text("""
-                            SELECT artist, release_id, title, primary_type, first_release_date, cover_art_url, category
+                            SELECT artist, release_id, title, disambiguation, primary_type, first_release_date, cover_art_url, category
                             FROM missing_releases
                             WHERE LOWER(artist) = LOWER(:q)
                             ORDER BY first_release_date DESC
@@ -989,7 +999,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                     if artist:
                         result = session.execute(
                             text("""
-                                SELECT artist, release_id, title, primary_type, first_release_date, cover_art_url, category
+                                SELECT artist, release_id, title, disambiguation, primary_type, first_release_date, cover_art_url, category
                                 FROM missing_releases
                                 WHERE LOWER(artist) = LOWER(:artist)
                                 ORDER BY first_release_date DESC
@@ -1000,7 +1010,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                     else:
                         result = session.execute(
                             text("""
-                                SELECT artist, release_id, title, primary_type, first_release_date, cover_art_url, category
+                                SELECT artist, release_id, title, disambiguation, primary_type, first_release_date, cover_art_url, category
                                 FROM missing_releases
                                 ORDER BY artist, first_release_date DESC
                                 LIMIT 2000
@@ -1017,7 +1027,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                     term = f"%{(track or query)}%"
                     result = session.execute(
                         text("""
-                            SELECT artist, release_id, title, primary_type, first_release_date, cover_art_url, category
+                            SELECT artist, release_id, title, disambiguation, primary_type, first_release_date, cover_art_url, category
                             FROM missing_releases
                             WHERE artist ILIKE :term OR title ILIKE :term
                             ORDER BY artist, first_release_date DESC
@@ -1043,6 +1053,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                     releases.append({
                         "id": release_id,
                         "title": str(_m["title"] or ""),
+                        "disambiguation": str(_m["disambiguation"] or ""),
                         "primary_type": pt or row_cat,
                         "secondary_types": [],
                         "category": row_cat or _normalise_category(pt or "Other"),
@@ -1074,6 +1085,8 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                                    COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)) AS artist_name,
                                    COALESCE(NULLIF(TRIM(musicbrainz_releasegroupid), ''),
                                             NULLIF(TRIM(musicbrainz_albumid), '')) AS mb_id,
+                                   MAX(COALESCE(NULLIF(TRIM(release_group_disambiguation), ''),
+                                                NULLIF(TRIM(albumversion), ''), '')) AS disambiguation,
                                    MAX(year) AS year
                             FROM tracks
                             WHERE LOWER(album) = LOWER(:album)
@@ -1083,7 +1096,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                                   OR COALESCE(NULLIF(TRIM(musicbrainz_albumid), ''), '') <> ''
                               )
                             GROUP BY album, artist_name, mb_id
-                            LIMIT 5
+                            LIMIT 25
                         """),
                         {"artist": artist, "album": album},
                     ).mappings().all()
@@ -1099,6 +1112,7 @@ def _musicbrainz_search_worker(payload: dict[str, Any]) -> Any:
                     releases.append({
                         "id": mb_id,
                         "title": str(_m.get("album") or album),
+                        "disambiguation": str(_m.get("disambiguation") or "").strip(),
                         "primary_type": "Album",
                         "secondary_types": [],
                         "category": "Album",
@@ -1532,6 +1546,7 @@ def api_musicbrainz_search_releases_modal() -> Any:
             release = {
                 "id": rg_mbid,
                 "title": rg.get("title", ""),
+                "disambiguation": str(rg.get("disambiguation") or "").strip(),
                 "primary_type": rg.get("primary-type", rg.get("type", "Other")),
                 "first_release_date": first_release_date,
                 "artist": artist_name,

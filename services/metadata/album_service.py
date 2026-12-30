@@ -762,8 +762,12 @@ def apply_mbid_to_album(
     """
     file_paths = _album_file_paths(artist, album)
 
+    mb_text: dict[str, Any] = {}
+    rg_disambiguation: str | None = None
     if is_album_mbid_guard_enabled():
         mb_text = resolve_mbid_text(mbid=mbid, rg_mbid=rg_mbid)
+        if "disambiguation" in mb_text:
+            rg_disambiguation = str(mb_text.get("disambiguation") or "").strip()
         verdict = guard_album_mbid(
             artist=artist,
             album=album,
@@ -782,6 +786,7 @@ def apply_mbid_to_album(
 
     rows = update_album_mbid_fields(
         artist=artist, album=album, mbid=mbid, rg_mbid=rg_mbid, cover_url=cover_url,
+        release_group_disambiguation=rg_disambiguation,
     )
 
     # ── Cover art: download + embed ──────────────────────────────────────
@@ -1032,6 +1037,7 @@ def apply_album_wide_ids(
     release_group_mbid: str | None = None,
     clear_album_mbid: bool = False,
     previous_release_group_mbid: str | None = None,
+    release_group_disambiguation: str | None = None,
     write_files: bool = True,
 ) -> dict[str, Any]:
     """Write the album's RELEASE identity to EVERY row of that album.
@@ -1158,6 +1164,35 @@ def apply_album_wide_ids(
         scope_release_groups=_scope_groups or None,
         write_files=write_files,
     )
+    if release_group_disambiguation is not None:
+        _disambig_params: dict[str, Any] = {}
+        _disambig_scope = _release_group_scope_clause(
+            _scope_groups, _disambig_params
+        )
+        try:
+            with db_session() as session:
+                session.execute(
+                    text(
+                        "UPDATE tracks "
+                        "SET release_group_disambiguation = :disambiguation "
+                        "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) "
+                        "= LOWER(:artist) AND LOWER(album) = LOWER(:album)"
+                        + _disambig_scope
+                    ),
+                    {
+                        "artist": artist,
+                        "album": album,
+                        "disambiguation": (
+                            str(release_group_disambiguation).strip() or None
+                        ),
+                        **_disambig_params,
+                    },
+                )
+        except Exception as exc:
+            logger.debug(
+                "Album-wide disambiguation update failed",
+                artist=artist, album=album, error=str(exc),
+            )
     return {
         "rows_updated": int(result.get("rows_updated") or 0),
         "files_updated": int(result.get("files_updated") or 0),

@@ -548,10 +548,15 @@
       container.innerHTML = missing.map((release) => {
         const typeLabel = release.primary_type || release.category || 'Album';
         const year = release.first_release_date ? release.first_release_date.substring(0, 4) : '';
+        const disambiguation = String(release.disambiguation || '').trim();
+        const displayTitle = disambiguation
+          && disambiguation.toLowerCase() !== String(release.title || '').trim().toLowerCase()
+          ? `${release.title || ''} (${disambiguation})`
+          : (release.title || '');
         return `
           <div class="d-flex align-items-center justify-content-between py-2 px-2 border-bottom flex-wrap gap-2">
             <div>
-              <span class="fw-semibold">${esc(release.title)}</span>
+              <span class="fw-semibold">${esc(displayTitle)}</span>
               <span class="badge bg-secondary ms-1" style="font-size:0.7rem;">${esc(typeLabel)}</span>
               ${year ? `<span class="text-muted ms-1" style="font-size:0.85rem;">${esc(year)}</span>` : ''}
             </div>

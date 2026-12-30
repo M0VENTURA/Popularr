@@ -761,6 +761,13 @@
   function releaseRows(items, withQueue) {
     return items.map((it) => {
       const yearSuffix = it.year ? ` (${esc(it.year)})` : '';
+      const disambiguation = String(
+        it.disambiguation || (it.release && it.release.disambiguation) || ''
+      ).trim();
+      const displayTitle = disambiguation
+        && disambiguation.toLowerCase() !== String(it.title || '').trim().toLowerCase()
+        ? `${it.title || ''} (${disambiguation})`
+        : (it.title || '');
       const trackLine = it.track_count
         ? `<span class="us-row-sub d-block">${it.track_count} track${it.track_count === 1 ? '' : 's'}` +
           `${it.duration_total ? ' - ' + fmtDuration(it.duration_total) : ''}</span>`
@@ -774,10 +781,10 @@
         const href = `/album/${global.encodePathSegment(it.artist)}/${global.encodePathSegment(it.title)}${yearPath}`;
         const localArt = `/api/album/${global.encodePathSegment(it.artist)}/${global.encodePathSegment(it.title)}/art`;
         return `<a class="us-row" href="${href}">` +
-          thumbWithBadge(thumbHtml(localArt, 'rounded border border-secondary', it.title),
+          thumbWithBadge(thumbHtml(localArt, 'rounded border border-secondary', displayTitle),
             '<i class="bi bi-music-note-fill"></i>', 'accent-library-bg') +
           '<span class="us-row-main">' +
-            `<span class="us-row-title d-block">${esc(it.title)}${yearSuffix}</span>` +
+            `<span class="us-row-title d-block">${esc(displayTitle)}${yearSuffix}</span>` +
             `<span class="us-row-sub d-block"><span class="us-artist">By ${esc(it.artist)}</span> · ` +
             `<span class="us-type">${esc(it.typeLabel || 'Album')}</span></span>` +
             trackLine +
@@ -801,10 +808,10 @@
         : '';
 
       return `<a class="us-row" href="${mbUrl}" target="_blank" rel="noopener noreferrer">` +
-        thumbWithBadge(thumbHtml(cover, 'rounded border border-secondary', it.title),
+        thumbWithBadge(thumbHtml(cover, 'rounded border border-secondary', displayTitle),
           '<i class="bi bi-hexagon-fill"></i>', 'accent-mb-bg') +
         '<span class="us-row-main">' +
-          `<span class="us-row-title d-block">${esc(it.title)}${yearSuffix}${featuredBadge}</span>` +
+          `<span class="us-row-title d-block">${esc(displayTitle)}${yearSuffix}${featuredBadge}</span>` +
           `<span class="us-row-sub d-block"><span class="us-artist">By ${esc(it.artist)}</span> · ` +
           `<span class="us-type">${esc(it.typeLabel || 'Release')}</span></span>` +
           trackLine +
@@ -847,6 +854,7 @@
         const bucket = buckets[al.type] ? al.type : (buckets[key] ? key : 'albums');
         buckets[bucket].push({
           title: al.album, artist: al.artist, year: al.year || null,
+          disambiguation: al.disambiguation || al.release_group_disambiguation || '',
           typeLabel: al.type_label || 'Album', local: true,
           track_count: al.track_count || null, duration_total: al.duration_total || null,
         });
@@ -859,6 +867,7 @@
       const bucket = classifyMbRelease(r);
       buckets[bucket].push({
         title: r.title, artist, year: mbReleaseYear(r),
+        disambiguation: r.disambiguation || '',
         typeLabel: bucketTypeLabel(bucket), local: false, id: r.id || '', release: r,
         track_count: r.track_count || null,
         owned: !!owned[ownedKey(artist, r.title)],
