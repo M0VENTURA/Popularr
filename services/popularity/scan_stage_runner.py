@@ -785,7 +785,11 @@ def _track_failure_ratio(results: Any) -> float:
     return failed / len(results)
 
 
-def _zero_track_summary(abandoned_albums: int, skipped_albums: int) -> str:
+def _zero_track_summary(
+    abandoned_albums: int,
+    skipped_albums: int,
+    parked_albums: int = 0,
+) -> str:
     """The honest summary for a scan that processed NO tracks.
 
     ⚠️ ``skipped_albums`` conflates TWO unrelated outcomes: albums skipped
@@ -801,13 +805,28 @@ def _zero_track_summary(abandoned_albums: int, skipped_albums: int) -> str:
     it; a source-text assertion cannot catch a neutered branch.
     """
     if abandoned_albums:
-        return (
+        msg = (
             f"Popularity Scan - no tracks processed: {abandoned_albums} album(s) "
             "exceeded their time budget ("
             f"{skipped_albums} album(s) skipped in total). Raise the 'Per-Track Scan "
             "Timeout' in Config — the per-track allowance, of which an album's budget "
             "is that × its track count — or set it to 0 to disable the budget, then "
             "rescan. Forced mode does NOT bypass the budget."
+        )
+        if parked_albums:
+            msg += (
+                f" {parked_albums} album(s) were also parked for durable retry "
+                "because MusicBrainz was unavailable."
+            )
+        return msg
+    if parked_albums:
+        return (
+            f"Popularity Scan - no tracks processed: {parked_albums} album(s) "
+            "were parked for durable retry because MusicBrainz was unavailable "
+            "or the album exceeded its per-album time budget "
+            f"({skipped_albums} album(s) skipped in total). They will be retried "
+            "automatically from the retry queue; Forced mode does not bypass "
+            "the MusicBrainz circuit breaker or the budget."
         )
     return (
         "Popularity Scan - All albums were skipped (recently scanned or up to "
@@ -4852,17 +4871,19 @@ def run_scan(
 
                     def _prefetch_artist_work() -> None:
                         if not _singles_pass:
-                            try:
+                            if _track_scoped:
+                                _prefetch_tracks = [
+                                    _t
+                                    for _t in (artist_all_tracks.get(artist) or track_dicts)
+                                    if str(_t.get("id") or "").strip() == _track_scan_id
+                                ]
+                            elif _album_scoped_scan:
+                                _prefetch_tracks = track_dicts
+                            else:
                                 _prefetch_tracks = (
                                     artist_all_tracks.get(artist) or track_dicts
                                 )
-                                if _track_scoped:
-                                    # Only the target needs fresh provider data;
-                                    # every sibling is using its STORED score.
-                                    _prefetch_tracks = [
-                                        _t for _t in _prefetch_tracks
-                                        if str(_t.get("id") or "").strip() == _track_scan_id
-                                    ]
+                            try:
                                 _prefetch_state["prefetched_popularity"] = prefetch_artist_popularity(
                                     artist=artist,
                                     tracks=_prefetch_tracks,
@@ -4872,7 +4893,7 @@ def run_scan(
                             except Exception as exc:
                                 logger.warning("Popularity cache prefetch failed", artist=artist, error=str(exc))
 
-                        if not _singles_pass:
+                        if not _singles_pass and not _album_scoped_scan:
                             try:
                                 # Artist-level similar-artists refresh: the
                                 # per-album path is DB-READ-ONLY from here on
@@ -6807,7 +6828,20 @@ def run_scan(
             _album_loop_exhausted = True
 
         if tracks_processed == 0:
-            log_unified(_zero_track_summary(abandoned_albums, skipped_albums))
+            log_unified(
+                _zero_track_summary(
+                    abandoned_albums,
+                    skipped_albums,
+                    parked_albums=parked_albums,
+                )
+            )
+            if parked_albums:
+                logger.warning(
+                    "Popularity scan processed 0 tracks — albums were parked for durable retry",
+                    parked_albums=parked_albums,
+                    skipped_albums=skipped_albums,
+                    total_albums=total_albums,
+                )
             if abandoned_albums:
                 # Actionable, and loud: every album was cut short, so the operator
                 # needs to know the budget (not the freshness check) is the cause.
@@ -6917,7 +6951,7 @@ def run_scan(
     _scan_outcome = "completed"
     if total_albums and abandoned_albums >= total_albums and tracks_processed == 0:
         _scan_outcome = "failed"
-    elif abandoned_albums:
+    elif abandoned_albums or parked_albums:
         _scan_outcome = "completed_with_errors"
     try:
         if _scan_heartbeat:

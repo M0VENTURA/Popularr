@@ -1019,6 +1019,36 @@ class TestTheZeroTrackSummaryTellsTheTruth:
         )
         assert "budget" not in msg.lower(), "no budget claim when none applied"
 
+    def test_a_parked_run_does_not_claim_the_albums_were_up_to_date(self):
+        import services.popularity.scan_stage_runner as runner
+
+        msg = runner._zero_track_summary(
+            abandoned_albums=0, skipped_albums=1, parked_albums=1
+        )
+
+        assert "parked" in msg.lower(), "the real outcome is parked for retry"
+        assert "retry" in msg.lower()
+        assert "recently scanned or up to date" not in msg, (
+            "a parked album was never found up to date"
+        )
+        assert "Run in Forced mode to rescan" not in msg, (
+            "the user already ran a forced scan; forced mode cannot bypass the breaker"
+        )
+        assert "Forced mode" in msg, (
+            "the summary should explain that forced mode does not bypass the breaker"
+        )
+
+    def test_parked_albums_make_the_scan_outcome_partial(self):
+        import inspect
+
+        from services.popularity import scan_stage_runner as runner
+
+        source = inspect.getsource(runner.run_scan)
+        assert "elif abandoned_albums or parked_albums:" in source, (
+            "a scan that parked albums must not report a clean completed outcome"
+        )
+        assert '"completed_with_errors"' in source
+
     def test_the_summary_names_the_real_config_label(self):
         """The advice must name the control the user can actually find.
 
