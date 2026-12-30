@@ -77,6 +77,62 @@
 
   const LEVEL_RE = /(?:\[(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)\]|\b(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)\b)/i;
   const TAG_RE = /\[([A-Za-z0-9_.\-]+)\]/;
+
+  function isLoggerTag(tagName) {
+    return /^(?:popularr|services|api_clients|helpers|db|routes|app|__main__)(?:\.[A-Za-z0-9_]+)+$/.test(
+      String(tagName || '')
+    ) || tagName === '__main__';
+  }
+
+  function renderTagBadge(tagName) {
+    if (isLoggerTag(tagName)) {
+      return `<span class="log-tag log-tag-logger badge mx-1">${esc(tagName)}</span>`;
+    }
+    const tone = tagToneClass(tagName);
+    const toneClasses = tone || 'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle';
+    return `<span class="log-tag badge ${toneClasses} mx-1">${esc(tagName)}</span>`;
+  }
+
+  function tagToneClass(tagName) {
+    const tag = String(tagName || '').toUpperCase();
+    if (tag === 'SCAN' || tag === 'SCAN_PIPELINE') return 'log-tag-scan';
+    if (tag === 'FULL_SCAN') return 'log-tag-fullscan';
+    if (tag === 'POPULARITY') return 'log-tag-popularity';
+    if (tag === 'FINALISE_STAGE' || tag === 'FINALISE_TIMING') return 'log-tag-finalise';
+    if (tag === 'RATING_V2' || tag === 'SCAN_RESULTS') return 'log-tag-rating';
+    if (tag === 'PLAYLISTS') return 'log-tag-playlist';
+    return '';
+  }
+
+  /** Visual family for a scan-log line; only applies to info/debug rows. */
+  function scanLineTone(line, level) {
+    const text = String(line || '');
+    if (level === 'warning' || level === 'error' || level === 'critical') return '';
+    if (/SERVER RESTART/.test(text)) return '';
+    if (/event=scan\.heartbeat|Still checking\b/.test(text)) return 'heartbeat';
+    if (/event=track\.(?:started|checked|preserved)|\[SCAN\] Checking:|\[SCAN\] Preserved /i.test(text)) {
+      return 'track';
+    }
+    if (/event=scan\.started|Starting scan:|ARTIST SCAN STARTED|\[POPULARITY\] Scan mode:|Worker starting/i.test(text)) {
+      return 'start';
+    }
+    if (/event=scan\.completed|\[FULL_SCAN\] Finished|Finished:|Playlist refresh complete/i.test(text)) {
+      return 'end';
+    }
+    if (/event=playlist\.|Created playlist:|Updated playlist:|Playlist partially synced:|Could not update playlist:|Playlist refresh complete:|\[PLAYLISTS\]/i.test(text)) {
+      return 'playlist';
+    }
+    if (/event=album\.final_results|SCAN RESULTS|Distribution:|Final results:|Final genres|\[TRACK_RESULT\].*★|[★☆⭐]/.test(text)) {
+      return 'rating';
+    }
+    if (/event=album\.started|\[SCAN\] \[\d+\/\d+\].*tracks|\[SCAN\] (?:Saving results|Results saved)/i.test(text)) {
+      return 'album';
+    }
+    if (/\[FINALISE_TIMING\]|\[RATING_V2\]|\[FULL_SCAN\]|\[POPULARITY\]/.test(text)) {
+      return 'detail';
+    }
+    return '';
+  }
   /*
     ⚠️ THE FRACTIONAL SECONDS ARE PART OF THE MATCH, not left behind.
 
@@ -263,12 +319,30 @@
     // Only treat it as a stage tag when it is near the start — otherwise a
     // bracketed value mid-message would be highlighted as one.
     if (tagMatch && tagMatch.index < 12) {
-      html += `<span class="log-tag badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle mx-1">${esc(tagMatch[1])}</span>`;
+      const firstTag = tagMatch[1];
+      html += renderTagBadge(firstTag);
       rest = rest.slice(0, tagMatch.index) + rest.slice(tagMatch.index + tagMatch[0].length);
+      // Structured log lines carry logger then stage: de-emphasise the noisy
+      // logger badge and colour the stage that follows it.
+      if (isLoggerTag(firstTag)) {
+        const stageMatch = /^\s*\[([A-Za-z0-9_.\-]+)\]/.exec(rest);
+        if (stageMatch) {
+          html += renderTagBadge(stageMatch[1]);
+          rest = rest.slice(stageMatch[0].length);
+        }
+      }
     }
 
     const isRestart = line.indexOf('SERVER RESTART') !== -1;
-    return `<div class="log-line log-level-${esc(level)}${isRestart ? ' log-restart' : ''}">${html}${esc(rest)}</div>`;
+    const tone = scanLineTone(line, level);
+    const lineClasses = ['log-line', `log-level-${esc(level)}`];
+    if (isRestart) lineClasses.push('log-restart');
+    else if (tone) lineClasses.push(`log-scan-${tone}`);
+    const coloredRest = esc(rest).replace(
+      /(★+|☆+|⭐)/g,
+      '<span class="log-stars">$1</span>'
+    );
+    return `<div class="${lineClasses.join(' ')}">${html}${coloredRest}</div>`;
   }
 
   function _activityCategoryOf(line) {

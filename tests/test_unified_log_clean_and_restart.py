@@ -27,14 +27,30 @@ class TestUnifiedLogAllowlist:
         f = lc.UnifiedLogFilter()
         for name, msg in [
             ("popularr.unified", "[SCAN] [1/10] Artist — Album · 12 tracks"),
+            ("popularr.unified", "[SCAN] [WARN] No result for 10m 01s — still running"),
             ("popularr.restart", "========== SERVER RESTART =========="),
-            ("services.popularity.scan_stage_runner", "[SCAN] section completed"),
+            ("services.popularity.scan_stage_runner", "Album release year unified"),
+            ("services.popularity.pipeline", "Popularity scan interrupted by database outage"),
             ("services.popularity.stages.album_stage", "Album stars posted"),
+            ("services.popularity.stages.finalise_stage", "Album finalisation complete"),
+            ("services.popularity.rating_v2.service", "[RATING_V2] Stars written 1,200/1,300"),
             ("services.scanning.pipeline", "Artist scan started"),
             ("services.metadata.album_tag_sync_service", "Album file tags synced"),
             ("services.enrichment.cover_detector_impl", "Starting cover detection"),
         ]:
             assert f.filter(_record(name, msg)) is True, name
+
+    def test_low_value_scan_internals_are_dropped(self):
+        f = lc.UnifiedLogFilter()
+        for name, msg in [
+            ("services.popularity.popularity_sources", "Preloaded ListenBrainz album tracklist"),
+            ("services.popularity.stages.track_stage", "ListenBrainz score reconciled from its listen count"),
+            ("services.popularity.release_cache_service", "[RELEASE_CACHE] Artist releases cached"),
+            ("services.metadata.album_missing_service", "Missing-track list healed against the library"),
+            ("services.popularity.scan_stage_runner", "[SCAN] section completed section='enrich_album'"),
+            ("popularr.unified", "[SCAN] Still checking 10/100 albums · no new result for 15s"),
+        ]:
+            assert f.filter(_record(name, msg)) is False, name
 
     def test_non_scan_namespaces_are_dropped(self):
         f = lc.UnifiedLogFilter()
@@ -165,3 +181,24 @@ class TestRestartBannerViewerStyle:
         assert "SERVER RESTART" in js
         assert "log-restart" in js
         assert ".log-line.log-restart" in css
+
+    def test_viewer_has_colour_families_for_scan_narrative(self):
+        js = (
+            REPO_ROOT / "test_site" / "static" / "js" / "pages" / "logs.js"
+        ).read_text(encoding="utf-8")
+        css = (
+            REPO_ROOT / "test_site" / "static" / "css" / "logs.css"
+        ).read_text(encoding="utf-8")
+        for tone in (
+            "start", "end", "album", "track",
+            "rating", "playlist", "heartbeat", "detail",
+        ):
+            assert f"return '{tone}'" in js
+            assert f".log-line.log-scan-{tone}" in css, tone
+        for tag in (
+            "log-tag-scan", "log-tag-fullscan", "log-tag-popularity",
+            "log-tag-finalise", "log-tag-rating", "log-tag-playlist",
+            "log-tag-logger",
+        ):
+            assert tag in js and f".{tag}" in css, tag
+        assert "log-stars" in js and ".log-stars" in css

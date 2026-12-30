@@ -90,7 +90,11 @@ def resolve_log_dir() -> str:
 _UNIFIED_SCAN_LOGGER_PREFIXES: tuple[str, ...] = (
     "popularr.unified",
     "popularr.restart",
-    "services.popularity",
+    "services.popularity.scan_stage_runner",
+    "services.popularity.pipeline",
+    "services.popularity.stages.album_stage",
+    "services.popularity.stages.finalise_stage",
+    "services.popularity.rating_v2",
     "services.scanning.scan_state",
     "services.scanning.scan_concurrency",
     "services.scanning.pipeline",
@@ -98,7 +102,6 @@ _UNIFIED_SCAN_LOGGER_PREFIXES: tuple[str, ...] = (
     "services.scanning.pipelines.artist_pipeline",
     "services.scanning.pipelines.essentia_pipeline",
     "services.metadata.album_tag_sync_service",
-    "services.metadata.album_missing_service",
     "services.metadata.pending_update_service",
     "services.metadata.album_name_update_service",
     "services.metadata.artist_scan_service",
@@ -114,6 +117,10 @@ _UNIFIED_EXCLUDED_MESSAGE_PREFIXES: tuple[str, ...] = (
     "[QUEUE]",
     "[SEARCH]",
     "[PLAYLISTS]",
+    # Per-stage timings are diagnostics (still in info/debug); quiet-period
+    # heartbeats are omitted from the scan narrative to keep it readable.
+    "[SCAN] section completed",
+    "[SCAN] Still checking",
 )
 
 
