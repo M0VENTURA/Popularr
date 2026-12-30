@@ -1847,12 +1847,9 @@
       // keeps Lookup MBID from merging them into one artist+album bucket.
       const _groupTitle = String(release.title || '').trim();
       if (_groupTitle && _groupDisambiguation) {
-        const _titleLower = _groupTitle.toLowerCase();
-        const _disambigLower = _groupDisambiguation.toLowerCase();
-        const _combinedTitle =
-          _disambigLower !== _titleLower && !_titleLower.includes(`(${_disambigLower})`)
-            ? `${_groupTitle} (${_groupDisambiguation})`
-            : _groupTitle;
+        const _combinedTitle = global.formatReleaseDisplayTitle(
+          _groupTitle, _groupDisambiguation
+        );
         if (_combinedTitle.toLowerCase() !== pageAlbum().toLowerCase()) {
           setFieldValue('album_title', _combinedTitle);
         }

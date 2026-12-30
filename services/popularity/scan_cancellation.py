@@ -44,6 +44,7 @@ from typing import Any
 
 __all__ = [
     "begin_scan",
+    "current_epoch",
     "request_cancel",
     "is_cancelled",
     "clear_artist",
@@ -121,6 +122,12 @@ def begin_scan() -> int:
         _epoch += 1
         _cancelled.clear()
         _ARTIST_TOKENS.clear()
+        return _epoch
+
+
+def current_epoch() -> int:
+    """Return the current scan generation without changing it."""
+    with _LOCK:
         return _epoch
 
 

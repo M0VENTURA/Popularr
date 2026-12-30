@@ -548,6 +548,7 @@ def _run_full_scan_as_artist_pipeline(
     # New cancellation generation: a cancellation raised in a PREVIOUS run must
     # not be able to cancel a same-named artist in this one.
     _scan_epoch = _scan_cancellation.begin_scan()
+    _active_attempt: dict[str, Any] = {"id": None}
 
     # ── The GLOBAL playlist rebuild belongs to the SCAN, not to an artist ──
     #
@@ -675,11 +676,17 @@ def _run_full_scan_as_artist_pipeline(
                 log_unified("[FULL_SCAN] Stop requested — halting artist loop")
                 break
 
+            attempt_id = object()
+            _active_attempt["id"] = attempt_id
             artist_base = (i / total) * 100.0 if total else 100.0
             artist_share = (100.0 / total) if total else 100.0
             stage_width = artist_share / 4.0
 
-            def _cb(stage, idx, t, item, track_fraction=None, _i=i, _base=artist_base, _sw=stage_width, _artist=artist):
+            def _cb(stage, idx, t, item, track_fraction=None, _i=i, _base=artist_base, _sw=stage_width, _artist=artist, _attempt=attempt_id):
+                if _active_attempt.get("id") is not _attempt:
+                    return
+                if _scan_cancellation.current_epoch() != _scan_epoch:
+                    return
                 try:
                     si = _STAGE_IDX.get(stage, 0)
                     # Album-boundary callback: fraction is (idx+1)/total.  A
@@ -876,6 +883,8 @@ def _run_full_scan_as_artist_pipeline(
                     status = "error"
                     break
 
+            _active_attempt["id"] = None
+
             if status == "error":
                 break
 
@@ -1032,6 +1041,7 @@ def _run_full_scan_as_artist_pipeline(
         logger.exception("[FULL_SCAN] Artist loop failed", error=str(exc))
         raise
     finally:
+        _active_attempt["id"] = None
         # ── End-of-scan global playlist rebuild (ONCE, for the whole scan) ──
         #
         # ⚠️ CLEAR THE DEFERRAL UNCONDITIONALLY, even on stop/error. A left-set

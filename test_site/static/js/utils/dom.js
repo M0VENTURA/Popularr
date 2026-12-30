@@ -172,6 +172,29 @@
     return encodeURIComponent(encodeURIComponent(String(value)));
   }
 
+  /**
+   * Display title for a MusicBrainz release/release-group.
+   *
+   * The disambiguation is usually shown in parentheses because self-titled
+   * releases share a bare title ("Weezer" + "Blue Album" -> "Weezer (Blue
+   * Album)"). Some records already include it in the title itself
+   * ("Weezer (Teal Album)" + "Teal Album"), so do not append it twice.
+   */
+  function formatReleaseDisplayTitle(title, disambiguation) {
+    const base = String(title == null ? '' : title).trim();
+    const suffix = String(disambiguation == null ? '' : disambiguation).trim();
+    if (!suffix) return base;
+    const baseLower = base.toLowerCase();
+    const suffixLower = suffix.toLowerCase();
+    if (suffixLower === baseLower) return base;
+    const escaped = suffixLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const alreadyInBase = new RegExp(
+      `(^|[^a-z0-9])${escaped}($|[^a-z0-9])`
+    ).test(baseLower);
+    if (alreadyInBase) return base;
+    return `${base} (${suffix})`;
+  }
+
   // Exposed on window so the existing inline onclick="" handlers keep working
   // during the migration. Once those are converted to addEventListener this
   // can become a real ES module with named exports.
@@ -180,5 +203,6 @@
   global.sanitizeBio = sanitizeBio;
   global.formatBytes = formatBytes;
   global.formatDuration = formatDuration;
+  global.formatReleaseDisplayTitle = formatReleaseDisplayTitle;
   global.encodePathSegment = encodePathSegment;
 })(window);

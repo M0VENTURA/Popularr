@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
+
+import pytest
 
 from services.albums.album_save_contract import AlbumSaveInput
 from services.albums.album_save_coordinator import (
@@ -286,3 +292,62 @@ def test_album_template_and_js_carry_group_disambiguation():
         root / "test_site/static/js/services/metadata-review.js"
     ).read_text(encoding="utf-8")
     assert "album_release_group_disambiguation" in review_js
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required")
+def test_release_display_title_does_not_duplicate_disambiguation():
+    root = Path(__file__).resolve().parent.parent
+    dom_js = root / "test_site/static/js/utils/dom.js"
+    program = f"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const context = {{ window: {{}} }};
+    vm.runInNewContext(fs.readFileSync({json.dumps(str(dom_js))}, 'utf8'), context);
+    const format = context.window.formatReleaseDisplayTitle;
+    const cases = [
+      ['Weezer (Teal Album)', 'Teal Album'],
+      ['Weezer', 'Teal Album'],
+      ['Weezer (Gold Album)', 'Gold Album'],
+      ['Weezer', 'Weezer'],
+      ['Weezer', ''],
+      ['Weezer (teal album)', 'Teal Album'],
+      ['Weezer (The Teal Album)', 'Teal Album'],
+      ['Alive', 'Live'],
+    ];
+    console.log('RESULT ' + JSON.stringify(cases.map(([t, d]) => format(t, d))));
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "probe.cjs"
+        script.write_text(program, encoding="utf-8")
+        proc = subprocess.run(
+            [shutil.which("node"), str(script)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            encoding="utf-8",
+            errors="replace",
+        )
+    lines = [
+        line for line in (proc.stdout or "").splitlines()
+        if line.startswith("RESULT ")
+    ]
+    assert lines, f"node failed:\n{proc.stdout}\n{proc.stderr}"
+    assert json.loads(lines[-1][len("RESULT "):]) == [
+        "Weezer (Teal Album)",
+        "Weezer (Teal Album)",
+        "Weezer (Gold Album)",
+        "Weezer",
+        "Weezer",
+        "Weezer (teal album)",
+        "Weezer (The Teal Album)",
+        "Alive (Live)",
+    ]
+
+    for rel in (
+        "test_site/static/js/services/musicbrainz-picker.js",
+        "test_site/static/js/pages/missing-releases.js",
+        "test_site/static/js/ui/search-flyout.js",
+        "test_site/static/js/pages/album.js",
+    ):
+        source = (root / rel).read_text(encoding="utf-8")
+        assert "formatReleaseDisplayTitle" in source, rel

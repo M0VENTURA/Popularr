@@ -764,10 +764,9 @@
       const disambiguation = String(
         it.disambiguation || (it.release && it.release.disambiguation) || ''
       ).trim();
-      const displayTitle = disambiguation
-        && disambiguation.toLowerCase() !== String(it.title || '').trim().toLowerCase()
-        ? `${it.title || ''} (${disambiguation})`
-        : (it.title || '');
+      const displayTitle = global.formatReleaseDisplayTitle(
+        it.title || '', disambiguation
+      );
       const trackLine = it.track_count
         ? `<span class="us-row-sub d-block">${it.track_count} track${it.track_count === 1 ? '' : 's'}` +
           `${it.duration_total ? ' - ' + fmtDuration(it.duration_total) : ''}</span>`

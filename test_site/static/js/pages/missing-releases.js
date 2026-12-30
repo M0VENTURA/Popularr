@@ -549,10 +549,9 @@
         const typeLabel = release.primary_type || release.category || 'Album';
         const year = release.first_release_date ? release.first_release_date.substring(0, 4) : '';
         const disambiguation = String(release.disambiguation || '').trim();
-        const displayTitle = disambiguation
-          && disambiguation.toLowerCase() !== String(release.title || '').trim().toLowerCase()
-          ? `${release.title || ''} (${disambiguation})`
-          : (release.title || '');
+        const displayTitle = global.formatReleaseDisplayTitle(
+          release.title || '', disambiguation
+        );
         return `
           <div class="d-flex align-items-center justify-content-between py-2 px-2 border-bottom flex-wrap gap-2">
             <div>

@@ -64,7 +64,9 @@ def _patch_env(monkeypatch, artists, stop_after=None):
             progress_callback("essentia", 1, 1, artist)
 
     monkeypatch.setattr(library_mod, "get_all_artists", lambda: list(artists))
+    monkeypatch.setattr(pp, "get_all_artists", lambda: list(artists))
     monkeypatch.setattr(pipeline_mod, "run_artist_scan_pipeline", fake_run)
+    monkeypatch.setattr(pp, "run_artist_scan_pipeline", fake_run)
     monkeypatch.setattr(
         load_stage_mod, "_artist_key",
         lambda v: re.sub(r"[^a-z0-9]+", "", (v or "").lower()),
@@ -211,6 +213,47 @@ class TestFullScanAsArtistPipeline:
         assert final["is_running"] is False
         assert final["extra"]["status"] == "complete"
         assert final["extra"]["percent_complete"] == 100
+
+    def test_a_superseded_artists_callback_cannot_overwrite_the_ticker(self, monkeypatch):
+        pp, recorder, _calls = _patch_env(
+            monkeypatch, ["Nine Inch Nails", "Maphra"]
+        )
+        callbacks = {}
+
+        def fake_run(artist, force=False, progress_callback=None, **kwargs):
+            callbacks[artist] = progress_callback
+            if artist == "Nine Inch Nails":
+                progress_callback(
+                    "singles", 0, 1, "Nine Inch Nails - Things Falling Apart"
+                )
+                return
+
+            before = len(recorder.calls)
+            callbacks["Nine Inch Nails"](
+                "singles", 0, 1, "Nine Inch Nails - Things Falling Apart"
+            )
+            assert len(recorder.calls) == before, (
+                "a superseded artist's progress callback overwrote the ticker "
+                "while the next artist was running"
+            )
+            progress_callback("metadata", 0, 1, "Maphra")
+
+        monkeypatch.setattr(pp, "run_artist_scan_pipeline", fake_run)
+
+        pp._run_full_scan_as_artist_pipeline()
+
+        final_calls = list(recorder.calls)
+        assert final_calls[-2]["extra"]["current_item"] == "Maphra"
+        assert final_calls[-1]["is_running"] is False
+        assert final_calls[-1]["extra"]["status"] == "complete"
+
+        callbacks["Nine Inch Nails"](
+            "singles", 0, 1, "Nine Inch Nails - Things Falling Apart"
+        )
+        assert recorder.calls == final_calls, (
+            "a stale artist callback overwrote the ticker after the scan finished"
+        )
+        assert recorder.calls[-1]["extra"]["status"] == "complete"
 
 
 class TestRunPopularityModeRoutesAll:

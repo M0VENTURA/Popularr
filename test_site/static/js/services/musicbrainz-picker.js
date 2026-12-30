@@ -490,9 +490,9 @@
       const category = release.category || release.primary_type || 'Release';
       const artist = releaseArtist(release);
       const disambiguation = String(release.disambiguation || '').trim();
-      const displayTitle = disambiguation && disambiguation.toLowerCase() !== String(release.title || '').trim().toLowerCase()
-        ? `${release.title || ''} (${disambiguation})`
-        : (release.title || '');
+      const displayTitle = global.formatReleaseDisplayTitle(
+        release.title || '', disambiguation
+      );
 
       const image = cover
         ? `<img src="${esc(cover)}" class="rounded shadow-sm" style="width:80px;height:80px;object-fit:cover;" alt="">`

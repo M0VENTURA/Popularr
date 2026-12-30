@@ -111,6 +111,10 @@ class TestCancellationRegistry:
         cancel.begin_scan()
         assert cancel.is_cancelled("Warrel Dane") is False
 
+    def test_current_epoch_reports_the_active_generation(self):
+        epoch = cancel.begin_scan()
+        assert cancel.current_epoch() == epoch
+
     def test_clear_artist_forgets_only_that_artist(self):
         cancel.request_cancel("Warrel Dane")
         cancel.request_cancel("Wayne Static")
@@ -410,7 +414,9 @@ class TestThePipelineUsesTheConfigurableBudget:
         # (0 tracks), so the artist budget = fixed overhead + budget * 0.
         # Function-local imports: patch the source modules.
         monkeypatch.setattr(library_repo, "get_all_artists", lambda: ["Artist A"])
+        monkeypatch.setattr(pp, "get_all_artists", lambda: ["Artist A"])
         monkeypatch.setattr(scan_pipeline, "run_artist_scan_pipeline", lambda *a, **k: None)
+        monkeypatch.setattr(pp, "run_artist_scan_pipeline", lambda *a, **k: None)
         monkeypatch.setattr(scan_state, "clear_stop_request", lambda *a, **k: None)
         monkeypatch.setattr(scan_state, "is_stop_requested", lambda *a, **k: False)
         monkeypatch.setattr(scan_state, "save_artist_scan_checkpoint", lambda *a, **k: None)
@@ -496,7 +502,9 @@ class TestAbandoningAnArtistCancelsItsWorker:
         # The empty test DB answers the track-count sizing query with {} (0
         # tracks), so the artist budget = fixed overhead + 900 * 0 = 1800.0.
         monkeypatch.setattr(library_repo, "get_all_artists", lambda: ["Warrel Dane"])
+        monkeypatch.setattr(pp, "get_all_artists", lambda: ["Warrel Dane"])
         monkeypatch.setattr(scan_pipeline, "run_artist_scan_pipeline", lambda *a, **k: None)
+        monkeypatch.setattr(pp, "run_artist_scan_pipeline", lambda *a, **k: None)
         monkeypatch.setattr(scan_state, "clear_stop_request", lambda *a, **k: None)
         monkeypatch.setattr(scan_state, "save_artist_scan_checkpoint", lambda *a, **k: None)
         monkeypatch.setattr(scan_state, "clear_scan_checkpoint", lambda *a, **k: None)
