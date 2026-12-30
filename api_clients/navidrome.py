@@ -1676,6 +1676,25 @@ class NavidromeClient:
         running. Deferral is EXPECTED and retryable; it must not count as a
         failure nor trip the consecutive-failure breaker.
         """
+        def _gate_deferred() -> bool:
+            check = getattr(self, "_defer_for_import", None)
+            if not callable(check):
+                return False
+            try:
+                return bool(check("setRating"))
+            except Exception:
+                return False
+
+        has_gate = callable(getattr(self, "_defer_for_import", None))
+        if has_gate and _gate_deferred():
+            logger.debug(
+                "Navidrome setRating deferred (import running) — will retry",
+                track_id=track_id,
+                rating=rating,
+                username=self.username or None,
+            )
+            return "deferred"
+
         try:
             rating = max(0, min(5, int(rating)))
             data = self._get_subsonic_response(
@@ -1683,11 +1702,31 @@ class NavidromeClient:
             )
             if data.get("status") == "ok":
                 return "ok"
-            # An EMPTY response is the import gate's "not sent, try later" — not
-            # a rejection. Checked before the error branches because there is no
-            # error to inspect; a real rejection always carries ``status:
-            # failed`` and an error code.
+            # An EMPTY response can mean either the IMPORT GATE skipped it
+            # (deferred) or the HTTP request failed/timed out (raw helper returns
+            # {} after its own warning). Only the gate check above can prove a
+            # deferral on a real client; treating every empty response as
+            # deferred made Navidrome timeouts retry forever as "import
+            # running" without ever counting an attempt or backing off.
             if not data:
+                if has_gate and _gate_deferred():
+                    logger.debug(
+                        "Navidrome setRating deferred (import running) — will retry",
+                        track_id=track_id,
+                        rating=rating,
+                        username=self.username or None,
+                    )
+                    return "deferred"
+                if has_gate:
+                    logger.debug(
+                        "Navidrome setRating returned no response (transport failure)",
+                        track_id=track_id,
+                        rating=rating,
+                        username=self.username or None,
+                    )
+                    return "failed"
+                # A stub/alternate client without the import gate: preserve the
+                # historical empty-response-means-deferred contract.
                 logger.debug(
                     "Navidrome setRating deferred (import running) — will retry",
                     track_id=track_id,

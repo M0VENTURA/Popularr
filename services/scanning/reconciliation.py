@@ -536,7 +536,7 @@ def _run_ordered_track_updates(
 
 
 def confirm_local_writes(
-    track_ids: Iterable[Any], *, session: Any | None = None
+    track_ids: Iterable[Any], *, session: Any | None = None, bulk: bool = False
 ) -> int:
     """Retire the dirty flag once the local files hold the stored values.
 
@@ -549,7 +549,55 @@ def confirm_local_writes(
 
     ``local_tags_written_at`` is deliberately KEPT: it is what the import's
     freshness check compares against the last successful scan.
+
+    ``bulk=True`` issues chunked set-based updates instead of one UPDATE per id.
+    Callers MUST hold ``catalogue_mutation_lock`` so no other writer can take
+    track row locks in a conflicting order (used by the Rating V2 bulk apply,
+    where per-row updates for 13k tracks held the lock for ~11 minutes).
     """
+    if bulk:
+        ids = sorted({
+            str(value).strip() for value in track_ids or [] if str(value or "").strip()
+        })
+        if not ids:
+            return 0
+
+        from sqlalchemy import text
+
+        def _apply_bulk(active_session: Any) -> int:
+            total = 0
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                placeholders = ", ".join(f":id{i}" for i in range(len(chunk)))
+                params = {f"id{i}": tid for i, tid in enumerate(chunk)}
+                result = active_session.execute(
+                    text(
+                        "UPDATE tracks SET metadata_dirty_for_navidrome = FALSE "
+                        f"WHERE CAST(id AS TEXT) IN ({placeholders})"
+                    ),
+                    params,
+                )
+                total += max(int(result.rowcount or 0), 0)
+            return total
+
+        try:
+            if session is not None:
+                return _apply_bulk(session)
+
+            def _run_bulk() -> int:
+                with db_session() as active_session:
+                    total = _apply_bulk(active_session)
+                    active_session.commit()
+                return total
+
+            from db.engine import run_with_deadlock_retry
+
+            return run_with_deadlock_retry(_run_bulk)
+        except Exception as exc:
+            logger.debug(
+                "Bulk local-write confirmation failed", count=len(ids), error=str(exc)
+            )
+            return 0
     return _run_ordered_track_updates(
         track_ids,
         "UPDATE tracks SET metadata_dirty_for_navidrome = FALSE "

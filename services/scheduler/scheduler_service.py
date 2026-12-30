@@ -1270,17 +1270,38 @@ def _run_rating_push_drain_job() -> None:
 
                 _apply = get_rating_v2_config().get("apply") or {}
                 _limit = int(_apply.get("navidrome_push_limit") or 200)
-                _workers = int(_apply.get("navidrome_workers") or 4)
+                _workers = int(_apply.get("navidrome_workers") or 1)
             except Exception:
-                _limit, _workers = 200, 4
-            stats = drain(limit=max(200, _limit), workers=_workers)
+                _limit, _workers = 200, 1
+            totals = {"pushed": 0, "retry": 0, "deferred": 0, "failed": 0}
+            last_backlog = backlog_count()
+            # One drain call only handles the configured per-pass limit. Loop
+            # while Navidrome is healthy so a large backlog actually clears;
+            # stop immediately when a wave reports a failure/deferral or the
+            # time budget is spent (the queue itself also stops its wave).
+            deadline = time.monotonic() + 240.0
+            while time.monotonic() < deadline and last_backlog > 0:
+                stats = drain(limit=max(200, _limit), workers=_workers)
+                for _k in totals:
+                    totals[_k] += int(stats.get(_k, 0) or 0)
+                last_backlog = int(stats.get("backlog", 0) or 0)
+                if last_backlog <= 0:
+                    break
+                if int(stats.get("pushed", 0) or 0) <= 0:
+                    break
+                if (
+                    int(stats.get("retry", 0) or 0)
+                    or int(stats.get("failed", 0) or 0)
+                    or int(stats.get("deferred", 0) or 0)
+                ):
+                    break
             logger.info(
                 "Drained the Navidrome rating push queue",
-                pushed=stats.get("pushed", 0),
-                retry=stats.get("retry", 0),
-                deferred=stats.get("deferred", 0),
-                failed=stats.get("failed", 0),
-                backlog=stats.get("backlog", 0),
+                pushed=totals["pushed"],
+                retry=totals["retry"],
+                deferred=totals["deferred"],
+                failed=totals["failed"],
+                backlog=last_backlog,
             )
         except Exception as exc:
             logger.warning("rating_push_drain tick failed", error=str(exc))

@@ -67,7 +67,6 @@ def test_preview_writes_snapshot_but_not_diagnostics(db_session):
     assert row[1] is None, "preview must not rewrite the production diagnostics"
     assert row[2] is None
     assert row[3] is None
-
     csv_text = build_rating_v2_comparison_csv()
     assert "Current Stars" in csv_text
     assert "One" in csv_text
@@ -81,6 +80,36 @@ def test_preview_writes_snapshot_but_not_diagnostics(db_session):
         "Rating Confidence",
     ):
         assert header in csv_text
+
+
+def test_run_rating_v2_refuses_when_engine_lock_is_busy(monkeypatch):
+    import services.popularity.rating_v2.engine_lock as engine_lock
+
+    monkeypatch.setattr(engine_lock, "try_acquire_rating_v2_engine", lambda: False)
+    result = run_rating_v2(apply=False, config=_cfg())
+    assert result["ok"] is False
+    assert "lock" in str(result.get("error") or "").lower()
+
+
+def test_confirm_local_writes_bulk_clears_only_requested_rows(db_session):
+    from services.scanning.reconciliation import confirm_local_writes
+
+    _seed(db_session)
+    db_session.execute(text(
+        "UPDATE tracks SET metadata_dirty_for_navidrome = TRUE"
+    ))
+    db_session.commit()
+
+    changed = confirm_local_writes(["v2a", "v2b"], bulk=True)
+    assert changed == 2
+    rows = {
+        row[0]: bool(row[1])
+        for row in db_session.execute(text(
+            "SELECT id, metadata_dirty_for_navidrome FROM tracks "
+            "WHERE id IN ('v2a', 'v2b', 'v2c')"
+        )).fetchall()
+    }
+    assert rows == {"v2a": False, "v2b": False, "v2c": True}
 
 
 def test_preview_confidence_gate_matches_apply(db_session, monkeypatch):

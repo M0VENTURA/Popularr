@@ -65,6 +65,22 @@ class TestTheClientClassifiesDeferral:
         """The import gate returns {} — no status, no error."""
         assert _StubClient({}).set_rating_status("abc", 3) == "deferred"
 
+    def test_a_real_client_transport_failure_is_failed_not_deferred(self):
+        """A real NavidromeClient timeout returns {} but was NOT deferred."""
+        class _TransportFailureClient:
+            username = "moventura"
+            is_import = False
+
+            def _defer_for_import(self, endpoint):
+                return False
+
+            def _get_subsonic_response(self, endpoint, **kwargs):
+                return {}
+
+            set_rating_status = NavidromeClient.set_rating_status
+
+        assert _TransportFailureClient().set_rating_status("abc", 3) == "failed"
+
     def test_an_ok_response_is_still_ok(self):
         assert _StubClient({"status": "ok"}).set_rating_status("abc", 3) == "ok"
 

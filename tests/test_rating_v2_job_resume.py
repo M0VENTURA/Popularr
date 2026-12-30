@@ -46,3 +46,46 @@ def test_a_config_v2_job_resumes_after_a_database_outage(monkeypatch):
     assert any("waiting to resume" in str(w.get("detail") or "") for w in writes)
     assert any(w.get("status") == "complete" for w in writes)
     assert not any(w.get("status") == "failed" for w in writes)
+
+
+def test_start_rating_v2_refuses_while_a_scan_is_active(monkeypatch):
+    import services.popularity.rating_v2.jobs as jobs
+
+    monkeypatch.setattr(
+        "helpers.config_helpers.get_rating_v2_config",
+        lambda config=None: {"enabled": True},
+    )
+    monkeypatch.setattr(
+        "services.navidrome.import_gate.is_import_running", lambda: False
+    )
+    monkeypatch.setattr(
+        "services.scanning.pipelines.popularity_pipeline.is_popularity_scan_active",
+        lambda: True,
+    )
+    result = jobs.start_rating_v2(preview=True)
+    assert result["ok"] is False
+    assert "scan is running" in str(result.get("error") or "").lower()
+
+
+def test_start_rating_v2_reports_already_running_when_engine_lock_busy(monkeypatch):
+    import services.popularity.rating_v2.engine_lock as engine_lock
+    import services.popularity.rating_v2.jobs as jobs
+
+    monkeypatch.setattr(
+        "helpers.config_helpers.get_rating_v2_config",
+        lambda config=None: {"enabled": True},
+    )
+    monkeypatch.setattr(
+        "services.navidrome.import_gate.is_import_running", lambda: False
+    )
+    monkeypatch.setattr(
+        "services.scanning.pipelines.popularity_pipeline.is_popularity_scan_active",
+        lambda: False,
+    )
+    monkeypatch.setattr(jobs, "_claim", lambda _scan_type: True)
+    monkeypatch.setattr(jobs, "_release", lambda _scan_type: None)
+    monkeypatch.setattr(engine_lock, "try_acquire_rating_v2_engine", lambda: False)
+
+    result = jobs.start_rating_v2(preview=False)
+    assert result["started"] is False
+    assert result["already_running"] is True

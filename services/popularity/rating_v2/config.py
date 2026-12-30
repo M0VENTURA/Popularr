@@ -116,7 +116,7 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
         "sync_navidrome": True,
         "persist_diagnostics": True,
         "workers": 4,
-        "navidrome_workers": 4,
+        "navidrome_workers": 1,
         "navidrome_push_limit": 200,
         # 500 rows per UPDATE keeps each transaction (and its row locks) short
         # enough to commit between other writers. The old 2000 held locks across
@@ -609,7 +609,7 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     )
     apply_cfg["workers"] = _int(apply_cfg.get("workers"), 4, lo=1)
     apply_cfg["navidrome_workers"] = _int(
-        apply_cfg.get("navidrome_workers"), 4, lo=1
+        apply_cfg.get("navidrome_workers"), 1, lo=1
     )
     apply_cfg["navidrome_push_limit"] = _int(
         apply_cfg.get("navidrome_push_limit"), 200, lo=1

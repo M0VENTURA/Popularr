@@ -78,3 +78,28 @@ def test_drain_skips_entirely_while_import_running(db_session, monkeypatch):
     assert result["pushed"] == 0
     assert called["status"] == 0
     assert result["backlog"] == 1
+
+
+def test_drain_stops_at_first_timeout_wave_and_defers_the_rest(
+    db_session, monkeypatch
+):
+    import sqlalchemy
+    import services.navidrome.rating_sync_service as sync
+
+    with db_session.begin():
+        db_session.execute(sqlalchemy.text("DELETE FROM rating_push_queue"))
+    calls = {"n": 0}
+
+    def _status(clients, tid, stars):
+        calls["n"] += 1
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(sync, "get_rating_sync_clients", lambda: [object()])
+    monkeypatch.setattr(sync, "rating_status_for_track", _status)
+    queue.enqueue_many([("w1", 4), ("w2", 4), ("w3", 4), ("w4", 4)])
+    result = queue.drain(limit=10, workers=1)
+    assert calls["n"] == 1, (
+        "a timeout wave must stop the drain instead of timing out every row"
+    )
+    assert result["retry"] == 1
+    assert result["backlog"] == 4

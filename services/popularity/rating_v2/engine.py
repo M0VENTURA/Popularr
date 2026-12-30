@@ -859,27 +859,55 @@ def _artist_median_listens(rows: list[Mapping[str, Any]], cfg: Mapping[str, Any]
     }
 
 
+def _build_studio_counterpart_index(
+    rows: list[Mapping[str, Any]],
+    album_comp_cache: Mapping[tuple[str, str], bool],
+    cfg: Mapping[str, Any],
+) -> dict[str, list[Mapping[str, Any]]]:
+    """Pre-index eligible studio candidates by canonical title (ONE pass).
+
+    ``_find_studio_counterpart`` used to scan every prepared row (70k+) for
+    every compilation track with a low ListenBrainz count, and re-evaluated
+    ``_album_is_compilation`` for each candidate. That made the whole-library
+    rating pass take ~17 minutes on a real catalogue. Filtering and bucketing
+    once keeps the scan linear while producing the same first match in row
+    order.
+    """
+    index: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for candidate in rows:
+        if is_protected_version(candidate):
+            continue
+        if not _is_non_version_recording(candidate):
+            continue
+        if is_various_artists_album(candidate, cfg):
+            continue
+        if album_comp_cache.get(album_key(candidate), False):
+            continue
+        mbid = str(_get(candidate, "recording_mbid") or "").strip().casefold()
+        if not mbid:
+            continue
+        title = canonical_title(str(_get(candidate, "title") or ""))
+        if title:
+            index[title].append(candidate)
+    return index
+
+
 def _find_studio_counterpart(
     row: Mapping[str, Any],
-    rows: list[Mapping[str, Any]],
-    album_groups: Mapping[tuple[str, str], list[Mapping[str, Any]]],
-    cfg: Mapping[str, Any],
+    candidates: Iterable[Mapping[str, Any]],
+    cfg: Mapping[str, Any] | None = None,
 ) -> Mapping[str, Any] | None:
     row_mbid = str(_get(row, "recording_mbid") or "").strip().casefold()
     row_artist = primary_artist(row).casefold()
     row_title = canonical_title(str(_get(row, "title") or ""))
     row_duration = _as_float(_get(row, "duration"))
     row_artist_mbid = str(_get(row, "musicbrainz_artistid") or "").strip().casefold()
-    for candidate in rows:
+    for candidate in candidates:
         if candidate is row or is_protected_version(candidate):
             continue
         if not _is_non_version_recording(candidate):
             continue
-        if is_various_artists_album(candidate, cfg):
-            continue
-        if album_groups and _album_is_compilation(
-            list(album_groups.get(album_key(candidate), []))
-        ):
+        if cfg is not None and is_various_artists_album(candidate, cfg):
             continue
         c_mbid = str(_get(candidate, "recording_mbid") or "").strip().casefold()
         if not row_mbid or not c_mbid or row_mbid == c_mbid:
@@ -1650,6 +1678,7 @@ def rate_library(
     }
     _canonical_by_song, _canonical_by_work = _canonical_lb_signals(prepared)
     _artist_median_map = _artist_median_listens(prepared, cfg)
+    _studio_counterpart_index: dict[str, list[Mapping[str, Any]]] | None = None
     for row in prepared:
         own_signal = row.get("_v2_own_signal")
         source = "recording" if own_signal is not None else None
@@ -1709,8 +1738,14 @@ def rate_library(
                 catalogue_artist(row, cfg).casefold(), 0.0
             )
             if median > 0 and own_listens < 0.03 * median:
+                if _studio_counterpart_index is None:
+                    _studio_counterpart_index = _build_studio_counterpart_index(
+                        prepared, _album_comp_cache, cfg
+                    )
                 counterpart = _find_studio_counterpart(
-                    row, prepared, _pre_album_groups, cfg
+                    row,
+                    _studio_counterpart_index.get(canonical_title(str(_get(row, "title") or "")), ()),
+                    cfg,
                 )
                 if counterpart is not None:
                     link_token = True

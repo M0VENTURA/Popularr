@@ -68,3 +68,45 @@ def test_a_non_retryable_error_still_aborts(monkeypatch):
         pass
     else:  # pragma: no cover
         raise AssertionError("a non-retryable error must not be swallowed")
+
+
+def test_catalogue_lock_is_released_before_a_db_retry_wait(monkeypatch):
+    """A DB outage retry must not hold the catalogue lock across the sleep."""
+    events: list[str] = []
+    attempts = {"n": 0}
+
+    @contextmanager
+    def _fake_lock(*_a, **_k):
+        events.append("lock_enter")
+        try:
+            yield True
+        finally:
+            events.append("lock_exit")
+
+    @contextmanager
+    def _fake_db_session():
+        attempts["n"] += 1
+        events.append(f"db_{attempts['n']}")
+        if attempts["n"] == 1:
+            raise DatabaseUnavailable("database unavailable; retry in 1s")
+        yield _Session()
+
+    monkeypatch.setattr(service, "catalogue_mutation_lock", _fake_lock)
+    monkeypatch.setattr(service, "db_session", _fake_db_session)
+    monkeypatch.setattr(
+        service._time, "sleep", lambda *_a, **_k: events.append("sleep")
+    )
+
+    written = service._execute_batched_update(
+        text("UPDATE tracks SET stars = :stars WHERE id = :b_id"),
+        [{"b_id": "a", "stars": 3}],
+        label="stars",
+        lock_reason="rating_v2_apply",
+        lock_operation="stars",
+    )
+
+    assert written == 1
+    assert events[:4] == ["lock_enter", "db_1", "lock_exit", "sleep"], (
+        "the catalogue lock must be released before waiting for DB recovery"
+    )
+    assert events[4:6] == ["lock_enter", "db_2"]

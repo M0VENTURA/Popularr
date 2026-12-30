@@ -90,6 +90,25 @@ class TestCanonicalSignalAndIdentity:
         assert result.lb_identity_reason == "RECORDING_VS_CANONICAL"
         assert result.lb_signal_source == "canonical"
 
+    def test_compilation_transcription_links_to_indexed_studio_counterpart(self):
+        studio = [
+            _row("studio", artist="Band", album="Studio", title="Hit",
+                 recording_mbid="rec-studio", listenbrainz_listens=900_000,
+                 listenbrainz_users=90_000),
+            _row("other", artist="Other", album="Other Album", title="Else",
+                 recording_mbid="rec-other", listenbrainz_listens=500_000,
+                 listenbrainz_users=50_000),
+        ]
+        comp = _row(
+            "comp", artist="Band", album="Hits", is_compilation=1,
+            title="Hit", recording_mbid="rec-comp-live",
+            listenbrainz_listens=10, listenbrainz_users=1,
+        )
+        result = rate_library(studio + [comp], _cfg())["comp"]
+        assert result.lb_identity_suspect
+        assert result.identity_link == "studio"
+        assert result.lb_signal_source == "canonical"
+
     def test_lastfm_disagreement_flags_without_raising_from_lastfm(self):
         rows = [
             _row("b", title="B", listenbrainz_listens=100,

@@ -214,10 +214,38 @@ def start_rating_v2(
             }
     except Exception:
         pass
+    # The same applies to an active popularity/artist scan: its finalise pass
+    # runs its own whole-library Rating V2 pass, and starting a manual preview
+    # or apply at the same time made multiple 70k-track raters compete for the
+    # DB and the catalogue lock.
+    try:
+        from services.scanning.pipelines.popularity_pipeline import (
+            is_popularity_scan_active,
+        )
+
+        if is_popularity_scan_active():
+            return {
+                "ok": False,
+                "error": (
+                    "A scan is running — wait for it to finish before running "
+                    "Rating V2."
+                ),
+            }
+    except Exception:
+        pass
 
     scan_type = SCAN_TYPE_PREVIEW if preview else SCAN_TYPE_APPLY
     progress_file = PROGRESS_PREVIEW if preview else PROGRESS_APPLY
     if not _claim(scan_type):
+        return {"ok": True, "started": False, "already_running": True}
+
+    from services.popularity.rating_v2.engine_lock import (
+        release_rating_v2_engine,
+        try_acquire_rating_v2_engine,
+    )
+
+    if not try_acquire_rating_v2_engine():
+        _release(scan_type)
         return {"ok": True, "started": False, "already_running": True}
 
     _write_progress(
@@ -265,6 +293,7 @@ def start_rating_v2(
                     config=cfg,
                     progress=_progress,
                     persist_diagnostics=False,
+                    _engine_lock_held=True,
                 )
 
             from helpers.config_helpers import get_star_resync_config
@@ -289,6 +318,7 @@ def start_rating_v2(
                     persist_diagnostics=bool(
                         _apply_cfg.get("persist_diagnostics", True)
                     ),
+                    _engine_lock_held=True,
                 )
             # Ratings are committed by run_rating_v2. Rebuild the generated
             # playlists from the new DB state before reporting complete:
@@ -403,13 +433,19 @@ def start_rating_v2(
                 alias_progress_file=alias_progress_file,
             )
         finally:
+            release_rating_v2_engine()
             _release(scan_type)
 
-    threading.Thread(
-        target=_run,
-        name="rating-v2-preview" if preview else "rating-v2-apply",
-        daemon=True,
-    ).start()
+    try:
+        threading.Thread(
+            target=_run,
+            name="rating-v2-preview" if preview else "rating-v2-apply",
+            daemon=True,
+        ).start()
+    except Exception:
+        release_rating_v2_engine()
+        _release(scan_type)
+        raise
     return {
         "ok": True,
         "started": True,

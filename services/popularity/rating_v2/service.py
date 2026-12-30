@@ -419,11 +419,11 @@ def _apply_workers() -> int:
 
 
 def _navidrome_push_workers() -> int:
-    """Navidrome parallelism: default 4, deliberately below DB/file workers."""
+    """Navidrome parallelism: default 1 (polite single writer for SQLite)."""
     try:
-        value = int(_apply_settings().get("navidrome_workers") or 4)
+        value = int(_apply_settings().get("navidrome_workers") or 1)
     except (TypeError, ValueError):
-        value = 4
+        value = 1
     return max(1, min(value, 8))
 
 
@@ -478,6 +478,8 @@ def _execute_batched_update(
     *,
     label: str,
     on_batch: Callable[[int, str], None] | None = None,
+    lock_reason: str | None = None,
+    lock_operation: str = "",
 ) -> int:
     """Commit ``stmt`` in bounded batches, riding through DB restarts.
 
@@ -485,63 +487,80 @@ def _execute_batched_update(
     retried. If the whole process dies, the job restarts from the beginning
     (idempotent UPDATEs), not from the last batch — but no committed work is
     lost.
+
+    When ``lock_reason`` is supplied, the catalogue mutation lock is taken only
+    around the actual batch write.  It used to wrap the whole multi-batch loop,
+    so a DB restart retry waiting up to 15 minutes kept the global catalogue
+    lock held for the entire outage (reported: ``rating_v2_apply`` stars lock
+    held 1930s, blocking playlist publishes and imports).
     """
     total = 0
     batch_size = _write_batch_size()
     cursor = 0
     while cursor < len(params):
+        chunk = params[cursor:cursor + batch_size]
         deadline = _time.monotonic() + _V2_WRITE_RETRY_BUDGET_SECONDS
         attempt = 0
-        try:
-            # One session/connection for every batch in this segment; a
-            # commit per batch keeps the retry granularity and does not churn
-            # pooled connections while the mutation lock is held.
-            with db_session() as session:
-                while cursor < len(params):
-                    chunk = params[cursor:cursor + batch_size]
-                    session.execute(stmt, chunk)
-                    session.commit()
-                    total += len(chunk)
-                    if on_batch is not None:
-                        try:
-                            on_batch(total, str(chunk[-1].get("b_id") or ""))
-                        except Exception as exc:
-                            logger.debug(
-                                "Rating V2 batch progress callback failed",
-                                label=label, error=str(exc),
-                            )
-                    cursor += len(chunk)
-        except Exception as exc:
-            if (
-                not _is_retryable_write_error(exc)
-                or _time.monotonic() >= deadline
-            ):
-                raise
-            attempt += 1
-            # Honour the breaker's own advertised pause when it has one, so
-            # we do not hammer a database that is still recovering.
+        while True:
             try:
-                from db.engine import db_outage_retry_after
+                def _commit(_chunk: list[dict[str, Any]]) -> None:
+                    with db_session() as session:
+                        session.execute(stmt, _chunk)
+                        session.commit()
 
-                retry_after = float(db_outage_retry_after() or 0.0)
-            except Exception:
-                retry_after = 0.0
-            delay = min(
-                _V2_WRITE_BACKOFF_CAP_SECONDS,
-                max(retry_after, 2 ** min(attempt, 5)),
-            )
-            remaining = max(0.0, deadline - _time.monotonic())
-            logger.warning(
-                "Rating V2 write batch waiting for the database",
-                label=label,
-                batch_start=cursor,
-                batch_size=min(batch_size, len(params) - cursor),
-                attempt=attempt,
-                retry_in_s=round(delay, 1),
-                remaining_s=round(remaining, 0),
-                error=str(exc).splitlines()[0],
-            )
-            _time.sleep(min(delay, remaining) if remaining else delay)
+                if lock_reason is not None:
+                    with catalogue_mutation_lock(
+                        lock_reason, timeout=60.0, operation=lock_operation
+                    ) as acquired:
+                        if not acquired:
+                            raise RuntimeError(
+                                f"catalogue mutation lock timeout while writing {label}"
+                            )
+                        _commit(chunk)
+                else:
+                    _commit(chunk)
+                break
+            except Exception as exc:
+                if (
+                    not _is_retryable_write_error(exc)
+                    or _time.monotonic() >= deadline
+                ):
+                    raise
+                attempt += 1
+                # Honour the breaker's own advertised pause when it has one, so
+                # we do not hammer a database that is still recovering.
+                try:
+                    from db.engine import db_outage_retry_after
+
+                    retry_after = float(db_outage_retry_after() or 0.0)
+                except Exception:
+                    retry_after = 0.0
+                delay = min(
+                    _V2_WRITE_BACKOFF_CAP_SECONDS,
+                    max(retry_after, 2 ** min(attempt, 5)),
+                )
+                remaining = max(0.0, deadline - _time.monotonic())
+                logger.warning(
+                    "Rating V2 write batch waiting for the database",
+                    label=label,
+                    batch_start=cursor,
+                    batch_size=len(chunk),
+                    attempt=attempt,
+                    retry_in_s=round(delay, 1),
+                    remaining_s=round(remaining, 0),
+                    error=str(exc).splitlines()[0],
+                )
+                _time.sleep(min(delay, remaining) if remaining else delay)
+        total += len(chunk)
+        if on_batch is not None:
+            try:
+                on_batch(total, str(chunk[-1].get("b_id") or ""))
+            except Exception as exc:
+                logger.debug(
+                    "Rating V2 batch progress callback failed",
+                    label=label, error=str(exc),
+                )
+        cursor += len(chunk)
     return total
 
 
@@ -998,18 +1017,18 @@ def apply_v2_stars(
             ),
         )
     )
-    with catalogue_mutation_lock(
-        "rating_v2_apply", timeout=60.0, operation="stars"
-    ) as acquired:
-        if not acquired:
-            return None
-        _execute_batched_update(
-            stmt, params, label="stars", on_batch=(
-                (lambda written, _last: on_stars_progress(written, len(params)))
-                if on_stars_progress is not None
-                else None
-            ),
-        )
+    _execute_batched_update(
+        stmt,
+        params,
+        label="stars",
+        lock_reason="rating_v2_apply",
+        lock_operation="stars",
+        on_batch=(
+            (lambda written, _last: on_stars_progress(written, len(params)))
+            if on_stars_progress is not None
+            else None
+        ),
+    )
 
     file_ok: list[str] = []
     file_failures = 0
@@ -1034,9 +1053,10 @@ def apply_v2_stars(
                 return rid, False
 
         # File writes can take minutes for a large library. Take the catalogue
-        # lock per batch instead of for the whole run so the Navidrome import
-        # and other mutations can interleave between batches.
-        file_batch_size = 25
+        # lock per small batch instead of for the whole run so the Navidrome
+        # import and other mutations can interleave between batches. Kept small
+        # because a slow disk batch used to hold the global lock for 30-77s.
+        file_batch_size = max(1, _apply_workers() * 2)
         with ThreadPoolExecutor(
             max_workers=_apply_workers(), thread_name_prefix="rating-v2-tags"
         ) as pool:
@@ -1065,7 +1085,7 @@ def apply_v2_stars(
                     "rating_v2_apply", timeout=60.0, operation="confirm_local_writes"
                 ) as confirm_acquired:
                     if confirm_acquired:
-                        confirm_local_writes(file_ok)
+                        confirm_local_writes(file_ok, bulk=True)
                     else:
                         logger.warning(
                             "V2 local-write confirmation skipped — catalogue mutation lock unavailable",
@@ -1150,7 +1170,7 @@ def sync_v2_stars_to_files_and_navidrome(
     return result
 
 
-def run_rating_v2(
+def _run_rating_v2_impl(
     *,
     artist: str | None = None,
     album: str | None = None,
@@ -1551,3 +1571,60 @@ def run_rating_v2(
             stats.get("migration_id") if apply else f"{_migration_id} (preview)"
         ),
     }
+
+
+def run_rating_v2(
+    *,
+    artist: str | None = None,
+    album: str | None = None,
+    albums: Iterable[str] | None = None,
+    apply: bool = False,
+    write_file_tags: bool = False,
+    sync_navidrome: bool = False,
+    config: dict[str, Any] | None = None,
+    progress: Callable[[float, str], None] | None = None,
+    persist_diagnostics: bool | None = None,
+    quiet: bool = False,
+    reconciled: bool = True,
+    migration_override: bool | None = None,
+    _engine_lock_held: bool = False,
+) -> dict[str, Any]:
+    """Cross-process single-flight wrapper around the V2 rating pass.
+
+    ``jobs.start_rating_v2`` acquires the engine lock before spawning the
+    background worker and passes ``_engine_lock_held=True``. Scan-boundary
+    callers (finalise, end-of-scan, star resync) take the lock here so they
+    cannot run a second 70k-track pass while a preview/apply job is active in
+    another worker.
+    """
+    kwargs = dict(
+        artist=artist,
+        album=album,
+        albums=albums,
+        apply=apply,
+        write_file_tags=write_file_tags,
+        sync_navidrome=sync_navidrome,
+        config=config,
+        progress=progress,
+        persist_diagnostics=persist_diagnostics,
+        quiet=quiet,
+        reconciled=reconciled,
+        migration_override=migration_override,
+    )
+    if _engine_lock_held:
+        return _run_rating_v2_impl(**kwargs)
+
+    from services.popularity.rating_v2.engine_lock import rating_v2_engine_lock
+
+    with rating_v2_engine_lock() as acquired:
+        if not acquired:
+            return {
+                "ok": False,
+                "engine": "v2",
+                "apply": bool(apply),
+                "error": (
+                    "Another Rating V2 job is running (engine lock busy); "
+                    "this pass was skipped."
+                ),
+            }
+        return _run_rating_v2_impl(**kwargs)

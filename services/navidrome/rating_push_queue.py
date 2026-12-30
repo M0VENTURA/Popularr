@@ -66,8 +66,15 @@ def _retry_delay(attempts: int, error: str) -> timedelta:
     return timedelta(seconds=min(base * (2 ** min(attempts, 4)), 1800))
 
 
-def drain(limit: int = 200, workers: int = 4) -> dict[str, int]:
-    """Push due ratings; never raises for a per-track server failure."""
+def drain(limit: int = 200, workers: int = 1) -> dict[str, int]:
+    """Push due ratings; never raises for a per-track server failure.
+
+    Processes rows in small sequential waves.  A transport/timeout/import
+    failure stops the drain at that wave and defers the remaining due rows, so
+    a slow or busy Navidrome is not hammered with hundreds of timed-out
+    ``setRating`` calls per cycle (reported: 200 calls/run, all ReadTimeout,
+    a 12k backlog that never moved).
+    """
     _ensure_table()
     # The import gate answers "deferred" for every non-import Navidrome call
     # while a Navidrome import runs. Draining then is pure churn: every row
@@ -129,11 +136,27 @@ def drain(limit: int = 200, workers: int = 4) -> dict[str, int]:
 
     from concurrent.futures import ThreadPoolExecutor
 
+    effective_workers = max(1, min(int(workers or 1), 8))
+    outcomes: list[tuple[str, int, int, str, str]] = []
+    stop_error = ""
+    stopped = False
     with ThreadPoolExecutor(
-        max_workers=max(1, min(int(workers or 4), 8)),
+        max_workers=effective_workers,
         thread_name_prefix="rating-push",
     ) as pool:
-        outcomes = list(pool.map(_one, rows))
+        for start in range(0, len(rows), effective_workers):
+            wave = rows[start:start + effective_workers]
+            wave_outcomes = list(pool.map(_one, wave))
+            outcomes.extend(wave_outcomes)
+            for _tid, _stars, _attempts, status, error in wave_outcomes:
+                if status in ("retry", "deferred", "failed"):
+                    stopped = True
+                    stop_error = str(error or "")
+                    if status == "deferred":
+                        stop_error = stop_error or "deferred: Navidrome import in progress"
+                    break
+            if stopped:
+                break
 
     pushed = retry = failed = deferred = 0
     with db_session() as session:
@@ -184,6 +207,22 @@ def drain(limit: int = 200, workers: int = 4) -> dict[str, int]:
                     },
                 )
                 retry += 1
+        if stopped:
+            # Stop hitting a busy/failing server for the rest of the due queue.
+            # Leave untouched rows pending but not immediately due on the next
+            # pass; a deferred (import-gate) stop uses the same short pause.
+            if stop_error.startswith("deferred"):
+                pause = timedelta(seconds=30)
+            else:
+                pause = _retry_delay(0, stop_error)
+            session.execute(
+                text(
+                    f"UPDATE {TABLE} SET next_attempt_at = :next, updated_at = :now"
+                    " WHERE status IN ('pending', 'retry')"
+                    " AND (next_attempt_at IS NULL OR next_attempt_at <= :now)"
+                ),
+                {"next": datetime.now() + pause, "now": datetime.now()},
+            )
         session.commit()
     return {
         "pushed": pushed,
