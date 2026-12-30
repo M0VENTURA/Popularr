@@ -308,7 +308,9 @@ def build_track_payload(
         "artist": track_artist,
         "album_artist": album_artist_value,
         "last_scanned": now_local_iso(),
-        "genres": _ensure_csv_string(extracted.get("navidrome_genres", "")),
+        # File-tag genres are not provider evidence and never final output;
+        # keep the Navidrome echo separately and let the canonical pipeline
+        # resolve ``genres`` from approved provider columns.
         "navidrome_genre": extracted.get("navidrome_genre", "") or "",
         "file_path": extracted.get("file_path", "") or "",
         "spotify_release_date": extracted.get("year", "") or "",

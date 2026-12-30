@@ -203,6 +203,21 @@ def fix_album_fields(
     if not clean:
         return 0, 0, []
 
+    if "genres" in clean:
+        try:
+            import json as _json
+            from services.enrichment.genre_finalise import finalise_genres
+
+            _final_manual = finalise_genres(clean["genres"], manual=True)
+            clean["genres"] = ", ".join(_final_manual.get("genres") or [])
+            clean["genre_source"] = "user_manual"
+            clean["genre_source_groups"] = _json.dumps(
+                _final_manual.get("genre_source_groups") or {},
+                ensure_ascii=False,
+            )
+        except Exception:
+            pass
+
     try:
         with db_session() as session:
             rows = session.execute(

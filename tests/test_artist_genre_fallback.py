@@ -18,8 +18,7 @@ def test_moods_and_geography_never_fill_an_artist_slot():
     out = gas._merge_artist_genre_sources(
         {"musicbrainz": [
             "Atmospheric", "Energetic", "Dark", "female vocalists",
-            "Australian", "Danish", "South Korea", "video games",
-            "5+ Wochen", "Eurovision",
+            "Australian", "Danish", "South Korea", "5+ Wochen", "Eurovision",
         ]},
         max_genres=2,
     )

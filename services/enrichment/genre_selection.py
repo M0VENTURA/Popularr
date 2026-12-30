@@ -46,6 +46,7 @@ every number is configurable.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
@@ -112,6 +113,10 @@ class Candidate:
     #: Named by BOTH MusicBrainz and ListenBrainz at track level — the
     #: position-3 concession. See ``select_genres``.
     metabrainz_pair: bool = False
+    #: True when its evidence came only from a source declared root-only
+    #: (Discogs top-level genre). Such a candidate can support a root fallback
+    #: but must not occupy a slot while a non-root genre qualifies.
+    root_only: bool = False
     #: Derived from its declared parents by ``compose_component_genres``. Such a
     #: candidate is a REFINEMENT of evidence the selection already accepted, not
     #: a weak independent genre, so the confidence/relative floors must not drop
@@ -290,7 +295,7 @@ class SelectionSettings:
     #: Alternative Rock" — Nu Metal descends from Alternative Rock, so pairing
     #: them restated the same identity at two specificities rather than naming
     #: the crossover. Hard Rock is the genuine companion.
-    nu_metal_rock_companions: tuple[str, ...] = ("hard_rock",)
+    nu_metal_rock_companions: tuple[str, ...] = ("hard_rock", "post_grunge")
     #: Drop a specificity-0 family root ("Metal", "Rock") when a more specific
     #: genre of the same family is also selected.
     remove_generic_parents: bool = True
@@ -430,6 +435,8 @@ DEFAULT_SOURCE_WEIGHTS: dict[str, float] = {
     "listenbrainz": 0.85,
     "lastfm": 0.00,          # SPEC §25: Last.fm is not genre evidence
     "discogs": 0.75,
+    "discogs_genre": 0.75,
+    "discogs_style": 0.75,
     "audiodb": 0.55,
     "essentia": 0.45,
     "navidrome": 0.0,      # ⭐ NEVER EVIDENCE. Navidrome's genre is Popularr's
@@ -479,6 +486,7 @@ DEFAULT_KEEP_TOGETHER: frozenset[tuple[str, str]] = frozenset({
     ("post_punk", "gothic_rock"),
     ("hard_rock", "blues_rock"),
     ("nu_metal", "alternative_metal"),
+    ("a_cappella", "pop"),
 })
 
 #: The report's "conditionally condense" list: collapse to the broader genre
@@ -759,7 +767,7 @@ def _settings_from_config(settings: SelectionSettings | None) -> SelectionSettin
         return tuple(out) if out else DEFAULT_NU_METAL_COMPANIONS
 
     return SelectionSettings(
-        max_genres=max(1, _int("max_genres", 4)),
+        max_genres=max(1, _int("max_genres", 3)),
         selection_pool=max(1, _int("selection_pool", 6)),
         raw_values_per_source=max(1, _clamp_int("raw_values_per_source", 20)),
         canonical_genres_total=max(1, _clamp_int("canonical_genres_total", 12)),
@@ -949,10 +957,115 @@ def collect_candidates(
         tokenize_values,
         values_are_alphabetical,
     )
+    from services.enrichment.genre_finalise import record_unmapped_values
 
     candidates: dict[str, Candidate] = {}
     moved: dict[str, list[str]] = {}
     seen_pairs: set[tuple[str, str, str]] = set()
+
+    policy = (getattr(vocab, "evidence_policy", {}) or {})
+    _position_4 = policy.get("position_4")
+    source_value_levels = {
+        str(k).strip().casefold(): str(v).strip().casefold()
+        for k, v in (policy.get("source_value_level") or {}).items()
+        if not str(k).startswith("_")
+    }
+    release_type_weights = {
+        str(k).strip().casefold(): float(v)
+        for k, v in (policy.get("release_type_weights") or {}).items()
+        if not str(k).startswith("_")
+    }
+    if not release_type_weights:
+        release_type_weights = {
+            "compilation": 0.3,
+            "live": 1.0,
+            "soundtrack": 0.7,
+        }
+    release_type_multiplier = 1.0
+    for rtype in release_types or ():
+        weight = release_type_weights.get(str(rtype).strip().casefold())
+        if weight is not None:
+            release_type_multiplier = min(release_type_multiplier, max(0.0, weight))
+    if re.match(
+        r"^\s*spotify\b|release\s+radar|discover\s+weekly",
+        str(album_title or ""),
+        re.IGNORECASE,
+    ):
+        release_type_multiplier = min(release_type_multiplier, 0.3)
+
+    def _discogs_style_values(raw_items: list[Any]) -> list[str]:
+        out: list[str] = []
+        contexts = getattr(vocab, "discogs_style_contexts", {}) or {}
+        expanded: list[Any] = []
+        for item in raw_items:
+            if isinstance(item, str):
+                text = item.strip()
+                if text.startswith("[") or text.startswith("{"):
+                    try:
+                        parsed_item = json.loads(text)
+                        if isinstance(parsed_item, list):
+                            expanded.extend(parsed_item)
+                        else:
+                            expanded.append(parsed_item)
+                        continue
+                    except Exception:
+                        pass
+            expanded.append(item)
+        # Determine whether this Discogs style list also names a metal style
+        # (e.g. Hatebreed: Hardcore style beside Metalcore/Heavy Metal); in that
+        # context, Rock-parented Hardcore resolves to metallic Hardcore, not
+        # Hardcore Punk.
+        _flat_style_names: list[str] = []
+        for _item in expanded:
+            if isinstance(_item, dict):
+                _n = _item.get("name") or _item.get("names") or _item.get("style") or []
+                _flat_style_names.extend([_n] if isinstance(_n, str) else list(_n or []))
+            else:
+                _flat_style_names.append(str(_item))
+        _has_metal_style = False
+        for _style_name in _flat_style_names:
+            if normalize_token(_style_name) in contexts:
+                continue
+            _classification = vocab.classify(_style_name)
+            if _classification.kind == KIND_GENRE and _classification.family == "metal":
+                _has_metal_style = True
+                break
+
+        for item in expanded:
+            if isinstance(item, dict):
+                names_raw = item.get("name") or item.get("names") or item.get("style") or []
+                names = [names_raw] if isinstance(names_raw, str) else list(names_raw or [])
+                parent_raw = item.get("genres") or item.get("parent_genres") or []
+                parents = [parent_raw] if isinstance(parent_raw, str) else list(parent_raw or [])
+            else:
+                names = [str(item)]
+                parents = []
+            for name in names:
+                text = str(name or "").strip()
+                if not text:
+                    continue
+                ctx = contexts.get(normalize_token(text))
+                if ctx:
+                    target = ""
+                    for parent in parents:
+                        target = ctx.get(normalize_token(parent), "")
+                        if target:
+                            break
+                    target = target or ctx.get("default", "")
+                    if (
+                        _has_metal_style
+                        and normalize_token(text) == "hardcore"
+                        and target == "hardcore_punk"
+                        and any(normalize_token(p) == "rock" for p in parents)
+                        and "hardcore" in vocab.genres
+                    ):
+                        target = "hardcore"
+                    if target:
+                        entry = vocab.genres.get(target)
+                        out.append(entry.display if entry else target)
+                        continue
+                out.append(text)
+        return out
 
     for key, raw_values in (source_map or {}).items():
         source, entity = parse_source_key(key)
@@ -963,19 +1076,12 @@ def collect_candidates(
         if source == "spotify":
             continue
 
-        # Vocabulary-aware: the whole value is tried before any splitting, so
-        # ``death/doom`` stays one genre and a pipe-delimited list is split
-        # instead of being kept whole and classified as unknown.
-        #
-        # ⭐ ``noise_values`` is checked on the WHOLE raw value, BEFORE
-        # tokenisation. A listed value like "alternative & punk" or
-        # "folk, world, & country" contains a separator, so by the time the
-        # tokens exist the phrase is gone — checking per token dropped neither
-        # and both reached the final genres.
         raw_list = (
             [raw_values] if isinstance(raw_values, str)
             else list(raw_values or [])
         )
+        if source == "discogs_style":
+            raw_list = _discogs_style_values(raw_list)
         kept_raw: list[Any] = []
         for raw_item in raw_list:
             if vocab.is_noise_value(raw_item):
@@ -991,6 +1097,8 @@ def collect_candidates(
         alphabetically_sorted = values_are_alphabetical(parsed)
         entity_weight = settings.entity_weights.get(entity, DEFAULT_ENTITY_WEIGHTS[ENTITY_TRACK])
         source_weight = settings.source_weights.get(source, 0.10)
+        if entity == ENTITY_ALBUM:
+            entity_weight *= release_type_multiplier
 
         for rank, value in enumerate(parsed):
             if not value:
@@ -1012,6 +1120,7 @@ def collect_candidates(
                     moved.setdefault("junk", []).append(value)
                 elif classification.kind == "unknown":
                     moved.setdefault("unknown", []).append(value)
+                    record_unmapped_values([value])
                 else:
                     moved.setdefault(classification.kind, []).append(value)
                 continue
@@ -1027,6 +1136,13 @@ def collect_candidates(
                 if entity not in evidence_levels_allowed(entry.scope):
                     moved.setdefault("level_not_allowed", []).append(value)
                     continue
+
+            # Discogs top-level genres can only support a family root; they
+            # never create a specific subgenre slot.
+            source_level = source_value_levels.get(source, "slot")
+            if source_level == "root_only" and int(entry.specificity if entry else 0) > 0:
+                moved.setdefault("root_only_source", []).append(value)
+                continue
 
             # A track's own "rock" and its album's "rock" are two contributions
             # (different evidence); the same source at the same level twice is not.
@@ -1056,6 +1172,15 @@ def collect_candidates(
             )
             if source == "manual":
                 candidate.manual = True
+
+    for candidate in candidates.values():
+        candidate.root_only = bool(
+            candidate.contributions
+            and all(
+                source_value_levels.get(str(c.source or "").casefold()) == "root_only"
+                for c in candidate.contributions
+            )
+        )
 
     # ⭐ ``require_confirmation`` / ``artist_requires_min_sources`` are judged on
     # the COMPLETE evidence for a genre, not one contribution at a time, so they
@@ -1257,31 +1382,12 @@ def compose_component_genres(
     min_specificity: int = 3,
     max_passes: int = 3,
 ) -> list[Candidate]:
-    """Synthesize a genre from ALL of its parents when each parent is evidenced.
+    """Synthesize a hybrid from component evidence.
 
-    ⭐ THE COMPOSITION GAP. The dry run showed albums composed only of their
-    components: Progressive Metal + Death Metal instead of Progressive Death
-    Metal, Folk Metal + Celtic instead of Celtic Metal. Those children are never
-    named by any provider, so ``rescue_specific_evidence`` had no candidate to
-    prefer — it only rescues a genre that ALREADY has direct evidence.
-
-    The vocabulary declares the relationship (``parents: [death_metal,
-    progressive_metal]``), so this derives the child from evidence the library
-    actually has. Rules:
-
-    * only ``specificity >= min_specificity`` entries compose — the default of
-      3 keeps the conservative hybrids (Progressive Death Metal, Celtic Metal,
-      Deathcore…) and does not invent every spec-2 umbrella (Pop Rock) from a
-      rock + pop pair;
-    * EVERY parent must be a live candidate; a composition needs all its parts;
-    * the child's score is the WEAKEST parent's score — a chain is only as
-      strong as its weakest required link — and it inherits the parents'
-      sources/entities so the corroboration gate, family arbitration and
-      specific-evidence rescue can judge it normally;
-    * passes repeat (bounded) because a composed genre can itself be a parent.
-
-    Composed candidates carry no direct contributions, so they can never be
-    mistaken for a provider assertion.
+    Entries with ``compose_from`` declare explicit recipes: if every member of a
+    recipe is selected (as itself or an ancestor of a selected genre), the hybrid
+    replaces the members and inherits the SUM of their evidence. Entries without
+    ``compose_from`` keep the legacy all-parents composition rule.
     """
     settings = settings or _settings_from_config(None)
     vocab = vocab or get_vocabulary()
@@ -1293,32 +1399,86 @@ def compose_component_genres(
         * settings.entity_weights.get(ENTITY_TRACK, 1.0)
     ) or 1.0
     ordered = sorted(vocab.genres.values(), key=lambda entry: entry.specificity)
+    work = list(candidates)
+    # Pooled album/artist evidence is a fallback blend, not a single track's
+    # component pair; do not fuse unrelated performers' album tags into a hybrid.
+    if work and all(
+        c.entities and ENTITY_TRACK not in c.entities for c in work
+    ):
+        return candidates
+
+    def _resolve_component(value: str) -> str:
+        if value in vocab.genres:
+            return value
+        classification = vocab.classify(value)
+        return classification.canonical if classification.kind == KIND_GENRE else ""
+
+    def _member_matches(
+        member_id: str, candidate: Candidate, target_family: str = ""
+    ) -> bool:
+        if candidate.genre_id == member_id:
+            return True
+        entry = vocab.genres.get(candidate.genre_id)
+        if entry is None or member_id not in entry.ancestors(vocab.genres):
+            return False
+        if target_family and (entry.family or "").casefold() != target_family.casefold():
+            return False
+        return True
 
     for _ in range(max(1, int(max_passes))):
-        current = {candidate.genre_id: candidate for candidate in candidates}
+        current = {candidate.genre_id: candidate for candidate in work}
         added = 0
         for entry in ordered:
-            if entry.specificity < int(min_specificity):
-                continue
-            if not entry.compose:
-                continue
             if entry.id in current:
                 continue
-            parents = [parent for parent in entry.parents if parent]
-            if len(parents) < 2:
+            composed_from: list[Candidate] = []
+            recipes = entry.compose_from or ()
+            if recipes:
+                for recipe in recipes:
+                    resolved = [_resolve_component(member) for member in recipe]
+                    if not all(resolved):
+                        continue
+                    members: list[Candidate] = []
+                    for member_id in resolved:
+                        matched = [
+                            c for c in work
+                            if not c.manual
+                            and _member_matches(member_id, c, entry.family or "")
+                        ]
+                        if not matched:
+                            members = []
+                            break
+                        # one strongest matching candidate per component
+                        members.append(max(matched, key=lambda c: float(c.score or 0.0)))
+                    if len(members) == len(resolved) and len(
+                        {m.genre_id for m in members}
+                    ) == len(resolved):
+                        composed_from = members
+                        break
+            elif entry.compose and entry.specificity >= int(min_specificity):
+                parents = [parent for parent in entry.parents if parent]
+                if len(parents) >= 2:
+                    parent_candidates = [current.get(parent) for parent in parents]
+                    if parent_candidates and not any(
+                        parent is None or float(parent.score or 0.0) <= 0.0
+                        for parent in parent_candidates
+                    ):
+                        composed_from = [p for p in parent_candidates if p is not None]
+            if not composed_from:
                 continue
-            parent_candidates = [current.get(parent) for parent in parents]
-            if any(
-                parent is None or float(parent.score or 0.0) <= 0.0
-                for parent in parent_candidates
-            ):
+            if any(float(parent.score or 0.0) <= 0.0 for parent in composed_from):
                 continue
-            score = min(float(parent.score) for parent in parent_candidates)
+            if recipes:
+                score = sum(float(parent.score or 0.0) for parent in composed_from)
+                confidence = min(
+                    [float(parent.confidence or 0.0) for parent in composed_from]
+                    or [min(1.0, score / reference)]
+                )
+            else:
+                score = min(float(parent.score or 0.0) for parent in composed_from)
+                confidence = min(float(parent.confidence or 0.0) for parent in composed_from)
             if score <= 0:
                 continue
-            confidence = min(
-                float(parent.confidence or 0.0) for parent in parent_candidates
-            )
             candidate = Candidate(
                 genre_id=entry.id,
                 display=entry.display,
@@ -1326,18 +1486,21 @@ def compose_component_genres(
                 specificity=entry.specificity,
                 score=score,
                 confidence=confidence or min(1.0, score / reference),
-                sources=set().union(*(parent.sources for parent in parent_candidates)),
-                entities=set().union(
-                    *(parent.entities for parent in parent_candidates)
-                ),
+                sources=set().union(*(parent.sources for parent in composed_from)),
+                entities=set().union(*(parent.entities for parent in composed_from)),
                 composed=True,
             )
-            candidates.append(candidate)
+            if recipes:
+                # The hybrid REPLACES its components in the pool.
+                replace_ids = {p.genre_id for p in composed_from}
+                work = [c for c in work if c.genre_id not in replace_ids]
+            work.append(candidate)
             current[entry.id] = candidate
             added += 1
         if not added:
             break
 
+    candidates[:] = work
     return candidates
 
 
@@ -1389,7 +1552,7 @@ NU_METAL_ID = "nu_metal"
 
 #: Rock genres that survive alongside Nu Metal. Kept short on purpose — see
 #: ``SelectionSettings.nu_metal_rock_companions``.
-DEFAULT_NU_METAL_COMPANIONS: tuple[str, ...] = ("hard_rock", "alternative_rock")
+DEFAULT_NU_METAL_COMPANIONS: tuple[str, ...] = ("hard_rock", "post_grunge")
 
 #: Metal genres that are really metal/rock HYBRIDS. They never count as a
 #: "conflicting rock counterpart", because the crossover IS their identity:
@@ -3179,26 +3342,48 @@ def select_genres(
     # actually SELECTED, so with this ordering that is the strongest SPECIFIC
     # genre wherever one exists — exactly the yardstick the rule wants.
     if settings.root_fallback_only:
-        # ⭐ SAME-FAMILY UNLESS DISABLED. A root only loses its precedence to a
-        # specific genre of ITS OWN family: "Rock + Hard Rock" -> Hard Rock, but
-        # "Punk" beside "Hard Rock" is kept, because punk is a different family and
-        # hard rock says nothing about whether the punk root is redundant.
+        # ⭐ SAME-FAMILY UNLESS DISABLED, PLUS CROSS-FAMILY ROOT FALLBACK RULE.
+        # A root also loses precedence when ANY non-root candidate of a different
+        # family can pass the position-1 floor (e.g. Metalcore must not sit
+        # beside a Discogs "Rock" root). Keyword causes:
         _families_with_specific = {
             (c.family or c.genre_id)
             for c in ranked
             if c.specificity > 0 and not c.manual
         }
+        _floor1 = _floor_for(settings, 0)
+        _qualified_other_family_specific = any(
+            c.specificity > 0
+            and not c.manual
+            and not c.root_only
+            and float(c.confidence or 0.0) >= _floor1
+            for c in ranked
+        )
 
         def _is_deferred_root(c: "Candidate") -> bool:
             if c.specificity != 0 or c.manual:
                 return False
             if not settings.root_fallback_same_family_only:
                 return True
-            return (c.family or c.genre_id) in _families_with_specific
+            if (c.family or c.genre_id) in _families_with_specific:
+                return True
+            return _qualified_other_family_specific
 
         _roots = [c for c in ranked if _is_deferred_root(c)]
         _specific = [c for c in ranked if not _is_deferred_root(c)]
         ranked = _specific + _roots
+
+    # A root-only source (Discogs top-level genre) can never fill a slot when
+    # any non-root candidate qualifies; it remains available only as a fallback.
+    _qualified_non_root = any(
+        c.specificity > 0
+        and not c.manual
+        and not c.root_only
+        and float(c.confidence or 0.0) >= _floor_for(settings, 0)
+        for c in ranked
+    )
+    if _qualified_non_root:
+        ranked = [c for c in ranked if not c.root_only] or ranked
 
     selected: list[Candidate] = []
     for index, candidate in enumerate(ranked):
@@ -3689,6 +3874,7 @@ def select_album_or_track_genres(
     release_types: Iterable[str] = (),
     existing_genres: Any = None,
     album_family_majority: Mapping[str, float] | None = None,
+    artist_profile: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The whole pipeline. Returns the selection plus what was set aside.
 
@@ -3754,6 +3940,14 @@ def select_album_or_track_genres(
         release_types=release_types,
         existing_genres=existing_genres,
     )
+    if any(c.specificity > 0 and not c.root_only and c.genre_id not in _marker_genre_ids(vocab) for c in candidates):
+        _kept_candidates = []
+        for _cand in candidates:
+            if _cand.root_only:
+                removed.append(_removal(_cand, REASON_ROOT_FALLBACK_ONLY))
+            else:
+                _kept_candidates.append(_cand)
+        candidates = _kept_candidates
     score_candidates(candidates, settings=settings)
     # ⭐ PARENT EVIDENCE SUPPORTS THE CHILD (asymmetric). Applied BEFORE the
     # canonical clamp so compatible support can carry a specific child past the
@@ -3996,6 +4190,87 @@ def select_album_or_track_genres(
             reasons=removed,
             max_core=settings.final_core_genres,
         )
+
+    # ── 5d. Artist profile guard ────────────────────────────────────────
+    try:
+        from services.enrichment.genre_finalise import _entry_root_id
+        from services.enrichment.genre_gates import independent_source_groups
+
+        _guard_cfg = (
+            ((getattr(vocab, "evidence_policy", {}) or {}).get("collection_policy") or {})
+            .get("artist_profile_guard")
+            or {}
+        )
+        _guard_enabled = _guard_cfg.get("enabled", True)
+        if isinstance(_guard_enabled, str):
+            _guard_enabled = _guard_enabled.strip().casefold() in ("1", "true", "yes", "on")
+        _profile = dict(artist_profile or {})
+        _total_tracks = int(_profile.get("total_tracks") or 0)
+        _min_tracks = int(_guard_cfg.get("min_artist_tracks", 15) or 15)
+        _min_share = float(_guard_cfg.get("min_share", 0.05) or 0.05)
+        _action = str(_guard_cfg.get("action") or "require_track_level_2_groups")
+        _dominant_root = str(_profile.get("dominant_root") or "")
+        if (
+            _guard_enabled
+            and _profile
+            and _total_tracks >= _min_tracks
+            and _dominant_root
+            and not any(c.manual for c in selected)
+        ):
+            _shares = _profile.get("root_shares") or {}
+            _kept: list[Candidate] = []
+            _changed = False
+            for _cand in selected:
+                _entry = vocab.genres.get(_cand.genre_id)
+                _root = _entry_root_id(_entry, vocab)
+                _share = float(_shares.get(_root, 0.0) or 0.0)
+                if _root and _root != _dominant_root and _share < _min_share:
+                    _track_ok = bool(
+                        _cand.has_entity(ENTITY_TRACK)
+                        and len(independent_source_groups(_cand.sources)) >= 2
+                    )
+                    if _action == "drop" or not _track_ok:
+                        removed.append(
+                            _removal(
+                                _cand,
+                                "ARTIST_PROFILE_FAMILY_OUTLIER",
+                                _dominant_root,
+                            )
+                        )
+                        _changed = True
+                        continue
+                _kept.append(_cand)
+            selected = _kept
+            if _changed:
+                for _gid in _profile.get("dominant_genres") or []:
+                    if len(selected) >= settings.max_genres:
+                        break
+                    if _gid in {c.genre_id for c in selected}:
+                        continue
+                    _entry = vocab.genres.get(_gid)
+                    if _entry is None or _entry.scope.is_marker:
+                        continue
+                    _existing = next(
+                        (c for c in considered if c.genre_id == _gid), None
+                    )
+                    if _existing is not None:
+                        selected.append(_existing)
+                    else:
+                        selected.append(
+                            Candidate(
+                                genre_id=_entry.id,
+                                display=_entry.display,
+                                family=_entry.family or _entry.family_of(vocab.genres),
+                                specificity=_entry.specificity,
+                                score=1.0,
+                                confidence=1.0,
+                                entities={ENTITY_TRACK},
+                                rescued=True,
+                            )
+                        )
+                    break
+    except Exception:
+        logger.debug("Artist profile guard failed", exc_info=True)
 
     # ⭐ NEVER BLANK A TRACK. The confidence floors and metal/rock policy can
     # each be right on their own and still empty the set together (e.g. Rock

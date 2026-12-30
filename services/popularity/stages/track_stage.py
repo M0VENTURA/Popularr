@@ -3945,26 +3945,58 @@ def process_track(
                         ).strip()
                         _disc_subject = _disc_album or _as_str(title)
                         _disc_key = (_as_str(artist).casefold(), _disc_subject.casefold())
-                        _disc_values = _bounded_cache_get(_DISCOGS_GENRE_CACHE, _disc_key)
-                        if _disc_values is _MISSING:
+                        _disc_cache = _bounded_cache_get(_DISCOGS_GENRE_CACHE, _disc_key)
+                        _disc_genres: list[str] = []
+                        _disc_styles: list[dict[str, Any]] = []
+                        if _disc_cache is _MISSING:
                             discogs = DiscogsHttpClient(token=_discogs_token)
                             results = discogs.search_database(
                                 {"q": f"{artist} {_disc_subject}", "type": "release", "per_page": 1}
                             ) or []
-                            _disc_values = []
                             if results:
                                 _genres = results[0].get("genre", []) or []
                                 _styles = results[0].get("style", []) or []
-                                # Order-preserving de-dupe. ``list(set(...))``
-                                # came out in a different order on every
-                                # process (string hashing is randomised), so
-                                # the column "changed" on every scan.
-                                _disc_values = list(dict.fromkeys(
-                                    str(g).strip() for g in (_genres + _styles) if str(g).strip()
+                                _disc_genres = list(dict.fromkeys(
+                                    str(g).strip() for g in _genres if str(g).strip()
                                 ))
-                            _bounded_cache_put(_DISCOGS_GENRE_CACHE, _disc_key, _disc_values)
-                        if _disc_values:
-                            update_payload["discogs_genres"] = json.dumps(_disc_values, ensure_ascii=False)
+                                _parent_genres = list(_disc_genres)
+                                _disc_styles = list(dict.fromkeys(
+                                    (
+                                        json.dumps(
+                                            {"name": str(style).strip(), "genres": _parent_genres},
+                                            ensure_ascii=False,
+                                            sort_keys=True,
+                                        )
+                                    )
+                                    for style in _styles if str(style).strip()
+                                ))
+                                _disc_styles = [
+                                    {
+                                        "name": str(style).strip(),
+                                        "genres": _parent_genres,
+                                    }
+                                    for style in _styles if str(style).strip()
+                                ]
+                            _disc_cache = {
+                                "genres": _disc_genres,
+                                "styles": _disc_styles,
+                            }
+                            _bounded_cache_put(_DISCOGS_GENRE_CACHE, _disc_key, _disc_cache)
+                        elif isinstance(_disc_cache, dict):
+                            _disc_genres = list(_disc_cache.get("genres") or [])
+                            _disc_styles = list(_disc_cache.get("styles") or [])
+                        elif isinstance(_disc_cache, list):
+                            # Legacy in-process cache shape: genres + styles merged.
+                            _disc_genres = list(_disc_cache)
+                            _disc_styles = []
+                        if _disc_genres:
+                            update_payload["discogs_genres"] = json.dumps(
+                                _disc_genres, ensure_ascii=False
+                            )
+                        if _disc_styles:
+                            update_payload["discogs_styles"] = json.dumps(
+                                _disc_styles, ensure_ascii=False
+                            )
                         update_payload["discogs_last_updated"] = _genre_now
                 except Exception as e:
                     logger.debug("Discogs genre fetch failed", track_id=track_id, error=str(e))
@@ -4291,7 +4323,13 @@ def process_track(
         not popularity_only
         and not singles_detection_only
         and not _skip_genres
-        and (_force_genres or not _has_stored_musical_genres)
+        and str(track.get("genre_source") or "").strip().casefold() != "user_manual"
+        and (
+            _force_genres
+            or not _has_stored_musical_genres
+            or str(track.get("genre_source") or "").strip().casefold()
+            not in ("popularr_generated", "user_manual")
+        )
     ):
         try:
             effective_track = _build_effective_track(track, update_payload)
@@ -4302,8 +4340,10 @@ def process_track(
             # artist evidence instead of treating all three as equal.
             for key, source_name in [
                 ("musicbrainz_genres", "musicbrainz@track"),
-                # Discogs genres/styles belong to the RELEASE.
-                ("discogs_genres", "discogs@album"),
+                # Discogs top-level genres are root-only support; styles are the
+                # slot evidence, with parent-genre context for ambiguous styles.
+                ("discogs_genres", "discogs_genre@album"),
+                ("discogs_styles", "discogs_style@album"),
                 ("lastfm_tags", "lastfm@track"),
                 ("listenbrainz_genres", "listenbrainz@track"),
                 ("spotify_genres", "spotify@track"),
@@ -4338,6 +4378,39 @@ def process_track(
                     if raw:
                         source_map[source_name] = raw
 
+            _release_types = _release_types_for_scope(album_context, album_result)
+            try:
+                from services.enrichment.genre_finalise import (
+                    canonical_studio_source_map,
+                    is_compilation_or_playlist_album,
+                )
+
+                if is_compilation_or_playlist_album(
+                    effective_track, album_context, _release_types
+                ):
+                    _canon_key = (
+                        str(effective_track.get("canonical_song_id") or ""),
+                        str(effective_track.get("recording_mbid") or ""),
+                    )
+                    if any(_canon_key):
+                        _canon_cache = globals().setdefault(
+                            "_CANONICAL_STUDIO_SOURCE_CACHE", {}
+                        )
+                        if _canon_key not in _canon_cache:
+                            _canon_cache[_canon_key] = canonical_studio_source_map(
+                                effective_track, allow_db=True
+                            )
+                            if len(_canon_cache) > 4096:
+                                _canon_cache.pop(next(iter(_canon_cache)))
+                        from services.enrichment.genre_finalise import _as_list as _gf_list
+
+                        for _ck, _cv in (_canon_cache.get(_canon_key) or {}).items():
+                            if _ck in source_map:
+                                source_map[_ck] = _gf_list(source_map[_ck]) + list(_cv)
+                            else:
+                                source_map[_ck] = list(_cv)
+            except Exception:
+                pass
             aggregated = aggregate_genres(
                 source_map,
                 # ⭐ THREE musical genres, not two. Filter markers
@@ -4359,7 +4432,28 @@ def process_track(
                 # may only be written into ``genres`` when its own is_* column
                 # agrees, so a title heuristic cannot invent one.
                 row=effective_track,
+                album_context=album_context,
+                artist_profile=(
+                    options.get("artist_genre_profile")
+                    if isinstance(options, dict) else None
+                ),
             )
+            try:
+                from services.enrichment.genre_finalise import finalise_genres
+
+                _finalised = finalise_genres(
+                    aggregated,
+                    row=effective_track,
+                    album_context=album_context,
+                    release_types=_release_types,
+                    source_map=source_map,
+                    track_title=_as_str(effective_track.get("title")),
+                )
+                aggregated = list(_finalised.get("genres") or [])
+                for _flag, _value in (_finalised.get("flag_updates") or {}).items():
+                    update_payload[_flag] = _value
+            except Exception:
+                _finalised = None
             # ⭐ A track must not end up with ONLY an edition/performance
             # marker ("Cover, Remaster"). If every sourced genre was filtered
             # out, inherit the track artist's dominant musical genres instead
@@ -4473,9 +4567,15 @@ def process_track(
                 for g in (aggregated or [])
                 if not is_track_affiliation_tag(g)
             }
+            _needs_provenance = (
+                str(track.get("genre_source") or "").strip().casefold()
+                not in ("popularr_generated", "user_manual")
+                or not (track.get("genre_source_groups") or "")
+            )
             if aggregated and (
                 not _sync_owns_genres
                 or not _stored_genre_list
+                or _needs_provenance
                 or _new_markers != _stored_markers
                 # A stored marker-only list ("Soundtrack") must not suppress
                 # the musical genres this pass just found. The old check
@@ -4483,6 +4583,12 @@ def process_track(
                 or _new_musical != _stored_musical
             ):
                 update_payload["genres"] = ", ".join(aggregated)
+                update_payload["genre_source"] = "popularr_generated"
+                update_payload["genre_source_groups"] = json.dumps(
+                    (_finalised or {}).get("genre_source_groups") or {},
+                    ensure_ascii=False,
+                )
+                update_payload["genre_pipeline_version"] = "3"
         except Exception as e:
             logger.debug("Genre aggregation failed", track_id=track_id, error=str(e))
 

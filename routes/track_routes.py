@@ -832,6 +832,28 @@ async def api_track_update_metadata() -> Any:
                         for g in re.split(r"[,;/\\]+", str(_g_raw))
                         if g.strip()
                     ]
+                try:
+                    from services.enrichment.genre_finalise import finalise_genres
+
+                    _finalised_manual = finalise_genres(
+                        _g_parts,
+                        manual=True,
+                        row=updates,
+                    )
+                    _g_parts = list(_finalised_manual.get("genres") or _g_parts)
+                    updates["genre_source_groups"] = json.dumps(
+                        _finalised_manual.get("genre_source_groups") or {},
+                        ensure_ascii=False,
+                    )
+                    for _flag, _value in (
+                        _finalised_manual.get("flag_updates") or {}
+                    ).items():
+                        if _flag in allowed_fields:
+                            updates[_flag] = _value
+                except Exception:
+                    updates["genre_source_groups"] = json.dumps(
+                        {str(g): ["manual"] for g in _g_parts}, ensure_ascii=False
+                    )
                 updates["genres"] = ", ".join(_g_parts) if _g_parts else None
 
             album_scoped_fields = {

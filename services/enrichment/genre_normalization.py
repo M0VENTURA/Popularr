@@ -252,11 +252,11 @@ def split_genre_values(values: Any, *, canonical_ok=None) -> list[str]:
 
 
 def normalize_token(value: Any) -> str:
-    """Comparison key: casefolded, diacritic- and punctuation-stripped."""
-    text = unicodedata.normalize("NFKD", str(value or ""))
+    """Comparison key: NFKC, casefold, dash/underscore/slash folded to space."""
+    text = unicodedata.normalize("NFKC", str(value or ""))
     text = text.casefold().strip()
-    text = re.sub(r"[\u2010-\u2015\u2212]", "-", text)
-    return re.sub(r"[^a-z0-9]+", "", text)
+    text = re.sub(r"[\u2010-\u2015\u2212\-_/\\]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 # ---------------------------------------------------------------------------

@@ -135,6 +135,18 @@ def update_track_tags(track_id: str, tag_updates: dict[str, Any]) -> bool:
     validated = {k: v for k, v in validated.items() if k in _TRACK_COLUMNS}
     if not validated:
         return False
+    if "genres" in validated:
+        try:
+            from services.enrichment.genre_finalise import finalise_genres
+
+            _final = finalise_genres(validated["genres"], manual=True)
+            validated["genres"] = ", ".join(_final.get("genres") or [])
+            validated["genre_source"] = "user_manual"
+            validated["genre_source_groups"] = json.dumps(
+                _final.get("genre_source_groups") or {}, ensure_ascii=False
+            )
+        except Exception:
+            pass
     try:
         with db_session() as session:
             set_clause = ', '.join([f"{field} = :{field}" for field in validated])
@@ -154,6 +166,18 @@ def update_album_tags(album: str, artist: str, tag_updates: dict[str, Any], sele
     validated = {k: v for k, v in validated.items() if k in _TRACK_COLUMNS}
     if not validated:
         return 0
+    if "genres" in validated:
+        try:
+            from services.enrichment.genre_finalise import finalise_genres
+
+            _final = finalise_genres(validated["genres"], manual=True)
+            validated["genres"] = ", ".join(_final.get("genres") or [])
+            validated["genre_source"] = "user_manual"
+            validated["genre_source_groups"] = json.dumps(
+                _final.get("genre_source_groups") or {}, ensure_ascii=False
+            )
+        except Exception:
+            pass
     set_clause = ', '.join([f"{field} = :{field}" for field in validated])
     params = {**validated, "album": album, "artist": artist}
     if selected_tracks:

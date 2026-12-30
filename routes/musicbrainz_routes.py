@@ -303,10 +303,38 @@ async def api_musicbrainz_tag_update() -> Any:
     if not (artist and album and title and field_name):
         return jsonify({"error": "Missing required fields"}), 400
     try:
+        _extra_parts: list[str] = []
+        _params: dict[str, Any] = {
+            "value": field_value, "artist": artist, "album": album, "title": title
+        }
+        if field_name == "genres":
+            try:
+                import json as _json
+                from services.enrichment.genre_finalise import finalise_genres
+
+                _final = finalise_genres(field_value, manual=True)
+                _params["value"] = ", ".join(_final.get("genres") or [])
+                _extra_parts = [
+                    "genre_source = 'user_manual'",
+                    "genre_source_groups = :genre_source_groups",
+                ]
+                _params["genre_source_groups"] = _json.dumps(
+                    _final.get("genre_source_groups") or {}, ensure_ascii=False
+                )
+            except Exception:
+                pass
         async with async_db_session() as session:
+            _set_sql = (
+                f"{_quote_ident(field_name, session.get_bind())} = :value"
+                + (", " + ", ".join(_extra_parts) if _extra_parts else "")
+            )
             result = await session.execute(
-                text(f"UPDATE tracks SET {_quote_ident(field_name, session.get_bind())} = :value WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist AND album = :album AND title = :title"),
-                {"value": field_value, "artist": artist, "album": album, "title": title},
+                text(
+                    f"UPDATE tracks SET {_set_sql} WHERE "
+                    "COALESCE(NULLIF(album_artist, ''), artist) = :artist "
+                    "AND album = :album AND title = :title"
+                ),
+                _params,
             )
         return jsonify({"success": True, "updated": result.rowcount})
     except Exception as exc:
@@ -338,6 +366,20 @@ async def api_musicbrainz_batch_update() -> Any:
     if not (artist and album and title and tags):
         return jsonify({"error": "Missing required fields"}), 400
     try:
+        tags = dict(tags)
+        if "genres" in tags:
+            try:
+                import json as _json
+                from services.enrichment.genre_finalise import finalise_genres
+
+                _final = finalise_genres(tags["genres"], manual=True)
+                tags["genres"] = ", ".join(_final.get("genres") or [])
+                tags["genre_source"] = "user_manual"
+                tags["genre_source_groups"] = _json.dumps(
+                    _final.get("genre_source_groups") or {}, ensure_ascii=False
+                )
+            except Exception:
+                pass
         async with async_db_session() as session:
             set_parts: list[str] = []
             params: dict[str, Any] = {"artist": artist, "album": album, "title": title}

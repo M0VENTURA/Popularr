@@ -46,6 +46,9 @@ CLASSIFICATION: dict[str, tuple[str, Path | None, str | None]] = {
     # ---- read straight off the vocabulary block -------------------------
     "positions": (READ, SELECTOR, r'policy\.get\("positions"\)'),
     "collection_policy": (READ, SELECTOR, r'policy\.get\("collection_policy"\)'),
+    "source_value_level": (READ, SELECTOR, r'policy\.get\("source_value_level"\)'),
+    "release_type_weights": (READ, SELECTOR, r'policy\.get\("release_type_weights"\)'),
+    "position_4": (READ, SELECTOR, r'policy\.get\("position_4"\)'),
     # ---- declared as spec, deliberately not implemented ------------------
     "tag_dilution": (UNUSED, None, None),
     "artist_only": (UNUSED, None, None),

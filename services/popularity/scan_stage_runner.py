@@ -1133,7 +1133,22 @@ def _cleanup_album_genres_in_scan(
         if not before:
             continue
         try:
-            after = normalize_genre_value(before, max_core, max_markers)
+            from services.enrichment.genre_finalise import (
+                finalise_genres,
+                render_genre_output,
+            )
+
+            _finalised = finalise_genres(
+                before,
+                row=track,
+                album_context={"album": str(track.get("album") or album or "")},
+                track_title=str(track.get("title") or ""),
+            )
+            after = render_genre_output(_finalised.get("genres") or [])
+            _groups = json.dumps(
+                _finalised.get("genre_source_groups") or {},
+                ensure_ascii=False,
+            )
         except Exception:
             continue
         if after == before:
@@ -1142,7 +1157,13 @@ def _cleanup_album_genres_in_scan(
         if not track_id:
             continue
         track["genres"] = after
-        updates.append({"id": track_id, "genres": after})
+        updates.append(
+            {
+                "id": track_id,
+                "genres": after,
+                "genre_source_groups": _groups,
+            }
+        )
 
     if not updates:
         return 0
@@ -1154,7 +1175,9 @@ def _cleanup_album_genres_in_scan(
         with _db_session() as session:
             session.execute(
                 _text(
-                    "UPDATE tracks SET genres = :genres "
+                    "UPDATE tracks SET genres = :genres, "
+                    "genre_source = 'popularr_generated', "
+                    "genre_source_groups = :genre_source_groups "
                     "WHERE CAST(id AS TEXT) = :id"
                 ),
                 updates,

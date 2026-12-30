@@ -177,6 +177,10 @@ class Track(Base):
     #: The pre-rebuild ``genres`` value. ``_persist`` fills it ONCE
     #: (``COALESCE(genres_backup, genres)``), so a rebuild is reversible.
     genres_backup: Mapped[str | None] = mapped_column(Text)
+    #: Per-genre contributing source groups (JSON object genre -> [groups]).
+    genre_source_groups: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite")
+    )
     #: Evidence state for this track's genre value: ``MATCHES`` (nothing to do)
     #: or ``NEEDS_EVIDENCE`` (no allowlisted provider column has a value).
     #: Written by ``genre_resync_service._persist_needs_evidence``; read by
@@ -196,6 +200,11 @@ class Track(Base):
     lastfm_tags: Mapped[str | None] = mapped_column(Text)
     listenbrainz_genres: Mapped[str | None] = mapped_column(Text)
     discogs_genres: Mapped[str | None] = mapped_column(Text)
+    #: Discogs styles kept separate from top-level genres, with parent genre
+    #: context per style: [{name: "Hardcore", genres: ["Rock"]}].
+    discogs_styles: Mapped[list[Any] | None] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite")
+    )
     musicbrainz_genres: Mapped[str | None] = mapped_column(Text)
     essentia_genres: Mapped[str | None] = mapped_column(Text)
     # AudioDB/Wikidata genres were added by db/schema.py's _ensure_columns with

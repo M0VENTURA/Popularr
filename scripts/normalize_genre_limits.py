@@ -65,15 +65,30 @@ def normalize_genre_limits(
         ]
 
     changed: list[tuple[str, str, str]] = []
+    groups_by_id: dict[str, str] = {}
     skipped_manual = 0
     for row in rows:
         if str(row.get("genre_source") or "").strip().casefold() == "user_manual":
             skipped_manual += 1
             continue
         before = str(row.get("genres") or "").strip()
-        after = normalize_genre_value(before, max_core, max_markers)
+        try:
+            from services.enrichment.genre_finalise import (
+                finalise_genres,
+                render_genre_output,
+            )
+
+            _final = finalise_genres(before, row=row, album_context={"album": row.get("album") or ""})
+            after = render_genre_output(_final.get("genres") or [])
+            _groups = json.dumps(
+                _final.get("genre_source_groups") or {}, ensure_ascii=False
+            )
+        except Exception:
+            after = normalize_genre_value(before, max_core, max_markers)
+            _groups = json.dumps({}, ensure_ascii=False)
         if after and after != before:
             changed.append((str(row["id"]), before, after))
+            groups_by_id[str(row["id"])] = _groups
 
     written = 0
     if apply and changed:
@@ -81,10 +96,16 @@ def normalize_genre_limits(
             for track_id, _before, after in changed:
                 session.execute(
                     text(
-                        "UPDATE tracks SET genres = :genres "
+                        "UPDATE tracks SET genres = :genres, "
+                        "genre_source = 'popularr_generated', "
+                        "genre_source_groups = :genre_source_groups "
                         "WHERE CAST(id AS TEXT) = :id"
                     ),
-                    {"genres": after, "id": track_id},
+                    {
+                        "genres": after,
+                        "genre_source_groups": groups_by_id.get(track_id, "{}"),
+                        "id": track_id,
+                    },
                 )
                 written += 1
             session.commit()

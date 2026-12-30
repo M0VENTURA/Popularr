@@ -285,6 +285,20 @@ def _album_level_updates(proposal: dict[str, Any]) -> dict[str, Any]:
         # value the album already carries.
         if value is None or str(value).strip() == "":
             continue
+        if column == "genres":
+            try:
+                import json as _json
+                from services.enrichment.genre_finalise import finalise_genres
+
+                _final = finalise_genres(value, manual=True)
+                updates["genres"] = ", ".join(_final.get("genres") or [])
+                updates["genre_source"] = "user_manual"
+                updates["genre_source_groups"] = _json.dumps(
+                    _final.get("genre_source_groups") or {}, ensure_ascii=False
+                )
+                continue
+            except Exception:
+                pass
         updates[column] = value
     return updates
 

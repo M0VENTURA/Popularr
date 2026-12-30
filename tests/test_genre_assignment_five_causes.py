@@ -249,7 +249,8 @@ class TestCause1_A_Track_With_Its_Own_Evidence_Keeps_It:
 
     def test_a_single_source_track_resolves_on_that_voice(self) -> None:
         out = self._own([
-            {"id": "3", "title": "Only Discogs", "discogs_genres": '["Pop Punk"]'},
+            {"id": "3", "title": "Only Discogs",
+             "discogs_styles": '[{"name": "Pop Punk", "genres": ["Rock"]}]'},
         ])
         assert out["3"] == ["Pop Punk"], out
 
@@ -283,7 +284,7 @@ class TestCause1_A_Track_With_Its_Own_Evidence_Keeps_It:
 
         assert "musicbrainz@track" in captured
         assert "listenbrainz@track" in captured
-        assert "discogs@album" in captured
+        assert "discogs_genre@album" in captured
         assert "audiodb@artist" in captured
         assert "wikidata@artist" in captured
 

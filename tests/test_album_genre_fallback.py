@@ -105,7 +105,7 @@ class TestAlbumTopGenres:
             },
         ]
         result = self._helper()(album_tracks, max_genres=3)
-        assert result == []  # essentia_genres alone yields no genres
+        assert result == ["Nu Metal"]
 
     def test_admin_siblings_filtered(self, monkeypatch):
         from helpers import config_helpers

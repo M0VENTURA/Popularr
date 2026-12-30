@@ -1065,26 +1065,11 @@ async def api_update_artist_country() -> Any:
 
 @misc_api_bp.route("/artist/country/apply-as-genre", methods=["POST"])
 async def api_apply_country_as_genre() -> Any:
-    """Apply artist country as genre tag to all tracks."""
-    data = (await request.get_json()) or {}
-    artist = str(data.get("artist_name") or "").strip()
-    if not artist:
-        return jsonify({"error": "artist_name required"}), 400
-    try:
-        with db_session() as session:
-            result = session.execute(text("""SELECT country FROM artists WHERE name = :artist """), {"artist": artist})
-            row = result.fetchone()
-            if not row:
-                return jsonify({"error": "Artist not found or no country"}), 404
-            country = row[0]
-            session.execute(
-                text("""UPDATE tracks SET genres = CONCAT_WS(' \\ ', COALESCE(NULLIF(genres, ''), ''), :country) WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist"""),
-                {"country": country, "artist": artist},
-            )
-        return jsonify({"success": True, "country": country})
-    except Exception as exc:
-        logger.error("Apply country as genre failed", artist=artist, error=str(exc))
-        return jsonify({"error": str(exc)}), 500
+    """Country/geography is never a musical genre (classification order)."""
+    return jsonify({
+        "success": False,
+        "error": "Artist country is geography metadata and cannot be written as a genre.",
+    }), 400
 
 
 def _has_duplicate_artist_variants(
@@ -1571,9 +1556,30 @@ async def api_remove_genres() -> Any:
                 new_manual = _strip_genres(manual_raw)
                 if new_genres == (genres_raw or "") and new_manual == (manual_raw or ""):
                     continue
+                import json as _json
+                from services.enrichment.genre_finalise import finalise_genres
+
+                try:
+                    _final = finalise_genres(new_genres, manual=True)
+                    new_genres = ", ".join(_final.get("genres") or [])
+                    _groups = _json.dumps(
+                        _final.get("genre_source_groups") or {},
+                        ensure_ascii=False,
+                    )
+                except Exception:
+                    _groups = _json.dumps({}, ensure_ascii=False)
                 session.execute(
-                    text("UPDATE tracks SET genres = :genres, manual_genres = :manual WHERE id = :id"),
-                    {"genres": new_genres, "manual": coerce_json_value(new_manual), "id": track_id},
+                    text(
+                        "UPDATE tracks SET genres = :genres, manual_genres = :manual, "
+                        "genre_source = 'user_manual', "
+                        "genre_source_groups = :genre_source_groups WHERE id = :id"
+                    ),
+                    {
+                        "genres": new_genres,
+                        "manual": coerce_json_value(new_manual),
+                        "genre_source_groups": _groups,
+                        "id": track_id,
+                    },
                 )
                 affected += 1
 
@@ -1643,9 +1649,30 @@ async def api_track_tags(track_id: str) -> Any:
 
                 merged_genres = _merge(row[0])
                 merged_manual = _merge(row[1])
+                import json as _json
+                from services.enrichment.genre_finalise import finalise_genres
+
+                try:
+                    _final = finalise_genres(merged_genres, manual=True)
+                    merged_genres = ", ".join(_final.get("genres") or [])
+                    _manual_groups = _json.dumps(
+                        _final.get("genre_source_groups") or {},
+                        ensure_ascii=False,
+                    )
+                except Exception:
+                    _manual_groups = _json.dumps({}, ensure_ascii=False)
                 session.execute(
-                    text("UPDATE tracks SET genres = :genres, manual_genres = :manual WHERE id = :id"),
-                    {"genres": merged_genres, "manual": coerce_json_value(merged_manual), "id": track_id},
+                    text(
+                        "UPDATE tracks SET genres = :genres, manual_genres = :manual, "
+                        "genre_source = 'user_manual', "
+                        "genre_source_groups = :genre_source_groups WHERE id = :id"
+                    ),
+                    {
+                        "genres": merged_genres,
+                        "manual": coerce_json_value(merged_manual),
+                        "genre_source_groups": _manual_groups,
+                        "id": track_id,
+                    },
                 )
             tag_updates = {"genres": merged_genres, "manual_genres": merged_manual}
 
@@ -1717,9 +1744,30 @@ async def api_apply_genres() -> Any:
                 new_manual = _merge_genres(manual_raw)
                 if new_genres == genres_raw and new_manual == manual_raw:
                     continue
+                import json as _json
+                from services.enrichment.genre_finalise import finalise_genres
+
+                try:
+                    _final = finalise_genres(new_genres, manual=True)
+                    new_genres = ", ".join(_final.get("genres") or [])
+                    _groups = _json.dumps(
+                        _final.get("genre_source_groups") or {},
+                        ensure_ascii=False,
+                    )
+                except Exception:
+                    _groups = _json.dumps({}, ensure_ascii=False)
                 session.execute(
-                    text("UPDATE tracks SET genres = :genres, manual_genres = :manual WHERE id = :id"),
-                    {"genres": new_genres, "manual": coerce_json_value(new_manual), "id": track_id},
+                    text(
+                        "UPDATE tracks SET genres = :genres, manual_genres = :manual, "
+                        "genre_source = 'user_manual', "
+                        "genre_source_groups = :genre_source_groups WHERE id = :id"
+                    ),
+                    {
+                        "genres": new_genres,
+                        "manual": coerce_json_value(new_manual),
+                        "genre_source_groups": _groups,
+                        "id": track_id,
+                    },
                 )
                 affected += 1
 

@@ -2810,10 +2810,31 @@ def _inject_album_genre(
     *,
     session: Any | None = None,
 ) -> None:
+    from services.enrichment.genre_finalise import finalise_genres
+
     mb_json, genres_csv = _genre_values(label, mb_genres_raw, genres_raw)
-    params = {"mb": json.dumps(mb_json, ensure_ascii=False), "genres": genres_csv, "track_id": str(track_id)}
+    _final = finalise_genres(
+        genres_csv,
+        row={
+            "genres": genres_csv,
+            "is_live": 1 if label == "Live" else 0,
+            "is_acoustic": 1 if label == "Acoustic" else 0,
+            "is_remix": 1 if label == "Remix" else 0,
+        },
+        manual=False,
+    )
+    genres_csv = ", ".join(_final.get("genres") or [])
+    _groups = json.dumps(_final.get("genre_source_groups") or {}, ensure_ascii=False)
+    params = {
+        "mb": json.dumps(mb_json, ensure_ascii=False),
+        "genres": genres_csv,
+        "groups": _groups,
+        "track_id": str(track_id),
+    }
     statement = text(
-        "UPDATE tracks SET musicbrainz_genres = CAST(:mb AS JSONB), genres = :genres WHERE id = :track_id"
+        "UPDATE tracks SET musicbrainz_genres = CAST(:mb AS JSONB), genres = :genres, "
+        "genre_source = 'popularr_generated', genre_source_groups = :groups "
+        "WHERE id = :track_id"
     )
     if session is not None:
         session.execute(statement, params)

@@ -58,26 +58,25 @@ class TestMarkersComeFromTheTracksOwnEvidence:
         markers = svc._track_affiliation_markers(
             {"is_cover": 1, "is_live": 1, "is_acoustic": 1, "is_remix": 1}
         )
-        assert markers == ["Cover", "Live", "Acoustic", "Remix"]
+        assert markers == ["Cover", "Live"]
 
-    def test_a_marker_in_the_tracks_own_sources_is_read(self):
-        """A hand-tagged "Live" must not be lost either."""
+    def test_a_marker_in_the_tracks_own_sources_is_not_authoritative(self):
+        """Provider/source tags are hints only; the flag owns the marker."""
         assert svc._track_affiliation_markers(
             {"musicbrainz_genres": '["Cover", "Rock"]'}
-        ) == ["Cover"]
+        ) == []
 
-    def test_a_csv_genre_column_is_parsed(self):
-        assert svc._track_affiliation_markers({"genres": "Live, Rock"}) == ["Live"]
+    def test_a_csv_genre_column_is_not_authoritative_marker_evidence(self):
+        assert svc._track_affiliation_markers({"genres": "Live, Rock"}) == []
 
     def test_seasonal_markers_survive_on_a_seasonal_album(self):
-        """Abney Park's Dark Christmas tracks keep their own Holiday marker."""
         assert svc._track_affiliation_markers(
-            {"musicbrainz_genres": '["Holiday", "Rock"]'},
+            {"title": "Christmas Song", "album": "A Christmas Album"},
             include_holiday=True,
-        ) == ["Holiday"]
-        assert svc._track_affiliation_markers(
-            {"genres": "Christmas, Rock"}, include_holiday=True
         ) == ["Christmas"]
+        assert svc._track_affiliation_markers(
+            {"title": "Christmas Song", "album": "A Christmas Album"}
+        ) == []
 
     def test_seasonal_markers_are_stripped_on_an_ordinary_album(self):
         """A stale Holiday on a non-seasonal album must be healed."""
@@ -150,11 +149,18 @@ def _insert(rows: list[dict]) -> None:
                     INSERT INTO tracks
                         (id, artist, album_artist, album, title, file_path, genres,
                          musicbrainz_genres, lastfm_tags, discogs_genres, is_cover,
+                         is_live, is_acoustic, is_remix,
                          original_cover_artist, track_number, disc_number)
                     VALUES (:id, :artist, :artist, :album, :title, :file_path,
-                            :genres, :mb, :lf, :dc, :is_cover, :orig, :num, '1')
+                            :genres, :mb, :lf, :dc, :is_cover,
+                            :is_live, :is_acoustic, :is_remix, :orig, :num, '1')
                 """),
-                row,
+                {
+                    **row,
+                    "is_live": row.get("is_live", 0),
+                    "is_acoustic": row.get("is_acoustic", 0),
+                    "is_remix": row.get("is_remix", 0),
+                },
             )
         session.commit()
 

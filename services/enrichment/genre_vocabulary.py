@@ -72,44 +72,17 @@ _MAX_PARENT_DEPTH = 12
 
 
 def normalize_token(value: Any) -> str:
-    """The lookup key for a raw value. One normaliser, used everywhere.
+    """The lookup key for a raw value.
 
-    Unicode NFKD first, so ``nü metal`` and ``nu metal`` are the same key —
-    sources disagree about diacritics constantly (``Motörhead`` / ``Motorhead``),
-    and without the decomposition those are two genres. The decomposition splits
-    ``ü`` into ``u`` + a combining mark, and the punctuation strip below removes
-    the mark, so no separate "strip combining marks" pass is needed (measured:
-    adding one changes nothing). Then casefold, then collapse whitespace and
-    strip the punctuation that only ever varies between sources — ``alt. metal``
-    / ``alt-metal`` / ``alt metal`` must be ONE genre, and they were three.
-
-    ⚠️ Punctuation is stripped only for the KEY, never for display: ``post-punk``
-    and ``r&b`` keep their punctuation in the tag they write.
+    NFKC → casefold → unify dash/underscore/slash variants to space → collapse
+    whitespace → strip. Display text keeps its Unicode and punctuation; only
+    the match key is folded.
     """
     if value is None:
         return ""
-    text = unicodedata.normalize("NFKD", str(value))
+    text = unicodedata.normalize("NFKC", str(value))
     text = text.casefold().strip()
-    # ⚠️ COMBINING MARKS MUST BE DELETED BEFORE PUNCTUATION BECOMES A SPACE.
-    #
-    # NFKD splits "ü" into "u" + U+0308, and the punctuation pass below now
-    # produces a SPACE for anything non-alphanumeric — so "Motörhead" became
-    # "moto rhead" and stopped matching "Motorhead". Deleting the marks first
-    # keeps the letter and drops the accent, which is the whole point of NFKD
-    # here.
-    text = "".join(c for c in text if not unicodedata.combining(c))
-    # ⭐ PUNCTUATION BECOMES A SPACE, NOT NOTHING.
-    #
-    # ⚠️ DELETING IT MADE A SEPARATOR AND A JOINER THE SAME KEY. "Rock, Pop" and
-    # "Rock Pop" both collapsed to ``rockpop``, so a two-genre LIST matched the
-    # single name "Pop Rock" and never split — the reported
-    # "Pop, Metal -> Glam Metal" worst case.
-    #
-    # ⚠️ HYPHENS ARE STILL FOLDED TO A SPACE. "hip-hop" and "hip hop" must
-    # remain one key — that is a spelling difference, not a list.
-    text = re.sub(r"[\u2010-\u2015\u2212\-]+", " ", text)
-    text = re.sub(r"[^a-z0-9]+", " ", text)
-    # Collapse runs and trim LAST, after both substitutions have run.
+    text = re.sub(r"[\u2010-\u2015\u2212\-_/\\]+", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -241,6 +214,14 @@ class GenreEntry:
     #: hip-hop/electronic track into Phonk.
     compose: bool = True
 
+    #: Explicit component recipes for hybrids: every member must be selected
+    #: (or represented by a selected descendant) for this genre to replace them.
+    compose_from: tuple[tuple[str, ...], ...] = ()
+
+    #: Resolve an ambiguous Discogs style using its parent Discogs genre.
+    #: Keyed by parent genre text; ``default`` is the fallback target id.
+    discogs_context: dict[str, str] = field(default_factory=dict)
+
     def ancestors(self, by_id: dict[str, "GenreEntry"]) -> list[str]:
         """Every ancestor id, nearest first. Breadth-first, cycle-safe, bounded."""
         chain: list[str] = []
@@ -347,6 +328,8 @@ class Vocabulary:
     #: behaviour at all. The settings builder now reads the keys it implements;
     #: this field is what carries them out of the file.
     evidence_policy: dict[str, Any] = field(default_factory=dict)
+    #: Normalised Discogs style → context map (parent genre → target id).
+    discogs_style_contexts: dict[str, dict[str, str]] = field(default_factory=dict)
     #: A human-readable note about how this vocabulary was obtained — a repaired
     #: override, or a fallback to the shipped default. The dashboard shows it so
     #: a silent recovery is still visible.
@@ -412,20 +395,8 @@ class Vocabulary:
         if not key:
             return Classification(KIND_UNKNOWN, "", "")
 
-        genre_id = self.genre_lookup.get(key)
-        if genre_id:
-            entry = self.genres[genre_id]
-            return Classification(
-                KIND_GENRE, entry.id, entry.display, entry.family, entry.specificity
-            )
-
-        attribute_id = self.attribute_lookup.get(key)
-        if attribute_id:
-            return Classification(KIND_ATTRIBUTE, attribute_id, raw if isinstance(raw, str) else str(raw))
-
-        content_id = self.content.get(key)
-        if content_id:
-            return Classification(KIND_CONTENT, content_id, content_id.replace("_", " ").title())
+        if self.is_noise_value(raw):
+            return Classification(KIND_JUNK, "", raw if isinstance(raw, str) else str(raw))
 
         country = self.countries.get(key)
         if country:
@@ -439,6 +410,21 @@ class Vocabulary:
         if mood_id:
             entry = self.moods[mood_id]
             return Classification(KIND_MOOD, entry.id, entry.display, entry.family)
+
+        attribute_id = self.attribute_lookup.get(key)
+        if attribute_id:
+            return Classification(KIND_ATTRIBUTE, attribute_id, raw if isinstance(raw, str) else str(raw))
+
+        content_id = self.content.get(key)
+        if content_id:
+            return Classification(KIND_CONTENT, content_id, content_id.replace("_", " ").title())
+
+        genre_id = self.genre_lookup.get(key)
+        if genre_id:
+            entry = self.genres[genre_id]
+            return Classification(
+                KIND_GENRE, entry.id, entry.display, entry.family, entry.specificity
+            )
 
         return Classification(KIND_UNKNOWN, "", raw if isinstance(raw, str) else str(raw))
 
@@ -521,6 +507,8 @@ SOURCE_GROUP_OF: dict[str, str] = {
     "listenbrainz": "metabrainz",
     "lastfm": "lastfm",
     "discogs": "discogs",
+    "discogs_genre": "discogs",
+    "discogs_style": "discogs",
     "wikidata": "wikidata",
     "audiodb": "audiodb",
     "spotify": "spotify",
@@ -529,6 +517,7 @@ SOURCE_GROUP_OF: dict[str, str] = {
     "manual": "manual",
     "library": "navidrome",
     "context": "context",
+    "canonical_studio": "canonical_studio",
 }
 
 
@@ -679,6 +668,52 @@ def validate_vocabulary(data: Any) -> list[str]:
                         f"parent {parent!r} specificity {parent_spec}"
                     )
 
+        # Explicit hybrid recipes: every component must resolve to a genre id
+        # or a vocabulary alias/display name.
+        alias_keys: dict[str, str] = {}
+        for _raw_genre in genres:
+            if not isinstance(_raw_genre, dict):
+                continue
+            _gid = str(_raw_genre.get("id") or "").strip()
+            if not _gid:
+                continue
+            for _alias in _entry_aliases(_raw_genre):
+                _key = normalize_token(_alias)
+                if _key:
+                    alias_keys.setdefault(_key, _gid)
+        for recipe in _entry_compose_from(raw):
+            if len(recipe) < 2:
+                errors.append(
+                    f"genre {gid!r} compose_from recipe {recipe!r} needs at least two genres"
+                )
+            for component in recipe:
+                resolved = component if component in ids else alias_keys.get(
+                    normalize_token(component), ""
+                )
+                if not resolved:
+                    errors.append(
+                        f"genre {gid!r} compose_from references unknown genre {component!r}"
+                    )
+                elif resolved == gid:
+                    errors.append(
+                        f"genre {gid!r} compose_from references itself"
+                    )
+
+        # Ambiguous Discogs style resolution targets must exist.
+        context = raw.get("discogs_context")
+        if context is not None:
+            if not isinstance(context, dict):
+                errors.append(f"genre {gid!r} discogs_context must be an object")
+            else:
+                for parent_name, target in context.items():
+                    if str(parent_name).startswith("_"):
+                        continue
+                    if not isinstance(target, str) or target not in ids:
+                        errors.append(
+                            f"genre {gid!r} discogs_context[{parent_name!r}] references "
+                            f"unknown genre {target!r}"
+                        )
+
     # Circular parent relationships.
     for gid in by_id:
         visiting: set[str] = set()
@@ -803,6 +838,63 @@ def validate_vocabulary(data: Any) -> list[str]:
                             errors.append(
                                 f"evidence_policy.level_weights[{level!r}] must be >= 0"
                             )
+            source_value_level = policy.get("source_value_level")
+            if source_value_level is not None:
+                if not isinstance(source_value_level, dict):
+                    errors.append("evidence_policy.source_value_level must be an object")
+                else:
+                    for source_name, value_level in source_value_level.items():
+                        if str(source_name).startswith("_"):
+                            continue
+                        if str(value_level) not in ("root_only", "slot"):
+                            errors.append(
+                                f"evidence_policy.source_value_level[{source_name!r}] has "
+                                f"invalid value {value_level!r}; expected 'root_only' or 'slot'"
+                            )
+            release_type_weights = policy.get("release_type_weights")
+            if release_type_weights is not None:
+                if not isinstance(release_type_weights, dict):
+                    errors.append("evidence_policy.release_type_weights must be an object")
+                else:
+                    for rtype, weight in release_type_weights.items():
+                        if str(rtype).startswith("_"):
+                            continue
+                        try:
+                            number = float(weight)
+                        except (TypeError, ValueError):
+                            errors.append(
+                                f"evidence_policy.release_type_weights[{rtype!r}] must be numeric"
+                            )
+                            continue
+                        if number < 0:
+                            errors.append(
+                                f"evidence_policy.release_type_weights[{rtype!r}] must be >= 0"
+                            )
+            collection = policy.get("collection_policy")
+            if collection is not None and not isinstance(collection, dict):
+                errors.append("evidence_policy.collection_policy must be an object")
+            elif isinstance(collection, dict):
+                guard = collection.get("artist_profile_guard")
+                if guard is not None:
+                    if not isinstance(guard, dict):
+                        errors.append("artist_profile_guard must be an object")
+                    else:
+                        if str(guard.get("max_family_distance", "different_root")) not in (
+                            "different_root",
+                            "any",
+                        ):
+                            errors.append(
+                                "artist_profile_guard.max_family_distance must be "
+                                "'different_root' or 'any'"
+                            )
+                        if str(guard.get("action", "require_track_level_2_groups")) not in (
+                            "require_track_level_2_groups",
+                            "drop",
+                        ):
+                            errors.append(
+                                "artist_profile_guard.action must be "
+                                "'require_track_level_2_groups' or 'drop'"
+                            )
 
     for section in ("moods",):
         block = data.get(section)
@@ -856,6 +948,59 @@ def validate_vocabulary(data: Any) -> list[str]:
     geo = data.get("geography")
     if geo is not None and not isinstance(geo, dict):
         errors.append("'geography' must be an object when present")
+
+    # Position floors must cover the engine's core cardinality (Max Genres 3).
+    if isinstance(policy, dict) and policy.get("positions") is not None:
+        positions = policy.get("positions")
+        if isinstance(positions, list) and len(positions) < 3:
+            errors.append(
+                "evidence_policy.positions must define at least 3 positions "
+                "(Max Genres = 3)"
+            )
+
+    # Category collisions make the requested classification order destructive:
+    # a mood/geography/attribute key sharing a genre key would shadow the genre.
+    if isinstance(data.get("genres"), list):
+        genre_keys: dict[str, str] = {}
+        for raw in data["genres"]:
+            if not isinstance(raw, dict):
+                continue
+            gid = str(raw.get("id") or "").strip()
+            if not gid:
+                continue
+            for alias in _entry_aliases(raw):
+                key = normalize_token(alias)
+                if key:
+                    genre_keys.setdefault(key, gid)
+        for raw_mood in data.get("moods") or []:
+            if not isinstance(raw_mood, dict):
+                continue
+            for alias in _entry_aliases(raw_mood):
+                key = normalize_token(alias)
+                if key and key in genre_keys:
+                    errors.append(
+                        f"mood {raw_mood.get('id')!r} key {alias!r} shadows genre "
+                        f"{genre_keys[key]!r}"
+                    )
+        attr_block = data.get("attributes") if isinstance(data.get("attributes"), dict) else {}
+        for group in ("performance", "content"):
+            for attr_id, spellings in (attr_block.get(group) or {}).items():
+                values = spellings if isinstance(spellings, list) else [spellings]
+                for value in values:
+                    key = normalize_token(value)
+                    if key and key in genre_keys:
+                        errors.append(
+                            f"attribute {attr_id!r} key {value!r} shadows genre "
+                            f"{genre_keys[key]!r}"
+                        )
+        if isinstance(geo, dict):
+            for section in ("countries", "regions"):
+                for raw_key in (geo.get(section) or {}):
+                    key = normalize_token(raw_key)
+                    if key and key in genre_keys:
+                        errors.append(
+                            f"geography {raw_key!r} shadows genre {genre_keys[key]!r}"
+                        )
 
     errors.extend(_mojibake_problems(data))
 
@@ -993,6 +1138,35 @@ def _entry_aliases(raw: dict[str, Any]) -> list[str]:
         out.extend(str(a) for a in extra if a)
     elif isinstance(extra, str):
         out.append(extra)
+    return out
+
+
+def _entry_compose_from(raw: dict[str, Any]) -> list[tuple[str, ...]]:
+    """Parse ``compose_from`` as a list of component-id recipes."""
+    raw_value = raw.get("compose_from")
+    if not isinstance(raw_value, list):
+        return []
+    out: list[tuple[str, ...]] = []
+    for recipe in raw_value:
+        if isinstance(recipe, (list, tuple)):
+            parts = tuple(
+                str(item or "").strip() for item in recipe if str(item or "").strip()
+            )
+            if parts:
+                out.append(parts)
+    return out
+
+
+def _parse_discogs_context(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, value in raw.items():
+        if str(key).startswith("_"):
+            continue
+        target = str(value or "").strip()
+        if target:
+            out[normalize_token(key) or str(key).strip()] = target
     return out
 
 
@@ -1592,6 +1766,8 @@ def _build(
             ),
             single_source_ok=bool(raw.get("single_source_ok", False)),
             compose=bool(raw.get("compose", True)),
+            compose_from=tuple(_entry_compose_from(raw)),
+            discogs_context=_parse_discogs_context(raw.get("discogs_context")),
         )
 
     # A genre that declares no family INHERITS the nearest declared one from its
@@ -1613,9 +1789,20 @@ def _build(
             redundant_with=entry.redundant_with,
             single_source_ok=entry.single_source_ok,
             compose=entry.compose,
+            compose_from=entry.compose_from,
+            discogs_context=entry.discogs_context,
         )
         for gid, entry in genres.items()
     }
+
+    discogs_style_contexts: dict[str, dict[str, str]] = {}
+    for gid, entry in genres.items():
+        if not entry.discogs_context:
+            continue
+        for key_source in (entry.display, gid.replace("_", " ")):
+            key = normalize_token(key_source)
+            if key:
+                discogs_style_contexts.setdefault(key, dict(entry.discogs_context))
 
     for gid, entry in genres.items():
         for alias in _entry_aliases(
@@ -1700,6 +1887,7 @@ def _build(
             dict(data.get("evidence_policy") or {})
             if isinstance(data.get("evidence_policy"), dict) else {}
         ),
+        discogs_style_contexts=discogs_style_contexts,
     )
 
 

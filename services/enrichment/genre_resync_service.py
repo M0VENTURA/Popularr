@@ -44,7 +44,7 @@ SOURCE_COLUMNS: tuple[tuple[str, str], ...] = with_manual()
 
 _SELECT_COLUMNS = (
     "id", "title", "album", "artist", "album_artist", "genres", "genre_source",
-    "file_path",
+    "genre_source_groups", "file_path", "version_class",
     # ⭐ A genre's ``scope.confirm_release_types`` is judged against the
     # release-group type, so the resync has to carry it or every confirmed genre
     # (Soundtrack, Film Score, Video Game Music) would be rejected on a re-run
@@ -54,22 +54,34 @@ _SELECT_COLUMNS = (
     # markers THIS track earned (Cover/Live/Acoustic/Remix); without the flags
     # the resync could not reproduce that value and would "change" every marked
     # track back.
-    "is_cover", "is_live", "is_acoustic", "is_remix",
+    "is_cover", "is_live", "is_acoustic", "is_remix", "album_context_live",
+    "is_compilation", "canonical_song_id", "recording_mbid",
     *(column for _source, column in SOURCE_COLUMNS),
 )
 
 
 def _row_release_types(row: Any) -> tuple[str, ...]:
-    """The release-group types for one stored row.
-
-    Delegates to ``genre_scope.release_types`` so the scan and the resync split
-    the value the same way — the column can hold "Album + Soundtrack" and both
-    paths must agree that it is two types.
-    """
+    """The release-group types for one stored row."""
     from services.enrichment.genre_scope import release_types
 
-    raw = row.get("musicbrainz_albumtype") if hasattr(row, "get") else None
-    return release_types(raw)
+    values: list[str] = []
+    for key in (
+        "musicbrainz_albumtype",
+        "musicbrainz_secondary_type_raw",
+        "releasetype",
+        "detected_album_type",
+        "album_type",
+    ):
+        raw = row.get(key) if hasattr(row, "get") else None
+        values.extend(release_types(raw))
+    seen: set[str] = set()
+    out: list[str] = []
+    for value in values:
+        key = str(value).casefold()
+        if key not in seen:
+            seen.add(key)
+            out.append(str(value))
+    return tuple(out)
 
 
 def _has_value(value: Any) -> bool:
@@ -85,13 +97,18 @@ def _source_map(row: Any) -> dict[str, Any]:
     """The selector's entity-labelled evidence map for one stored row."""
     entity_by_source = {
         "discogs": "album",
+        "discogs_genre": "album",
+        "discogs_style": "album",
         "audiodb": "artist",
         "wikidata": "artist",
+        "essentia": "track",
     }
+    source_alias = {"discogs": "discogs_genre"}
     out: dict[str, Any] = {}
     for source, column in SOURCE_COLUMNS:
         value = row.get(column)
         if _has_value(value):
+            source = source_alias.get(source, source)
             entity = entity_by_source.get(source, "track")
             out[f"{source}@{entity}"] = value
     return out
@@ -229,6 +246,30 @@ def _canonical_cleanup_genres(value: Any) -> str:
     return normalize_genre_value(value, 3, marker_limit)
 
 
+def _no_evidence_cleanup(row: Any, existing_value: str) -> tuple[str, dict]:
+    """Canonicalise a no-evidence row and compute its provenance groups."""
+    try:
+        from services.enrichment.genre_finalise import finalise_genres
+
+        _final = finalise_genres(
+            existing_value,
+            row=row,
+            album_context={"album": row.get("album") or ""},
+            release_types=_row_release_types(row),
+            source_map={},
+            track_title=str(row.get("title") or ""),
+        )
+        cleaned = ", ".join(_final.get("genres") or [])
+        return cleaned, _final.get("genre_source_groups") or {}
+    except Exception:
+        return _canonical_cleanup_genres(existing_value), {}
+
+
+def _needs_source_stamp(row: Any) -> bool:
+    value = str(row.get("genre_source") or "").strip().casefold()
+    return value not in ("popularr_generated", "user_manual")
+
+
 def _persist_needs_evidence(ids: list[str]) -> None:
     if not ids:
         return
@@ -247,7 +288,7 @@ def _persist_needs_evidence(ids: list[str]) -> None:
 
 
 def _persist(
-    changes: list[tuple[str, str]],
+    changes: list[tuple],
     on_progress: Callable[[int, int], None] | None = None,
 ) -> None:
     if not changes:
@@ -257,10 +298,37 @@ def _persist(
         "genres_backup = COALESCE(genres_backup, genres), "
         "genres = :genres, "
         "genre_source = 'popularr_generated', "
+        "genre_source_groups = :genre_source_groups, "
+        "is_cover = COALESCE(:is_cover, is_cover), "
+        "is_live = COALESCE(:is_live, is_live), "
+        "is_acoustic = COALESCE(:is_acoustic, is_acoustic), "
+        "version_class = COALESCE(:version_class, version_class), "
         "genre_pipeline_version = '3' "
         "WHERE CAST(id AS TEXT) = :id"
     )
-    batch = [{"genres": after, "id": track_id} for track_id, after in changes]
+    batch = []
+    for item in changes:
+        flags: dict[str, Any] = {}
+        if len(item) >= 4:
+            track_id, after, groups, flags = item[0], item[1], item[2], item[3] or {}
+        elif len(item) == 3:
+            track_id, after, groups = item[0], item[1], item[2]
+        else:
+            track_id, after = item[0], item[1]
+            groups = {}
+        if not isinstance(groups, str):
+            groups = json.dumps(groups or {}, ensure_ascii=False)
+        batch.append(
+            {
+                "genres": after,
+                "genre_source_groups": groups,
+                "id": track_id,
+                "is_cover": 1 if flags.get("is_cover") else None,
+                "is_live": 1 if flags.get("is_live") else None,
+                "is_acoustic": 1 if flags.get("is_acoustic") else None,
+                "version_class": flags.get("version_class"),
+            }
+        )
     total = len(batch)
 
     # Announce the save BEFORE the first (possibly blocking) statement, so the
@@ -814,13 +882,35 @@ def resync_genres(
             groups.setdefault((group_artist, group_album), []).append(row)
 
     _report(0)
+
+    from services.enrichment.genre_finalise import (
+        canonical_studio_source_map,
+        compute_artist_genre_profile,
+        is_compilation_or_playlist_album,
+    )
+
+    _profiles_by_artist: dict[str, dict[str, Any]] = {}
+    for (_ga, _galb), _grows in groups.items():
+        _key = _ga.strip().casefold()
+        if _key in _profiles_by_artist:
+            continue
+        _artist_rows = [
+            r
+            for r in rows
+            if str(r.get("album_artist") or r.get("artist") or "").strip().casefold()
+            == _key
+        ]
+        _profiles_by_artist[_key] = compute_artist_genre_profile(_artist_rows)
+
     index = 0
     for (group_artist, group_album), group_rows in groups.items():
+        _profile = _profiles_by_artist.get(group_artist.strip().casefold())
         final_by_id = compute_final_genres_for_album(
             group_artist,
             group_album,
             group_rows,
             allow_external_fallback=False,
+            artist_profile=_profile,
         )
         for row in group_rows:
             index += 1
@@ -852,7 +942,7 @@ def resync_genres(
                     # Explicit purge request: a row with no provider evidence
                     # has no supported genre answer, so clear it and let it be
                     # re-evaluated when evidence arrives.
-                    changes.append((track_id, ""))
+                    changes.append((track_id, "", {}))
                     changed_rows.append({
                         "track_id": track_id,
                         "title": str(row.get("title") or ""),
@@ -866,9 +956,26 @@ def resync_genres(
                     needs_evidence.append(track_id)
                     continue
                 if existing_value:
-                    cleaned = _canonical_cleanup_genres(existing_value)
-                    if cleaned and not _same_genre_value(existing_value, cleaned):
-                        changes.append((track_id, cleaned))
+                    cleaned, cleaned_groups = _no_evidence_cleanup(row, existing_value)
+                    if not cleaned:
+                        changes.append((track_id, "", {}))
+                        changed_rows.append({
+                            "track_id": track_id,
+                            "title": str(row.get("title") or ""),
+                            "artist": str(row.get("artist") or ""),
+                            "album": str(row.get("album") or ""),
+                            "file_path": str(row.get("file_path") or ""),
+                            "before": existing_value,
+                            "after": "",
+                            "removed": ["NO_ALLOWED_EVIDENCE"],
+                        })
+                        needs_evidence.append(track_id)
+                        continue
+                    if (
+                        not _same_genre_value(existing_value, cleaned)
+                        or _needs_source_stamp(row)
+                    ):
+                        changes.append((track_id, cleaned, cleaned_groups))
                         changed_rows.append({
                             "track_id": track_id,
                             "title": str(row.get("title") or ""),
@@ -901,6 +1008,59 @@ def resync_genres(
             if not proposed_str:
                 unchanged_reasons["proposed_empty"] += 1
                 continue
+            try:
+                from services.enrichment.genre_finalise import (
+                    finalise_genres,
+                    render_genre_output,
+                )
+                from services.enrichment.genre_pipeline import run_genre_pipeline
+
+                _source_for_final = dict(source_map)
+                _is_comp = is_compilation_or_playlist_album(
+                    row, release_types=_row_release_types(row)
+                )
+                if _is_comp:
+                    from services.enrichment.genre_finalise import _as_list as _gf_list
+
+                    _canon = canonical_studio_source_map(
+                        row, rows=rows, allow_db=False
+                    )
+                    for _ck, _cv in _canon.items():
+                        if _ck in _source_for_final:
+                            _source_for_final[_ck] = _gf_list(
+                                _source_for_final[_ck]
+                            ) + list(_cv)
+                        else:
+                            _source_for_final[_ck] = list(_cv)
+                if _is_comp and _canon:
+                    _canon_result = run_genre_pipeline(
+                        _source_for_final,
+                        max_genres=max_genres,
+                        album_title=str(row.get("album") or ""),
+                        track_title=str(row.get("title") or ""),
+                        release_types=_row_release_types(row),
+                        existing_genres=row.get("genres"),
+                        row=row,
+                        album_context={"album": row.get("album") or ""},
+                        artist_profile=_profile,
+                    )
+                    _canon_selected = list(_canon_result.get("genres") or [])
+                    if _canon_selected:
+                        proposed_str = ", ".join(_canon_selected)
+                _finalised = finalise_genres(
+                    proposed_str,
+                    row=row,
+                    album_context={"album": row.get("album") or ""},
+                    release_types=_row_release_types(row),
+                    source_map=_source_for_final,
+                    track_title=str(row.get("title") or ""),
+                )
+                proposed_str = render_genre_output(_finalised.get("genres") or [])
+                proposed_groups = _finalised.get("genre_source_groups") or {}
+                proposed_flags = _finalised.get("flag_updates") or {}
+            except Exception:
+                proposed_groups = {}
+                proposed_flags = {}
             existing = row.get("genres")
             if _same_genre_value(existing, proposed_str):
                 unchanged_reasons["unchanged"] += 1
@@ -969,7 +1129,7 @@ def resync_genres(
                 }
             )
             if _apply:
-                changes.append((track_id, proposed_str))
+                changes.append((track_id, proposed_str, proposed_groups, proposed_flags))
                 unchanged_reasons["applied"] += 1
             else:
                 unchanged_reasons["held_for_review"] += 1

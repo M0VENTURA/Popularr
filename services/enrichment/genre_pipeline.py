@@ -42,7 +42,10 @@ def source_map_hash(source_map: Mapping[str, Any], config_fingerprint: str = "")
         if base in {"spotify", "navidrome", "genres", "lastfm", "essentia"}:
             continue
         # Input ORDER must not affect the hash or the result.
-        evidence[str(key)] = sorted(value) if isinstance(value, list) else value
+        evidence[str(key)] = (
+            sorted(value, key=lambda item: json.dumps(item, sort_keys=True, default=str))
+            if isinstance(value, list) else value
+        )
     payload = {
         "evidence": evidence,
         "engine_version": 3,
@@ -132,8 +135,12 @@ def run_genre_pipeline(
     config_fingerprint: str = "",
     max_genres: int | None = None,
     album_family_majority: Mapping[str, float] | None = None,
+    row: Any = None,
+    album_context: Mapping[str, Any] | None = None,
+    artist_profile: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run the documented pipeline and return the result + diagnostics."""
+    from services.enrichment.genre_finalise import finalise_genres
     from services.enrichment.genre_selection import select_album_or_track_genres
 
     # ⭐ ORDER-INDEPENDENT EVIDENCE. Provider key order and value order must not
@@ -145,6 +152,21 @@ def run_genre_pipeline(
             if isinstance(value, list) else value
         )
 
+    if artist_profile:
+        try:
+            from services.enrichment.genre_finalise import (
+                is_compilation_or_playlist_album,
+            )
+
+            if (
+                (album_context or {}).get("is_va_compilation")
+                or is_compilation_or_playlist_album(
+                    row, album_context, release_types
+                )
+            ):
+                artist_profile = None
+        except Exception:
+            pass
     result = select_album_or_track_genres(
         stable_map,
         settings=settings,
@@ -155,9 +177,44 @@ def run_genre_pipeline(
         existing_genres=existing_genres,
         max_genres=max_genres,
         album_family_majority=album_family_majority,
+        artist_profile=artist_profile,
     )
     candidates = list(result.get("candidates") or [])
     removed = list(result.get("removed") or [])
+
+    # Canonical finalisation: invariants, core/marker separation and provenance.
+    candidate_sources = {
+        str(c.get("id") or c.get("genre") or ""): list(c.get("sources") or [])
+        for c in candidates
+        if isinstance(c, dict) and c.get("selected")
+    }
+    try:
+        finalised = finalise_genres(
+            result.get("genres") or [],
+            row=row,
+            album_context=album_context,
+            release_types=release_types,
+            vocab=vocab,
+            source_map=stable_map,
+            candidate_sources=candidate_sources,
+            track_title=track_title,
+        )
+    except Exception as exc:
+        logger.debug("Genre finalisation failed", error=str(exc))
+        finalised = None
+    if finalised is not None:
+        result = {
+            **result,
+            "pre_finalise_genres": list(result.get("genres") or []),
+            "genres": finalised["genres"],
+            "core_genres": finalised["core_genres"],
+            "markers": finalised["markers"],
+            "genre_source": finalised["genre_source"],
+            "genre_source_groups": finalised["genre_source_groups"],
+            "flag_updates": finalised["flag_updates"],
+            "unknown_values": finalised["unknown_values"],
+            "invariant_violations": finalised["violations"],
+        }
     rejection_by_id = {
         str(entry.get("id") or ""): entry.get("reason")
         for entry in removed
@@ -205,7 +262,11 @@ def run_genre_pipeline(
 
     genres = list(result.get("genres") or [])
     markers = list(result.get("markers") or [])
-    core = [genre for genre in genres if genre not in markers][:3]
+    core = list(result.get("core_genres") or [genre for genre in genres if genre not in markers][:3])
+    if finalised is not None:
+        genres = list(finalised["genres"])
+        core = list(finalised["core_genres"])
+        markers = list(finalised["markers"])
     ambiguity = family_ambiguity(
         candidates,
         exact_recording=exact_recording,
@@ -215,7 +276,7 @@ def run_genre_pipeline(
     input_hash = source_map_hash(stable_map, config_fingerprint)
     return {
         **result,
-        "genres": core + [m for m in markers if m not in core],
+        "genres": genres,
         "core_genres": core,
         "markers": markers,
         "pipeline_version": PIPELINE_VERSION,

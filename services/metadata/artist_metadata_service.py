@@ -935,13 +935,36 @@ def apply_genres(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
                 {"artist": artist},
             ).mappings().all()
             genre_str = " \\ ".join(genres) if isinstance(genres, list) else str(genres)
+            from services.enrichment.genre_finalise import finalise_genres
+            import json as _json
+
+            _final_manual = finalise_genres(
+                [g for g in (genres if isinstance(genres, list) else str(genres).split("\\")) if str(g).strip()],
+                manual=True,
+                row={"artist": artist},
+            )
+            genre_list = list(_final_manual.get("genres") or [])
+            genre_str = " \\ ".join(genre_list)
+            _groups_json = _json.dumps(
+                _final_manual.get("genre_source_groups") or {},
+                ensure_ascii=False,
+            )
             updated = 0
             for r in rows:
                 track_id = r.get("id")
                 fp = r.get("file_path")
                 session.execute(
-                    text("UPDATE tracks SET genres = :genre_str WHERE id = :track_id"),
-                    {"genre_str": genre_str, "track_id": track_id},
+                    text(
+                        "UPDATE tracks SET genres = :genre_str, "
+                        "genre_source = 'user_manual', "
+                        "genre_source_groups = :genre_source_groups "
+                        "WHERE id = :track_id"
+                    ),
+                    {
+                        "genre_str": genre_str,
+                        "genre_source_groups": _groups_json,
+                        "track_id": track_id,
+                    },
                 )
                 updated += 1
                 if not (fp and str(fp).strip()):

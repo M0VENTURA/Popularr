@@ -218,6 +218,7 @@ def update_track_genres(
     genres_str: str = "",
     *,
     write_manual: bool = True,
+    genre_source_groups: str | None = None,
 ) -> int:
     """Set a track's genres.
 
@@ -237,6 +238,18 @@ def update_track_genres(
     from db.repositories.popularity_repository import coerce_json_value
 
     params: dict[str, Any] = {"genres": genres_str, "id": track_id}
+    if genre_source_groups is None:
+        import json as _json
+
+        genre_source_groups = _json.dumps(
+            {
+                g.strip(): ["manual"]
+                for g in str(genres_str or "").split(",")
+                if g.strip()
+            },
+            ensure_ascii=False,
+        )
+    params["genre_source_groups"] = genre_source_groups
     if write_manual:
         # Keep this statement and its coerced parameter together:
         # tests/test_genre_jsonb_write_contract.py scans each raw UPDATE for
@@ -244,14 +257,18 @@ def update_track_genres(
         sql = """
             UPDATE tracks
             SET genres = :genres,
-                manual_genres = :genres_json
+                manual_genres = :genres_json,
+                genre_source = 'user_manual',
+                genre_source_groups = :genre_source_groups
             WHERE id = :id
         """
         params["genres_json"] = coerce_json_value(genres_str)
     else:
         sql = """
             UPDATE tracks
-            SET genres = :genres
+            SET genres = :genres,
+                genre_source = 'popularr_generated',
+                genre_source_groups = :genre_source_groups
             WHERE id = :id
         """
 

@@ -29,6 +29,8 @@ REJECTED_FAMILY_CHANGE = "REJECTED_FAMILY_CHANGE_INSUFFICIENT_EVIDENCE"
 _SOURCE_GROUPS: dict[str, str] = {
     "musicbrainz": "metabrainz",
     "listenbrainz": "metabrainz",
+    "discogs_genre": "discogs",
+    "discogs_style": "discogs",
 }
 
 

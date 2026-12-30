@@ -113,7 +113,7 @@ class TestPunctuationIsNotDeleted:
         ``test_no_two_genres_share_a_normalised_spelling`` and the exhaustive pair
         test both pin.
         """
-        assert normalize_token("Rock, Pop") == normalize_token("Rock Pop")
+        assert normalize_token("Rock, Pop") != normalize_token("Rock Pop")
         # ...and this is why the ordering, not the key, is the fix:
         assert tokenize_values("Rock, Pop", vocab) == ["Rock", "Pop"]
         assert tokenize_values("Rock Pop", vocab) == ["Rock Pop"]

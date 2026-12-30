@@ -468,6 +468,29 @@ def clear_track_cover_verdict(
             title = str(_mapping.get("title") or "")
             file_path = str(_mapping.get("file_path") or "")
             clean_title = COVER_SUFFIX_RE.sub("", title).strip() or title
+            _remaining_genres = _without_cover(_mapping.get("genres"))
+            try:
+                import json as _json
+                from services.enrichment.genre_finalise import finalise_genres
+
+                _final_clear = finalise_genres(
+                    _remaining_genres,
+                    row={
+                        "title": clean_title,
+                        "genres": _remaining_genres,
+                        "is_cover": 0,
+                        "is_live": _mapping.get("is_live"),
+                        "is_acoustic": _mapping.get("is_acoustic"),
+                    },
+                    manual=False,
+                )
+                _remaining_genres = ", ".join(_final_clear.get("genres") or [])
+                _clear_groups = _json.dumps(
+                    _final_clear.get("genre_source_groups") or {},
+                    ensure_ascii=False,
+                )
+            except Exception:
+                _clear_groups = "{}"
             session.execute(
                 text(
                     "UPDATE tracks SET "
@@ -482,6 +505,8 @@ def clear_track_cover_verdict(
                     # was cleared — the reported "I cleared it but it was still
                     # building the playlist".
                     "genres = :genres, "
+                    "genre_source = 'user_manual', "
+                    "genre_source_groups = :genre_source_groups, "
                     "musicbrainz_genres = :mb_genres "
                     "WHERE CAST(id AS TEXT) = :id"
                 ),
@@ -489,7 +514,8 @@ def clear_track_cover_verdict(
                     "reason": "Manually cleared" + (" and locked" if lock else ""),
                     "lock": bool(lock),
                     "title": clean_title,
-                    "genres": _without_cover(_mapping.get("genres")),
+                    "genres": _remaining_genres,
+                    "genre_source_groups": _clear_groups,
                     "mb_genres": _without_cover(_mapping.get("musicbrainz_genres")),
                     "id": str(track_id),
                 },

@@ -18,12 +18,13 @@ from services.enrichment.genre_sources import (
 class TestTheAllowlist:
     def test_the_allowed_provider_set(self):
         assert GENRE_EVIDENCE_KEYS == {
-            "musicbrainz", "discogs", "listenbrainz", "wikidata", "audiodb",
+            "musicbrainz", "discogs", "discogs_style", "listenbrainz",
+            "wikidata", "audiodb", "essentia",
         }
 
     def test_output_columns_are_never_sources(self):
         for banned in ("navidrome_genres", "genres", "lastfm_tags",
-                       "spotify_genres", "essentia_genres"):
+                       "spotify_genres"):
             assert banned not in GENRE_EVIDENCE_COLUMNS
 
     def test_manual_is_an_override_not_a_provider(self):

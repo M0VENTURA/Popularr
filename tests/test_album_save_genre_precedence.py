@@ -62,6 +62,7 @@ class TestTrackEvidenceOutranksTheAlbumList:
             ("discogs_genres", '["metalcore"]'),
             ("audiodb_genres", '["metal"]'),
             ("wikidata_genres", '["metal"]'),
+            ("essentia_genres", '["rock"]'),
         ],
     )
     def test_any_track_source_wins(self, column: str, value):
@@ -73,7 +74,6 @@ class TestTrackEvidenceOutranksTheAlbumList:
         [
             ("lastfm_tags", '["melodic hardcore"]'),
             ("navidrome_genres", '["metal"]'),
-            ("essentia_genres", '["rock"]'),
             ("spotify_genres", '["metal"]'),
         ],
     )

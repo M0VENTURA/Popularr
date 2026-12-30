@@ -1649,7 +1649,7 @@ def get_album_mbid_guard_config() -> dict[str, Any]:
 #: Filter markers — Cover / Live / Acoustic / Remaster / Christmas / Holiday —
 #: are appended ON TOP of these and never consume one of the slots, so the
 #: stored list can be longer than this number.
-GENRE_TRACK_LIMIT_DEFAULT = 4
+GENRE_TRACK_LIMIT_DEFAULT = 3
 
 
 def get_genre_track_limit() -> int:
@@ -2366,7 +2366,7 @@ def get_genre_aggregation_config() -> dict[str, Any]:
 #: with Hard Rock, but not Alternative Rock". Nu Metal descends from Alternative
 #: Rock, so pairing them restated one identity at two specificities instead of
 #: naming the crossover.
-_DEFAULT_NU_METAL_COMPANIONS: tuple[str, ...] = ("hard_rock",)
+_DEFAULT_NU_METAL_COMPANIONS: tuple[str, ...] = ("hard_rock", "post_grunge")
 
 
 def get_genre_selection_config() -> dict[str, Any]:
@@ -2549,7 +2549,7 @@ def get_genre_selection_config() -> dict[str, Any]:
 
     return {
         "enabled": bool(selection.get("enabled", True)),
-        "max_genres": max(1, _int("max_genres", 4)),
+        "max_genres": max(1, _int("max_genres", 3)),
         # Bounds for a polluted candidate pool and the family-change gate. Passed
         # through as-is so the selection engine and the gate read the SAME block.
         "candidate_clamp": (

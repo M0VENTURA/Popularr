@@ -674,6 +674,18 @@ def apply_genres_to_album(artist: str, album: str, genres: list[str]) -> dict[st
     from services.metadata.tag_file_service import update_file_tags, resolve_music_file_path
 
     genres_clean = [g.strip() for g in genres if g.strip()]
+    try:
+        from services.enrichment.genre_finalise import finalise_genres
+
+        _final_manual = finalise_genres(genres_clean, manual=True)
+        genres_clean = list(_final_manual.get("genres") or genres_clean)
+        _manual_groups = json.dumps(
+            _final_manual.get("genre_source_groups") or {}, ensure_ascii=False
+        )
+    except Exception:
+        _manual_groups = json.dumps(
+            {str(g): ["manual"] for g in genres_clean}, ensure_ascii=False
+        )
     genres_str = ", ".join(genres_clean)
 
     updated = 0
@@ -691,7 +703,11 @@ def apply_genres_to_album(artist: str, album: str, genres: list[str]) -> dict[st
         if resolved:
             try:
                 if update_file_tags(resolved, {"genres": genres_clean}):
-                    update_track_genres(track_id=track_id, genres_str=genres_str)
+                    update_track_genres(
+                        track_id=track_id,
+                        genres_str=genres_str,
+                        genre_source_groups=_manual_groups,
+                    )
                     updated += 1
                 else:
                     failed.append(title)
@@ -908,6 +924,19 @@ def bulk_tag_tracks(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
 
                 new_genres = ", ".join(sorted(existing))
                 new_manual = ", ".join(sorted(manual_existing))
+                try:
+                    from services.enrichment.genre_finalise import finalise_genres
+
+                    _final_manual = finalise_genres(sorted(existing), manual=True)
+                    new_genres = ", ".join(_final_manual.get("genres") or sorted(existing))
+                    _manual_groups_json = json.dumps(
+                        _final_manual.get("genre_source_groups") or {},
+                        ensure_ascii=False,
+                    )
+                except Exception:
+                    _manual_groups_json = json.dumps(
+                        {g: ["manual"] for g in sorted(existing)}, ensure_ascii=False
+                    )
 
                 resolved = resolve_music_file_path(file_path)
                 if resolved:
@@ -917,10 +946,16 @@ def bulk_tag_tracks(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
                     failed_files.append(title or f"Track ID: {track_id}")
 
                 session.execute(
-                    text("UPDATE tracks SET genres = :genres, manual_genres = :manual WHERE id = :id"),
+                    text(
+                        "UPDATE tracks SET genres = :genres, manual_genres = :manual, "
+                        "genre_source = 'user_manual', "
+                        "genre_source_groups = :genre_source_groups "
+                        "WHERE id = :id"
+                    ),
                     {
                         "genres": new_genres,
                         "manual": coerce_json_value(new_manual),
+                        "genre_source_groups": _manual_groups_json,
                         "id": track_id,
                     },
                 )

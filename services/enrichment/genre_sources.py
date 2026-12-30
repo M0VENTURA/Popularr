@@ -22,9 +22,11 @@ from __future__ import annotations
 GENRE_EVIDENCE_SOURCES: tuple[tuple[str, str], ...] = (
     ("musicbrainz", "musicbrainz_genres"),
     ("discogs", "discogs_genres"),
+    ("discogs_style", "discogs_styles"),
     ("listenbrainz", "listenbrainz_genres"),
     ("wikidata", "wikidata_genres"),
     ("audiodb", "audiodb_genres"),
+    ("essentia", "essentia_genres"),
 )
 
 #: Just the stored column names.

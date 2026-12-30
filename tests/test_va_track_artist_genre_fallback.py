@@ -334,7 +334,7 @@ class TestTheSyncFallsBack:
             "a VA track with no sources must take its own artist's genres"
         )
         assert writes[0]["track_id"] == "t1"
-        assert writes[0]["genres"] == "melodic death metal"
+        assert writes[0]["genres"] == "Melodic Death Metal"
         # The write also carries genre provenance/diagnostics (g_hash/g_diag/g_ver).
 
     def test_the_write_is_still_per_track(self, monkeypatch):

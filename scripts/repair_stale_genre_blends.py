@@ -7,6 +7,7 @@ are re-derived from the track's OWN evidence through the canonical pipeline.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -67,7 +68,10 @@ def repair_stale_blends(*, dry_run: bool = True, limit: int = 500) -> dict[str, 
             for entry in stale:
                 if not entry["source_map"]:
                     continue
-                result = run_genre_pipeline(entry["source_map"])
+                result = run_genre_pipeline(
+                    entry["source_map"],
+                    row={"id": entry["id"]},
+                )
                 genres = playlist_pool_genres(
                     result.get("genres") or [], limit=MAX_POOL_GENRES
                 )
@@ -77,9 +81,17 @@ def repair_stale_blends(*, dry_run: bool = True, limit: int = 500) -> dict[str, 
                     text(
                         "UPDATE tracks SET genres = :genres,"
                         " genre_source = 'popularr_generated',"
+                        " genre_source_groups = :genre_source_groups,"
                         " genre_pipeline_version = '3' WHERE id = :id"
                     ),
-                    {"genres": "; ".join(genres), "id": entry["id"]},
+                    {
+                        "genres": "; ".join(genres),
+                        "genre_source_groups": json.dumps(
+                            result.get("genre_source_groups") or {},
+                            ensure_ascii=False,
+                        ),
+                        "id": entry["id"],
+                    },
                 )
                 repaired += 1
             session.commit()

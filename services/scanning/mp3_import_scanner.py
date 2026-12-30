@@ -472,7 +472,6 @@ class MP3ImportScanner:
                            track_number     = COALESCE(:track_number, track_number),
                            disc_number      = COALESCE(:disc_number, disc_number),
                            year             = COALESCE(:year, year),
-                           genres           = COALESCE(NULLIF(:genres, ''), genres),
                            comment          = COALESCE(NULLIF(:comment, ''), comment),
                            bpm              = COALESCE(:bpm, bpm),
                            composer         = COALESCE(NULLIF(:composer, ''), composer),
@@ -489,7 +488,6 @@ class MP3ImportScanner:
                     "track_number": meta.get("track_number"),
                     "disc_number": meta.get("disc_number"),
                     "year": meta.get("date"),
-                    "genres": _clean("genre"),
                     "comment": _clean("comment"),
                     "bpm": meta.get("bpm"),
                     "composer": _clean("composer"),
@@ -505,10 +503,10 @@ class MP3ImportScanner:
                 text("""
                     INSERT INTO tracks
                         (artist, title, album, album_artist, file_path,
-                         track_number, disc_number, year, genres, bpm,
+                         track_number, disc_number, year, bpm,
                          composer, isrc, comment, last_scanned)
                     VALUES (:artist, :title, :album, :album_artist, :file_path,
-                            :track_number, :disc_number, :year, :genres, :bpm,
+                            :track_number, :disc_number, :year, :bpm,
                             :composer, :isrc, :comment, CURRENT_TIMESTAMP)
                 """),
                 {
@@ -520,7 +518,6 @@ class MP3ImportScanner:
                     "track_number": meta.get("track_number"),
                     "disc_number": meta.get("disc_number"),
                     "year": meta.get("date"),
-                    "genres": meta.get("genre", ""),
                     "bpm": meta.get("bpm"),
                     "composer": meta.get("composer"),
                     "isrc": meta.get("isrc"),

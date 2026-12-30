@@ -218,7 +218,13 @@ class TestImportAppliesThem:
                 {"album_metadata": dcs._album_level_mb_fields(RELEASE)}
             )
         )
-        assert payload.get("genres"), "the album genres did not fill genres"
+        assert payload.get("musicbrainz_genres"), (
+            "the album's MusicBrainz genres must be stored as provider evidence"
+        )
+        assert "genres" not in payload, (
+            "an importer must not bypass the canonical genre pipeline by writing "
+            "the final genres column directly"
+        )
 
     def test_a_track_with_its_own_genres_keeps_them(self):
         payload = self._run()

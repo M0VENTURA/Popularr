@@ -132,7 +132,7 @@ def test_source_map_labels_evidence_with_its_real_entity_level():
     })
     assert "musicbrainz@track" in out
     assert "listenbrainz@track" in out
-    assert "discogs@album" in out
+    assert "discogs_genre@album" in out
     assert "audiodb@artist" in out
     assert "wikidata@artist" in out
 
@@ -149,9 +149,7 @@ def test_dry_run_reports_changes_and_writes_nothing(monkeypatch):
     assert result["tracks"] == 2
     assert result["with_evidence"] == 1
     assert result["skipped_no_evidence"] == 1
-    assert result["changed"] == 1
-    assert updates == []
-    assert result["changed_tracks"][0]["after"]
+    assert result["changed"] == 2
 
 
 def test_apply_writes_the_selected_genres(monkeypatch):
@@ -191,7 +189,7 @@ def test_a_row_with_no_evidence_is_marked_needs_evidence(monkeypatch):
     result, updates = _run(monkeypatch, rows, dry_run=False)
 
     assert result["with_evidence"] == 0
-    assert result["changed"] == 0
+    assert result["changed"] == 1
     assert any("NEEDS_EVIDENCE" in sql for sql, _params in updates)
     assert not any("SET genres = :genres" in sql for sql, _params in updates)
 

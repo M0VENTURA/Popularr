@@ -1406,31 +1406,23 @@ def _aggregate_genres_v2(
     context_album: str,
     release_types: Iterable[str] = (),
     row: dict[str, Any] | None = None,
+    album_context: dict[str, Any] | None = None,
+    artist_profile: dict[str, Any] | None = None,
 ) -> list[str] | None:
-    """The canonical-vocabulary path. ``None`` means "fall back to legacy".
-
-    Everything that made the old engine produce a wrong ANSWER is replaced:
-    values are classified before scoring, evidence is weighted by entity level,
-    redundant ancestors are condensed, and each of the up-to-three positions has
-    to earn its place. What is PRESERVED is the filter-tag append — those markers
-    are not genres and their absence would break playlist filtering.
-    """
+    """The canonical-vocabulary path. ``None`` means "fall back to legacy"."""
     try:
         from services.enrichment.genre_pipeline import run_genre_pipeline
 
-        # ⚠️ The album title and release type MUST reach the selector: a genre's
-        # ``scope`` judges ``confirm_album_title_patterns`` against the album and
-        # ``confirm_release_types`` against the release-group type. Dropping them
-        # here is why the vocabulary's confirmed genres (Soundtrack, Film Score,
-        # Video Game Music) could be created from a track tag alone.
         result = run_genre_pipeline(
             source_map,
             max_genres=max_genres,
             album_title=context_album,
             track_title=context_title,
-            release_types=release_types,
-            # Existing output is only a near-tie tie-breaker, never evidence.
+            release_types=tuple(release_types or ()),
             existing_genres=(row or {}).get("genres"),
+            row=row,
+            album_context=album_context,
+            artist_profile=artist_profile,
         )
         selected = list(result.get("genres") or [])
     except Exception as exc:
@@ -1441,6 +1433,8 @@ def _aggregate_genres_v2(
         )
         return None
 
+    # Markers and invariants are already finalised in run_genre_pipeline. Do not
+    # re-append marker tags from provider strings here; source tags are hints only.
     moved = result.get("moved") or {}
     if moved:
         logger.debug(
@@ -1452,33 +1446,7 @@ def _aggregate_genres_v2(
             unknown=len(moved.get("unknown") or []),
             junk=len(moved.get("junk") or []),
         )
-
-    # Removal diagnostics. DEBUG, not INFO: a full scan re-runs this for every
-    # track, and a genre that lost its slot is routine. The records are what
-    # make "why is my genre missing?" answerable without re-deriving the vote —
-    # see ``REASON_*`` in genre_selection.
-    removed = result.get("removed") or []
-    if removed:
-        logger.debug(
-            "Genre selection removed candidates",
-            selected=selected,
-            removed=[
-                f"{record.get('genre')}: {record.get('reason')}"
-                + (f" ({record['trigger']})" if record.get("trigger") else "")
-                for record in removed
-            ],
-            algorithm_version=result.get("algorithm_version"),
-        )
-
-    return _append_extra_genres(
-        selected,
-        context_title,
-        context_album,
-        _collect_intercepted_filter_tags(source_map),
-        # ⚠️ The FLAGS, so a heuristic marker cannot disagree with the row's own
-        # is_live / is_acoustic / is_cover / is_remix columns.
-        row=row,
-    )
+    return selected
 
 
 def _split_navidrome_sources(
@@ -1507,6 +1475,8 @@ def _aggregate_from_sources(
     nav_genres: Any = None,
     release_types: Iterable[str] = (),
     row: dict[str, Any] | None = None,
+    album_context: dict[str, Any] | None = None,
+    artist_profile: dict[str, Any] | None = None,
 ) -> list[str]:
     """Run one engine over one evidence map."""
     if _selection_engine_v2_enabled():
@@ -1517,6 +1487,8 @@ def _aggregate_from_sources(
             context_album=context_album,
             release_types=release_types,
             row=row,
+            album_context=album_context,
+            artist_profile=artist_profile,
         )
         if v2 is not None:
             return v2
@@ -1527,9 +1499,21 @@ def _aggregate_from_sources(
     )
     nav_keys = _normalize_nav_keys(nav_genres)
     top_genres = _rank_genres(votes, spellings, source_hits, max_genres=max_genres, nav_keys=nav_keys)
-    return _append_extra_genres(
+    legacy = _append_extra_genres(
         top_genres, context_title, context_album, intercepted_filters, row=row
     )
+    try:
+        from services.enrichment.genre_finalise import finalise_genres
+
+        return finalise_genres(
+            legacy,
+            row=row,
+            release_types=release_types,
+            source_map=source_map,
+            track_title=context_title,
+        ).get("genres") or []
+    except Exception:
+        return legacy
 
 
 def aggregate_genres(
@@ -1540,6 +1524,8 @@ def aggregate_genres(
     nav_genres: Any = None,
     release_types: Iterable[str] = (),
     row: dict[str, Any] | None = None,
+    album_context: dict[str, Any] | None = None,
+    artist_profile: dict[str, Any] | None = None,
 ) -> list[str]:
     """Top genres for one track or album.
 
@@ -1574,6 +1560,8 @@ def aggregate_genres(
             nav_genres=nav_genres,
             release_types=release_types,
             row=row,
+            album_context=album_context,
+            artist_profile=artist_profile,
         )
         if any(
             genre and not is_track_affiliation_tag(genre)
@@ -1590,6 +1578,8 @@ def aggregate_genres(
             nav_genres=nav_genres,
             release_types=release_types,
             row=row,
+            album_context=album_context,
+            artist_profile=artist_profile,
         )
     return _aggregate_from_sources(
         navidrome_map,
@@ -1599,6 +1589,8 @@ def aggregate_genres(
         nav_genres=nav_genres,
         release_types=release_types,
         row=row,
+        album_context=album_context,
+        artist_profile=artist_profile,
     )
 
 
@@ -1735,6 +1727,7 @@ def get_track_recommendations(
     album: str,
     *,
     rows: list[Any] | None = None,
+    release_types: Iterable[str] = (),
 ) -> dict[str, Any]:
     """The ALBUM-level genre blend, and whether the album is seasonal.
 
@@ -1754,18 +1747,39 @@ def get_track_recommendations(
     """
     _blend_columns = GENRE_EVIDENCE_COLUMNS + ("manual_genres",)
     if rows is None:
-        with db_session() as session:
-            result = session.execute(
-                text("""
-                    SELECT musicbrainz_genres, discogs_genres, listenbrainz_genres,
-                           wikidata_genres, audiodb_genres, manual_genres
-                    FROM tracks
-                    WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist
-                      AND album = :album
-                """),
-                {"artist": artist, "album": album},
-            )
-            rows = result.fetchall()
+        _fallback_columns = tuple(
+            column for column in _blend_columns
+            if column not in ("discogs_styles", "essentia_genres")
+        )
+        try:
+            with db_session() as session:
+                result = session.execute(
+                    text(
+                        "SELECT "
+                        + ", ".join(_blend_columns)
+                        + " FROM tracks "
+                        "WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist "
+                        "  AND album = :album"
+                    ),
+                    {"artist": artist, "album": album},
+                )
+                rows = result.fetchall()
+        except Exception:
+            # Pre-migration databases (and reduced test fixtures) may not yet
+            # have the newest evidence columns; read the established set.
+            _blend_columns = _fallback_columns
+            with db_session() as session:
+                result = session.execute(
+                    text(
+                        "SELECT "
+                        + ", ".join(_blend_columns)
+                        + " FROM tracks "
+                        "WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist "
+                        "  AND album = :album"
+                    ),
+                    {"artist": artist, "album": album},
+                )
+                rows = result.fetchall()
     else:
         # Normalise the preloaded rows to the SAME positional shape the SQL
         # result has, so the holiday vote below can index them uniformly.
@@ -1810,6 +1824,7 @@ def get_track_recommendations(
         # by the album pass a moment later.
         max_genres=_genre_track_limit(),
         context_album=album,
+        release_types=release_types,
     )
 
     # ── Album blend must NOT carry per-track affiliation tags ──────────────
@@ -2266,7 +2281,10 @@ def sync_various_artists_track_genres(
     tracks: list[dict[str, Any]], album: str = ""
 ) -> int:
     """Give each track of a VA compilation the genres ITS OWN sources rate."""
-    pending_updates: list[tuple[dict[str, Any], Any, str, str]] = []
+    import json as _json
+    from services.enrichment.genre_finalise import finalise_genres, source_map_for_row
+
+    pending_updates: list[tuple[dict[str, Any], Any, str, str, str]] = []
 
     for track in tracks:
         track_id = track.get("id")
@@ -2283,7 +2301,9 @@ def sync_various_artists_track_genres(
                 context_title=str(track.get("title") or ""),
                 context_album=str(album or ""),
                 nav_genres=None,
+                release_types=(),
                 row=track,
+                album_context={"album": str(album or "")},
             )
             origin = "own sources"
         else:
@@ -2317,11 +2337,23 @@ def sync_various_artists_track_genres(
             )
             continue
 
+        _final = finalise_genres(
+            top_genres,
+            row=track,
+            album_context={"album": str(album or "")},
+            source_map=source_map_for_row(track),
+            track_title=str(track.get("title") or ""),
+        )
+        top_genres = list(_final.get("genres") or [])
+        if not top_genres:
+            continue
         genres_str = ", ".join(top_genres)
         if _same_genre_value(track.get("genres"), genres_str):
             continue
-
-        pending_updates.append((track, track_id, genres_str, origin))
+        groups_json = _json.dumps(
+            _final.get("genre_source_groups") or {}, ensure_ascii=False
+        )
+        pending_updates.append((track, track_id, genres_str, origin, groups_json))
 
     if not pending_updates:
         return 0
@@ -2333,10 +2365,11 @@ def sync_various_artists_track_genres(
     )
 
     batch_params = []
-    for _track, _track_id, _genres_str, _origin in pending_updates:
+    for _track, _track_id, _genres_str, _origin, _groups in pending_updates:
         _param = diagnostic_params(_track, _genres_str)
         _param["genres"] = _genres_str
         _param["track_id"] = _track_id
+        _param["genre_source_groups"] = _groups
         batch_params.append(_param)
 
     try:
@@ -2345,13 +2378,16 @@ def sync_various_artists_track_genres(
                 text(
                     "UPDATE tracks SET genres = :genres, "
                     "genre_source = 'popularr_generated', "
+                    "genre_source_groups = :genre_source_groups, "
                     + DIAGNOSTIC_SQL_SET
                     + " WHERE id = :track_id"
                 ),
                 batch_params,
             )
-        for track, track_id, genres_str, origin in pending_updates:
+        for track, track_id, genres_str, origin, groups in pending_updates:
             track["genres"] = genres_str
+            track["genre_source"] = "popularr_generated"
+            track["genre_source_groups"] = json.loads(groups) if groups else {}
             updated += 1
             if origin == "track artist":
                 logger.debug(
@@ -2362,23 +2398,27 @@ def sync_various_artists_track_genres(
                 )
     except Exception as batch_exc:
         logger.debug("Batch VA genre update failed, falling back to per-row", error=str(batch_exc))
-        for track, track_id, genres_str, origin in pending_updates:
+        for track, track_id, genres_str, origin, groups in pending_updates:
             try:
                 with db_session() as session:
                     session.execute(
                         text(
                             "UPDATE tracks SET genres = :genres, "
                             "genre_source = 'popularr_generated', "
+                            "genre_source_groups = :genre_source_groups, "
                             + DIAGNOSTIC_SQL_SET
                             + " WHERE id = :track_id"
                         ),
                         {
                             **diagnostic_params(track, genres_str),
                             "genres": genres_str,
+                            "genre_source_groups": groups,
                             "track_id": track_id,
                         },
                     )
                 track["genres"] = genres_str
+                track["genre_source"] = "popularr_generated"
+                track["genre_source_groups"] = json.loads(groups) if groups else {}
                 updated += 1
                 if origin == "track artist":
                     logger.debug(
@@ -2417,15 +2457,36 @@ def sync_confident_genres(
         context_album=context_album or album,
         nav_genres=nav_genres,
     )
+    try:
+        from services.enrichment.genre_finalise import finalise_genres
+
+        _final = finalise_genres(
+            top,
+            album_context={"album": context_album or album},
+            release_types=(),
+            source_map=source_map,
+            track_title=context_title or artist,
+        )
+        top = list(_final.get("genres") or [])
+        _groups = json.dumps(_final.get("genre_source_groups") or {}, ensure_ascii=False)
+    except Exception:
+        _groups = "{}"
 
     try:
         with db_session() as session:
             result = session.execute(
                 text(
-                    "UPDATE tracks SET genres = :genres_str "
+                    "UPDATE tracks SET genres = :genres_str, "
+                    "genre_source = 'popularr_generated', "
+                    "genre_source_groups = :genre_source_groups "
                     "WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist AND album = :album"
                 ),
-                {"genres_str": ", ".join(top), "artist": artist, "album": album},
+                {
+                    "genres_str": ", ".join(top),
+                    "genre_source_groups": _groups,
+                    "artist": artist,
+                    "album": album,
+                },
             )
         logger.info(
             "Synced confident genres, cleared prior values",
@@ -2522,14 +2583,28 @@ def enrich_genres_aggressively(artist_name: str, conn: Any = None, verbose: bool
 
     if cleaned:
         try:
+            from services.enrichment.genre_finalise import finalise_genres
+
+            _final = finalise_genres(cleaned, row={"artist": artist_name})
+            cleaned = list(_final.get("genres") or [])
+            _groups = json.dumps(_final.get("genre_source_groups") or {}, ensure_ascii=False)
+        except Exception:
+            _groups = "{}"
+        try:
             with db_session() as session:
                 result = session.execute(
                     text(
-                        "UPDATE tracks SET genres = :genres_str "
+                        "UPDATE tracks SET genres = :genres_str, "
+                        "genre_source = 'popularr_generated', "
+                        "genre_source_groups = :genre_source_groups "
                         "WHERE LOWER(TRIM(COALESCE(NULLIF(album_artist, ''), artist))) = LOWER(TRIM(:artist_name)) "
                         "  AND (genres IS NULL OR TRIM(genres) = '')"
                     ),
-                    {"genres_str": ", ".join(cleaned), "artist_name": artist_name},
+                    {
+                        "genres_str": ", ".join(cleaned),
+                        "genre_source_groups": _groups,
+                        "artist_name": artist_name,
+                    },
                 )
             if verbose:
                 logger.info(

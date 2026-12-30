@@ -49,7 +49,8 @@
     "Adding an entry is enough to make it selectable; nothing is hardcoded in Python.",
     "v7 notes (genre review 26): built from the CLEAN v5 file. The reviewed v6 draft was NOT used — it carried 10 mojibake sequences (U+00C3 U+00A4 etc) which would have been written straight into file tags, so no v6 content is inherited. Added: pirate_metal, symphonic_death_metal, melodic_thrash. DELIBERATELY NOT CHANGED, because each reverses a tested decision: post_punk stays in the punk family (Punk/Rock and Punk Rock remain ONE genre, one playlist); punk_rock is NOT created for the same reason; and 'indie' is NOT an indie_rock alias — it is used loosely for indie pop, indie folk and singer-songwriters and was removed for that reason.",
     "v7 measured change (report 26, 69,094 tracks): on 'single_source_ok'. Pagan Metal, Progressive Death Metal, Traditional Doom Metal, Epic Doom Metal, Celtic Metal, Melodic Metalcore and Viking Metal lost 71-100% of their tracks to the SINGLE_SOURCE gate. The evidence exists but MusicBrainz and ListenBrainz share ONE source group, so a two-group gate cannot see it as two voices. The exemption only fires when a DIFFERENT source group independently supports the genre's PARENT or FAMILY (e.g. MusicBrainz 'Traditional Doom Metal' beside Discogs 'Doom Metal'), and artist-only evidence never qualifies. No family support -> the candidate is gated exactly as before.",
-    "v7 Wikipedia alignment: added curated, established genre entries and aliases from Wikipedia's List of music genres and styles. Ambiguous, duplicate, non-genre and overly obscure entries were excluded; all parents resolve and hybrids set compose:false unless the combination is a true recipe."
+    "v7 Wikipedia alignment: added curated, established genre entries and aliases from Wikipedia's List of music genres and styles. Ambiguous, duplicate, non-genre and overly obscure entries were excluded; all parents resolve and hybrids set compose:false unless the combination is a true recipe.",
+    "v7 completion: added remaining reviewed genres/aliases, composition recipes, Discogs genre/style context and value-level policy, release-type evidence weights, redundancy/scope updates, noise/geography cleanup, and artist-profile guard policy."
   ],
   "tokenizer": {
     "_comment": [
@@ -111,7 +112,8 @@
       "specificity": 2,
       "aliases": [
         "classic-rock",
-        "album rock"
+        "album rock",
+        "aor classic rock"
       ]
     },
     {
@@ -278,6 +280,10 @@
       "aliases": [
         "emo rock",
         "emocore"
+      ],
+      "redundant_with": [
+        "emo_pop",
+        "midwest_emo"
       ]
     },
     {
@@ -322,7 +328,8 @@
       "aliases": [
         "hard-rock",
         "hardnheavy",
-        "hard n heavy"
+        "hard n heavy",
+        "modern hard rock"
       ],
       "redundant_with": [
         "stoner_metal",
@@ -375,7 +382,10 @@
       "id": "space_rock",
       "display": "Space Rock",
       "parent": "psychedelic_rock",
-      "specificity": 3
+      "specificity": 3,
+      "aliases": [
+        "space rock revival"
+      ]
     },
     {
       "id": "anatolian_rock",
@@ -618,6 +628,12 @@
       "family": "rock",
       "aliases": [
         "funk-rock"
+      ],
+      "compose_from": [
+        [
+          "funk",
+          "rock"
+        ]
       ]
     },
     {
@@ -711,7 +727,19 @@
         "kawaii_metal",
         "grindcore",
         "deathgrind",
-        "noisecore"
+        "noisecore",
+        "thrash_metal",
+        "speed_metal",
+        "groove_metal",
+        "death_metal",
+        "black_metal",
+        "doom_metal",
+        "symphonic_metal",
+        "gothic_metal",
+        "progressive_metal",
+        "folk_metal",
+        "industrial_metal",
+        "glam_metal"
       ]
     },
     {
@@ -948,7 +976,10 @@
       "id": "funeral_doom",
       "display": "Funeral Doom",
       "parent": "doom_metal",
-      "specificity": 3
+      "specificity": 3,
+      "aliases": [
+        "funeral doom metal"
+      ]
     },
     {
       "id": "gothic_doom_metal",
@@ -1020,7 +1051,9 @@
       "parent": "heavy_metal",
       "specificity": 2,
       "aliases": [
-        "goth metal"
+        "goth metal",
+        "atmospheric gothic metal",
+        "symphonic gothic metal"
       ]
     },
     {
@@ -1061,7 +1094,17 @@
         "folk"
       ],
       "specificity": 2,
-      "family": "metal"
+      "family": "metal",
+      "compose_from": [
+        [
+          "folk",
+          "metal"
+        ],
+        [
+          "folk_rock",
+          "heavy_metal"
+        ]
+      ]
     },
     {
       "id": "viking_metal",
@@ -1126,6 +1169,12 @@
       "family": "metal",
       "aliases": [
         "cyber metal"
+      ],
+      "compose_from": [
+        [
+          "industrial",
+          "heavy_metal"
+        ]
       ]
     },
     {
@@ -1217,6 +1266,16 @@
       ],
       "redundant_with": [
         "nu_metal"
+      ],
+      "compose_from": [
+        [
+          "rap",
+          "metal"
+        ],
+        [
+          "hip_hop",
+          "heavy_metal"
+        ]
       ]
     },
     {
@@ -1230,7 +1289,13 @@
       "family": "metal",
       "aliases": [
         "funk-metal"
-      ]
+      ],
+      "scope": {
+        "levels": [
+          "track",
+          "album"
+        ]
+      }
     },
     {
       "id": "hardcore",
@@ -1249,7 +1314,12 @@
         "nyhc",
         "new york hardcore",
         "metal hardcore"
-      ]
+      ],
+      "discogs_context": {
+        "Rock": "hardcore_punk",
+        "Electronic": "hardcore_techno",
+        "default": "hardcore_punk"
+      }
     },
     {
       "id": "metalcore",
@@ -1261,7 +1331,8 @@
       "specificity": 2,
       "family": "metal",
       "aliases": [
-        "metal-core"
+        "metal-core",
+        "nu metalcore"
       ]
     },
     {
@@ -1393,6 +1464,12 @@
       "family": "punk",
       "aliases": [
         "ska-punk"
+      ],
+      "compose_from": [
+        [
+          "ska",
+          "punk"
+        ]
       ]
     },
     {
@@ -1403,7 +1480,13 @@
         "celtic"
       ],
       "specificity": 3,
-      "family": "punk"
+      "family": "punk",
+      "compose_from": [
+        [
+          "celtic",
+          "punk"
+        ]
+      ]
     },
     {
       "id": "folk_punk",
@@ -1511,7 +1594,12 @@
       "aliases": [
         "hardcore punk rock",
         "hc punk"
-      ]
+      ],
+      "discogs_context": {
+        "Rock": "hardcore_punk",
+        "Electronic": "hardcore_techno",
+        "default": "hardcore_punk"
+      }
     },
     {
       "id": "melodic_hardcore",
@@ -1802,7 +1890,10 @@
         "dream_pop",
         "art_pop",
         "electropop"
-      ]
+      ],
+      "scope": {
+        "artist_requires_min_sources": 2
+      }
     },
     {
       "id": "dance_pop",
@@ -2154,7 +2245,8 @@
       "parent": "electronic",
       "specificity": 2,
       "aliases": [
-        "trip-hop"
+        "trip-hop",
+        "trip hop"
       ]
     },
     {
@@ -2205,6 +2297,13 @@
       "specificity": 1,
       "aliases": [
         "industrial music"
+      ],
+      "redundant_with": [
+        "industrial_metal",
+        "industrial_rock",
+        "ebm",
+        "electro_industrial",
+        "aggrotech"
       ]
     },
     {
@@ -2351,7 +2450,9 @@
       "aliases": [
         "psy-trance",
         "psy trance",
-        "psychedelic trance"
+        "psychedelic trance",
+        "goa trance",
+        "goa-trance"
       ]
     },
     {
@@ -2559,7 +2660,10 @@
       ],
       "specificity": 2,
       "family": "electronic",
-      "compose": false
+      "compose": false,
+      "aliases": [
+        "italo disco"
+      ]
     },
     {
       "id": "new_beat",
@@ -3110,7 +3214,10 @@
       "id": "soul_jazz",
       "display": "Soul Jazz",
       "parent": "jazz",
-      "specificity": 3
+      "specificity": 3,
+      "aliases": [
+        "soul-jazz"
+      ]
     },
     {
       "id": "stride_jazz",
@@ -3507,7 +3614,13 @@
       "id": "experimental_hip_hop",
       "display": "Experimental Hip-Hop",
       "parent": "alternative_hip_hop",
-      "specificity": 3
+      "specificity": 3,
+      "parents": [
+        "hip_hop",
+        "experimental"
+      ],
+      "family": "hip_hop",
+      "compose": false
     },
     {
       "id": "instrumental_hip_hop",
@@ -3554,13 +3667,25 @@
       "aliases": [
         "classical music",
         "western classical music"
-      ]
+      ],
+      "scope": {
+        "levels": [
+          "track",
+          "album"
+        ]
+      }
     },
     {
       "id": "orchestral",
       "display": "Orchestral",
       "parent": "classical",
-      "specificity": 1
+      "specificity": 1,
+      "scope": {
+        "levels": [
+          "track",
+          "album"
+        ]
+      }
     },
     {
       "id": "baroque",
@@ -3652,7 +3777,10 @@
       "aliases": [
         "game music",
         "vgm",
-        "video game soundtrack"
+        "video game soundtrack",
+        "game",
+        "video games",
+        "videogame"
       ],
       "scope": {
         "levels": [
@@ -3674,7 +3802,8 @@
         "musical",
         "show tunes",
         "musical theater",
-        "broadway"
+        "broadway",
+        "showtunes"
       ],
       "scope": {
         "levels": [
@@ -3952,7 +4081,11 @@
       "id": "ska",
       "display": "Ska",
       "parent": "punk",
-      "specificity": 2
+      "specificity": 2,
+      "redundant_with": [
+        "ska_punk",
+        "third_wave_ska"
+      ]
     },
     {
       "id": "rocksteady",
@@ -4056,7 +4189,8 @@
         "soundtracks",
         "stage & screen",
         "stage and screen",
-        "movie soundtrack"
+        "movie soundtrack",
+        "film soundtrack"
       ],
       "scope": {
         "levels": [
@@ -4086,7 +4220,9 @@
         "holiday",
         "yuletide",
         "christmas music",
-        "noel"
+        "noel",
+        "musiques de noël",
+        "weihnachtsmusik"
       ],
       "scope": {
         "levels": [
@@ -4246,13 +4382,6 @@
       "id": "melodic_dubstep",
       "display": "Melodic Dubstep",
       "parent": "dubstep",
-      "specificity": 3,
-      "family": "electronic"
-    },
-    {
-      "id": "goa_trance",
-      "display": "Goa Trance",
-      "parent": "trance",
       "specificity": 3,
       "family": "electronic"
     },
@@ -4445,16 +4574,6 @@
       ],
       "specificity": 3,
       "family": "metal"
-    },
-    {
-      "id": "dsbm",
-      "display": "DSBM",
-      "parent": "black_metal",
-      "specificity": 3,
-      "family": "metal",
-      "aliases": [
-        "depressive suicidal black metal"
-      ]
     },
     {
       "id": "war_metal",
@@ -4662,7 +4781,127 @@
       "family": "punk",
       "aliases": [
         "third-wave ska",
-        "third wave ska revival"
+        "third wave ska revival",
+        "ska revival"
+      ]
+    },
+    {
+      "id": "a_cappella",
+      "display": "A Cappella",
+      "parent": "pop",
+      "specificity": 2,
+      "aliases": [
+        "acapella",
+        "a capella",
+        "vocal group"
+      ]
+    },
+    {
+      "id": "childrens_music",
+      "display": "Children's Music",
+      "parent": null,
+      "specificity": 0,
+      "aliases": [
+        "children's music",
+        "childrens music",
+        "childrens",
+        "kids",
+        "children's",
+        "children music"
+      ]
+    },
+    {
+      "id": "pagan_black_metal",
+      "display": "Pagan Black Metal",
+      "parents": [
+        "black_metal",
+        "pagan_metal"
+      ],
+      "specificity": 3,
+      "family": "metal",
+      "compose": false
+    },
+    {
+      "id": "depressive_black_metal",
+      "display": "Depressive Black Metal",
+      "parent": "black_metal",
+      "specificity": 3,
+      "aliases": [
+        "dsbm",
+        "depressive suicidal black metal"
+      ]
+    },
+    {
+      "id": "circus_metal",
+      "display": "Circus Metal",
+      "parent": "avant_garde_metal",
+      "specificity": 3,
+      "family": "metal"
+    },
+    {
+      "id": "emo_rap",
+      "display": "Emo Rap",
+      "parents": [
+        "hip_hop",
+        "emo"
+      ],
+      "specificity": 3,
+      "family": "hip_hop",
+      "compose": false
+    },
+    {
+      "id": "contemporary_jazz",
+      "display": "Contemporary Jazz",
+      "parent": "jazz",
+      "specificity": 2
+    },
+    {
+      "id": "british_blues",
+      "display": "British Blues",
+      "parent": "blues",
+      "specificity": 2,
+      "aliases": [
+        "british blues boom"
+      ]
+    },
+    {
+      "id": "chamber_folk",
+      "display": "Chamber Folk",
+      "parent": "folk",
+      "specificity": 3
+    },
+    {
+      "id": "shock_rock",
+      "display": "Shock Rock",
+      "parent": "hard_rock",
+      "specificity": 3
+    },
+    {
+      "id": "tribal_ambient",
+      "display": "Tribal Ambient",
+      "parent": "ambient",
+      "specificity": 3
+    },
+    {
+      "id": "laiko",
+      "display": "Laïkó",
+      "parent": "world",
+      "specificity": 2,
+      "aliases": [
+        "laiko",
+        "laïkó",
+        "greek popular music"
+      ]
+    },
+    {
+      "id": "norteno",
+      "display": "Norteño",
+      "parent": "latin",
+      "specificity": 2,
+      "aliases": [
+        "norteno",
+        "norteño",
+        "norteno music"
       ]
     }
   ],
@@ -4686,8 +4925,7 @@
         "chillout",
         "chill out",
         "mellow",
-        "laid back",
-        "easy listening"
+        "laid back"
       ]
     },
     {
@@ -5098,7 +5336,12 @@
       "sub-saharan africa": "Sub-Saharan Africa",
       "scandinavia": "Scandinavia",
       "scandinavian": "Scandinavia",
-      "nordic": "Nordic Countries"
+      "nordic": "Nordic Countries",
+      "perth": "Perth",
+      "london": "London",
+      "pacific": "Pacific",
+      "australia": "Australia",
+      "canada": "Canada"
     }
   },
   "attributes": {
@@ -5189,11 +5432,7 @@
         "sound effects"
       ],
       "nursery_rhymes": [
-        "nursery rhymes",
-        "children's music",
-        "children's",
-        "kids",
-        "childrens music"
+        "nursery rhymes"
       ],
       "educational": [
         "educational"
@@ -5254,7 +5493,34 @@
       "billboard hot 100",
       "general alternative",
       "american underground",
-      "ph_temp_checken"
+      "ph_temp_checken",
+      "supergroup",
+      "female-fronted",
+      "female fronted",
+      "other",
+      "action",
+      "diverse",
+      "queer",
+      "composer",
+      "military",
+      "sound collage",
+      "tribal",
+      "symphonic",
+      "wave",
+      "acid",
+      "dj battle tool",
+      "monolog",
+      "education",
+      "beats",
+      "catchy",
+      "humorous",
+      "interview",
+      "special effects",
+      "perth",
+      "london",
+      "pacific",
+      "11",
+      "2024"
     ]
   },
   "evidence_policy": {
@@ -5434,7 +5700,25 @@
         "refill_slot": true,
         "never_empty": true,
         "keep_together_wins": true
+      },
+      "artist_profile_guard": {
+        "enabled": true,
+        "min_artist_tracks": 15,
+        "min_share": 0.05,
+        "max_family_distance": "different_root",
+        "action": "require_track_level_2_groups"
       }
-    }
+    },
+    "source_value_level": {
+      "_comment": "Discogs top-level genres can support a family root only; styles fill slots.",
+      "discogs_genre": "root_only"
+    },
+    "release_type_weights": {
+      "_comment": "Multiplies album-level evidence by MusicBrainz secondary release type.",
+      "Compilation": 0.3,
+      "Live": 1.0,
+      "Soundtrack": 0.7
+    },
+    "position_4": null
   }
 }

@@ -649,6 +649,7 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         "genres": "TEXT", "genre": "TEXT", "manual_genres": "JSONB", "navidrome_genres": "JSONB",
         # Provenance + a one-time pre-rebuild backup of ``genres``.
         "genre_source": "TEXT", "genres_backup": "TEXT",
+        "genre_source_groups": "JSONB",
         # Evidence state for a track's genre value: ``MATCHES`` (nothing to do)
         # or ``NEEDS_EVIDENCE`` (no allowlisted provider column has a value).
         # Written by ``genre_resync_service._persist_needs_evidence`` and read by
@@ -663,6 +664,7 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         # model) so every source of truth agrees.
         "genre_status": "TEXT",
         "spotify_genres": "JSONB", "listenbrainz_genres": "JSONB", "discogs_genres": "JSONB", 
+        "discogs_styles": "JSONB",
         "musicbrainz_genres": "JSONB", "essentia_genres": "JSONB", 
         "audiodb_genres": "JSONB", "wikidata_genres": "JSONB", # <-- Added Here
         "mood": "TEXT", "mood_confidence": "DOUBLE PRECISION", "mood_source": "TEXT",

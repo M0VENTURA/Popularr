@@ -56,6 +56,7 @@ POPULARITY_REPORT_COLUMNS: tuple[str, ...] = (
     # The four entity ids every "why did Navidrome split this album?" question
     # needs, plus a one-word integrity flag. See ``_mb_id_diagnostic``.
     "musicbrainz_albumid",
+    "musicbrainz_albumtype",
     "musicbrainz_releasegroupid",
     "musicbrainz_artistid",
     "musicbrainz_albumartistid",
@@ -81,6 +82,8 @@ POPULARITY_REPORT_COLUMNS: tuple[str, ...] = (
     "genre_source_groups",
     "genre_output_core",
     "genre_output_markers",
+    "genre_invariant_violations",
+    "unmapped_values",
     "raw_score",
     "final_score",
     # A one-word flag for the two score/popularity shapes the audit asked to
@@ -124,6 +127,7 @@ POPULARITY_REPORT_COLUMNS: tuple[str, ...] = (
     "single_sources",
     "single_sources_used",
     "is_live",
+    "is_acoustic",
     "popularity_frozen",
     # Data freshness. ``last_scanned`` is the NEWEST of the two per-source
     # fetch stamps (computed below, because GREATEST/max differs between
@@ -193,6 +197,14 @@ POPULARITY_REPORT_COLUMN_SOURCES.update({
         "sql": "_genre_output_markers_cell(row)",
         "authoritative": "tracks.genres (markers split from core)",
     },
+    "genre_invariant_violations": {
+        "sql": "_genre_invariant_violations_cell(row)",
+        "authoritative": "tracks.genres + flags + genre_source/groups validated against the vocabulary",
+    },
+    "unmapped_values": {
+        "sql": "_unmapped_values_cell(row)",
+        "authoritative": "provider genre columns and tracks.genres classified against the vocabulary",
+    },
     "genres": {
         "sql": "tracks.genres",
         "authoritative": (
@@ -241,7 +253,7 @@ _POPULARITY_REPORT_SELECT = """
            disc_number, track_number, year,
            listenbrainz_genres, musicbrainz_genres, lastfm_tags,
            discogs_genres, wikidata_genres, audiodb_genres, genres,
-           genre_source,
+           genre_source, genre_source_groups, musicbrainz_albumtype,
            raw_score, final_score, popularity, stars,
            v2_stars, v2_reason, v2_diagnostic,
            v2_catalogue_percentile, v2_album_percentile, v2_album_tier,
@@ -253,7 +265,7 @@ _POPULARITY_REPORT_SELECT = """
            exclude_from_stats,
            is_single, single_confidence, single_confidence_score,
            single_sources, single_sources_used,
-           is_live, popularity_frozen,
+           is_live, is_acoustic, is_cover, is_remix, popularity_frozen,
            lastfm_last_updated, listenbrainz_last_updated,
            artist_country,
            recording_mbid, canonical_song_id, musicbrainz_workid,
@@ -290,6 +302,7 @@ _GENRE_COLUMNS: frozenset[str] = frozenset(
         "wikidata_genres",
         "audiodb_genres",
         "essentia_genres",
+        "discogs_styles",
         "genres",
     }
 )
@@ -312,12 +325,27 @@ def _genre_source_groups_cell(row: Any) -> str:
     Wikidata / AudioDB each count once. Matches the family-change gate.
     """
     present: list[str] = []
+    stored_groups = _row_value(row, "genre_source_groups")
+    if isinstance(stored_groups, str):
+        try:
+            stored_groups = json.loads(stored_groups)
+        except Exception:
+            stored_groups = {}
+    if isinstance(stored_groups, dict):
+        for groups in stored_groups.values():
+            if isinstance(groups, (list, tuple, set)):
+                present.extend(str(g) for g in groups if str(g or "").strip())
+            elif groups:
+                present.append(str(groups))
     for source, column in (
         ("musicbrainz", "musicbrainz_genres"),
         ("listenbrainz", "listenbrainz_genres"),
         ("discogs", "discogs_genres"),
+        ("discogs_style", "discogs_styles"),
         ("wikidata", "wikidata_genres"),
         ("audiodb", "audiodb_genres"),
+        ("essentia", "essentia_genres"),
+        ("manual", "manual_genres"),
     ):
         if parse_genre_value(_row_value(row, column)):
             present.append(source)
@@ -328,36 +356,81 @@ def _genre_source_groups_cell(row: Any) -> str:
 
         return "; ".join(sorted(independent_source_groups(present)))
     except Exception:
-        return "; ".join(sorted(present))
+        return "; ".join(sorted(set(present)))
 
 
 def _genre_output_core_cell(row: Any) -> str:
     try:
-        from services.enrichment.genre_aggregation_service import playlist_pool_genres
+        from services.enrichment.genre_finalise import _marker_display
+        from services.enrichment.genre_vocabulary import get_vocabulary
 
-        return "; ".join(playlist_pool_genres(_row_value(row, "genres")))
+        vocab = get_vocabulary()
+        tokens = parse_genre_value(_row_value(row, "genres"))
+        core: list[str] = []
+        for token in tokens:
+            if _marker_display(vocab, token):
+                continue
+            classification = vocab.classify(token)
+            if classification.kind == "genre":
+                entry = vocab.genres.get(classification.canonical)
+                if entry is not None and entry.scope.is_marker:
+                    continue
+                core.append(entry.display if entry is not None else str(token))
+            elif classification.kind == "unknown":
+                # Preserve legacy unknown values in the audit cell rather than
+                # pretending they were core genres.
+                continue
+            if len(core) >= 3:
+                break
+        return "; ".join(core)
     except Exception:
-        return ""
+        try:
+            from services.enrichment.genre_aggregation_service import playlist_pool_genres
+
+            return "; ".join(playlist_pool_genres(_row_value(row, "genres")))
+        except Exception:
+            return ""
 
 
 def _genre_output_markers_cell(row: Any) -> str:
     tokens = parse_genre_value(_row_value(row, "genres"))
     try:
-        from services.enrichment.genre_normalization import display_genre
+        from services.enrichment.genre_finalise import _marker_display
+        from services.enrichment.genre_vocabulary import get_vocabulary
+
+        vocab = get_vocabulary()
+        out: list[str] = []
+        seen: set[str] = set()
+        for token in tokens:
+            display = _marker_display(vocab, token)
+            if not display:
+                continue
+            key = display.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(display)
+        return "; ".join(out)
     except Exception:
-        display_genre = None  # type: ignore[assignment]
-    out: list[str] = []
-    seen: set[str] = set()
-    for token in tokens:
-        if str(token or "").strip().casefold() not in _GENRE_MARKERS:
-            continue
-        display = (display_genre(token) if display_genre is not None else token) or str(token)
-        key = display.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(display)
-    return "; ".join(out)
+        return ""
+
+
+def _genre_invariant_violations_cell(row: Any) -> str:
+    try:
+        from services.enrichment.genre_finalise import validate_track_genres
+
+        return "; ".join(validate_track_genres(row))
+    except Exception:
+        return ""
+
+
+def _unmapped_values_cell(row: Any) -> str:
+    try:
+        from services.enrichment.genre_finalise import render_unmapped_cell
+
+        return render_unmapped_cell(row)
+    except Exception:
+        return ""
 
 
 def _scope(*, artist: str | None, album: str | None) -> tuple[str, dict[str, Any]]:
@@ -860,6 +933,10 @@ def build_popularity_report(*, artist: str | None = None, album: str | None = No
                     values.append(_genre_output_core_cell(row))
                 elif column == "genre_output_markers":
                     values.append(_genre_output_markers_cell(row))
+                elif column == "genre_invariant_violations":
+                    values.append(_genre_invariant_violations_cell(row))
+                elif column == "unmapped_values":
+                    values.append(_unmapped_values_cell(row))
                 elif column in _GENRE_COLUMNS:
                     values.append(_genre_cell(row.get(column)))
                 elif column in _SOURCE_LIST_COLUMNS:

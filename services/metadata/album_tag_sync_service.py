@@ -1080,6 +1080,24 @@ def _album_is_seasonal(tracks: list[dict[str, Any]], album: str) -> bool:
 def _track_affiliation_markers(
     track: dict[str, Any], *, include_holiday: bool = False
 ) -> list[str]:
+    """Authoritative per-track markers from flags/album match/scope only."""
+    try:
+        from services.enrichment.genre_finalise import derive_markers
+
+        markers = list(derive_markers(track).get("markers") or [])
+        if not include_holiday:
+            markers = [
+                m for m in markers
+                if m.casefold() not in ("christmas", "holiday")
+            ]
+        return markers
+    except Exception:
+        return []
+
+
+def _legacy_track_affiliation_markers(
+    track: dict[str, Any], *, include_holiday: bool = False
+) -> list[str]:
     """The per-TRACK markers this recording earned, from its own evidence.
 
     ⭐ REQUIRED because the album-wide genre write below replaces EVERY track's
@@ -1198,33 +1216,61 @@ def _merge_album_blend_with_affiliations(
     return ", ".join(merged)
 
 
-def compute_final_genres_for_album(
+def _row_release_types_for_genres(track: dict[str, Any]) -> tuple[str, ...]:
+    try:
+        from services.enrichment.genre_scope import release_types as _split_types
+    except Exception:
+        return ()
+    out: list[str] = []
+    for key in (
+        "musicbrainz_albumtype",
+        "musicbrainz_secondary_type_raw",
+        "releasetype",
+        "detected_album_type",
+        "album_type",
+    ):
+        raw = track.get(key)
+        for part in _split_types(raw):
+            if str(part).strip() and str(part).strip().casefold() not in {
+                x.casefold() for x in out
+            }:
+                out.append(str(part).strip())
+    return tuple(out)
+
+
+def _finalise_track_genres(
+    base: Any,
+    track: dict[str, Any],
+    album: str,
+) -> dict[str, Any]:
+    from services.enrichment.genre_finalise import finalise_genres, source_map_for_row
+
+    return finalise_genres(
+        _genre_tokens(base),
+        row=track,
+        album_context={"album": album},
+        release_types=_row_release_types_for_genres(track),
+        source_map=source_map_for_row(track),
+        track_title=str(track.get("title") or ""),
+    )
+
+
+def compute_final_genre_details_for_album(
     artist: str,
     album: str,
     tracks: list[dict[str, Any]],
     *,
     allow_external_fallback: bool = True,
-) -> dict[str, str]:
-    """The EXACT ``genres`` value ``sync_album_file_tags`` would store.
-
-    ⭐ ONE AUTHORITY FOR "WHAT ARE THIS ALBUM'S FINAL GENRES".
-
-    The scan stores: a track's OWN-evidence selection when it has one, otherwise
-    the album blend, plus the affiliation markers that track earned. The genre
-    RESYNC used to recompute each track from scratch with a different call, so
-    its answer disagreed with the stored value for most tracks — and every
-    disagreement was written back to a file. Reported as "the resync updates all
-    files even where nothing changed".
-
-    Pure: no DB writes, no file writes. The VA path uses the same per-track
-    helper the scan's VA sync uses.
-    """
+    artist_profile: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Per-track finalised genre payloads (core, markers, provenance, flags)."""
     from services.enrichment.genre_aggregation_service import (
         get_track_recommendations,
         various_artists_final_genres,
     )
+    from services.enrichment.genre_finalise import render_genre_output
 
-    out: dict[str, str] = {}
+    out: dict[str, dict[str, Any]] = {}
     if is_various_artists_album(tracks, artist, album):
         per_track = various_artists_final_genres(
             tracks,
@@ -1237,40 +1283,66 @@ def compute_final_genres_for_album(
             own = per_track.get(track_id) or []
             if not track_id or not own:
                 continue
-            base = ", ".join(own)
-            markers = _track_affiliation_markers(
-                track, include_holiday=_seasonal
-            )
-            out[track_id] = (
-                _merge_album_blend_with_affiliations(base, markers)
-                if markers else base
-            )
+            if str(track.get("genre_source") or "").strip().casefold() == "user_manual":
+                continue
+            finalised = _finalise_track_genres(own, track, album)
+            finalised["genres_string"] = render_genre_output(finalised.get("genres") or [])
+            out[track_id] = finalised
         return out
 
-    rec_data = get_track_recommendations(artist, album, rows=tracks)
+    _album_release_types: tuple[str, ...] = ()
+    for _track in tracks or []:
+        _album_release_types = _row_release_types_for_genres(_track)
+        if _album_release_types:
+            break
+    rec_data = get_track_recommendations(
+        artist, album, rows=tracks, release_types=_album_release_types
+    )
     blend = ", ".join(rec_data.get("genres") or []) if rec_data else ""
-    _seasonal = bool(rec_data.get("seasonal")) if rec_data else False
-    own_by_id = _select_track_own_genres(tracks)
+    own_by_id = _select_track_own_genres(tracks, artist_profile=artist_profile)
     for track in tracks or []:
         track_id = str(track.get("id") or "")
         if not track_id:
             continue
+        if str(track.get("genre_source") or "").strip().casefold() == "user_manual":
+            continue
         own = own_by_id.get(track_id) or []
         base = ", ".join(own) if own else blend
         if not base:
-            # Neither evidence of its own nor an album blend: leave the stored
-            # value alone rather than clearing it.
             continue
-        markers = _track_affiliation_markers(track, include_holiday=_seasonal)
-        out[track_id] = (
-            _merge_album_blend_with_affiliations(base, markers)
-            if markers else base
-        )
+        finalised = _finalise_track_genres(base, track, album)
+        finalised["genres_string"] = render_genre_output(finalised.get("genres") or [])
+        out[track_id] = finalised
     return out
+
+
+def compute_final_genres_for_album(
+    artist: str,
+    album: str,
+    tracks: list[dict[str, Any]],
+    *,
+    allow_external_fallback: bool = True,
+    artist_profile: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """The EXACT ``genres`` value ``sync_album_file_tags`` would store."""
+    details = compute_final_genre_details_for_album(
+        artist,
+        album,
+        tracks,
+        allow_external_fallback=allow_external_fallback,
+        artist_profile=artist_profile,
+    )
+    return {
+        track_id: detail["genres_string"]
+        for track_id, detail in details.items()
+        if detail.get("genres_string")
+    }
 
 
 def _select_track_own_genres(
     tracks: list[dict[str, Any]],
+    *,
+    artist_profile: dict[str, Any] | None = None,
 ) -> dict[str, list[str]]:
     """Each track's genres from ITS OWN provider columns, keyed by track id.
 
@@ -1306,19 +1378,16 @@ def _select_track_own_genres(
     """
     from services.enrichment.genre_aggregation_service import _genre_track_limit
     from services.enrichment.genre_sources import with_manual
+    from services.enrichment.genre_finalise import source_map_for_row
 
-    # ONLY MusicBrainz / Discogs / ListenBrainz / Wikidata / AudioDB feed
-    # evidence; manual is the user override. Navidrome and the final ``genres``
-    # are output (this pipeline writes them), never evidence.
     _SOURCE_COLUMNS = with_manual()
-    # Stored columns carry evidence at different entity levels. Discogs genres
-    # belong to the RELEASE; AudioDB and Wikidata are fetched for the ARTIST.
-    # Labelling all of them @track overvalued artist/album tags as recording
-    # evidence and let them fill positions they do not qualify for.
     _ENTITY_BY_SOURCE = {
         "discogs": "album",
+        "discogs_genre": "album",
+        "discogs_style": "album",
         "audiodb": "artist",
         "wikidata": "artist",
+        "essentia": "track",
     }
 
     out: dict[str, list[str]] = {}
@@ -1345,37 +1414,27 @@ def _select_track_own_genres(
         if not track_id:
             continue
 
-        source_map: dict[str, Any] = {}
-        for source, column in _SOURCE_COLUMNS:
-            raw = track.get(column)
-            if not raw:
-                continue
-            if isinstance(raw, str) and not raw.strip():
-                continue
-            _entity = _ENTITY_BY_SOURCE.get(source, "track")
-            source_map[f"{source}@{_entity}"] = raw
-
+        source_map = source_map_for_row(track)
         if not source_map:
             continue
 
         try:
-            # ⚠️ NO ``context_title`` / ``context_album`` HERE. The canonical
-            # selector's signature is ``(source_map, *, max_genres, settings,
-            # vocab)`` — the legacy ``aggregate_genres`` is the one that takes
-            # context, for its title-derived markers. Passing them raised
-            # TypeError, which the ``except`` below swallowed into "resolved
-            # nothing", so EVERY track fell back to the album blend and the fix
-            # was inert while looking correct.
-            result = select_album_or_track_genres(
+            from services.enrichment.genre_pipeline import run_genre_pipeline
+
+            result = run_genre_pipeline(
                 source_map,
                 max_genres=max_genres,
                 settings=selector_settings,
                 vocab=selector_vocab,
+                album_title=str(track.get("album") or ""),
+                track_title=str(track.get("title") or ""),
+                release_types=_row_release_types_for_genres(track),
+                existing_genres=track.get("genres"),
+                row=track,
+                album_context={"album": str(track.get("album") or "")},
+                artist_profile=artist_profile,
             )
         except Exception as exc:
-            # ⚠️ WARNING, NOT DEBUG. A swallowed DEBUG here is exactly how the
-            # ``context_title`` TypeError above stayed invisible: every track
-            # quietly fell back to the album blend and the fix looked applied.
             logger.warning(
                 "Per-track genre selection failed",
                 track_id=track_id, error=str(exc),
@@ -1698,19 +1757,26 @@ def _sync_album_file_tags_locked(
                 # (a piano ballad on a metal album) and Linkin Park's "One More
                 # Light" — because those tracks now answer for themselves.
                 _per_track_genres = _select_track_own_genres(tracks)
-                _seasonal = bool(rec_data.get("seasonal"))
+                _details: dict[str, dict[str, Any]] = {}
+
+                def _detail_for(_track: dict[str, Any]) -> dict[str, Any] | None:
+                    _tid = str(_track.get("id") or "")
+                    if str(_track.get("genre_source") or "").strip().casefold() == "user_manual":
+                        return None
+                    if _tid in _details:
+                        return _details[_tid]
+                    _own = _per_track_genres.get(_tid) or []
+                    _base = ", ".join(_own) if _own else clean_genres
+                    if not _base:
+                        return None
+                    _detail = _finalise_track_genres(_base, _track, album)
+                    _detail["genres_string"] = ", ".join(_detail.get("genres") or [])
+                    _details[_tid] = _detail
+                    return _detail
 
                 def _final_genres_for(_track: dict[str, Any]) -> str:
-                    """One track's stored value: its own evidence, else the blend."""
-                    _own = _per_track_genres.get(str(_track.get("id") or "")) or []
-                    _base = ", ".join(_own) if _own else clean_genres
-                    _markers = _track_affiliation_markers(
-                        _track, include_holiday=_seasonal
-                    )
-                    return (
-                        _merge_album_blend_with_affiliations(_base, _markers)
-                        if _markers else _base
-                    )
+                    _detail = _detail_for(_track)
+                    return (_detail or {}).get("genres_string") or ""
 
                 with db_session() as session:
                     from services.enrichment.genre_diagnostics import (
@@ -1722,15 +1788,52 @@ def _sync_album_file_tags_locked(
                     for _t in tracks:
                         if _t.get("id") is None:
                             continue
-                        _value = _final_genres_for(_t)
+                        _detail = _detail_for(_t)
+                        if not _detail:
+                            continue
+                        _value = _detail.get("genres_string") or ""
                         _param = diagnostic_params(_t, _value)
                         _param["g"] = _value
                         _param["id"] = str(_t.get("id"))
+                        _param["genre_source_groups"] = json.dumps(
+                            _detail.get("genre_source_groups") or {},
+                            ensure_ascii=False,
+                        )
+                        _param["version_class"] = (
+                            (_detail.get("flag_updates") or {}).get("version_class")
+                            or _t.get("version_class")
+                        )
+                        _param["is_cover"] = (
+                            1
+                            if str(_t.get("is_cover") or "").strip().casefold()
+                            in ("1", "true", "yes")
+                            or (_detail.get("flag_updates") or {}).get("is_cover")
+                            else 0
+                        )
+                        _param["is_live"] = (
+                            1
+                            if str(_t.get("is_live") or "").strip().casefold()
+                            in ("1", "true", "yes")
+                            or (_detail.get("flag_updates") or {}).get("is_live")
+                            else 0
+                        )
+                        _param["is_acoustic"] = (
+                            1
+                            if str(_t.get("is_acoustic") or "").strip().casefold()
+                            in ("1", "true", "yes")
+                            or (_detail.get("flag_updates") or {}).get("is_acoustic")
+                            else 0
+                        )
                         _params.append(_param)
                     if _params:
                         session.execute(
                             text(
                                 "UPDATE tracks SET genres = :g, "
+                                "genre_source = 'popularr_generated', "
+                                "genre_source_groups = :genre_source_groups, "
+                                "version_class = :version_class, "
+                                "is_cover = :is_cover, is_live = :is_live, "
+                                "is_acoustic = :is_acoustic, "
                                 + DIAGNOSTIC_SQL_SET
                                 + " WHERE CAST(id AS TEXT) = :id"
                             ),
@@ -1740,9 +1843,19 @@ def _sync_album_file_tags_locked(
                 # Bind the STORED values onto the rows so the file pass writes
                 # exactly what the database now holds.
                 for t in tracks:
-                    t["genres"] = _final_genres_for(t)
+                    _detail = _detail_for(t)
+                    if _detail:
+                        t["genres"] = _detail.get("genres_string") or ""
+                        for _flag, _value in (_detail.get("flag_updates") or {}).items():
+                            t[_flag] = _value
+                        t["genre_source"] = "popularr_generated"
+                        t["genre_source_groups"] = _detail.get("genre_source_groups") or {}
     except Exception as exc:
-        logger.warning("Active genre database cleanup failed", error=str(exc))
+        logger.warning(
+            "Active genre database cleanup failed",
+            error=str(exc),
+            exc_info=True,
+        )
     # -------------------------------------------------------------------------
 
     artist_genres = _fetch_artist_genres(artist)

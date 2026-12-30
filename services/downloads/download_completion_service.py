@@ -2295,12 +2295,25 @@ def _apply_stored_metadata(
             .strip()
         )
         if not _own_mb_genres:
-            if _album_genre_fill and not _db_payload.get("genres"):
-                _db_payload["genres"] = _album_genre_fill
-            if not _db_payload.get("genres") and meta.get("musicbrainz_genres"):
-                # Track-level fallback when the release-level genre fetch did not
-                # run (the album fields were already inherited from siblings).
-                _db_payload["genres"] = str(meta["musicbrainz_genres"])
+            # Importers write provider evidence, never the final consensus
+            # ``genres`` column. The canonical pipeline below resolves the final
+            # value (or the next scan does) with provenance.
+            if _album_genre_fill and not _db_payload.get("musicbrainz_genres"):
+                _fill_list = [
+                    g.strip()
+                    for g in re.split(r"[,;/\\]+", _album_genre_fill)
+                    if g.strip()
+                ]
+                if _fill_list:
+                    _db_payload["musicbrainz_genres"] = json.dumps(
+                        _fill_list, ensure_ascii=False
+                    )
+            if (
+                not _db_payload.get("musicbrainz_genres")
+                and meta.get("musicbrainz_genres")
+            ):
+                _db_payload["musicbrainz_genres"] = str(meta["musicbrainz_genres"])
+            _db_payload.pop("genres", None)
 
         if release_mbid and not _db_payload.get("musicbrainz_album_mbid"):
             _db_payload["musicbrainz_album_mbid"] = release_mbid
@@ -2353,6 +2366,51 @@ def _apply_stored_metadata(
                             _db_payload.pop(_c, None)
                 from db.repositories.tracks import insert_or_update_track
                 insert_or_update_track(_track_id, _db_payload)
+                # Canonical final genre value with provenance when provider
+                # evidence is already present in this payload.
+                try:
+                    from services.enrichment.genre_finalise import (
+                        source_map_for_row,
+                    )
+                    from services.enrichment.genre_pipeline import run_genre_pipeline
+                    from sqlalchemy import text as _sql_text
+
+                    _source_map = source_map_for_row(_db_payload)
+                    if _source_map:
+                        _result = run_genre_pipeline(
+                            _source_map,
+                            max_genres=3,
+                            album_title=str(_db_payload.get("album") or ""),
+                            track_title=str(_db_payload.get("title") or ""),
+                            row=_db_payload,
+                            album_context={"album": str(_db_payload.get("album") or "")},
+                        )
+                        _genres = list(_result.get("genres") or [])
+                        if _genres:
+                            _params = {
+                                "genres": ", ".join(_genres),
+                                "groups": json.dumps(
+                                    _result.get("genre_source_groups") or {},
+                                    ensure_ascii=False,
+                                ),
+                                "id": _track_id,
+                            }
+                            with db_session() as _genre_session:
+                                _genre_session.execute(
+                                    _sql_text(
+                                        "UPDATE tracks SET genres = :genres, "
+                                        "genre_source = 'popularr_generated', "
+                                        "genre_source_groups = :groups, "
+                                        "genre_pipeline_version = '3' "
+                                        "WHERE CAST(id AS TEXT) = :id"
+                                    ),
+                                    _params,
+                                )
+                except Exception as _genre_exc:
+                    logger.debug(
+                        "Download import canonical genre resolution failed",
+                        queue_id=item.get("id"), error=str(_genre_exc),
+                    )
     except Exception as exc:
         logger.debug("Could not persist MB metadata to tracks table", queue_id=item.get("id"), error=str(exc))
 

@@ -122,8 +122,13 @@ def apply_album_track_genres_batch(
     from sqlalchemy import text
 
     placeholders = ", ".join(f":g{i}" for i in range(len(ids)))
+    import json as _json
+
     params: dict[str, Any] = {
         "genres": ", ".join(genres_list),
+        "genre_source_groups": _json.dumps(
+            {g: ["manual"] for g in genres_list}, ensure_ascii=False
+        ),
         **{f"g{i}": value for i, value in enumerate(ids)},
     }
     try:
@@ -136,7 +141,8 @@ def apply_album_track_genres_batch(
             result = session.execute(
                 text(
                     "UPDATE tracks SET genres = :genres, "
-                    "genre_source = 'user_manual' "
+                    "genre_source = 'user_manual', "
+                    "genre_source_groups = :genre_source_groups "
                     f"WHERE CAST(id AS TEXT) IN ({placeholders})"
                 ),
                 params,

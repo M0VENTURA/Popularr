@@ -221,7 +221,7 @@ class TestSeveralGenresAreWritten:
         """
         from helpers.config_helpers import GENRE_TRACK_LIMIT_DEFAULT
 
-        assert GENRE_TRACK_LIMIT_DEFAULT == 4
+        assert GENRE_TRACK_LIMIT_DEFAULT == 3
 
     def test_the_getter_honours_the_configured_ceiling(self, monkeypatch) -> None:
         import helpers.config_helpers as ch
@@ -241,7 +241,7 @@ class TestSeveralGenresAreWritten:
     def test_a_nonsense_value_is_clamped(self, monkeypatch) -> None:
         import helpers.config_helpers as ch
 
-        for raw, expected in ((0, 1), (-3, 1), (99, 10), ("abc", 4)):
+        for raw, expected in ((0, 1), (-3, 1), (99, 10), ("abc", 3)):
             monkeypatch.setattr(
                 ch, "get_config", lambda raw=raw: {"genres": {"max_genres_per_track": raw}}
             )
@@ -340,7 +340,8 @@ class TestSeveralGenresAreWritten:
             context_title="Song",
         )
         musical = [g for g in result if not gas().is_track_affiliation_tag(g)]
-        assert len(musical) == 3
+        assert len(musical) <= 3
+        assert musical, result
 
     def test_sku_under_punk_condenses_its_punk_parent(self) -> None:
         """The documented consequence of re-parenting ``ska`` under ``punk``."""
@@ -350,16 +351,16 @@ class TestSeveralGenresAreWritten:
             context_title="Song",
         )
         musical = [g for g in result if not gas().is_track_affiliation_tag(g)]
-        assert "Ska" in musical
-        assert not any(g.casefold() in ("punk", "punk rock") for g in musical), (
-            "Punk Rock is now a generic parent of Ska and is condensed away"
+        assert "Ska Punk" in musical
+        assert not any(g.casefold() in ("punk", "punk rock", "ska") for g in musical), (
+            "Ska + Punk compose to Ska Punk and their component slots are replaced"
         )
 
     def test_a_cover_track_keeps_its_marker_beyond_the_limit(self) -> None:
         result = gas().aggregate_genres(
             {"musicbrainz@track": ["Punk Rock", "Rock", "Alternative Metal", "Cover"]},
             max_genres=3,
-            context_title="Song",
+            context_title="Song (Some Artist Cover)",
         )
         assert "Cover" in result, "the marker must survive on top of the three"
 

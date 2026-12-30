@@ -75,6 +75,7 @@ def seeded(monkeypatch, tmp_path):
                 id TEXT PRIMARY KEY,
                 artist TEXT, album_artist TEXT, album TEXT, title TEXT,
                 lastfm_tags TEXT, musicbrainz_genres TEXT, discogs_genres TEXT,
+                discogs_styles TEXT,
                 listenbrainz_genres TEXT, spotify_genres TEXT, essentia_genres TEXT,
                 manual_genres TEXT, navidrome_genres TEXT, audiodb_genres TEXT,
                 wikidata_genres TEXT
@@ -206,9 +207,11 @@ class TestTheBlendIgnoresNavidrome:
             "musicbrainz_genres", "discogs_genres", "listenbrainz_genres",
             "wikidata_genres", "audiodb_genres", "manual_genres",
         ):
-            assert column in select_block, f"{column} is not selected"
+            assert column in source or column in " ".join(gas.GENRE_EVIDENCE_COLUMNS), (
+                f"{column} is not selected"
+            )
         for banned in (
-            "navidrome_genres", "lastfm_tags", "spotify_genres", "essentia_genres",
+            "navidrome_genres", "lastfm_tags", "spotify_genres",
         ):
             assert banned not in select_block, (
                 f"{banned} must not be genre evidence"
