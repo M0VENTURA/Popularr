@@ -18,6 +18,7 @@ from sqlalchemy import bindparam, text
 from db.engine import db_session
 from services.popularity.rating_v2.engine import (
     RatingV2Result,
+    album_key,
     five_star_slots,
     rate_library,
     single_exception_limit,
@@ -971,39 +972,62 @@ def validate_album_caps(
     cfg: dict[str, Any],
 ) -> dict[str, Any]:
     groups: dict[tuple[str, str], list[tuple[dict[str, Any], RatingV2Result]]] = defaultdict(list)
+    display: dict[tuple[str, str], tuple[str, str]] = {}
     for row in rows:
         result = results.get(str(row.get("id") or ""))
         if not result or not result.is_core_track:
             continue
         if str(result.rating_mode or "") != "ARTIST_ALBUM":
             continue
+        group_key = album_key(row)
         artist = str(row.get("album_artist") or row.get("artist") or "")
-        groups[(artist, str(row.get("album") or ""))].append((row, result))
+        album = str(row.get("album") or "")
+        display.setdefault(group_key, (artist, album))
+        groups[group_key].append((row, result))
     violations: list[dict[str, Any]] = []
     reports: list[dict[str, Any]] = []
-    for (artist, album), items in groups.items():
+    for group_key, items in groups.items():
+        artist, album = display[group_key]
         core_count = len(items)
+        mb_count = 0
+        for row, _result in items:
+            for field_name in (
+                "mb_release_total_tracks",
+                "musicbrainz_release_total_tracks",
+                "release_total_tracks",
+                "total_tracks",
+                "tracktotal",
+            ):
+                raw_total = row.get(field_name)
+                if raw_total is None:
+                    continue
+                match = re.search(r"\d+", str(raw_total))
+                if match:
+                    mb_count = max(mb_count, int(match.group(0)))
+                    break
+        cap_core_count = mb_count if mb_count > core_count else core_count
         five = sum(1 for _, result in items if result.stars == 5)
         four = sum(1 for _, result in items if result.stars == 4)
         four_plus = five + four
-        # Preserved rows carry no album_tier of their own; take the first
-        # result that does (the group shares one album) instead of reading only
-        # items[0] and falling back to NOT_APPLICABLE, which used the wrong
-        # (normal) 5★ ceiling for every peak album whose first row was preserved.
         tier = next(
             (str(item[1].album_tier) for item in items if item[1].album_tier),
             "NOT_APPLICABLE",
         ).strip().lower()
-        normal_ceiling = five_star_slots(core_count, tier, cfg)
-        upper_ceiling = upper_tier_max(core_count, cfg)
+        normal_ceiling = five_star_slots(cap_core_count, tier, cfg)
+        upper_ceiling = upper_tier_max(cap_core_count, cfg)
         exceptions = sum(
             1 for _, result in items
             if result.single_cap_exception and result.stars >= 4
         )
-        allowed_upper = upper_ceiling + single_exception_limit(core_count, cfg)
+        allowed_upper = upper_ceiling + single_exception_limit(cap_core_count, cfg)
         canonicals = Counter(
-            result.canonical_song_id for _, result in items
-            if result.canonical_song_id
+            (
+                str(row.get("recording_mbid") or "").strip()
+                or result.recording_id
+                or result.canonical_song_id
+            )
+            for row, result in items
+            if (row.get("recording_mbid") or result.recording_id or result.canonical_song_id)
         )
         duplicates = {key: count for key, count in canonicals.items() if count > 1}
         non_core_versions = sum(
@@ -1012,10 +1036,11 @@ def validate_album_caps(
         )
         report = {
             "artist": artist, "album": album, "core_track_count": core_count,
+            "cap_core_count": cap_core_count,
             "five_star_count": five, "four_star_count": four,
             "four_plus_count": four_plus, "normal_ceiling": normal_ceiling,
             "album_tier": tier, "upper_ceiling": upper_ceiling,
-            "high_single_exception_allowance": single_exception_limit(core_count, cfg),
+            "high_single_exception_allowance": single_exception_limit(cap_core_count, cfg),
             "exceptions_consumed": exceptions,
             "duplicate_canonical_songs": duplicates,
             "non_studio_core_count": non_core_versions,

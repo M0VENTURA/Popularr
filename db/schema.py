@@ -695,6 +695,7 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         # score, eroding the top track's album_z on every pass until it fell under
         # ``star5_album_z`` and 5★ became unreachable.
         "raw_score": "DOUBLE PRECISION",
+        "age_score": "DOUBLE PRECISION",
         "spotify_score": "DOUBLE PRECISION", 
         "lastfm_score": "DOUBLE PRECISION", "lastfm_listeners": "INTEGER", "lastfm_playcount": "BIGINT",
         "lastfm_playcount_available": "BOOLEAN",
@@ -734,6 +735,14 @@ COLUMN_REGISTRY: dict[str, dict[str, str]] = {
         "v2_coverage_ok": "BOOLEAN",
         "v2_diagnostic": "TEXT",
         "v2_computed_at": "TIMESTAMP",
+        "rating_origin": "TEXT",
+        "lb_signal_source": "TEXT",
+        "lb_identity_suspect": "BOOLEAN DEFAULT FALSE",
+        "lb_identity_reason": "TEXT",
+        "album_class": "TEXT",
+        "v2_route_stars": "INTEGER",
+        "v2_final_stars": "INTEGER",
+        "stored_score_inputs": "JSONB",
         # ── SPEC §1.2 / §9 identity + §12 single dimensions ──────────────
         "canonical_song_id": "TEXT",
         "recording_id": "TEXT",

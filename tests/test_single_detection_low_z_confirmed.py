@@ -77,24 +77,20 @@ def _run(monkeypatch, discogs=True, musicbrainz=True, lastfm=True, release_year=
 
 
 class TestConfirmedSingleBelowMedian:
-    def test_discogs_plus_mb_lastfm_stays_high(self, monkeypatch):
-        # Discogs (0.8, MEDIUM) + MusicBrainz + Last.fm all confirm, but the
-        # track sits below the artist median (artist_z < -1.0). The z_low gate
-        # must NOT demote a corroborated 'high' verdict to 'medium' — the
-        # confirmed single keeps its 5★ eligibility.
+    def test_discogs_plus_mb_lastfm_stays_medium(self, monkeypatch):
+        # C7: corroborating Discogs/MusicBrainz/Last.fm evidence without an
+        # exact MusicBrainz single authority caps at medium.
         result = _run(monkeypatch, discogs=True, musicbrainz=True, lastfm=True)
         assert result["is_single"] is True
-        assert result["confidence"] == "high"
+        assert result["confidence"] == "medium"
         assert result["decision"]["z_low"] is True
         assert result["decision"]["high_sources"] == 0
         assert result["decision"]["medium_sources"] >= 2
 
-    def test_discogs_plus_mb_stays_high(self, monkeypatch):
-        # A sub-100% Discogs match plus ANY independent medium source is
-        # enough — no Last.fm needed.
+    def test_discogs_plus_mb_stays_medium(self, monkeypatch):
         result = _run(monkeypatch, discogs=True, musicbrainz=True, lastfm=False)
         assert result["is_single"] is True
-        assert result["confidence"] == "high"
+        assert result["confidence"] == "medium"
         assert result["decision"]["z_low"] is True
         assert result["decision"]["high_sources"] == 0
         assert result["decision"]["medium_sources"] >= 2

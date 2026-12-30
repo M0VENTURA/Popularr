@@ -1408,6 +1408,10 @@ def detect_single_for_track(
     artist_stats_override: list[float] | None = None,
     artist_listen_override: list[float] | None = None,
     is_va_compilation: bool | None = None,
+    chart_confirmed: bool = False,
+    user_flagged_single: bool = False,
+    chart_entry_confirmed: bool = False,
+    user_single_flag: bool = False,
 ) -> dict[str, Any]:
     title = title or ""
     artist = artist or ""
@@ -1704,6 +1708,18 @@ def detect_single_for_track(
     if isrc_single_confirmed:
         musicbrainz_confirmed = True
 
+    _chart_evidence = bool(
+        chart_confirmed
+        or chart_entry_confirmed
+        or any(
+            isinstance(source, dict)
+            and bool(source.get("matched"))
+            and "chart" in str(source.get("source") or "").casefold()
+            for source in sources
+        )
+    )
+    _user_evidence = bool(user_flagged_single or user_single_flag)
+
     try:
         from services.popularity.popularity_config import get_zscore_thresholds
         _zth = get_zscore_thresholds()
@@ -1714,17 +1730,17 @@ def detect_single_for_track(
 
     # ``_discogs_full_confidence`` was computed before the early-exit above.
     _levels = _source_confidence_levels()
+    _mb_quality = str((mr.get("metadata") or {}).get("match_quality") or "")
     if musicbrainz_confirmed:
         # An exact artist+title MusicBrainz single release-group is HIGH, not
         # the generic "MusicBrainz is a medium source" default. Fuzzy matches
         # stay medium. This is the Nosebleed Section case: MB names the release
         # group as Single, but the old default capped it at LOW/MEDIUM.
-        _mb_quality = str((mr.get("metadata") or {}).get("match_quality") or "")
         if _mb_quality in ("exact", "cached"):
             _levels["musicbrainz"] = "high"
         elif _mb_quality == "fuzzy":
             _levels["musicbrainz"] = "medium"
-    high_sources = 0
+    high_sources = 1 if (_chart_evidence or _user_evidence) else 0
     medium_sources = 0
     metadata_medium_sources = 0
     
@@ -1795,7 +1811,37 @@ def detect_single_for_track(
     ):
         final = "high"
 
-    if z_low and final == "high" and high_sources < 2 and medium_sources == 0:
+    if (
+        z_low
+        and final == "high"
+        and high_sources < 2
+        and medium_sources == 0
+        and not (_chart_evidence or _user_evidence)
+    ):
+        final = "medium"
+
+    # ── C7: high confidence requires a hard single authority ─────────────
+    # Discogs-only, streaming-playlist-only, corroboration promotions and
+    # popularity z-scores may establish a single, but cap at medium. High
+    # requires exact MusicBrainz Single/EP evidence, a confirmed chart entry,
+    # or an explicit user flag.
+    if _chart_evidence:
+        sources.append({"source": "chart", "matched": True, "confidence": 0.9})
+        reasons.append("chart_confirmed")
+    if _user_evidence:
+        sources.append({"source": "user", "matched": True, "confidence": 1.0})
+        reasons.append("user_flagged_single")
+    _mb_hard_single = bool(
+        musicbrainz_confirmed
+        and not musicbrainz_promo
+        and (
+            _mb_quality in ("exact", "cached")
+            or isrc_single_confirmed
+        )
+    )
+    if final == "high" and not (
+        _mb_hard_single or _chart_evidence or _user_evidence
+    ):
         final = "medium"
 
     label_map = {"high": "high", "medium": "medium", "none": "low"}
@@ -1830,6 +1876,7 @@ def detect_single_for_track(
         from helpers.config_helpers import get_rating_v2_config
         from services.enrichment.single_evidence import score_single_evidence
         from services.popularity.rating_v2.evidence import (
+            SingleClass,
             campaign_confidence,
             single_class,
             single_timing_class,
@@ -1837,7 +1884,7 @@ def detect_single_for_track(
 
         _v2cfg = get_rating_v2_config()
         _evidence = score_single_evidence(
-            musicbrainz_exact_single_rg=musicbrainz_confirmed,
+            musicbrainz_exact_single_rg=_mb_hard_single,
             same_recording_mbid=bool(
                 _resolved_recording_mbid and musicbrainz_confirmed
             ),
@@ -1857,6 +1904,12 @@ def detect_single_for_track(
             _v2cfg,
             legacy_confidence=final,
         )
+        if final == "medium" and _class.value in {
+            "HIGH", "CONFIRMED", "CONFIRMED_ALBUM_CYCLE", "USER",
+        }:
+            _class = SingleClass.MEDIUM
+        elif final == "none" and _class.value != "LOW":
+            _class = SingleClass.LOW
     except Exception as exc:  # pragma: no cover - evidence is additive
         logger.debug("Single evidence scoring failed", error=str(exc))
         _evidence = {"identity_confidence": 0.0, "match_type": ""}

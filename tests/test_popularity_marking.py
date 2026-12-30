@@ -186,9 +186,9 @@ class TestPopularityMarkingBump:
             "single_sources": sources,
         }
 
-    def test_marked_medium_single_upgraded_to_high(self):
+    def test_marked_medium_single_stays_medium(self):
         [t] = self._bump([self._track(marked=True)])
-        assert t["single_confidence"] == "high"
+        assert t["single_confidence"] == "medium"
         # ``single_sources`` is carried as a LIST in memory (the persist step
         # JSON-encodes it), so assert on the list directly — no json.loads.
         assert isinstance(t["single_sources"], list)

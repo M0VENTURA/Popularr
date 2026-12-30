@@ -103,6 +103,15 @@ POPULARITY_REPORT_COLUMNS: tuple[str, ...] = (
     "v2_adjusted_score",
     "v2_single_confidence",
     "v2_five_star_route",
+    "v2_route_stars",
+    "v2_final_stars",
+    "v2_demotion_reason",
+    "rating_origin",
+    "lb_signal_source",
+    "lb_identity_suspect",
+    "lb_identity_reason",
+    "album_class",
+    "stored_score_inputs",
     "duration",
     "lastfm_listeners",
     "lastfm_playcount",
@@ -258,6 +267,9 @@ _POPULARITY_REPORT_SELECT = """
            v2_stars, v2_reason, v2_diagnostic,
            v2_catalogue_percentile, v2_album_percentile, v2_album_tier,
            v2_adjusted_score, v2_single_confidence, v2_five_star_route,
+           v2_route_stars, v2_final_stars, v2_demotion_reason,
+           rating_origin, lb_signal_source, lb_identity_suspect,
+           lb_identity_reason, album_class, stored_score_inputs,
            duration,
            lastfm_listeners, lastfm_playcount, lastfm_playcount_available,
            lastfm_score,
@@ -579,7 +591,7 @@ def ensure_playlist_index() -> dict[str, int]:
 
 #: Columns holding a JSONB list of source names (see ``_source_list_cell``).
 _SOURCE_LIST_COLUMNS: frozenset[str] = frozenset({
-    "single_sources", "single_sources_used",
+    "single_sources", "single_sources_used", "stored_score_inputs",
 })
 
 
@@ -823,7 +835,13 @@ def _score_diagnostic(row: Any) -> str:
     return "; ".join(problems)
 
 
-def build_popularity_report(*, artist: str | None = None, album: str | None = None) -> str:
+def build_popularity_report(
+    *,
+    artist: str | None = None,
+    album: str | None = None,
+    review: str | None = None,
+    only_review_low_confidence: bool = False,
+) -> str:
     """CSV text for one artist (or one album), or the whole collection.
 
     ``artist=None`` → every track in ``tracks``. That is what the Config page's
@@ -831,10 +849,21 @@ def build_popularity_report(*, artist: str | None = None, album: str | None = No
     size is not bounded by one artist, so it is also the one that most needs to
     stay OFF the event loop.
 
+    ``review="low_confidence"`` (or ``only_review_low_confidence=True``)
+    filters to rows held by the confidence gate.
+
     BLOCKING — the caller must run it OFF the event loop
     (``await asyncio.to_thread(...)``), because it reads every track in scope.
     """
     predicate, params = _scope(artist=artist, album=album)
+    if only_review_low_confidence or str(review or "").strip().casefold() in {
+        "low_confidence",
+        "review_low_confidence",
+        "held",
+    }:
+        predicate += (
+            " AND UPPER(COALESCE(v2_demotion_reason, '')) = 'REVIEW_LOW_CONFIDENCE'"
+        )
 
     # ⭐ ONE FOLDER, TWO EDITIONS. Mixing MUSICBRAINZ_ALBUMID values inside one
     # artist+album is what splits the album in Navidrome (reported on Faun's
@@ -949,14 +978,19 @@ def build_popularity_report(*, artist: str | None = None, album: str | None = No
     return buffer.getvalue()
 
 
-def build_collection_popularity_report() -> str:
+def build_collection_popularity_report(
+    *, review: str | None = None, only_review_low_confidence: bool = False
+) -> str:
     """CSV of EVERY track in the library, most popular first.
 
     A thin wrapper rather than a second query: the collection file must sort
     exactly like an artist file so a row keeps its relative position when the
     two are compared side by side.
     """
-    return build_popularity_report()
+    return build_popularity_report(
+        review=review,
+        only_review_low_confidence=only_review_low_confidence,
+    )
 
 
 def popularity_report_filename(*, artist: str | None = None, album: str | None = None) -> str:

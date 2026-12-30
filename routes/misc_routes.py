@@ -2463,7 +2463,15 @@ async def api_collection_popularity_report() -> Any:
         logger.debug("Playlist index refresh failed before the report", error=str(exc))
 
     try:
-        report = await asyncio.to_thread(build_collection_popularity_report)
+        _review = request.args.get("review")
+        _only_review = str(
+            request.args.get("only_review_low_confidence") or ""
+        ).strip().casefold() in {"1", "true", "yes", "on"}
+        report = await asyncio.to_thread(
+            build_collection_popularity_report,
+            review=_review,
+            only_review_low_confidence=_only_review,
+        )
     except Exception as exc:
         logger.error("Collection popularity report failed", error=str(exc))
         return jsonify({"error": str(exc)}), 500

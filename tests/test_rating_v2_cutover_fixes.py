@@ -68,11 +68,17 @@ class TestSingleArtistCompilationRoute:
             for i in range(6)
         ]
         results = rate_library(_studio() + comp, _cfg())
-        for i in range(6):
+        five_indices = [
+            i for i in range(6) if results[f"c{i}"].stars == 5
+        ]
+        assert len(five_indices) == 3, (
+            "C3 guard caps a 6-track single-artist compilation at 3 five-star results"
+        )
+        for i in five_indices:
             result = results[f"c{i}"]
-            assert result.stars == 5
             assert "SINGLE_ARTIST_COMPILATION_CANONICAL_5" in result.reason
             assert result.five_star_route == "SINGLE_ARTIST_COMPILATION_CANONICAL_5"
+        assert all(results[f"c{i}"].stars == 4 for i in range(6) if i not in five_indices)
 
     def test_a_medium_single_never_reaches_five_on_its_own(self):
         studio = [
@@ -105,7 +111,8 @@ class TestLiveHardCap:
         ]
         result = rate_library(rows, _cfg())["live"]
         assert result.stars <= 4
-        assert "LIVE_CAP_FINAL" in result.reason
+        assert "LIVE_PENALTY" in result.reason
+        assert not result.reason.endswith("LIVE_CAP_FINAL")
 
     def test_a_bare_live_word_in_a_studio_title_is_not_capped(self):
         rows = [
@@ -133,7 +140,8 @@ class TestManualVersusLegacy:
     def test_a_user_rating_is_user_manual(self):
         result = rate_library(self._rows(), _cfg())["u"]
         assert result.preserved
-        assert result.reason == "USER_MANUAL_RATING"
+        assert "USER_MANUAL_RATING" in result.reason
+        assert "PRESERVED_USER" in result.tokens
         assert result.five_star_route == "PRESERVED_USER_MANUAL_RATING"
 
     def test_a_legacy_freeze_is_labelled_legacy_not_manual(self):
@@ -141,7 +149,8 @@ class TestManualVersusLegacy:
             self._rows(), _cfg(legacy_frozen={"migrate": False})
         )["l"]
         assert result.preserved
-        assert result.reason == "LEGACY_OVERRIDE"
+        assert "LEGACY_OVERRIDE" in result.reason
+        assert "PRESERVED_LEGACY" in result.tokens
         assert result.five_star_route == "PRESERVED_LEGACY_OVERRIDE"
 
     def test_the_migration_switch_recalculates_legacy_rows(self):
@@ -154,7 +163,8 @@ class TestManualVersusLegacy:
             "a preview run must be able to count the rows it would migrate"
         )
         # A genuine user rating stays exempt even during migration.
-        assert results["u"].reason == "USER_MANUAL_RATING"
+        assert results["u"].preserved
+        assert "USER_MANUAL_RATING" in results["u"].reason
 
 
 class TestFiveStarRouteIsNeverBlank:

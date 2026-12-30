@@ -127,28 +127,27 @@ class TestDiscogsSub100IsMedium:
         assert result["decision"]["high_sources"] == 0
         assert result["decision"]["medium_sources"] == 1
 
-    def test_discogs_plus_second_medium_is_high(self, monkeypatch):
-        # Use It / Like I Do case: Discogs + MusicBrainz (+ Last.fm) all
-        # confirm -> a second independent medium source corroborates, so the
-        # verdict reaches 'high'.
+    def test_discogs_plus_second_medium_stays_medium(self, monkeypatch):
+        # C7: corroborating medium evidence does not reach high without an
+        # exact MusicBrainz/chart/user authority.
         result = _run(monkeypatch, discogs=True, musicbrainz=True, lastfm=False)
         assert result["is_single"] is True
-        assert result["confidence"] == "high"
+        assert result["confidence"] == "medium"
 
-    def test_discogs_plus_lastfm_is_high(self, monkeypatch):
+    def test_discogs_plus_lastfm_stays_medium(self, monkeypatch):
         result = _run(monkeypatch, discogs=True, musicbrainz=False, lastfm=True)
         assert result["is_single"] is True
-        assert result["confidence"] == "high"
+        assert result["confidence"] == "medium"
 
-    def test_discogs_plus_popularity_standout_is_high(self, monkeypatch):
-        # The popularity metric (z_standout) gives a lone Discogs match 'high'.
+    def test_discogs_plus_popularity_standout_stays_medium(self, monkeypatch):
+        # C7: popularity z-scores are corroboration, not a high authority.
         result = _run_standout(monkeypatch, discogs=True)
         assert result["is_single"] is True
-        assert result["confidence"] == "high"
+        assert result["confidence"] == "medium"
         assert "popularity_z_standout" in [s.get("source") for s in result["sources"]]
 
-    def test_full_confidence_discogs_counts_as_high_source(self, monkeypatch):
-        # A hypothetical 1.0-consistent Discogs match stays a HIGH source.
+    def test_discogs_alone_stays_medium_even_at_full_match_confidence(self, monkeypatch):
+        # C7: Discogs is never a high-confidence single authority on its own.
         from services.enrichment.single_detection_service import detect_single_for_track
         from services.enrichment import single_detection_service as sds
 
@@ -174,4 +173,4 @@ class TestDiscogsSub100IsMedium:
             discogs_token="test-token",
         )
         assert result["decision"]["high_sources"] == 1
-        assert result["confidence"] == "high"
+        assert result["confidence"] == "medium"

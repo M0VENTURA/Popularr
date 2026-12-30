@@ -153,17 +153,18 @@ class TestRateLibrary:
         assert results["studio"].stars == 5
         assert results["live"].stars == 2
 
-    def test_missing_lb_preserves_existing_stars(self):
+    def test_missing_lb_legacy_row_falls_through_to_unrated(self):
         rows = [
             _row("1", listens=0, users=0, stars=4),
             _row("2", listens=1000, users=100),
             _row("3", listens=500, users=50),
         ]
         results = rate_library(rows, _cfg())
-        assert results["1"].stars == 4
+        assert results["1"].stars == 0
+        assert results["1"].rating_origin == "fallback"
         assert results["1"].diagnostic == "NO_LB_DATA"
 
-    def test_low_coverage_preserves_existing_stars(self):
+    def test_low_coverage_legacy_row_falls_through(self):
         rows = [
             _row("1", listens=1000, users=100, stars=5),
             _row("2", listens=0, users=0, stars=2),
@@ -171,7 +172,7 @@ class TestRateLibrary:
         ]
         cfg = _cfg(coverage={"artist_min": 0.70, "album_min": 0.70, "album_tracks_min": 3})
         results = rate_library(rows, cfg)
-        assert results["1"].stars == 5
+        assert results["1"].stars == 0
         assert results["1"].diagnostic == "LOW_LB_COVERAGE"
 
     def test_four_star_requires_catalogue_and_album(self):
@@ -234,10 +235,8 @@ class TestRateLibrary:
         ]
         result = rate_library(rows, _cfg())["original"]
         assert result.stars == 4
-        assert "LIVE_CAP_FINAL" in result.reason
-        # Decision 3: the canonical-live exemption is disabled, so the penalty
-        # runs before the final hard cap.
         assert "LIVE_PENALTY" in result.reason
+        assert not result.reason.endswith("LIVE_CAP_FINAL")
 
     def test_live_collision_without_mbid_is_not_used(self):
         rows = [
@@ -260,8 +259,8 @@ class TestRateLibrary:
         results = rate_library(rows, _cfg())
         comp = results["comp"]
         assert comp.va_mode
-        assert comp.stars != results["studio"].stars
         assert "VA_ABSOLUTE" in comp.reason
+        assert comp.lb_identity_suspect
         assert comp.album_percentile is None
 
     def test_fill_slots_can_opt_into_using_unused_five_star_slots(self):
@@ -370,7 +369,7 @@ class TestRateLibrary:
         results = rate_library(rows, cfg)
         five = sum(1 for result in results.values() if result.stars == 5)
         assert five <= 4, "album caps must remain the final authority"
-        assert any("FIVE_STAR_CAP" in result.reason for result in results.values())
+        assert any("UPPER_TIER_CAP" in result.reason for result in results.values())
 
     def test_duplicate_canonical_copies_share_one_cap_slot(self):
         rows = [
@@ -388,9 +387,9 @@ class TestRateLibrary:
 
     def test_preserved_rows_keep_the_album_tier(self):
         rows = [
-            _row("1", listens=0, users=0, stars=4),
-            _row("2", listens=0, users=0, stars=4),
-            _row("3", listens=0, users=0, stars=4),
+            _row("1", listens=0, users=0, stars=4, rating_origin="v2"),
+            _row("2", listens=0, users=0, stars=4, rating_origin="v2"),
+            _row("3", listens=0, users=0, stars=4, rating_origin="v2"),
         ]
         results = rate_library(rows, _cfg())
         assert all(result.preserved for result in results.values())
@@ -466,16 +465,17 @@ class TestVariousArtistsAbsoluteMode:
         assert result.stars == 5
         assert "VA_HIGH_SINGLE" in result.reason
 
-    def test_missing_lb_is_preserved_not_ones(self):
+    def test_missing_lb_v2_is_preserved(self):
         result = rate_library(
-            [self._va(listens=0, users=0, stars=3)],
+            [self._va(listens=0, users=0, stars=3, rating_origin="v2")],
             _cfg(),
         )["va"]
         assert result.stars == 3
         assert result.preserved
         assert result.diagnostic == "NO_LB_DATA"
+        assert "PRESERVED_V2" in result.tokens
 
-    def test_a_medium_single_without_lb_still_gets_its_stars(self):
+    def test_a_medium_single_without_lb_does_not_earn_stars(self):
         result = rate_library(
             [
                 self._va(
@@ -487,11 +487,10 @@ class TestVariousArtistsAbsoluteMode:
             ],
             _cfg(),
         )["va"]
-        assert result.stars == 4
+        assert result.stars == 0
         assert not result.preserved
-        assert "VA_MEDIUM_SINGLE" in result.tokens
 
-    def test_a_high_single_without_lb_is_held_at_four(self):
+    def test_a_high_single_without_lb_does_not_earn_four(self):
         result = rate_library(
             [
                 self._va(
@@ -503,11 +502,10 @@ class TestVariousArtistsAbsoluteMode:
             ],
             _cfg(),
         )["va"]
-        assert result.stars == 4
+        assert result.stars == 0
         assert not result.preserved
-        assert "HIGH_SINGLE_UNVERIFIED" in result.tokens
 
-    def test_missing_lb_with_stored_score_gets_a_star(self):
+    def test_missing_lb_with_stored_score_uses_fallback(self):
         population = [
             _row(f"p{i}", artist=f"Artist {i}", raw_score=10 * (i + 1))
             for i in range(5)
@@ -518,7 +516,8 @@ class TestVariousArtistsAbsoluteMode:
         )["va"]
         assert not result.preserved
         assert result.stars >= 2
-        assert any(token.startswith("VA_STORED_FALLBACK=") for token in result.tokens)
+        assert result.rating_origin == "fallback"
+        assert "STORED_SCORE_FALLBACK" in result.tokens
 
     def test_missing_lb_with_lastfm_listeners_gets_a_star(self):
         population = [
@@ -528,22 +527,23 @@ class TestVariousArtistsAbsoluteMode:
         result = rate_library(
             population
             + [self._va(listens=0, users=0, stars=0, lastfm_listeners=3_000)],
-            _cfg(),
+            _cfg(lastfm_enabled=True),
         )["va"]
         assert not result.preserved
         assert result.stars >= 2
-        assert any(token.startswith("VA_STORED_FALLBACK=") for token in result.tokens)
+        assert result.rating_origin == "fallback"
+        assert "FALLBACK_LASTFM" in result.tokens
 
-    def test_missing_lb_without_any_popularity_stays_preserved(self):
+    def test_missing_lb_without_any_popularity_is_unrated(self):
         result = rate_library(
             [self._va(listens=0, users=0, stars=0)],
             _cfg(),
         )["va"]
         assert result.stars == 0
-        assert result.preserved
+        assert not result.preserved
         assert result.diagnostic == "NO_LB_DATA"
 
-    def test_missing_lb_keeps_an_existing_star_even_with_a_fallback_score(self):
+    def test_missing_lb_legacy_uses_stored_fallback_not_existing_star(self):
         result = rate_library(
             [
                 _row("p1", artist="A", raw_score=10),
@@ -555,8 +555,9 @@ class TestVariousArtistsAbsoluteMode:
             ],
             _cfg(),
         )["va"]
-        assert result.stars == 4
-        assert result.preserved
+        assert result.stars <= 3
+        assert not result.preserved
+        assert result.rating_origin == "fallback"
 
 
 class TestShortTrackCap:
@@ -619,36 +620,36 @@ class TestUnratedCoverageFallback:
             }
         )
 
-    def test_low_coverage_with_no_existing_star_gets_a_catalogue_fallback(self):
+    def test_low_coverage_legacy_no_fallback_is_unrated(self):
         rows = [
             _row("hit", artist="Artist", album="Sparse", listens=100_000, users=10_000, stars=0),
             _row("silent1", artist="Artist", album="Sparse", listens=0, users=0, stars=0),
             _row("silent2", artist="Artist", album="Sparse", listens=0, users=0, stars=0),
         ]
         result = rate_library(rows, self._sparse_cfg())["hit"]
-        assert result.stars >= 2
-        assert not result.preserved
-        assert "UNRATED_CATALOGUE_FALLBACK" in result.tokens
+        assert result.stars == 0
+        assert result.diagnostic == "LOW_LB_COVERAGE"
+        assert result.rating_origin == "fallback"
 
-    def test_a_short_album_is_rated_instead_of_preserved_blank(self):
+    def test_a_short_album_uses_low_coverage_fallback(self):
         rows = [
             _row("single", artist="Solo", album="Single", listens=100_000, users=10_000, stars=0),
         ]
         result = rate_library(rows, self._sparse_cfg())["single"]
-        assert result.stars >= 2
+        assert result.stars == 0
         assert not result.preserved
 
-    def test_low_coverage_keeps_an_existing_star(self):
+    def test_low_coverage_legacy_does_not_keep_existing_star(self):
         rows = [
             _row("hit", artist="Artist", album="Sparse", listens=100_000, users=10_000, stars=2),
             _row("silent1", artist="Artist", album="Sparse", listens=0, users=0, stars=0),
             _row("silent2", artist="Artist", album="Sparse", listens=0, users=0, stars=0),
         ]
         result = rate_library(rows, self._sparse_cfg())["hit"]
-        assert result.stars == 2
-        assert result.preserved
+        assert result.stars == 0
+        assert not result.preserved
 
-    def test_no_lb_with_stored_score_gets_an_absolute_fallback(self):
+    def test_no_lb_with_stored_score_gets_a_capped_fallback(self):
         rows = [
             _row("hit", artist="Artist", album="Sparse", listens=0, users=0, stars=0, raw_score=90),
             _row("p1", artist="P1", raw_score=10),
@@ -661,7 +662,8 @@ class TestUnratedCoverageFallback:
         assert result.stars >= 2
         assert result.stars <= 3, "a no-LB fallback may never exceed 3★"
         assert not result.preserved
-        assert "UNRATED_ABSOLUTE_FALLBACK" in result.tokens
+        assert result.rating_origin == "fallback"
+        assert "STORED_SCORE_FALLBACK" in result.tokens
         assert "FALLBACK_NO_LB_CAP3" in result.tokens
 
 
@@ -718,10 +720,8 @@ class TestSingleArtistCompilation:
         results = rate_library(studio + comp, _cfg())
         covers = [results[f"c{i}"] for i in range(6)]
         assert all(r.single_artist_compilation for r in covers)
-        assert all(r.stars == 5 for r in covers), (
-            "a single-artist compilation's top catalogue tracks must not be "
-            "limited by the studio album's three 5-star slots"
-        )
+        # C3 guard: max(3, round(0.25 * 6)) = 3 five-star tracks.
+        assert sum(1 for r in covers if r.stars == 5) == 3
         assert all(r.album_tier is None for r in covers)
 
     def test_mid_catalogue_compilation_track_is_four(self):

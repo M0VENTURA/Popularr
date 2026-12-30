@@ -3466,6 +3466,41 @@ def process_track(
             combined = score_data.get("combined_score", 0.0)
             update_payload["final_score"] = combined
             update_payload["popularity"] = combined
+            _stored_inputs: list[str] = []
+            try:
+                _lb_component = float(
+                    score_data.get("listenbrainz_score")
+                    or update_payload.get("listenbrainz_score")
+                    or track.get("listenbrainz_score")
+                    or 0
+                )
+            except (TypeError, ValueError):
+                _lb_component = 0.0
+            if _lb_component > 0 or listenbrainz_listens > 0:
+                _stored_inputs.append("lb")
+            try:
+                _lf_component = float(
+                    score_data.get("lastfm_score")
+                    or update_payload.get("lastfm_score")
+                    or track.get("lastfm_score")
+                    or 0
+                )
+            except (TypeError, ValueError):
+                _lf_component = 0.0
+            if _lf_component > 0:
+                _stored_inputs.append("lastfm")
+            try:
+                _age_component = float(
+                    score_data.get("age_score")
+                    or update_payload.get("age_score")
+                    or track.get("age_score")
+                    or 0
+                )
+            except (TypeError, ValueError):
+                _age_component = 0.0
+            if _age_component > 0:
+                _stored_inputs.append("age")
+            update_payload["stored_score_inputs"] = _stored_inputs
             if not update_payload.get("_cached"):
                 # Persist the PRE-remap blend — this is the whole point of
                 # ``raw_score``. Without it the only copy of the raw blend

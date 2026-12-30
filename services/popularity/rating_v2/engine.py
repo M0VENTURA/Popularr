@@ -10,10 +10,13 @@ from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime
+import logging
 import math
 import re
 import statistics
 from typing import Any, Iterable, Mapping
+
+logger = logging.getLogger(__name__)
 
 from services.popularity.rating_v2.config import get_rating_v2_config
 from services.popularity.rating_v2.evidence import (
@@ -133,6 +136,17 @@ class RatingV2Result:
     version_class: str | None = None
     core_album_id: str | None = None
     is_core_track: bool | None = None
+    rating_origin: str | None = None
+    lb_signal_source: str | None = None
+    lb_identity_suspect: bool = False
+    lb_identity_reason: str | None = None
+    album_class: str | None = None
+    route_stars: int | None = None
+    final_stars: int | None = None
+    stored_score_inputs: list[str] | None = None
+    fallback_pending: bool = False
+    coverage_fraction: float | None = None
+    identity_link: str | None = None
     tokens: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -186,6 +200,16 @@ class RatingV2Result:
             "version_class": self.version_class,
             "core_album_id": self.core_album_id,
             "is_core_track": self.is_core_track,
+            "rating_origin": self.rating_origin,
+            "lb_signal_source": self.lb_signal_source,
+            "lb_identity_suspect": bool(self.lb_identity_suspect),
+            "lb_identity_reason": self.lb_identity_reason,
+            "album_class": self.album_class,
+            "v2_route_stars": self.route_stars,
+            "v2_final_stars": (
+                self.final_stars if self.final_stars is not None else self.stars
+            ),
+            "stored_score_inputs": self.stored_score_inputs,
         }
 
 
@@ -515,10 +539,22 @@ def _catalogue_version_title(row: Mapping[str, Any]) -> tuple[str, str]:
 
 
 def album_key(row: Mapping[str, Any]) -> tuple[str, str]:
+    """Album identity prefers the release group over a concrete pressing.
+
+    Different pressings/reissues of one album share a release group; keying the
+    cap on the concrete release ID split one album into several cap budgets.
+    """
+    release_group = str(
+        _get(row, "musicbrainz_releasegroupid")
+        or _get(row, "musicbrainz_release_groupid")
+        or _get(row, "release_group_mbid")
+        or ""
+    ).strip()
+    if release_group:
+        return ("releasegroup", release_group.casefold())
     release = str(
         _get(row, "musicbrainz_albumid")
         or _get(row, "musicbrainz_album_mbid")
-        or _get(row, "musicbrainz_releasegroupid")
         or ""
     ).strip()
     if release:
@@ -595,9 +631,298 @@ def _album_is_live_album(rows: list[Mapping[str, Any]]) -> bool:
 
 
 def _is_user_manual_rating(row: Mapping[str, Any]) -> bool:
+    """A genuine user choice. ``rating_manual`` is the authoritative flag."""
+    if _flag(row, "rating_manual"):
+        return True
     return (
         str(_get(row, "rating_source") or "").strip().casefold() == "user"
         or str(_get(row, "single_confidence") or "").strip().casefold() == "user"
+    )
+
+
+def _input_rating_origin(row: Mapping[str, Any]) -> str:
+    if _is_user_manual_rating(row):
+        return "user"
+    explicit = str(_get(row, "rating_origin") or "").strip().casefold()
+    if explicit in {"v2", "legacy", "fallback", "inherit"}:
+        return explicit
+    if explicit == "user":
+        return "user"
+    source = str(_get(row, "rating_source") or "").strip().casefold()
+    if source in {"popularr_v2", "popularr_v2_engine", "v2"}:
+        return "v2"
+    try:
+        if int(_get(row, "rating_engine_version") or 0) == 2:
+            return "v2"
+    except (TypeError, ValueError):
+        pass
+    return "legacy"
+
+
+def _lastfm_enabled(cfg: Mapping[str, Any]) -> bool:
+    override = cfg.get("lastfm_enabled")
+    if override is not None:
+        return bool(_flag({"x": override}, "x"))
+    try:
+        from services.popularity.popularity_config import (
+            lastfm_integration_enabled,
+        )
+
+        return bool(lastfm_integration_enabled())
+    except Exception:
+        try:
+            from helpers.config_helpers import get_config
+
+            raw = get_config()
+            return bool(
+                ((raw.get("api_integrations") or {}).get("lastfm") or {}).get(
+                    "enabled", False
+                )
+            )
+        except Exception:
+            return False
+
+
+def _parse_stored_score_inputs(row: Mapping[str, Any]) -> list[str] | None:
+    raw = _get(row, "stored_score_inputs")
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            import json
+
+            decoded = json.loads(text)
+        except Exception:
+            cleaned = re.sub(r"[\[\]\"']", " ", text)
+            decoded = [part.strip() for part in re.split(r"[,;|\s]+", cleaned)]
+        else:
+            raw = decoded
+    if isinstance(raw, Mapping):
+        tokens = []
+        for key, value in raw.items():
+            if value:
+                tokens.append(str(key).strip().casefold())
+        return sorted(set(t for t in tokens if t))
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        return sorted({
+            str(item).strip().casefold()
+            for item in raw
+            if str(item).strip()
+        })
+    token = str(raw).strip().casefold()
+    return [token] if token else None
+
+
+def _inferred_stored_score_inputs(row: Mapping[str, Any]) -> list[str]:
+    tokens: set[str] = set()
+    if (
+        _as_int(_get(row, "listenbrainz_listens"), 0) > 0
+        or _as_int(_get(row, "listenbrainz_users"), 0) > 0
+        or _as_float(_get(row, "listenbrainz_score")) not in (None, 0.0)
+    ):
+        tokens.add("lb")
+    if (
+        _as_int(_get(row, "lastfm_listeners"), 0) > 0
+        or _as_int(_get(row, "lastfm_playcount"), 0) > 0
+        or _as_float(_get(row, "lastfm_score")) not in (None, 0.0)
+    ):
+        tokens.add("lastfm")
+    if _as_float(_get(row, "age_score")) not in (None, 0.0):
+        tokens.add("age")
+    return sorted(tokens)
+
+
+def _stored_score_inputs_for(row: Mapping[str, Any]) -> list[str] | None:
+    explicit = _parse_stored_score_inputs(row)
+    if explicit is not None:
+        return explicit
+    inferred = _inferred_stored_score_inputs(row)
+    return inferred or None
+
+
+def _stored_score_allowed(row: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
+    if _lastfm_enabled(cfg):
+        return True
+    inputs = _parse_stored_score_inputs(row)
+    if inputs is None:
+        # Old rows: only trust the stored score when no Last.fm evidence exists.
+        return not (
+            _as_int(_get(row, "lastfm_listeners"), 0) > 0
+            or _as_int(_get(row, "lastfm_playcount"), 0) > 0
+            or _as_float(_get(row, "lastfm_score")) not in (None, 0.0)
+        )
+    return "lastfm" not in inputs
+
+
+def _stored_score_value(row: Mapping[str, Any]) -> float | None:
+    for key in ("raw_score", "final_score", "popularity", "popularity_score"):
+        value = _as_float(_get(row, key))
+        if value is not None and value > 0:
+            return float(value)
+    return None
+
+
+def _is_non_version_recording(row: Mapping[str, Any]) -> bool:
+    kind = version_kind(row)
+    if kind in {"live", "remix", "demo", "acoustic"}:
+        return False
+    vc = version_class(row).value
+    return vc not in {
+        "LIVE",
+        "REMIX",
+        "DEMO",
+        "ACOUSTIC",
+        "RADIO_EDIT",
+        "ALTERNATE_LANGUAGE",
+        "BONUS_TRACK",
+    }
+
+
+def _recording_identity_for_canonical(row: Mapping[str, Any]) -> str:
+    recording = str(_get(row, "recording_mbid") or "").strip()
+    if recording:
+        return f"mbid:{recording.casefold()}"
+    rid = str(_get(row, "recording_id") or recording_id(row) or "").strip()
+    if rid:
+        return f"rid:{rid.casefold()}"
+    return f"row:{track_id(row)}"
+
+
+def _canonical_song_key(row: Mapping[str, Any]) -> str:
+    explicit = str(_get(row, "canonical_song_id") or "").strip()
+    if explicit:
+        return explicit
+    if not str(_get(row, "title") or "").strip():
+        return ""
+    return canonical_song_id(row)
+
+
+def _canonical_lb_signals(
+    rows: list[Mapping[str, Any]],
+) -> tuple[dict[str, float], dict[str, float]]:
+    by_song: dict[str, dict[str, tuple[int, int]]] = defaultdict(dict)
+    by_work: dict[str, dict[str, tuple[int, int]]] = defaultdict(dict)
+    for row in rows:
+        if not _is_non_version_recording(row):
+            continue
+        listens = _as_int(_get(row, "listenbrainz_listens"), 0)
+        users = _as_int(_get(row, "listenbrainz_users"), 0)
+        if listens <= 0 and users <= 0:
+            continue
+        song = _canonical_song_key(row)
+        rec_key = _recording_identity_for_canonical(row)
+        if song:
+            previous = by_song[song].get(rec_key, (0, 0))
+            by_song[song][rec_key] = (
+                max(previous[0], listens), max(previous[1], users)
+            )
+        work = str(_get(row, "musicbrainz_workid") or "").strip().casefold()
+        if work:
+            previous = by_work[work].get(rec_key, (0, 0))
+            by_work[work][rec_key] = (
+                max(previous[0], listens), max(previous[1], users)
+            )
+
+    def _combined(recordings: Mapping[str, tuple[int, int]]) -> float | None:
+        listens = sum(listens for listens, _users in recordings.values())
+        users = max((users for _listens, users in recordings.values()), default=0)
+        if listens <= 0 and users <= 0:
+            return None
+        return lb_signal({
+            "listenbrainz_listens": listens,
+            "listenbrainz_users": users,
+        })
+
+    return (
+        {key: signal for key, recordings in by_song.items()
+         if (signal := _combined(recordings)) is not None},
+        {key: signal for key, recordings in by_work.items()
+         if (signal := _combined(recordings)) is not None},
+    )
+
+
+def _artist_median_listens(rows: list[Mapping[str, Any]], cfg: Mapping[str, Any]) -> dict[str, float]:
+    populations: dict[str, list[int]] = defaultdict(list)
+    for row in rows:
+        listens = _as_int(_get(row, "listenbrainz_listens"), 0)
+        if listens <= 0:
+            continue
+        artist = catalogue_artist(row, cfg).casefold()
+        populations[artist].append(listens)
+    return {
+        artist: float(statistics.median(values))
+        for artist, values in populations.items()
+        if values
+    }
+
+
+def _find_studio_counterpart(
+    row: Mapping[str, Any],
+    rows: list[Mapping[str, Any]],
+    album_groups: Mapping[tuple[str, str], list[Mapping[str, Any]]],
+    cfg: Mapping[str, Any],
+) -> Mapping[str, Any] | None:
+    row_mbid = str(_get(row, "recording_mbid") or "").strip().casefold()
+    row_artist = primary_artist(row).casefold()
+    row_title = canonical_title(str(_get(row, "title") or ""))
+    row_duration = _as_float(_get(row, "duration"))
+    row_artist_mbid = str(_get(row, "musicbrainz_artistid") or "").strip().casefold()
+    for candidate in rows:
+        if candidate is row or is_protected_version(candidate):
+            continue
+        if not _is_non_version_recording(candidate):
+            continue
+        if is_various_artists_album(candidate, cfg):
+            continue
+        if album_groups and _album_is_compilation(
+            list(album_groups.get(album_key(candidate), []))
+        ):
+            continue
+        c_mbid = str(_get(candidate, "recording_mbid") or "").strip().casefold()
+        if not row_mbid or not c_mbid or row_mbid == c_mbid:
+            continue
+        c_artist_mbid = str(
+            _get(candidate, "musicbrainz_artistid") or ""
+        ).strip().casefold()
+        if row_artist_mbid and c_artist_mbid:
+            if row_artist_mbid != c_artist_mbid:
+                continue
+        elif primary_artist(candidate).casefold() != row_artist:
+            continue
+        if canonical_title(str(_get(candidate, "title") or "")) != row_title:
+            continue
+        c_duration = _as_float(_get(candidate, "duration"))
+        if row_duration and c_duration and abs(row_duration - c_duration) > 3.0:
+            continue
+        return candidate
+    return None
+
+
+def _album_is_playlist_album(
+    rows: list[Mapping[str, Any]], cfg: Mapping[str, Any] | None
+) -> bool:
+    if not rows:
+        return False
+    album = " ".join(
+        sorted(
+            {
+                str(_get(row, "album") or "").strip()
+                for row in rows
+                if str(_get(row, "album") or "").strip()
+            }
+        )
+    )
+    patterns = (
+        (cfg or {}).get("compilations", {}).get("playlist_album_patterns")
+        or []
+    )
+    return any(
+        re.search(pattern, album, re.IGNORECASE)
+        for pattern in patterns
+        if str(pattern).strip()
     )
 
 
@@ -635,9 +960,14 @@ def _album_core(rows: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
             continue
         if _flag(row, "alternate_take"):
             continue
+        recording_mbid = str(_get(row, "recording_mbid") or "").strip().casefold()
         grouped[
-            canonical_song_id(row)
-            or canonical_title(str(_get(row, "title") or ""))
+            f"mbid:{recording_mbid}"
+            if recording_mbid
+            else (
+                canonical_song_id(row)
+                or canonical_title(str(_get(row, "title") or ""))
+            )
         ].append(row)
     core = [choose_canonical(candidates) for candidates in grouped.values()]
     if core:
@@ -761,8 +1091,10 @@ def apply_short_track_cap(result: RatingV2Result, row: Mapping[str, Any]) -> boo
         return False
     if result.stars <= max_stars:
         return False
-    if result.diagnostic == "USER_MANUAL_RATING" or (
-        result.preserved and "USER_MANUAL_RATING" in result.tokens
+    if result.rating_origin == "user" or result.diagnostic == "USER_MANUAL_RATING" or (
+        result.preserved and (
+            "USER_MANUAL_RATING" in result.tokens or "PRESERVED_USER" in result.tokens
+        )
     ):
         return False
     if str(result.single_confidence or "").strip().casefold() == "user":
@@ -775,7 +1107,7 @@ def apply_short_track_cap(result: RatingV2Result, row: Mapping[str, Any]) -> boo
     result.five_star_route = None
     result.five_star_slot_rank = None
     result.five_star_candidate = False
-    result.tokens.append("SHORT_TRACK_CAP")
+    _mark_final_token(result, "SHORT_TRACK_CAP")
     return True
 
 
@@ -794,7 +1126,9 @@ def apply_deep_cut_two_star(
     rule = (cfg or {}).get("deep_cut_two_star") or {}
     if not bool(rule.get("enabled", False)):
         return False
-    if result.preserved or not result.coverage_ok:
+    if result.preserved or result.fallback_pending or not result.coverage_ok:
+        return False
+    if result.rating_origin == "user":
         return False
     if result.va_mode or result.single_artist_compilation:
         return False
@@ -815,7 +1149,7 @@ def apply_deep_cut_two_star(
     }:
         return False
     result.stars = 2
-    result.tokens.append("DEEP_CUT_2")
+    _mark_final_token(result, "DEEP_CUT_2")
     result.demotion_reason = result.demotion_reason or "DEEP_CUT_2"
     return True
 
@@ -878,7 +1212,80 @@ def _is_confirmed_single(value: Any) -> bool:
     return str(value or "").strip().casefold() in ("confirmed", "user")
 
 
+_STRONG_SINGLE_CLASSES = frozenset({
+    "HIGH", "CONFIRMED", "CONFIRMED_ALBUM_CYCLE", "USER",
+})
+_CONFIRMED_SINGLE_CLASSES = frozenset({
+    "CONFIRMED", "CONFIRMED_ALBUM_CYCLE", "USER",
+})
+
+
+def _single_class_value(row: Mapping[str, Any]) -> str:
+    return str(
+        row.get("_v2_single_class")
+        or _get(row, "single_confidence_class")
+        or ""
+    ).strip().upper()
+
+
+def _effective_single_confidence(row: Mapping[str, Any]) -> str:
+    legacy = str(_get(row, "single_confidence") or "low").strip().casefold()
+    cls = _single_class_value(row)
+    mapped = {
+        "HIGH": "high",
+        "CONFIRMED": "confirmed",
+        "CONFIRMED_ALBUM_CYCLE": "confirmed",
+        "USER": "user",
+        "MEDIUM": "medium",
+        "LOW": "low",
+        "NONE": "low",
+        "UNVERIFIED": "low",
+    }.get(cls)
+    return mapped or legacy
+
+
+def _row_is_strong_single(row: Mapping[str, Any]) -> bool:
+    cls = _single_class_value(row)
+    if cls:
+        return cls in _STRONG_SINGLE_CLASSES
+    return _is_strong_single(_get(row, "single_confidence"))
+
+
+def _row_is_confirmed_single(row: Mapping[str, Any]) -> bool:
+    cls = _single_class_value(row)
+    if cls:
+        return cls in _CONFIRMED_SINGLE_CLASSES
+    return _is_confirmed_single(_get(row, "single_confidence"))
+
+
+def _result_is_strong_single(
+    result: RatingV2Result, row: Mapping[str, Any] | None = None
+) -> bool:
+    cls = str(result.single_confidence_class or "").strip().upper()
+    if not cls and row is not None:
+        cls = _single_class_value(row)
+    if cls:
+        return cls in _STRONG_SINGLE_CLASSES
+    return _is_strong_single(result.single_confidence)
+
+
+def _result_is_confirmed_single(
+    result: RatingV2Result, row: Mapping[str, Any] | None = None
+) -> bool:
+    cls = str(result.single_confidence_class or "").strip().upper()
+    if not cls and row is not None:
+        cls = _single_class_value(row)
+    if cls:
+        return cls in _CONFIRMED_SINGLE_CLASSES
+    return _is_confirmed_single(result.single_confidence)
+
+
 def _preserved(row: Mapping[str, Any], reason: str, diagnostic: str, signal: float | None) -> RatingV2Result:
+    origin = _input_rating_origin(row)
+    tokens = [reason]
+    token = f"PRESERVED_{origin.upper()}"
+    if token not in tokens:
+        tokens.append(token)
     return RatingV2Result(
         track_id=track_id(row),
         stars=_as_int(_get(row, "stars"), 0),
@@ -888,7 +1295,14 @@ def _preserved(row: Mapping[str, Any], reason: str, diagnostic: str, signal: flo
         coverage_ok=False,
         diagnostic=diagnostic,
         preserved=True,
-        tokens=[reason],
+        tokens=tokens,
+        rating_origin=origin,
+        lb_signal_source=str(row.get("_v2_lb_signal_source") or "") or None,
+        lb_identity_suspect=bool(row.get("_v2_lb_identity_suspect")),
+        lb_identity_reason=str(row.get("_v2_lb_identity_reason") or "") or None,
+        album_class=str((row.get("_v2_album_meta") or {}).get("album_class") or "") or None,
+        stored_score_inputs=_stored_score_inputs_for(row),
+        coverage_fraction=_as_float(row.get("_v2_coverage_fraction")),
     )
 
 
@@ -965,8 +1379,32 @@ def _result_tokens(result: RatingV2Result) -> str:
     return " + ".join(dict.fromkeys(token for token in result.tokens if token))
 
 
+def _mark_final_token(result: RatingV2Result, token: str) -> None:
+    if not token:
+        return
+    result.tokens = [existing for existing in result.tokens if existing != token]
+    result.tokens.append(token)
+
+
+def finalize_rating_result(result: RatingV2Result) -> None:
+    """Finalize reason, final stars and a stale 5★ route consistently."""
+    result.reason = _result_tokens(result)
+    if result.preserved and not result.reason:
+        result.reason = result.diagnostic or "PRESERVED"
+    if result.route_stars is None:
+        result.route_stars = int(result.stars or 0)
+    result.final_stars = int(result.stars or 0)
+    if int(result.stars or 0) == 5:
+        if not result.five_star_route:
+            result.five_star_route = _five_star_route(result)
+    else:
+        result.five_star_route = None
+        result.five_star_slot_rank = None
+
+
 #: Tokens that are themselves a complete 5★ justification.
 _FIVE_STAR_ROUTE_TOKENS: tuple[str, ...] = (
+    "INHERIT_CANONICAL",
     "CATALOGUE_STANDOUT",
     "HIGH_SINGLE",
     "ALBUM_STANDOUT",
@@ -990,6 +1428,14 @@ def _five_star_route(result: RatingV2Result) -> str:
     """
     tokens = set(result.tokens)
     if result.preserved:
+        if (
+            result.rating_origin == "user"
+            or "USER_MANUAL_RATING" in tokens
+            or "PRESERVED_USER" in tokens
+        ):
+            return "PRESERVED_USER_MANUAL_RATING"
+        if "PRESERVED_LEGACY" in tokens or "LEGACY_OVERRIDE" in tokens:
+            return "PRESERVED_LEGACY_OVERRIDE"
         return f"PRESERVED_{result.diagnostic or result.reason or 'UNKNOWN'}"
     if result.va_mode:
         if "VA_HIGH_SINGLE" in tokens:
@@ -1000,6 +1446,8 @@ def _five_star_route(result: RatingV2Result) -> str:
             return "VA_ABSOLUTE_90_PLUS"
         return "VA_ABSOLUTE"
     if result.single_artist_compilation:
+        if "COMPILATION_INHERIT" in tokens:
+            return "COMPILATION_INHERIT"
         for name in (
             "SINGLE_ARTIST_COMPILATION_CANONICAL_5",
             "SINGLE_ARTIST_COMPILATION_HIGH_SINGLE_5",
@@ -1007,10 +1455,119 @@ def _five_star_route(result: RatingV2Result) -> str:
             if name in tokens:
                 return name
         return "SINGLE_ARTIST_COMPILATION_5"
+    if "COMPILATION_INHERIT" in tokens:
+        return "COMPILATION_INHERIT"
     for name in _FIVE_STAR_ROUTE_TOKENS:
         if name in tokens:
             return name
     return "BASE_5"
+
+
+def _apply_album_upper_caps(
+    album_groups: Mapping[tuple[str, str], list[Mapping[str, Any]]],
+    album_meta: Mapping[tuple[str, str], dict[str, Any]],
+    results: Mapping[str, RatingV2Result],
+    cfg: Mapping[str, Any],
+) -> None:
+    """Enforce 5★ and 4★+ album ceilings, including preserved/legacy rows.
+
+    Genuine user ratings are the only rows exempt from the cap. Pending
+    fallback rows are skipped until the C4 fallback chain resolves them.
+    """
+    for key, group in album_groups.items():
+        meta = album_meta[key]
+        cap_core = int(meta.get("cap_core_count", meta["core_count"]))
+        cap = upper_tier_max(cap_core, cfg)
+        rated = [
+            results[track_id(row)]
+            for row in group
+            if track_id(row) in results
+            and results[track_id(row)].is_core_track
+            and not results[track_id(row)].va_mode
+            and (
+                not results[track_id(row)].single_artist_compilation
+                or results[track_id(row)].rating_origin == "inherit"
+            )
+            and not results[track_id(row)].fallback_pending
+            and results[track_id(row)].rating_origin != "user"
+        ]
+        five = [result for result in rated if result.stars == 5]
+        allowed_five = five_star_slots(cap_core, meta["tier"], cfg)
+        five.sort(
+            key=lambda result: (
+                0 if not result.preserved else 1,
+                float(result.catalogue_percentile or 0.0),
+                float(result.album_percentile or 0.0),
+                float(result.adjusted_score or 0.0),
+            ),
+            reverse=True,
+        )
+        for result in five[allowed_five:]:
+            result.stars = 4
+            result.demotion_reason = result.demotion_reason or "UPPER_TIER_CAP"
+            _mark_final_token(result, "UPPER_TIER_CAP")
+            result.five_star_candidate = False
+            result.five_star_slot_rank = None
+            result.five_star_route = None
+        five = five[:allowed_five]
+        fours = [result for result in rated if result.stars == 4]
+        max_exceptions = single_exception_limit(cap_core, cfg)
+        ordinary_budget = cap
+        fours.sort(
+            key=lambda result: (
+                0 if not result.preserved else 1,
+                0.0 if result.single_exception else 1.0,
+                float(result.catalogue_percentile or 0.0),
+                float(result.album_percentile or 0.0),
+                float(result.adjusted_score or 0.0),
+                str(result.canonical_song_id or ""),
+            ),
+            reverse=True,
+        )
+        keep_ordinary = max(0, ordinary_budget - len(five))
+        kept = fours[:keep_ordinary]
+        remaining = fours[keep_ordinary:]
+        kept_single = 0
+        for result in remaining:
+            if result.single_exception and kept_single < max_exceptions:
+                kept.append(result)
+                kept_single += 1
+
+        for _single in list(kept):
+            if not _single.single_exception:
+                continue
+            for _cand in fours:
+                if _cand in kept or _cand.single_exception:
+                    continue
+                if deep_cut_displaces(_cand, _single, cfg):
+                    kept.remove(_single)
+                    kept.append(_cand)
+                    _single.stars = 3
+                    _single.demotion_reason = "DEEP_CUT_DISPLACEMENT"
+                    _single.tokens = ["DEEP_CUT_DISPLACEMENT"]
+                    _cand.tokens.append("DEEP_CUT_DISPLACED")
+                    break
+
+        for result in fours:
+            if result in kept:
+                continue
+            if result.stars >= 4:
+                result.stars = 3
+            result.demotion_reason = result.demotion_reason or "UPPER_TIER_CAP"
+            if "DEEP_CUT_DISPLACEMENT" in result.tokens:
+                _mark_final_token(result, "DEEP_CUT_DISPLACEMENT")
+            else:
+                _mark_final_token(result, "UPPER_TIER_CAP")
+        for rank, result in enumerate(kept, start=1):
+            result.upper_tier_rank = rank
+            if result.single_exception:
+                result.single_cap_exception = True
+        count = sum(1 for result in rated if result.stars >= 4)
+        for result in rated:
+            result.upper_tier_count = count
+            result.upper_tier_max = cap + min(
+                sum(1 for r in fours if r.single_exception), max_exceptions
+            )
 
 
 def rate_library(
@@ -1027,8 +1584,17 @@ def rate_library(
         return {}
 
     for row in prepared:
-        row.setdefault("_v2_signal", lb_signal(row))
-        row.setdefault("_v2_age", age_days(row, today))
+        own_signal = lb_signal(row)
+        row["_v2_own_signal"] = own_signal
+        row["_v2_signal"] = own_signal
+        row["_v2_age"] = age_days(row, today)
+        row["_v2_origin"] = _input_rating_origin(row)
+        row["_v2_stored_score_inputs"] = _stored_score_inputs_for(row)
+        row["_v2_lb_identity_suspect"] = False
+        row["_v2_lb_identity_reason"] = None
+        row["_v2_lb_signal_source"] = (
+            "recording" if own_signal is not None else None
+        )
 
     # ── Phase 2 evidence annotations (SPEC §5, §8, §12) ─────────────────
     _config_version = config_version(cfg)
@@ -1059,9 +1625,201 @@ def rate_library(
         row["_v2_single_identity"] = _identity
         row["_v2_single_campaign"] = _campaign
         row["_v2_single_timing"] = _timing.value
-        row["_v2_single_class"] = single_class(
-            _identity, _campaign, _timing, cfg, legacy_confidence=_legacy_single
-        ).value
+        _existing_class = str(_get(row, "single_confidence_class") or "").strip().upper()
+        if _existing_class in {
+            "HIGH", "CONFIRMED", "CONFIRMED_ALBUM_CYCLE", "USER",
+            "MEDIUM", "LOW", "NONE", "UNVERIFIED",
+        }:
+            row["_v2_single_class"] = _existing_class
+        else:
+            row["_v2_single_class"] = single_class(
+                _identity, _campaign, _timing, cfg, legacy_confidence=_legacy_single
+            ).value
+
+    # ── C1/C2: canonical LB signal and identity disagreement ────────────
+    _pre_album_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in prepared:
+        _pre_album_groups[album_key(row)].append(row)
+    _album_comp_cache = {
+        key: _album_is_compilation(list(group))
+        for key, group in _pre_album_groups.items()
+    }
+    _album_playlist_cache = {
+        key: _album_is_playlist_album(list(group), cfg)
+        for key, group in _pre_album_groups.items()
+    }
+    _canonical_by_song, _canonical_by_work = _canonical_lb_signals(prepared)
+    _artist_median_map = _artist_median_listens(prepared, cfg)
+    for row in prepared:
+        own_signal = row.get("_v2_own_signal")
+        source = "recording" if own_signal is not None else None
+        signal_value = own_signal
+        suspect = False
+        reason: str | None = None
+        link_token = False
+        if not _is_non_version_recording(row):
+            row["_v2_signal"] = signal_value
+            row["_v2_lb_signal_source"] = source
+            continue
+
+        song = _canonical_song_key(row)
+        work = str(_get(row, "musicbrainz_workid") or "").strip().casefold()
+        canonical_signal = _canonical_by_song.get(song) if song else None
+        used_work = False
+        if canonical_signal is None and work:
+            canonical_signal = _canonical_by_work.get(work)
+            used_work = canonical_signal is not None
+        group_key = album_key(row)
+        is_comp = _album_comp_cache.get(group_key, False)
+        is_playlist = _album_playlist_cache.get(group_key, False)
+        group_rows = _pre_album_groups.get(group_key) or []
+        album_credits = {
+            str(_get(item, "album_artist") or "").strip().casefold()
+            for item in group_rows
+            if str(_get(item, "album_artist") or "").strip()
+        }
+        group_is_va = bool(album_credits & _VARIOUS_ARTISTS)
+        is_va = is_various_artists_album(row, cfg) or group_is_va
+        is_single_artist_comp = bool(
+            is_comp
+            and not is_playlist
+            and not group_is_va
+            and cfg["single_artist_compilations"].get("enabled", True)
+            and len(album_credits) == 1
+        )
+        own_listens = _as_int(_get(row, "listenbrainz_listens"), 0)
+
+        # Detector A: a recording-level LB signal far below its canonical
+        # aggregation is usually a mismatched recording identity.
+        if (
+            own_signal is not None
+            and canonical_signal is not None
+            and own_signal < canonical_signal - 2.0
+        ):
+            suspect = True
+            reason = "RECORDING_VS_CANONICAL"
+            signal_value = canonical_signal
+            source = "work" if used_work else "canonical"
+
+        # Detector A (compilation transcription): a near-silent compilation
+        # recording with a studio counterpart can be linked by title, duration
+        # and artist MBID even when the MBIDs differ.
+        if is_comp and not is_playlist and own_listens > 0:
+            median = _artist_median_map.get(
+                catalogue_artist(row, cfg).casefold(), 0.0
+            )
+            if median > 0 and own_listens < 0.03 * median:
+                counterpart = _find_studio_counterpart(
+                    row, prepared, _pre_album_groups, cfg
+                )
+                if counterpart is not None:
+                    link_token = True
+                    suspect = True
+                    reason = reason or "CANONICAL_LINK_CREATED"
+                    row["_v2_identity_link"] = track_id(counterpart)
+                    logger.info(
+                        "CANONICAL_LINK_CREATED track=%s studio=%s",
+                        track_id(row), track_id(counterpart),
+                    )
+                    c_song = canonical_song_id(counterpart)
+                    c_work = str(
+                        _get(counterpart, "musicbrainz_workid") or ""
+                    ).strip().casefold()
+                    c_signal = _canonical_by_song.get(c_song)
+                    if c_signal is None and c_work:
+                        c_signal = _canonical_by_work.get(c_work)
+                    if c_signal is None:
+                        c_signal = lb_signal(counterpart)
+                    if c_signal is not None:
+                        signal_value = max(
+                            c_signal,
+                            signal_value if signal_value is not None else c_signal,
+                        )
+                        source = (
+                            "work"
+                            if c_signal is None
+                            else "canonical"
+                        )
+
+        # C1: studio album tracks use max(own, canonical). Compilation / VA
+        # rows use the canonical signal only when they lack their own signal
+        # (or Detector A resolved a mismatch above).
+        if not is_comp and not is_playlist and not is_va:
+            if canonical_signal is not None and (
+                own_signal is None or canonical_signal > own_signal
+            ):
+                signal_value = canonical_signal
+                source = "work" if used_work else "canonical"
+        elif is_single_artist_comp:
+            # C3: single-artist compilations use the canonical C1 signal in
+            # their own fallback rules when no canonical studio copy exists.
+            if canonical_signal is not None and (
+                own_signal is None or canonical_signal > own_signal
+            ):
+                signal_value = canonical_signal
+                source = "work" if used_work else "canonical"
+        # Other compilation / VA rows keep their own signal when present;
+        # missing LB is resolved by C3 inheritance / C4-C5 fallback stages.
+
+        row["_v2_signal"] = signal_value
+        row["_v2_lb_signal_source"] = source if signal_value is not None else None
+        row["_v2_lb_identity_suspect"] = suspect
+        row["_v2_lb_identity_reason"] = reason
+        if link_token:
+            row["_v2_lb_identity_token"] = "CANONICAL_LINK_CREATED"
+
+    # C2 Detector B: Last.fm disagreements are review evidence only; never
+    # raise stars from Last.fm data alone.
+    if _lastfm_enabled(cfg):
+        lf_population: dict[str, list[float]] = defaultdict(list)
+        lb_population: dict[str, list[float]] = defaultdict(list)
+        for row in prepared:
+            artist = catalogue_artist(row, cfg).casefold()
+            listeners = _as_int(_get(row, "lastfm_listeners"), 0)
+            if listeners > 0:
+                lf_population[artist].append(float(listeners))
+            own_signal = _as_float(row.get("_v2_own_signal"))
+            if own_signal is not None:
+                lb_population[artist].append(float(own_signal))
+        for row in prepared:
+            if not _is_non_version_recording(row):
+                continue
+            listeners = _as_int(_get(row, "lastfm_listeners"), 0)
+            own_signal = _as_float(row.get("_v2_own_signal"))
+            if listeners <= 0 or own_signal is None:
+                continue
+            artist = catalogue_artist(row, cfg).casefold()
+            lf_values = sorted(lf_population.get(artist) or [])
+            lb_values = sorted(lb_population.get(artist) or [])
+            if not lf_values or not lb_values:
+                continue
+            lf_pct = percentile_rank(float(listeners), lf_values)
+            lb_pct = percentile_rank(float(own_signal), lb_values)
+            if lf_pct >= 0.90 and lb_pct <= 0.20:
+                if not row.get("_v2_lb_identity_suspect"):
+                    logger.info(
+                        "lb_identity_review: Last.fm disagrees with ListenBrainz "
+                        "(track=%s artist=%s lf_pct=%.2f lb_pct=%.2f)",
+                        track_id(row), artist, lf_pct, lb_pct,
+                    )
+                    song = canonical_song_id(row)
+                    work = str(
+                        _get(row, "musicbrainz_workid") or ""
+                    ).strip().casefold()
+                    potential = _canonical_by_song.get(song)
+                    via_work = False
+                    if potential is None and work:
+                        potential = _canonical_by_work.get(work)
+                        via_work = potential is not None
+                    if potential is not None:
+                        row["_v2_signal"] = potential
+                        row["_v2_lb_signal_source"] = (
+                            "work" if via_work else "canonical"
+                        )
+                row["_v2_lb_identity_suspect"] = True
+                row["_v2_lb_identity_reason"] = (
+                    row.get("_v2_lb_identity_reason") or "LASTFM_DISAGREES"
+                )
 
     # ── LB version collisions ────────────────────────────────────────────
     # A live recording without its own MBID, or one carrying EXACTLY the studio
@@ -1103,12 +1861,10 @@ def rate_library(
     # SPEC §7/§9: catalogue observations come only from canonical, non-
     # compilation material. Greatest-hits/anthology/box-set/VA copies may
     # reference a canonical song but must not add an observation.
-    _pre_album_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    for row in prepared:
-        _pre_album_groups[album_key(row)].append(row)
     _catalogue_excluded_albums = {
         _key for _key, _rows in _pre_album_groups.items()
-        if _album_is_compilation(_rows)
+        if _album_comp_cache.get(_key, False)
+        or _album_playlist_cache.get(_key, False)
     }
     artist_groups: dict[str, dict[tuple[str, str], list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     for row in prepared:
@@ -1291,29 +2047,95 @@ def rate_library(
                     float(signal), sorted(signals.values())
                 )
         is_comp = _album_is_compilation(group)
+        is_playlist = (
+            _album_playlist_cache.get(key, False)
+            or _album_is_playlist_album(group, cfg)
+        )
+        is_live_album = _album_is_live_album(group)
         _album_credits = {
             str(_get(row, "album_artist") or "").strip().casefold()
             for row in group
             if str(_get(row, "album_artist") or "").strip()
         }
+        _is_va = bool(_album_credits & _VARIOUS_ARTISTS)
+        _type_text = " ".join(
+            sorted({
+                str(_get(row, field) or "").strip().casefold()
+                for row in group
+                for field in _ALBUM_TYPE_FIELDS
+                if str(_get(row, field) or "").strip()
+            })
+        )
         _single_artist_comp = bool(
             is_comp
+            and not is_playlist
+            and not _is_va
             and cfg["single_artist_compilations"].get("enabled", True)
             and len(_album_credits) == 1
-            and not any(credit in _VARIOUS_ARTISTS for credit in _album_credits)
         )
-        ranked = _album_is_ranked(group, cfg["compilations"]["ranked_title_patterns"])
+        if is_playlist:
+            album_class = "playlist_album"
+        elif _is_va:
+            album_class = "va"
+        elif _single_artist_comp:
+            album_class = "single_artist_comp"
+        elif is_comp:
+            album_class = "generic_comp"
+        elif is_live_album:
+            album_class = "live"
+        elif re.search(r"\bep\b", _type_text):
+            album_class = "ep"
+        elif re.search(r"\bsingle\b", _type_text):
+            album_class = "single"
+        else:
+            album_class = "studio"
+        _is_compilation_effective = bool(is_comp or is_playlist)
+        ranked = (
+            not is_playlist
+            and _album_is_ranked(group, cfg["compilations"]["ranked_title_patterns"])
+        )
+        _mb_track_count = 0
+        for _track_total_field in (
+            "mb_release_total_tracks",
+            "musicbrainz_release_total_tracks",
+            "release_total_tracks",
+            "total_tracks",
+            "tracktotal",
+        ):
+            _candidate_total = 0
+            for _row in group:
+                _raw_total = _get(_row, _track_total_field)
+                if _raw_total is None:
+                    continue
+                _match = re.search(r"\d+", str(_raw_total))
+                if _match:
+                    _candidate_total = max(
+                        _candidate_total, _as_int(_match.group(0), 0)
+                    )
+            if _candidate_total > 0:
+                _mb_track_count = _candidate_total
+                break
+        _core_count = len(core)
+        _cap_core_count = (
+            _mb_track_count
+            if _mb_track_count > _core_count
+            else _core_count
+        )
         strength = None
-        if not is_comp:
+        if not _is_compilation_effective:
             strength = album_strength(core, signals)
             if strength is not None:
                 raw_strengths[
                     catalogue_artist(group[0], cfg).casefold()
                 ].append(strength)
         album_meta[key] = {
-            "core_count": len(core),
-            "is_compilation": is_comp,
-            "is_live_album": _album_is_live_album(group),
+            "core_count": _core_count,
+            "cap_core_count": _cap_core_count,
+            "mb_track_count": _mb_track_count,
+            "is_compilation": _is_compilation_effective,
+            "is_playlist_album": is_playlist,
+            "album_class": album_class,
+            "is_live_album": is_live_album,
             "single_artist_compilation": _single_artist_comp,
             "ranked": ranked,
             "strength": strength,
@@ -1330,6 +2152,7 @@ def rate_library(
         for row in group:
             row["_v2_album_meta"] = meta
             row["single_artist_compilation"] = meta["single_artist_compilation"]
+            row["_v2_is_compilation_effective"] = meta["is_compilation"]
 
     # ── Coverage + base results ─────────────────────────────────────────
     artist_totals: dict[str, int] = defaultdict(int)
@@ -1350,112 +2173,124 @@ def rate_library(
     for row in prepared:
         rid = track_id(row)
         signal = row.get("_v2_signal")
+        key = album_key(row)
+        meta = album_meta[key]
+        artist = catalogue_artist(row, cfg).casefold()
+        _artist_cov_row = (
+            artist_valid[artist] / artist_totals[artist]
+            if artist_totals[artist] else 0.0
+        )
+        _album_cov_row = (
+            album_valid[key] / album_totals[key]
+            if album_totals[key] else 0.0
+        )
+        row["_v2_coverage_fraction"] = min(_artist_cov_row, _album_cov_row)
 
-        if is_various_artists_album(row, cfg):
-            va_cfg = cfg["various_artists"]
-            # A compilation copy may have no provider data while its canonical
-            # studio copy does. Reuse that identity rather than treating the
-            # compilation row as a zero.
-            canonical = canonical_rows.get(
-                (
-                    track_artist(row).casefold(),
-                    canonical_title(str(_get(row, "title") or "")),
-                    version_kind(row) or "",
-                )
+        if _is_user_manual_rating(row):
+            result = _preserved(row, "USER_MANUAL_RATING", "", signal)
+            result.coverage_ok = True
+            result.album_class = meta.get("album_class")
+            result.va_mode = bool(
+                is_various_artists_album(row, cfg)
+                and not meta.get("is_playlist_album")
             )
-            if (
-                signal is None
-                and va_cfg["missing_data"]["use_canonical_copy"]
-                and canonical is not None
-                and canonical.get("_v2_signal") is not None
-            ):
-                signal = canonical.get("_v2_signal")
-                row["_v2_signal"] = signal
-                row["_v2_age_signal"] = canonical.get(
-                    "_v2_age_signal", signal
-                )
-                row["_v2_cohort_median"] = canonical.get("_v2_cohort_median")
-                row["_v2_cohort_label"] = canonical.get("_v2_cohort_label")
-                if canonical.get("single_confidence"):
-                    row["single_confidence"] = canonical["single_confidence"]
+            result.single_artist_compilation = bool(
+                meta.get("single_artist_compilation")
+            )
+            results[rid] = result
+            continue
 
-            single = str(_get(row, "single_confidence") or "low").strip().casefold()
-            fallback_absolute: float | None = None
+        if (
+            is_various_artists_album(row, cfg)
+            and not meta.get("is_playlist_album")
+        ):
+            va_cfg = cfg["various_artists"]
+            single = _effective_single_confidence(row)
+            strong_single = _row_is_strong_single(row)
+
             if signal is None:
-                # A VA track with no LB row and no existing rating must still
-                # get a star. A verified single is evidence in its own right:
-                # Praise You is a medium-confidence Discogs single with no LB,
-                # and preserving NO_LB_DATA left it at 0★ after a forced scan.
-                if _as_int(_get(row, "stars"), 0) <= 0:
-                    if single == "medium":
-                        result = RatingV2Result(
-                            track_id=rid,
-                            stars=int(va_cfg["singles"]["medium_stars"]),
-                            adjusted_score=None,
-                            lb_signal=None,
-                            single_confidence=single,
-                            coverage_ok=True,
-                            base_star=int(va_cfg["singles"]["medium_stars"]),
-                            catalogue_identity=primary_artist(row),
-                            catalogue_size=1,
-                            single_override=single,
-                            va_mode=True,
-                            tokens=["VA_MEDIUM_SINGLE"],
-                        )
-                        results[rid] = result
-                        continue
-                    if _is_strong_single(single):
-                        # No absolute score to sanity-check a 5★ promotion;
-                        # hold the unverified single at 4★.
-                        result = RatingV2Result(
-                            track_id=rid,
-                            stars=4,
-                            adjusted_score=None,
-                            lb_signal=None,
-                            single_confidence=single,
-                            coverage_ok=True,
-                            base_star=4,
-                            catalogue_identity=primary_artist(row),
-                            catalogue_size=1,
-                            single_override=single,
-                            va_mode=True,
-                            tokens=["HIGH_SINGLE_UNVERIFIED"],
-                        )
-                        results[rid] = result
-                        continue
-                    fallback_absolute = _stored_absolute_popularity(
-                        row, _fallback_scores, _fallback_listeners
-                    )
-                if fallback_absolute is None:
-                    result = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", None)
+                diagnostic = (
+                    "LB_VERSION_COLLISION"
+                    if row.get("_v2_collision")
+                    else "NO_LB_DATA"
+                )
+                if row.get("_v2_collision"):
+                    # Must-not-change: the existing LB_VERSION_COLLISION rule
+                    # preserves its pre-cap evidence; the live hard cap still
+                    # applies afterwards.
+                    result = _preserved(row, diagnostic, diagnostic, None)
+                    if (
+                        result.rating_origin == "legacy"
+                        and bool(cfg["legacy_frozen"].get("migrate"))
+                    ):
+                        result.rating_origin = "v2"
+                        result.tokens = [
+                            "PRESERVED_V2" if token == "PRESERVED_LEGACY"
+                            else token
+                            for token in result.tokens
+                        ]
                     result.va_mode = True
+                    result.coverage_ok = True
+                    result.album_class = meta.get("album_class")
                     results[rid] = result
                     continue
-
-            if fallback_absolute is not None:
-                absolute = fallback_absolute
-            else:
-                age_signal = row.get("_v2_age_signal")
-                if age_signal is None:
-                    age_signal = float(signal)
-                absolute = (
-                    percentile_rank(float(age_signal), _va_population) * 100.0
-                    if _va_population
-                    else 0.0
+                origin = str(row.get("_v2_origin") or "legacy")
+                if origin == "user":
+                    result = _preserved(
+                        row, "USER_MANUAL_RATING", "", None
+                    )
+                    result.va_mode = True
+                    result.coverage_ok = True
+                    result.album_class = meta.get("album_class")
+                    result.lb_signal_source = row.get("_v2_lb_signal_source")
+                    result.lb_identity_suspect = bool(
+                        row.get("_v2_lb_identity_suspect")
+                    )
+                    result.lb_identity_reason = (
+                        row.get("_v2_lb_identity_reason") or None
+                    )
+                    results[rid] = result
+                    continue
+                result = RatingV2Result(
+                    track_id=rid,
+                    stars=0,
+                    lb_signal=None,
+                    single_confidence=single,
+                    coverage_ok=True,
+                    base_star=0,
+                    catalogue_identity=primary_artist(row),
+                    catalogue_size=1,
+                    single_override=single,
+                    va_mode=True,
+                    diagnostic=diagnostic,
+                    rating_origin=origin,
+                    lb_signal_source=row.get("_v2_lb_signal_source"),
+                    lb_identity_suspect=bool(
+                        row.get("_v2_lb_identity_suspect")
+                    ),
+                    lb_identity_reason=(
+                        row.get("_v2_lb_identity_reason") or None
+                    ),
+                    album_class=meta.get("album_class"),
+                    stored_score_inputs=row.get("_v2_stored_score_inputs"),
+                    coverage_fraction=row.get("_v2_coverage_fraction"),
+                    fallback_pending=True,
                 )
+                results[rid] = result
+                continue
+
+            age_signal = row.get("_v2_age_signal")
+            if age_signal is None:
+                age_signal = float(signal)
+            absolute = (
+                percentile_rank(float(age_signal), _va_population) * 100.0
+                if _va_population
+                else 0.0
+            )
             base = va_base_star(absolute, cfg)
             stars = base
-            tokens = [
-                f"VA_STORED_FALLBACK={absolute:.1f}"
-                if fallback_absolute is not None
-                else f"VA_ABSOLUTE={absolute:.1f}"
-            ]
-            if _is_strong_single(single):
-                # ⚠️ DATA SANITY GATE. A "high" single alone must not manufacture
-                # 5★ from an almost non-existent absolute score (reported: a 3.7
-                # absolute VA track held 5★ purely on single detection). Below
-                # the configured floor the single is UNVERIFIED: hold at 4★ for
-                # review instead of promoting.
+            tokens = [f"VA_ABSOLUTE={absolute:.1f}"]
+            if strong_single:
                 minimum = float(
                     va_cfg["singles"].get("minimum_high_single_absolute", 0.0) or 0.0
                 )
@@ -1485,53 +2320,114 @@ def rate_library(
                 single_override=single,
                 va_mode=True,
                 absolute_popularity=absolute,
+                rating_origin="v2",
+                lb_signal_source=row.get("_v2_lb_signal_source"),
+                lb_identity_suspect=bool(row.get("_v2_lb_identity_suspect")),
+                lb_identity_reason=row.get("_v2_lb_identity_reason") or None,
+                album_class=meta.get("album_class"),
+                route_stars=stars,
+                stored_score_inputs=row.get("_v2_stored_score_inputs"),
+                coverage_fraction=row.get("_v2_coverage_fraction"),
             )
             result.tokens = tokens
+            if row.get("_v2_lb_identity_token"):
+                result.tokens.append(row["_v2_lb_identity_token"])
             results[rid] = result
             continue
 
-        artist = catalogue_artist(row, cfg).casefold()
-        key = album_key(row)
         catalogue_size = catalogue_size_by_artist.get(artist, artist_totals[artist])
         catalogue_too_small = (
             catalogue_size < int(cfg["coverage"]["minimum_catalogue_tracks"])
         )
 
-        meta = album_meta[key]
         if meta["single_artist_compilation"]:
             cat = row.get("_v2_catalogue_pct")
             album = row.get("_v2_album_pct")
             if signal is None:
-                result = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", None)
-                result.single_artist_compilation = True
-                _fill_unrated_preserved(
-                    result,
-                    row,
-                    cfg,
-                    _va_population,
-                    _fallback_scores,
-                    _fallback_listeners,
-                    catalogue_too_small,
+                origin = str(row.get("_v2_origin") or "legacy")
+                if origin == "user":
+                    result = _preserved(
+                        row, "USER_MANUAL_RATING", "", None
+                    )
+                    result.single_artist_compilation = True
+                    result.coverage_ok = True
+                    result.album_class = meta.get("album_class")
+                    results[rid] = result
+                    continue
+                diagnostic = (
+                    "LB_VERSION_COLLISION"
+                    if row.get("_v2_collision")
+                    else "NO_LB_DATA"
+                )
+                result = RatingV2Result(
+                    track_id=rid,
+                    stars=0,
+                    lb_signal=None,
+                    single_confidence=_effective_single_confidence(row),
+                    coverage_ok=True,
+                    base_star=0,
+                    catalogue_identity=artist,
+                    catalogue_size=catalogue_size,
+                    single_override=_effective_single_confidence(row),
+                    single_artist_compilation=True,
+                    diagnostic=diagnostic,
+                    rating_origin=origin,
+                    lb_signal_source=row.get("_v2_lb_signal_source"),
+                    lb_identity_suspect=bool(
+                        row.get("_v2_lb_identity_suspect")
+                    ),
+                    lb_identity_reason=row.get("_v2_lb_identity_reason") or None,
+                    album_class=meta.get("album_class"),
+                    stored_score_inputs=row.get("_v2_stored_score_inputs"),
+                    coverage_fraction=row.get("_v2_coverage_fraction"),
+                    fallback_pending=True,
                 )
                 results[rid] = result
                 continue
             if cat is None or album is None:
-                result = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", float(signal))
-                result.single_artist_compilation = True
-                _fill_unrated_preserved(
-                    result,
-                    row,
-                    cfg,
-                    _va_population,
-                    _fallback_scores,
-                    _fallback_listeners,
-                    catalogue_too_small,
+                diagnostic = "NO_CATALOGUE_DATA"
+                if _flag(row, "popularity_frozen") and not bool(
+                    cfg["legacy_frozen"].get("migrate")
+                ) and _as_int(_get(row, "stars"), 0) > 0:
+                    result = _preserved(
+                        row, "LEGACY_OVERRIDE", "", float(signal)
+                    )
+                    result.single_artist_compilation = True
+                    result.album_class = meta.get("album_class")
+                    results[rid] = result
+                    continue
+                result = RatingV2Result(
+                    track_id=rid,
+                    stars=0,
+                    lb_signal=float(signal),
+                    age_adjusted_signal=_as_float(row.get("_v2_age_signal")),
+                    age_cohort_median=_as_float(row.get("_v2_cohort_median")),
+                    age_cohort_label=str(row.get("_v2_cohort_label") or "") or None,
+                    single_confidence=_effective_single_confidence(row),
+                    coverage_ok=True,
+                    base_star=0,
+                    catalogue_identity=artist,
+                    catalogue_size=catalogue_size,
+                    single_override=_effective_single_confidence(row),
+                    single_artist_compilation=True,
+                    diagnostic=diagnostic,
+                    rating_origin=str(row.get("_v2_origin") or "legacy"),
+                    lb_signal_source=row.get("_v2_lb_signal_source"),
+                    lb_identity_suspect=bool(
+                        row.get("_v2_lb_identity_suspect")
+                    ),
+                    lb_identity_reason=row.get("_v2_lb_identity_reason") or None,
+                    album_class=meta.get("album_class"),
+                    stored_score_inputs=row.get("_v2_stored_score_inputs"),
+                    coverage_fraction=row.get("_v2_coverage_fraction"),
+                    fallback_pending=True,
                 )
                 results[rid] = result
                 continue
 
             sac = cfg["single_artist_compilations"]
-            single = str(_get(row, "single_confidence") or "low").strip().casefold()
+            single = _effective_single_confidence(row)
+            strong_single = _row_is_strong_single(row)
             adjusted = (
                 cfg["scoring"]["catalogue_weight"] * float(cat)
                 + cfg["scoring"]["album_weight"] * float(album)
@@ -1539,22 +2435,12 @@ def rate_library(
             base = base_curve_star(adjusted, cfg)
             stars = min(3, base)
             tokens = ["SINGLE_ARTIST_COMPILATION_BASE"]
-
-            # Catalogue leads. Album percentile is deliberately NOT a gate:
-            # Garage Inc's tracklist spans years/sessions, so its internal rank
-            # must support, not veto, a catalogue-strong track.
-            #
-            # ⚠️ NAME THE ROUTE. A single "SINGLE_ARTIST_COMPILATION_5" token
-            # could not say WHY a track reached 5★: a top-catalogue track (the
-            # canonical artist rating) and a verified HIGH single are different
-            # justifications. A MEDIUM single must never be the sole reason for
-            # 5★ — it only ever earns 4★ below.
             if not catalogue_too_small and float(cat) >= sac["five_star_catalogue_min"]:
                 stars = 5
                 tokens = ["SINGLE_ARTIST_COMPILATION_CANONICAL_5"]
             elif (
                 not catalogue_too_small
-                and _is_strong_single(single)
+                and strong_single
                 and float(cat) >= 0.60
             ):
                 stars = 5
@@ -1585,8 +2471,18 @@ def rate_library(
                 catalogue_size=catalogue_size,
                 single_override=single,
                 single_artist_compilation=True,
+                rating_origin="v2",
+                lb_signal_source=row.get("_v2_lb_signal_source"),
+                lb_identity_suspect=bool(row.get("_v2_lb_identity_suspect")),
+                lb_identity_reason=row.get("_v2_lb_identity_reason") or None,
+                album_class=meta.get("album_class"),
+                route_stars=stars,
+                stored_score_inputs=row.get("_v2_stored_score_inputs"),
+                coverage_fraction=row.get("_v2_coverage_fraction"),
             )
             result.tokens = tokens
+            if row.get("_v2_lb_identity_token"):
+                result.tokens.append(row["_v2_lb_identity_token"])
             results[rid] = result
             continue
 
@@ -1598,43 +2494,81 @@ def rate_library(
             and album_totals[key] >= coverage_cfg["album_tracks_min"]
         )
         _live_album = bool(meta.get("is_live_album"))
+        origin = str(row.get("_v2_origin") or "legacy")
         if signal is None:
-            diagnostic = "LB_VERSION_COLLISION" if row.get("_v2_collision") else "NO_LB_DATA"
-            if _live_album and not _is_user_manual_rating(row):
-                # A live album's coverage gap must not preserve the stale stars
-                # that predate live-album classification. Fill from whatever
-                # fallback evidence exists, capped at 3★ for missing LB; with
-                # none at all, treat the unknown recording as 1★ rather than
-                # carrying forward an old zero-LB 4★.
+            diagnostic = (
+                "LB_VERSION_COLLISION"
+                if row.get("_v2_collision")
+                else "NO_LB_DATA"
+            )
+            if row.get("_v2_collision"):
                 result = _preserved(row, diagnostic, diagnostic, None)
-                result.stars = 0
+                if (
+                    result.rating_origin == "legacy"
+                    and bool(cfg["legacy_frozen"].get("migrate"))
+                ):
+                    result.rating_origin = "v2"
+                    result.tokens = [
+                        "PRESERVED_V2" if token == "PRESERVED_LEGACY"
+                        else token
+                        for token in result.tokens
+                    ]
                 result.coverage_ok = coverage_ok
-                _fill_unrated_preserved(
-                    result,
-                    row,
-                    cfg,
-                    _va_population,
-                    _fallback_scores,
-                    _fallback_listeners,
-                    catalogue_too_small,
-                )
-                if result.stars <= 0:
-                    result.stars = 1
-                    result.base_star = 1
-                    result.preserved = False
-                    result.tokens.append("LIVE_ALBUM_NO_LB_FLOOR")
+                result.album_class = meta.get("album_class")
                 results[rid] = result
                 continue
-            result = _preserved(row, diagnostic, diagnostic, None)
-            result.coverage_ok = coverage_ok
-            _fill_unrated_preserved(
-                result,
-                row,
-                cfg,
-                _va_population,
-                _fallback_scores,
-                _fallback_listeners,
-                catalogue_too_small,
+            if origin == "user":
+                result = _preserved(
+                    row, "USER_MANUAL_RATING", "", None
+                )
+                result.coverage_ok = coverage_ok
+                result.album_class = meta.get("album_class")
+                results[rid] = result
+                continue
+            if origin == "v2":
+                result = _preserved(row, diagnostic, diagnostic, None)
+                result.coverage_ok = coverage_ok
+                result.album_class = meta.get("album_class")
+                results[rid] = result
+                continue
+            if (
+                _flag(row, "popularity_frozen")
+                and _as_int(_get(row, "stars"), 0) > 0
+                and not bool(cfg["legacy_frozen"].get("migrate"))
+            ):
+                result = _preserved(row, "LEGACY_OVERRIDE", "", None)
+                result.coverage_ok = coverage_ok
+                result.album_class = meta.get("album_class")
+                results[rid] = result
+                continue
+            if _live_album:
+                row["_v2_live_album_no_lb"] = True
+            result = RatingV2Result(
+                track_id=rid,
+                stars=0,
+                lb_signal=None,
+                age_adjusted_signal=_as_float(row.get("_v2_age_signal")),
+                age_cohort_median=_as_float(row.get("_v2_cohort_median")),
+                age_cohort_label=str(row.get("_v2_cohort_label") or "") or None,
+                single_confidence=_effective_single_confidence(row),
+                coverage_ok=coverage_ok,
+                base_star=0,
+                catalogue_identity=artist,
+                catalogue_size=catalogue_size,
+                single_override=_effective_single_confidence(row),
+                album_strength=meta.get("strength"),
+                album_tier=meta.get("tier"),
+                diagnostic=diagnostic,
+                rating_origin=origin,
+                lb_signal_source=row.get("_v2_lb_signal_source"),
+                lb_identity_suspect=bool(
+                    row.get("_v2_lb_identity_suspect")
+                ),
+                lb_identity_reason=row.get("_v2_lb_identity_reason") or None,
+                album_class=meta.get("album_class"),
+                stored_score_inputs=row.get("_v2_stored_score_inputs"),
+                coverage_fraction=row.get("_v2_coverage_fraction"),
+                fallback_pending=True,
             )
             results[rid] = result
             continue
@@ -1643,56 +2577,118 @@ def rate_library(
             and coverage_cfg["preserve_existing_below_coverage"]
             and not _live_album
         ):
-            result = _preserved(
-                row, "LOW_LB_COVERAGE", "LOW_LB_COVERAGE", float(signal)
-            )
-            _fill_unrated_preserved(
-                result,
-                row,
-                cfg,
-                _va_population,
-                _fallback_scores,
-                _fallback_listeners,
-                catalogue_too_small,
+            if origin in {"user", "v2"}:
+                result = _preserved(
+                    row, "LOW_LB_COVERAGE", "LOW_LB_COVERAGE", float(signal)
+                )
+                result.album_class = meta.get("album_class")
+                results[rid] = result
+                continue
+            result = RatingV2Result(
+                track_id=rid,
+                stars=0,
+                catalogue_percentile=row.get("_v2_catalogue_pct"),
+                album_percentile=row.get("_v2_album_pct"),
+                lb_signal=float(signal),
+                age_adjusted_signal=_as_float(row.get("_v2_age_signal")),
+                age_cohort_median=_as_float(row.get("_v2_cohort_median")),
+                age_cohort_label=str(row.get("_v2_cohort_label") or "") or None,
+                single_confidence=_effective_single_confidence(row),
+                coverage_ok=False,
+                base_star=0,
+                catalogue_identity=artist,
+                catalogue_size=catalogue_size,
+                single_override=_effective_single_confidence(row),
+                album_strength=meta.get("strength"),
+                album_tier=meta.get("tier"),
+                diagnostic="LOW_LB_COVERAGE",
+                rating_origin=origin,
+                lb_signal_source=row.get("_v2_lb_signal_source"),
+                lb_identity_suspect=bool(
+                    row.get("_v2_lb_identity_suspect")
+                ),
+                lb_identity_reason=row.get("_v2_lb_identity_reason") or None,
+                album_class=meta.get("album_class"),
+                stored_score_inputs=row.get("_v2_stored_score_inputs"),
+                coverage_fraction=row.get("_v2_coverage_fraction"),
+                fallback_pending=True,
             )
             results[rid] = result
             continue
         if _flag(row, "popularity_frozen") and _as_int(_get(row, "stars"), 0) > 0:
-            # ⚠️ A FROZEN ROW IS NOT NECESSARILY A USER CHOICE. The flag is also
-            # set automatically for mature/dormant tracks (and by legacy V1
-            # behaviour), so preserving every frozen row hid ~21,700 ratings from
-            # V2. Split them:
-            #   * ``rating_source == "user"`` (a genuine user edit) — or the
-            #     legacy ``single_confidence == "user"`` marker — is a
-            #     USER_MANUAL_RATING and stays permanently exempt. A bare
-            #     ``rating_manual`` flag is NOT trusted on its own: the old import
-            #     inferred it from a file/Navidrome rating, which is not provenance.
-            #   * any other frozen row is a LEGACY_POPULARR_RATING — migrated when
-            #     ``legacy_frozen.migrate`` is on (the default now).
-            _user_manual = _is_user_manual_rating(row)
-            if _user_manual:
-                results[rid] = _preserved(row, "USER_MANUAL_RATING", "", float(signal))
+            if _is_user_manual_rating(row):
+                results[rid] = _preserved(
+                    row, "USER_MANUAL_RATING", "", float(signal)
+                )
                 results[rid].coverage_ok = True
+                results[rid].album_class = meta.get("album_class")
                 continue
             if not bool(cfg["legacy_frozen"].get("migrate")):
-                results[rid] = _preserved(row, "LEGACY_OVERRIDE", "", float(signal))
+                results[rid] = _preserved(
+                    row, "LEGACY_OVERRIDE", "", float(signal)
+                )
                 results[rid].coverage_ok = True
+                results[rid].album_class = meta.get("album_class")
                 continue
             row["_v2_legacy_frozen"] = True
 
         cat = row.get("_v2_catalogue_pct")
         album = row.get("_v2_album_pct")
         if cat is None or album is None:
-            result = _preserved(row, "NO_LB_DATA", "NO_LB_DATA", float(signal))
-            result.coverage_ok = coverage_ok
-            _fill_unrated_preserved(
-                result,
-                row,
-                cfg,
-                _va_population,
-                _fallback_scores,
-                _fallback_listeners,
-                catalogue_too_small,
+            if (
+                _flag(row, "popularity_frozen")
+                and _as_int(_get(row, "stars"), 0) > 0
+            ):
+                if _is_user_manual_rating(row):
+                    results[rid] = _preserved(
+                        row, "USER_MANUAL_RATING", "", float(signal)
+                    )
+                    results[rid].coverage_ok = coverage_ok
+                    results[rid].album_class = meta.get("album_class")
+                    continue
+                if not bool(cfg["legacy_frozen"].get("migrate")):
+                    results[rid] = _preserved(
+                        row, "LEGACY_OVERRIDE", "", float(signal)
+                    )
+                    results[rid].coverage_ok = coverage_ok
+                    results[rid].album_class = meta.get("album_class")
+                    continue
+                row["_v2_legacy_frozen"] = True
+            if origin == "v2":
+                result = _preserved(row, "NO_CATALOGUE_DATA", "NO_CATALOGUE_DATA", float(signal))
+                result.coverage_ok = coverage_ok
+                result.album_class = meta.get("album_class")
+                results[rid] = result
+                continue
+            diagnostic = "NO_CATALOGUE_DATA"
+            result = RatingV2Result(
+                track_id=rid,
+                stars=0,
+                catalogue_percentile=cat,
+                album_percentile=album,
+                lb_signal=float(signal),
+                age_adjusted_signal=_as_float(row.get("_v2_age_signal")),
+                age_cohort_median=_as_float(row.get("_v2_cohort_median")),
+                age_cohort_label=str(row.get("_v2_cohort_label") or "") or None,
+                single_confidence=_effective_single_confidence(row),
+                coverage_ok=coverage_ok,
+                base_star=0,
+                catalogue_identity=artist,
+                catalogue_size=catalogue_size,
+                single_override=_effective_single_confidence(row),
+                album_strength=meta.get("strength"),
+                album_tier=meta.get("tier"),
+                diagnostic=diagnostic,
+                rating_origin=origin,
+                lb_signal_source=row.get("_v2_lb_signal_source"),
+                lb_identity_suspect=bool(
+                    row.get("_v2_lb_identity_suspect")
+                ),
+                lb_identity_reason=row.get("_v2_lb_identity_reason") or None,
+                album_class=meta.get("album_class"),
+                stored_score_inputs=row.get("_v2_stored_score_inputs"),
+                coverage_fraction=row.get("_v2_coverage_fraction"),
+                fallback_pending=True,
             )
             results[rid] = result
             continue
@@ -1700,9 +2696,8 @@ def rate_library(
         adjusted = scoring["catalogue_weight"] * float(cat) + scoring["album_weight"] * float(album)
         base = base_curve_star(adjusted, cfg)
         if catalogue_too_small:
-            # A one-track featured-credit catalogue must never manufacture a
-            # 100th-percentile 5★. It may still earn 4★ from other evidence.
             base = min(base, 4)
+        single = _effective_single_confidence(row)
         result = RatingV2Result(
             track_id=rid,
             stars=base,
@@ -1715,20 +2710,30 @@ def rate_library(
             age_adjusted_signal=_as_float(row.get("_v2_age_signal")),
             age_cohort_median=_as_float(row.get("_v2_cohort_median")),
             age_cohort_label=str(row.get("_v2_cohort_label") or "") or None,
-            single_confidence=str(_get(row, "single_confidence") or "low").strip().casefold(),
+            single_confidence=single,
             coverage_ok=True,
             base_star=base,
             catalogue_identity=artist,
             catalogue_size=catalogue_size,
-            single_override=str(_get(row, "single_confidence") or "low").strip().casefold(),
+            single_override=single,
+            rating_origin="v2",
+            lb_signal_source=row.get("_v2_lb_signal_source"),
+            lb_identity_suspect=bool(row.get("_v2_lb_identity_suspect")),
+            lb_identity_reason=row.get("_v2_lb_identity_reason") or None,
+            album_class=meta.get("album_class"),
+            route_stars=base,
+            stored_score_inputs=row.get("_v2_stored_score_inputs"),
+            coverage_fraction=row.get("_v2_coverage_fraction"),
         )
         result.tokens.append("BASE_CURVE")
         if catalogue_too_small:
-            result.tokens.append("INSUFFICIENT_CATALOGUE")
+            result.tokens.insert(0, "INSUFFICIENT_CATALOGUE")
+        if row.get("_v2_lb_identity_token"):
+            result.tokens.insert(0, row["_v2_lb_identity_token"])
         if _live_album and not coverage_ok:
             row["_v2_live_album_low_coverage"] = True
         if row.get("_v2_legacy_frozen"):
-            result.tokens.append("LEGACY_FROZEN_MIGRATED")
+            result.tokens.insert(0, "LEGACY_FROZEN_MIGRATED")
         results[rid] = result
 
     # ── Phase 2 diagnostics post-pass (SPEC §22, §37, §38) ──────────────
@@ -1747,11 +2752,37 @@ def rate_library(
             if album_totals[key] else 0.0
         )
         _recording = str(_get(row, "recording_mbid") or "").strip()
-        result.rating_mode = (
-            "VA_ABSOLUTE" if result.va_mode else choose_rating_mode(row, cfg).value
+        _row_meta = album_meta.get(key) or {}
+        if result.va_mode:
+            result.rating_mode = "VA_ABSOLUTE"
+        elif _row_meta.get("is_compilation"):
+            result.rating_mode = choose_rating_mode(
+                {**row, "is_compilation": True}, cfg
+            ).value
+        else:
+            result.rating_mode = choose_rating_mode(row, cfg).value
+        result.coverage_fraction = min(_cat_cov, _alb_cov)
+        row["_v2_coverage_fraction"] = result.coverage_fraction
+        result.album_class = (
+            _row_meta.get("album_class") or result.album_class
         )
+        result.lb_signal_source = (
+            row.get("_v2_lb_signal_source") or result.lb_signal_source
+        )
+        result.lb_identity_suspect = bool(
+            row.get("_v2_lb_identity_suspect")
+        )
+        result.lb_identity_reason = (
+            row.get("_v2_lb_identity_reason") or result.lb_identity_reason
+        )
+        result.stored_score_inputs = (
+            row.get("_v2_stored_score_inputs")
+            if row.get("_v2_stored_score_inputs") is not None
+            else result.stored_score_inputs
+        )
+        if result.rating_origin is None:
+            result.rating_origin = "v2"
         if result.rating_mode == "ARTIST_ALBUM":
-            _row_meta = album_meta.get(key) or {}
             if result.album_tier is None:
                 result.album_tier = _row_meta.get("tier")
             if result.album_strength is None:
@@ -1819,7 +2850,18 @@ def rate_library(
             result = results.get(rid)
             if result is None or not result.is_core_track:
                 continue
-            song = str(result.canonical_song_id or canonical_song_id(row) or "").strip()
+            recording_mbid = str(
+                _get(row, "recording_mbid") or ""
+            ).strip().casefold()
+            song = (
+                f"mbid:{recording_mbid}"
+                if recording_mbid
+                else str(
+                    result.canonical_song_id
+                    or canonical_song_id(row)
+                    or ""
+                ).strip()
+            )
             if song:
                 by_song[song].append(row)
         for rows_for_song in by_song.values():
@@ -1841,12 +2883,18 @@ def rate_library(
     for key, group in album_groups.items():
         meta = album_meta[key]
         tier = meta["tier"] or "weak"
-        slots = five_star_slots(meta["core_count"], tier, cfg)
+        cap_core = int(meta.get("cap_core_count", meta["core_count"]))
+        slots = five_star_slots(cap_core, tier, cfg)
         candidates: list[tuple[tuple[float, ...], dict[str, Any], RatingV2Result, list[str]]] = []
         for row in group:
             rid = track_id(row)
             result = results.get(rid)
-            if result is None or result.preserved or not result.coverage_ok:
+            if (
+                result is None
+                or result.preserved
+                or result.fallback_pending
+                or not result.coverage_ok
+            ):
                 continue
             if rid in duplicate_core_representatives:
                 continue
@@ -1868,11 +2916,11 @@ def rate_library(
             ):
                 routes.append("CATALOGUE_STANDOUT")
             if (
-                _is_strong_single(result.single_confidence)
+                _result_is_strong_single(result, row)
                 and cat >= cfg["five_star"]["high_single_catalogue_min"]
             ):
                 routes.append("HIGH_SINGLE")
-                if _is_confirmed_single(result.single_confidence):
+                if _result_is_confirmed_single(result, row):
                     routes.append("CONFIRMED_SINGLE")
             _comp_album_standout = (
                 not meta["is_compilation"]
@@ -1899,12 +2947,16 @@ def rate_library(
         assigned_ids: set[str] = set()
         for rank, (_rank_key, _row, result, routes) in enumerate(candidates[:slots], start=1):
             result.stars = 5
+            result.route_stars = 5
             result.five_star_route = "+".join(routes)
             result.five_star_slot_rank = rank
             result.five_star_candidate = True
             result.upper_tier_rank = rank
             result.tokens = routes + ["FIVE_STAR_SLOT"]
             assigned_ids.add(result.track_id)
+        for _rank_key, _row, result, _routes in candidates[slots:]:
+            result.route_stars = 5
+            _row["_v2_slot_demoted"] = True
 
         # Optional explicit opt-in: fill unused 5★ slots with the strongest
         # remaining 4★-quality tracks. Slots stay CEILINGS by default; this is
@@ -1915,7 +2967,12 @@ def rate_library(
                 fill_pool: list[tuple[tuple[float, ...], RatingV2Result]] = []
                 for row in group:
                     result = results.get(track_id(row))
-                    if result is None or result.preserved or not result.coverage_ok:
+                    if (
+                        result is None
+                        or result.preserved
+                        or result.fallback_pending
+                        or not result.coverage_ok
+                    ):
                         continue
                     if track_id(row) in duplicate_core_representatives:
                         continue
@@ -1934,7 +2991,7 @@ def rate_library(
                         continue
                     fill_pool.append((
                         (
-                            1.0 if _is_strong_single(result.single_confidence) else 0.0,
+                            1.0 if _result_is_strong_single(result, row) else 0.0,
                             float(result.catalogue_percentile),
                             float(result.album_percentile),
                             float(result.adjusted_score or 0.0),
@@ -1947,6 +3004,7 @@ def rate_library(
                     start=len(assigned_ids) + 1,
                 ):
                     result.stars = 5
+                    result.route_stars = 5
                     result.five_star_route = "SLOT_FILL"
                     result.five_star_slot_rank = fill_rank
                     result.five_star_candidate = True
@@ -1956,7 +3014,12 @@ def rate_library(
     for row in prepared:
         rid = track_id(row)
         result = results.get(rid)
-        if result is None or result.preserved or not result.coverage_ok:
+        if (
+            result is None
+            or result.preserved
+            or result.fallback_pending
+            or not result.coverage_ok
+        ):
             continue
         if (
             result.va_mode
@@ -1972,7 +3035,7 @@ def rate_library(
         four = cfg["four_star"]
         normal = cat >= four["catalogue_min"] and album >= four["album_min"]
         _conf = str(result.single_confidence or "").strip().casefold()
-        _strong_single = _is_strong_single(_conf)
+        _strong_single = _result_is_strong_single(result, row)
         _medium_single = _conf == "medium"
         single = False
         if _strong_single or _medium_single:
@@ -1985,10 +3048,7 @@ def rate_library(
             )
         if normal or single:
             result.stars = 4
-            # ⭐ ONLY confirmed/high singles get the EXTRA slot. A MEDIUM single
-            # is a 4★ candidate that competes inside the album's ordinary
-            # upper-tier budget — it must never bypass the cap (the "Wheel"
-            # problem where dozens of MEDIUM results became upper-tier).
+            result.route_stars = max(int(result.route_stars or 0), 4)
             result.single_exception = bool(_strong_single and single and not normal)
             result.tokens = ["FOUR_STAR_CATALOGUE_AND_ALBUM" if normal else "FOUR_STAR_SINGLE_EXCEPTION"]
         else:
@@ -2007,14 +3067,20 @@ def rate_library(
     # 4★+ tracks, not four.
     for row in prepared:
         result = results.get(track_id(row))
-        if result is None or result.preserved or not result.coverage_ok:
+        if (
+            result is None
+            or result.preserved
+            or result.fallback_pending
+            or not result.coverage_ok
+        ):
             continue
         if result.va_mode or result.single_artist_compilation:
             continue
-        if not _is_strong_single(result.single_confidence):
+        if not _result_is_strong_single(result, row):
             continue
         if result.stars < 4:
             result.stars = 4
+            result.route_stars = max(int(result.route_stars or 0), 4)
             _four = cfg["four_star"]
             _cat = result.catalogue_percentile
             _album = result.album_percentile
@@ -2036,7 +3102,12 @@ def rate_library(
     for row in prepared:
         rid = track_id(row)
         result = results.get(rid)
-        if result is None or result.preserved or not result.coverage_ok:
+        if (
+            result is None
+            or result.preserved
+            or result.fallback_pending
+            or not result.coverage_ok
+        ):
             continue
         if rid in duplicate_core_representatives:
             continue
@@ -2055,108 +3126,34 @@ def rate_library(
         )
         if adjusted != result.stars:
             result.stars = adjusted
-            result.tokens.append("HYSTERESIS")
             result.demotion_reason = result.demotion_reason or "HYSTERESIS"
+            result.tokens.append("HYSTERESIS")
+            _mark_final_token(result, "HYSTERESIS_HOLD")
 
-    # ── Album-size upper-tier caps ──────────────────────────────────────
-    for key, group in album_groups.items():
-        meta = album_meta[key]
-        cap = upper_tier_max(meta["core_count"], cfg)
-        # Preserved/legacy rows are included in the FINAL cap. They are not
-        # exempt: a legacy 5★ that exceeds the album ceiling is demoted, with
-        # its preservation diagnostic retained.
-        rated = [
-            results[track_id(row)]
-            for row in group
-            if track_id(row) in results
-            and results[track_id(row)].is_core_track
-            and not results[track_id(row)].va_mode
-            and not results[track_id(row)].single_artist_compilation
-        ]
-        five = [result for result in rated if result.stars == 5]
-        allowed_five = five_star_slots(meta["core_count"], meta["tier"], cfg)
-        five.sort(
-            key=lambda result: (
-                0 if not result.preserved else 1,
-                float(result.catalogue_percentile or 0.0),
-                float(result.album_percentile or 0.0),
-                float(result.adjusted_score or 0.0),
-            ),
-            reverse=True,
-        )
-        for result in five[allowed_five:]:
-            result.stars = 4
-            result.demotion_reason = result.demotion_reason or "FIVE_STAR_CAP"
-            result.tokens.append("FIVE_STAR_CAP")
-        five = five[:allowed_five]
-        fours = [result for result in rated if result.stars == 4]
-        max_exceptions = single_exception_limit(meta["core_count"], cfg)
-        # 5★ positions consume the SAME upper-tier budget. The old cap compared
-        # 4★+ only against `cap`, so a peak album could keep `cap` 5★ tracks and
-        # then add the full 4★ allowance on top (Back in Black: 4 + 2 > 5).
-        ordinary_budget = cap
-        # Ordinary 4★ tracks compete for the normal cap first. Single
-        # exceptions are EXTRA slots on top (up to the configured maximum), so
-        # they must not consume the ordinary budget.
-        fours.sort(
-            key=lambda result: (
-                0 if not result.preserved else 1,
-                0.0 if result.single_exception else 1.0,
-                float(result.catalogue_percentile or 0.0),
-                float(result.album_percentile or 0.0),
-                float(result.adjusted_score or 0.0),
-                str(result.canonical_song_id or ""),
-            ),
-            reverse=True,
-        )
-        keep_ordinary = max(0, ordinary_budget - len(five))
-        kept = fours[:keep_ordinary]
-        remaining = fours[keep_ordinary:]
-        kept_single = 0
-        for result in remaining:
-            if result.single_exception and kept_single < max_exceptions:
-                kept.append(result)
-                kept_single += 1
+    for row in prepared:
+        result = results.get(track_id(row))
+        if (
+            result is not None
+            and row.get("_v2_slot_demoted")
+            and not result.preserved
+            and not result.fallback_pending
+            and int(result.stars or 0) < 5
+        ):
+            result.demotion_reason = result.demotion_reason or "SLOT_DEMOTED"
+            result.tokens.append("SLOT_DEMOTED")
 
-        # SPEC §17: a clearly stronger non-single may displace a weak 4★ single.
-        for _single in list(kept):
-            if not _single.single_exception:
-                continue
-            for _cand in fours:
-                if _cand in kept or _cand.single_exception:
-                    continue
-                if deep_cut_displaces(_cand, _single, cfg):
-                    kept.remove(_single)
-                    kept.append(_cand)
-                    _single.stars = 3
-                    _single.demotion_reason = "DEEP_CUT_DISPLACEMENT"
-                    _single.tokens = ["DEEP_CUT_DISPLACEMENT"]
-                    _cand.tokens.append("DEEP_CUT_DISPLACED")
-                    break
-
-        for result in fours:
-            if result in kept:
-                continue
-            if result.stars >= 4:
-                result.stars = 3
-            result.demotion_reason = result.demotion_reason or "UPPER_TIER_CAP"
-            if "DEEP_CUT_DISPLACEMENT" not in result.tokens:
-                result.tokens = ["UPPER_TIER_CAP"]
-        for rank, result in enumerate(kept, start=1):
-            result.upper_tier_rank = rank
-            if result.single_exception:
-                result.single_cap_exception = True
-        count = sum(1 for result in rated if result.stars >= 4)
-        for result in rated:
-            result.upper_tier_count = count
-            result.upper_tier_max = cap + min(
-                sum(1 for r in fours if r.single_exception), max_exceptions
-            )
+    _apply_album_upper_caps(album_groups, album_meta, results, cfg)
 
     # ── Live penalty ────────────────────────────────────────────────────
     for row in prepared:
         result = results.get(track_id(row))
-        if result is None or result.preserved or not is_protected_version(row):
+        if (
+            result is None
+            or result.preserved
+            or result.fallback_pending
+            or result.rating_origin == "user"
+            or not is_protected_version(row)
+        ):
             continue
         if version_kind(row) != "live":
             continue
@@ -2208,37 +3205,201 @@ def rate_library(
         if adjusted != result.stars:
             result.stars = adjusted
             result.demotion_reason = "LIVE_PENALTY"
-            result.tokens.append("LIVE_PENALTY")
+            _mark_final_token(result, "LIVE_PENALTY")
 
-    # ── Compilations ────────────────────────────────────────────────────
+    # ── Canonical studio results (used by C3/C4 inheritance) ────────────
     canonical_results: dict[tuple[str, str], RatingV2Result] = {}
     for row in prepared:
         key = album_key(row)
-        if album_meta[key]["is_compilation"]:
+        meta = album_meta[key]
+        if meta["is_compilation"]:
             continue
         result = results.get(track_id(row))
-        if result is None or result.preserved:
+        if result is None or result.fallback_pending:
+            continue
+        if not _is_non_version_recording(row):
             continue
         ckey = canonical_key(row)
         current = canonical_results.get(ckey)
-        if current is None or (result.stars, result.adjusted_score or 0) > (
+        if current is None or (
+            result.stars, result.adjusted_score or 0
+        ) > (
             current.stars,
             current.adjusted_score or 0,
         ):
             canonical_results[ckey] = result
 
+    # ── C4 missing-LB / low-coverage fallback chain ─────────────────────
+    _lastfm_by_artist: dict[str, list[float]] = defaultdict(list)
+    for row in prepared:
+        listeners = _as_int(_get(row, "lastfm_listeners"), 0)
+        if listeners > 0:
+            _lastfm_by_artist[
+                catalogue_artist(row, cfg).casefold()
+            ].append(float(listeners))
+    for values in _lastfm_by_artist.values():
+        values.sort()
+
+    for row in prepared:
+        result = results.get(track_id(row))
+        if result is None or not result.fallback_pending:
+            continue
+        origin = str(row.get("_v2_origin") or "legacy")
+        diagnostic = result.diagnostic or "NO_LB_DATA"
+        ckey = canonical_key(row)
+        canonical = canonical_results.get(ckey)
+        if canonical is result:
+            canonical = None
+        used = False
+
+        # 1. Canonical studio copy rating.
+        if (
+            canonical is not None
+            and not canonical.fallback_pending
+            and (canonical.stars > 0 or canonical.rating_origin == "user")
+        ):
+            result.stars = canonical.stars
+            result.base_star = canonical.base_star
+            result.catalogue_percentile = canonical.catalogue_percentile
+            result.album_percentile = canonical.album_percentile
+            result.adjusted_score = canonical.adjusted_score
+            result.album_strength = canonical.album_strength
+            result.album_tier = canonical.album_tier
+            result.age_adjusted_signal = canonical.age_adjusted_signal
+            result.age_cohort_median = canonical.age_cohort_median
+            result.age_cohort_label = canonical.age_cohort_label
+            result.single_confidence = canonical.single_confidence
+            result.single_confidence_class = canonical.single_confidence_class
+            result.route_stars = canonical.route_stars or canonical.stars
+            result.rating_origin = "inherit"
+            result.identity_link = canonical.track_id
+            result.coverage_ok = True
+            result.tokens = [diagnostic, "INHERIT_CANONICAL"]
+            used = True
+
+        # 2. Stored score, gated on stored_score_inputs when Last.fm is off.
+        if not used and _stored_score_allowed(row, cfg):
+            score = _stored_score_value(row)
+            if score is not None and score > 0:
+                normalized = score / 100.0 if score > 1.5 else score
+                normalized = max(0.0, min(1.0, normalized))
+                stars = min(3, base_curve_star(normalized, cfg))
+                result.stars = stars
+                result.base_star = stars
+                result.route_stars = stars
+                result.adjusted_score = normalized
+                result.rating_origin = "fallback"
+                result.coverage_ok = True
+                result.tokens = [
+                    "STORED_SCORE_FALLBACK",
+                    "FALLBACK_NO_LB_CAP3",
+                ]
+                used = True
+
+        # 3. Last.fm listener percentile, only while Last.fm is enabled.
+        if not used and _lastfm_enabled(cfg):
+            listeners = _as_int(_get(row, "lastfm_listeners"), 0)
+            if listeners > 0:
+                population = _lastfm_by_artist.get(
+                    catalogue_artist(row, cfg).casefold()
+                ) or []
+                if population:
+                    pct = percentile_rank(float(listeners), population)
+                    stars = min(3, base_curve_star(pct, cfg))
+                    result.stars = stars
+                    result.base_star = stars
+                    result.route_stars = stars
+                    result.adjusted_score = pct
+                    result.rating_origin = "fallback"
+                    result.coverage_ok = True
+                    result.tokens = [
+                        "FALLBACK_LASTFM",
+                        "FALLBACK_NO_LB_CAP3",
+                    ]
+                    used = True
+
+        # 4. Preserve only prior V2 ratings (and genuine user ratings).
+        if not used and origin == "v2":
+            result.stars = _as_int(_get(row, "stars"), 0)
+            result.base_star = result.stars
+            result.route_stars = result.stars
+            result.rating_origin = "v2"
+            result.preserved = True
+            result.tokens = [diagnostic, "PRESERVED_V2"]
+            used = True
+
+        # 5. No evidence: unrated 0★ (live albums keep the existing 1★ floor).
+        if not used:
+            if row.get("_v2_live_album_no_lb"):
+                result.stars = 1
+                result.base_star = 1
+                result.route_stars = 1
+                result.tokens = [
+                    diagnostic,
+                    "UNRATED_NO_LB",
+                    "LIVE_ALBUM_NO_LB_FLOOR",
+                ]
+            else:
+                result.stars = 0
+                result.base_star = 0
+                result.route_stars = 0
+                result.tokens = [diagnostic, "UNRATED_NO_LB"]
+            result.rating_origin = "fallback"
+            result.coverage_ok = True
+            result.preserved = False
+
+        result.fallback_pending = False
+        result.final_stars = int(result.stars or 0)
+        if result.rating_origin == "inherit":
+            result.tokens = [t for t in result.tokens if t != "INHERIT_CANONICAL"]
+            result.tokens.append("INHERIT_CANONICAL")
+
+    # ── Compilations and playlist albums ─────────────────────────────────
     for row in prepared:
         key = album_key(row)
         meta = album_meta[key]
         if not meta["is_compilation"]:
             continue
         result = results.get(track_id(row))
-        if result is None or result.preserved or not result.coverage_ok:
+        if (
+            result is None
+            or result.preserved
+            or result.fallback_pending
+            or result.rating_origin == "user"
+            or not result.coverage_ok
+        ):
             continue
-        if result.va_mode or result.single_artist_compilation:
+        if result.va_mode:
             continue
         ckey = canonical_key(row)
         canonical = canonical_results.get(ckey)
+
+        if meta["single_artist_compilation"]:
+            if (
+                canonical is not None
+                and cfg["compilations"].get("inherit_canonical_rating", True)
+            ):
+                result.stars = canonical.stars
+                result.base_star = canonical.base_star
+                result.catalogue_percentile = canonical.catalogue_percentile
+                result.album_percentile = canonical.album_percentile
+                result.adjusted_score = canonical.adjusted_score
+                result.album_strength = canonical.album_strength
+                result.album_tier = canonical.album_tier
+                result.age_adjusted_signal = canonical.age_adjusted_signal
+                result.age_cohort_median = canonical.age_cohort_median
+                result.age_cohort_label = canonical.age_cohort_label
+                result.single_confidence = canonical.single_confidence
+                result.single_confidence_class = canonical.single_confidence_class
+                result.route_stars = canonical.route_stars or canonical.stars
+                result.rating_origin = "inherit"
+                result.identity_link = canonical.track_id
+                result.tokens = ["COMPILATION_INHERIT", "INHERIT_CANONICAL"]
+            else:
+                if "COMPILATION_TRACK_ARTIST" not in result.tokens:
+                    result.tokens.insert(0, "COMPILATION_TRACK_ARTIST")
+            continue
+
         if meta["ranked"] and cfg["compilations"]["ranked_enabled"]:
             base_stars = canonical.stars if canonical is not None else result.stars
             cat = (
@@ -2250,9 +3411,11 @@ def rate_library(
                 promoted = min(5, base_stars + cfg["compilations"]["ranked_max_promotion"])
                 if promoted > base_stars:
                     result.stars = promoted
-                    result.tokens.append("RANKED_COMPILATION_PROMOTION")
+                    result.route_stars = promoted
+                    _mark_final_token(result, "RANKED_COMPILATION_PROMOTION")
         elif canonical is not None and cfg["compilations"]["inherit_canonical_rating"]:
             result.stars = canonical.stars
+            result.base_star = canonical.base_star
             result.catalogue_percentile = canonical.catalogue_percentile
             result.album_percentile = canonical.album_percentile
             result.adjusted_score = canonical.adjusted_score
@@ -2262,11 +3425,50 @@ def rate_library(
             result.age_cohort_median = canonical.age_cohort_median
             result.age_cohort_label = canonical.age_cohort_label
             result.single_confidence = canonical.single_confidence
-            result.tokens = ["COMPILATION_INHERIT"]
+            result.single_confidence_class = canonical.single_confidence_class
+            result.route_stars = canonical.route_stars or canonical.stars
+            result.rating_origin = "inherit"
+            result.identity_link = canonical.track_id
+            result.tokens = ["COMPILATION_INHERIT", "INHERIT_CANONICAL"]
         else:
-            # No canonical copy: rate the actual artist, but no album-standout
-            # route may have promoted it (route C is disabled for compilations).
-            result.tokens.append("COMPILATION_TRACK_ARTIST")
+            if "COMPILATION_TRACK_ARTIST" not in result.tokens:
+                result.tokens.insert(0, "COMPILATION_TRACK_ARTIST")
+
+    # C3 per-album 5★ guard for single-artist compilations that do not inherit.
+    for key, group in album_groups.items():
+        meta = album_meta[key]
+        if not meta.get("single_artist_compilation"):
+            continue
+        cap_core = int(meta.get("cap_core_count", meta["core_count"]))
+        max_fives = max(3, int(round(0.25 * cap_core)))
+        five_results = [
+            results[track_id(row)]
+            for row in group
+            if track_id(row) in results
+            and results[track_id(row)].stars == 5
+            and results[track_id(row)].rating_origin != "user"
+            and results[track_id(row)].rating_origin != "inherit"
+            and not results[track_id(row)].fallback_pending
+        ]
+        five_results.sort(
+            key=lambda result: (
+                float(result.catalogue_percentile or 0.0),
+                float(result.album_percentile or 0.0),
+                float(result.adjusted_score or 0.0),
+            ),
+            reverse=True,
+        )
+        for result in five_results[max_fives:]:
+            result.stars = 4
+            result.five_star_route = None
+            result.five_star_slot_rank = None
+            result.five_star_candidate = False
+            result.demotion_reason = "SINGLE_ARTIST_COMPILATION_5STAR_GUARD"
+            _mark_final_token(result, "UPPER_TIER_CAP")
+
+    # C8: caps run again AFTER fallback and inheritance so preserved,
+    # inherited or fallback stars cannot bypass the album ceiling.
+    _apply_album_upper_caps(album_groups, album_meta, results, cfg)
 
     # ── Live cap LAST ───────────────────────────────────────────────────
     # Compilation/canonical inheritance runs above this point, so a live 5★
@@ -2274,22 +3476,20 @@ def rate_library(
     # live ceiling after every other promotion/inheritance rule.
     for row in prepared:
         result = results.get(track_id(row))
-        if result is None or version_kind(row) != "live":
+        if (
+            result is None
+            or result.fallback_pending
+            or result.rating_origin == "user"
+            or version_kind(row) != "live"
+        ):
             continue
         live_cfg = cfg["live"]
         has_studio_counterpart = (
             primary_artist(row).casefold(),
             live_base_title(str(_get(row, "title") or "")),
         ) in studio_titles
-        # Same false-positive guard as the penalty loop: a bare "live" word in a
-        # studio title is not a rendition and must not be hard-capped.
         if not has_studio_counterpart and not has_explicit_live_marker(row):
             continue
-        # ⚠️ HARD CEILING, NOT A PENALTY. Every promotion/inheritance above has
-        # already run, so this is the final authority. LIVE_CANONICAL is
-        # explicitly NOT an escape hatch: a genuine live recording maxes out at
-        # ``live.max_stars`` (4). A catalogue-based override may not lift the
-        # final cap — that is what left confirmed live tracks at 5★.
         cap = int(live_cfg["max_stars"])
         specific_evidence = bool(
             str(_get(row, "recording_mbid") or "").strip()
@@ -2298,18 +3498,16 @@ def rate_library(
         )
         before_live = int(result.stars or 0)
         result.stars = max(1, min(before_live, cap))
-        if result.stars < before_live:
+        if result.stars != before_live:
             result.demotion_reason = "LIVE_CAP"
+            _mark_final_token(result, "LIVE_CAP_FINAL")
         if (
-            _is_strong_single(result.single_confidence)
+            _result_is_strong_single(result, row)
             and specific_evidence
             and result.stars < 4
         ):
-            # The HIGH-single floor survives the live cap; live can only deny
-            # the 5★ route, not collapse a verified single below 4★.
             result.stars = 4
-            result.tokens.append("HIGH_SINGLE_FLOOR")
-        result.tokens.append("LIVE_CAP_FINAL")
+            _mark_final_token(result, "HIGH_SINGLE_FLOOR")
 
     # ── Versioned renditions never outrank their canonical version ──────
     # A remix or a live recording may inherit evidence or fallback popularity,
@@ -2332,7 +3530,11 @@ def rate_library(
         if version_kind(row) not in ("remix", "live"):
             continue
         result = results.get(track_id(row))
-        if result is None:
+        if (
+            result is None
+            or result.fallback_pending
+            or result.rating_origin == "user"
+        ):
             continue
         canonical_stars = canonical_version_stars.get(_version_base_key(row))
         if canonical_stars and result.stars > canonical_stars:
@@ -2340,22 +3542,10 @@ def rate_library(
             result.demotion_reason = (
                 result.demotion_reason or "VERSION_CANONICAL_CAP"
             )
-            result.tokens.append("VERSION_CANONICAL_CAP")
+            _mark_final_token(result, "VERSION_CANONICAL_CAP")
             result.five_star_candidate = False
             result.five_star_route = None
             result.five_star_slot_rank = None
-
-    # ── Deep-cut 2★ (config) ────────────────────────────────────────────
-    for row in prepared:
-        result = results.get(track_id(row))
-        if result is not None:
-            apply_deep_cut_two_star(result, cfg)
-
-    # ── Short-track final clamp (config) ────────────────────────────────
-    for row in prepared:
-        result = results.get(track_id(row))
-        if result is not None:
-            apply_short_track_cap(result, row)
 
     # Duplicate canonical copies inherit the canonical row's final rating so
     # both library rows show the same song verdict. A preserved (user) rating
@@ -2363,7 +3553,13 @@ def rate_library(
     for duplicate_id, representative_id in duplicate_core_representatives.items():
         duplicate = results.get(duplicate_id)
         representative = results.get(representative_id)
-        if duplicate is None or representative is None or duplicate.preserved:
+        if (
+            duplicate is None
+            or representative is None
+            or duplicate.preserved
+            or duplicate.rating_origin == "user"
+            or representative.fallback_pending
+        ):
             continue
         duplicate.stars = representative.stars
         duplicate.base_star = representative.base_star
@@ -2379,12 +3575,39 @@ def rate_library(
         duplicate.upper_tier_rank = representative.upper_tier_rank
         duplicate.upper_tier_count = representative.upper_tier_count
         duplicate.upper_tier_max = representative.upper_tier_max
+        duplicate.route_stars = representative.route_stars
+        duplicate.rating_origin = representative.rating_origin
         duplicate.tokens = list(representative.tokens) + ["DUPLICATE_CANONICAL_COPY"]
         duplicate.demotion_reason = representative.demotion_reason
 
-    # Re-attach migration provenance AFTER every rule. The 4★/cap phases REPLACE
-    # ``tokens`` rather than appending, so a token added when the row was first
-    # recalculated would be lost. The flag lives on the row, so it survives.
+    # ── Deep-cut 2★ (config) ────────────────────────────────────────────
+    for row in prepared:
+        result = results.get(track_id(row))
+        if result is not None:
+            apply_deep_cut_two_star(result, cfg)
+
+    # ── Short-track final clamp (config) ────────────────────────────────
+    for row in prepared:
+        result = results.get(track_id(row))
+        if result is not None:
+            apply_short_track_cap(result, row)
+
+    # Re-attach migration provenance without becoming the final reason token.
+    # Classification/identity tokens must not become the final reason token:
+    # the last token describes the step that set the final stars.
+    for row in prepared:
+        result = results.get(track_id(row))
+        if result is None:
+            continue
+        identity_token = row.get("_v2_lb_identity_token")
+        if identity_token:
+            result.tokens = [t for t in result.tokens if t != identity_token]
+            result.tokens.insert(0, identity_token)
+        for annotation in ("LEGACY_FROZEN_MIGRATED", "LIVE_ALBUM_LOW_COVERAGE_RERATE"):
+            if annotation in result.tokens:
+                result.tokens = [t for t in result.tokens if t != annotation]
+                result.tokens.insert(0, annotation)
+
     for row in prepared:
         result = results.get(track_id(row))
         if (
@@ -2392,9 +3615,8 @@ def rate_library(
             and row.get("_v2_legacy_frozen")
             and not result.preserved
         ):
-            result.tokens.append("LEGACY_FROZEN_MIGRATED")
-            # Also surface it in the diagnostic summary so a PREVIEW run reports
-            # "N rows would be migrated" before anything is applied.
+            if "LEGACY_FROZEN_MIGRATED" not in result.tokens:
+                result.tokens.insert(0, "LEGACY_FROZEN_MIGRATED")
             if not result.diagnostic:
                 result.diagnostic = "LEGACY_FROZEN_MIGRATED"
 
@@ -2406,20 +3628,9 @@ def rate_library(
             and not result.preserved
             and "LIVE_ALBUM_LOW_COVERAGE_RERATE" not in result.tokens
         ):
-            result.tokens.append("LIVE_ALBUM_LOW_COVERAGE_RERATE")
+            result.tokens.insert(0, "LIVE_ALBUM_LOW_COVERAGE_RERATE")
 
     for result in results.values():
-        result.reason = _result_tokens(result)
-        if result.preserved and not result.reason:
-            result.reason = result.diagnostic or "PRESERVED"
-        # Every 5★ must be explainable from its route, not a blank cell.
-        # Conversely a row that was capped/demoted below 5★ must not keep a
-        # stale route claiming it is a 5★ (the comparison CSV read
-        # "5★ Route" on 171 four-star rows).
-        if int(result.stars or 0) == 5:
-            if not result.five_star_route:
-                result.five_star_route = _five_star_route(result)
-        else:
-            result.five_star_route = None
+        finalize_rating_result(result)
 
     return results

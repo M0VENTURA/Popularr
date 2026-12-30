@@ -2405,7 +2405,9 @@ def _apply_popularity_marking_bump(album_results: list[dict[str, Any]]) -> list[
             tr["popularity_marked"] = False
             continue
 
-        tr["single_confidence"] = "high"
+        # C7: popularity marking is corroboration, never a high-confidence
+        # single authority. Keep the detector's medium verdict; only record
+        # the corroborating source.
         try:
             sources = tr.get("single_sources") or []
             if isinstance(sources, str):
@@ -2418,7 +2420,7 @@ def _apply_popularity_marking_bump(album_results: list[dict[str, Any]]) -> list[
         sources = [s for s in sources if isinstance(s, dict) and str(s.get("source") or "") != "popularity_marked"]
         sources.append({"source": "popularity_marked", "matched": True, "confidence": 0.5})
         tr["single_sources"] = sources
-        log_scan_detail(f"[scan_runner] Popularity marking upgraded '{tr.get('title')}' to high-confidence single (artist top band)")
+        log_scan_detail(f"[scan_runner] Popularity marking corroborated medium single '{tr.get('title')}' (artist top band)")
 
     return album_results
 

@@ -201,13 +201,12 @@ class TestPlus44TitleTrackFullDetection:
             listenbrainz_listens=6,
         )
 
-    def test_discogs_match_confirms_title_track_high(self, monkeypatch):
-        # Discogs IS the authority here: with it matching, the title track is
-        # a confirmed single even though its blended score sits below the
-        # album median (LB near-zero drags it down).
+    def test_discogs_match_confirms_title_track_medium(self, monkeypatch):
+        # C7: Discogs-only evidence caps at medium; high requires exact
+        # MusicBrainz/chart/user evidence.
         result = self._run(monkeypatch, discogs_matched=True)
         assert result["is_single"] is True
-        assert result["confidence"] == "high"
+        assert result["confidence"] == "medium"
         assert "discogs_matched" in result["reasons"]
 
     def test_without_discogs_only_medium(self, monkeypatch):

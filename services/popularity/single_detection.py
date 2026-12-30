@@ -25,7 +25,8 @@ def detect_single(
     if not track_info.get("title") and not track_info.get("artist"):
         popularity = float(score_data.get("final_score", 0) or score_data.get("popularity", 0) or 0.0)
         if popularity > 85:
-            return {"is_single": True, "single_confidence": "high", "confidence": "high"}
+            # Popularity/score alone is a medium single signal under C7.
+            return {"is_single": True, "single_confidence": "medium", "confidence": "medium"}
         if popularity > 70:
             return {"is_single": True, "single_confidence": "medium", "confidence": "medium"}
         return {"is_single": False, "single_confidence": "low", "confidence": "low"}

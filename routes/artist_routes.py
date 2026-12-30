@@ -943,7 +943,16 @@ async def api_artist_popularity_report() -> Any:
         logger.debug("Playlist index refresh failed before the report", error=str(exc))
 
     try:
-        report = await asyncio.to_thread(build_popularity_report, artist=artist)
+        _review = request.args.get("review")
+        _only_review = str(
+            request.args.get("only_review_low_confidence") or ""
+        ).strip().casefold() in {"1", "true", "yes", "on"}
+        report = await asyncio.to_thread(
+            build_popularity_report,
+            artist=artist,
+            review=_review,
+            only_review_low_confidence=_only_review,
+        )
     except Exception as exc:
         logger.error("Popularity report failed", artist=artist, error=str(exc))
         return jsonify({"error": str(exc)}), 500

@@ -19,7 +19,12 @@ from sqlalchemy import bindparam, func, text, update
 from db.engine import db_session
 from db.models import Track
 from services.popularity.rating_v2.config import get_rating_v2_config
-from services.popularity.rating_v2.engine import RatingV2Result, rate_library, track_id
+from services.popularity.rating_v2.engine import (
+    RatingV2Result,
+    finalize_rating_result,
+    rate_library,
+    track_id,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -42,6 +47,17 @@ _TRACK_COLUMNS = (
     "rating_source",
     "rating_engine_version",
     "rating_input_hash",
+    "rating_origin",
+    "lb_signal_source",
+    "lb_identity_suspect",
+    "lb_identity_reason",
+    "album_class",
+    "v2_route_stars",
+    "v2_final_stars",
+    "stored_score_inputs",
+    "musicbrainz_workid",
+    "musicbrainz_artistid",
+    "tracktotal",
     "v2_stars",
     "single_release_date",
     "single_date_precision",
@@ -81,6 +97,10 @@ _TRACK_COLUMNS = (
     "track_number",
     "disc_number",
     "lastfm_listeners",
+    "lastfm_playcount",
+    "lastfm_playcount_available",
+    "lastfm_score",
+    "age_score",
     "popularity",
     "final_score",
     "raw_score",
@@ -110,6 +130,14 @@ _DIAGNOSTIC_KEYS = (
     "v2_upper_tier_max",
     "v2_coverage_ok",
     "v2_diagnostic",
+    "rating_origin",
+    "lb_signal_source",
+    "lb_identity_suspect",
+    "lb_identity_reason",
+    "album_class",
+    "v2_route_stars",
+    "v2_final_stars",
+    "stored_score_inputs",
     "rating_mode",
     "lb_sample_confidence",
     "shrunk_catalogue_percentile",
@@ -182,6 +210,17 @@ def _row_to_track(row: Any) -> dict[str, Any]:
         "rating_source": str(get("rating_source") or "").strip().casefold(),
         "rating_engine_version": get("rating_engine_version"),
         "rating_input_hash": str(get("rating_input_hash") or ""),
+        "rating_origin": str(get("rating_origin") or "").strip().casefold(),
+        "lb_signal_source": str(get("lb_signal_source") or "").strip().casefold(),
+        "lb_identity_suspect": bool(get("lb_identity_suspect", False)),
+        "lb_identity_reason": str(get("lb_identity_reason") or ""),
+        "album_class": str(get("album_class") or ""),
+        "v2_route_stars": get("v2_route_stars"),
+        "v2_final_stars": get("v2_final_stars"),
+        "stored_score_inputs": get("stored_score_inputs"),
+        "musicbrainz_workid": str(get("musicbrainz_workid") or ""),
+        "musicbrainz_artistid": str(get("musicbrainz_artistid") or ""),
+        "tracktotal": str(get("tracktotal") or ""),
         "v2_stars": get("v2_stars"),
         "single_release_date": str(get("single_release_date") or ""),
         "single_date_precision": str(get("single_date_precision") or ""),
@@ -216,6 +255,12 @@ def _row_to_track(row: Any) -> dict[str, Any]:
         "track_number": get("track_number"),
         "disc_number": get("disc_number"),
         "lastfm_listeners": int(get("lastfm_listeners", 0) or 0),
+        "lastfm_playcount": int(get("lastfm_playcount", 0) or 0),
+        "lastfm_playcount_available": bool(
+            get("lastfm_playcount_available", True)
+        ),
+        "lastfm_score": get("lastfm_score"),
+        "age_score": get("age_score"),
         "popularity": get("popularity"),
         "final_score": get("final_score"),
         "raw_score": get("raw_score"),
@@ -290,6 +335,50 @@ def load_rating_v2_rows(
     with db_session() as session:
         rows = session.execute(text(sql), params).fetchall() or []
     tracks = [_row_to_track(row) for row in rows]
+    # MusicBrainz's own release track count is the authoritative cap size for
+    # a partial local album. It is optional: a test/partial DB without the
+    # cache table simply falls back to local core count.
+    try:
+        from sqlalchemy import inspect as _sa_inspect
+        from db.engine import get_engine
+
+        _table_names = set(_sa_inspect(get_engine()).get_table_names())
+        _release_ids = sorted({
+            str(track.get("musicbrainz_albumid") or "").strip()
+            for track in tracks
+            if str(track.get("musicbrainz_albumid") or "").strip()
+        })
+        _has_release_columns = False
+        if "musicbrainz_releases" in _table_names:
+            _release_columns = {
+                col["name"]
+                for col in _sa_inspect(get_engine()).get_columns(
+                    "musicbrainz_releases"
+                )
+            }
+            _has_release_columns = {
+                "release_id", "total_tracks"
+            } <= _release_columns
+        if _release_ids and _has_release_columns:
+            with db_session() as session:
+                release_rows = session.execute(
+                    text(
+                        "SELECT release_id, total_tracks FROM musicbrainz_releases "
+                        "WHERE release_id IN :ids"
+                    ).bindparams(bindparam("ids", expanding=True)),
+                    {"ids": _release_ids},
+                ).fetchall() or []
+            totals = {
+                str(row[0] or "").strip().casefold(): int(row[1] or 0)
+                for row in release_rows
+                if int(row[1] or 0) > 0
+            }
+            for track in tracks:
+                release_id = str(track.get("musicbrainz_albumid") or "").strip().casefold()
+                if release_id and totals.get(release_id):
+                    track["mb_release_total_tracks"] = totals[release_id]
+    except Exception as exc:
+        logger.debug("MusicBrainz release track-count lookup unavailable", error=str(exc))
     _enrich_single_dates(tracks)
     return tracks
 
@@ -583,6 +672,84 @@ def _resume_computed_at(state_key: str) -> datetime | None:
     return None
 
 
+def _row_is_manual_user_rating(row: dict[str, Any]) -> bool:
+    if bool(row.get("rating_manual")):
+        return True
+    source = str(row.get("rating_source") or "").strip().casefold()
+    if source == "user":
+        return True
+    return str(row.get("single_confidence") or "").strip().casefold() == "user"
+
+
+def _row_previous_rating_origin(row: dict[str, Any]) -> str:
+    if _row_is_manual_user_rating(row):
+        return "user"
+    explicit = str(row.get("rating_origin") or "").strip().casefold()
+    if explicit in {"v2", "legacy", "fallback", "inherit"}:
+        return explicit
+    source = str(row.get("rating_source") or "").strip().casefold()
+    if source in {"popularr_v2", "popularr_v2_engine", "v2"}:
+        return "v2"
+    try:
+        if int(row.get("rating_engine_version") or 0) == 2:
+            return "v2"
+    except (TypeError, ValueError):
+        pass
+    return "legacy"
+
+
+def _confidence_gate_override_requested(
+    cfg: dict[str, Any], migration_override: bool | None
+) -> bool:
+    if migration_override is not None:
+        return bool(migration_override)
+    if bool(cfg.get("migration_override")) or bool(
+        cfg.get("rating_migration_override")
+    ):
+        return True
+    if bool((cfg.get("confidence_gate") or {}).get("override")):
+        return True
+    if bool((cfg.get("apply") or {}).get("bypass_confidence_gate")):
+        return True
+    return bool(cfg.get("bypass_confidence_gate"))
+
+
+def _c9_gate_applies(row: dict[str, Any], result: RatingV2Result) -> bool:
+    """C9 low-confidence migration gate.
+
+    Legacy → V2 and V2 → V2 changes of |Δ| ≥ 2 are gated when the single is
+    low-confidence and coverage is below 85%.
+    """
+    previous = int(row.get("stars") or 0)
+    proposed = int(result.stars or 0)
+    if previous <= 0 or abs(proposed - previous) < 2:
+        return False
+    previous_origin = _row_previous_rating_origin(row)
+    if previous_origin not in {"legacy", "v2", "fallback", "inherit"}:
+        return False
+    new_origin = str(result.rating_origin or "v2").strip().casefold()
+    if new_origin not in {"v2", "fallback", "inherit"}:
+        return False
+    cls = str(
+        result.single_confidence_class
+        or row.get("single_confidence_class")
+        or ""
+    ).strip().upper()
+    if cls:
+        single_low = cls in {"LOW", "NONE", "UNVERIFIED"}
+    else:
+        single_low = (
+            str(row.get("single_confidence") or "low").strip().casefold()
+            == "low"
+        )
+    if not single_low:
+        return False
+    coverage = result.coverage_fraction
+    if coverage is None:
+        coverage = 1.0 if result.coverage_ok else 0.0
+    return float(coverage) < 0.85
+
+
 def _diagnostic_values(result: RatingV2Result, computed_at: datetime) -> dict[str, Any]:
     values = result.as_dict()
     values["v2_computed_at"] = computed_at
@@ -762,13 +929,24 @@ def apply_v2_stars(
         # A provisional row whose stars happen to be unchanged still needs
         # stars_reconciled flipped to TRUE; otherwise the skip gate forces it
         # through every later scan forever.
-        return bool(reconciled) and _reconciled_false(row.get("stars_reconciled"))
+        if bool(reconciled) and _reconciled_false(row.get("stars_reconciled")):
+            return True
+        # Legacy provenance must be rewritten after the C4 migration even
+        # when the computed stars happen to match the old value.
+        if (
+            str(row.get("rating_origin") or "").strip().casefold() == "legacy"
+            and str(result.rating_origin or "").strip().casefold() != "legacy"
+        ):
+            return True
+        return False
 
     changed_ids = [
         track_id(row)
         for row in rows
         if track_id(row) in results
         and _needs_reconcile(row, results[track_id(row)])
+        and not _row_is_manual_user_rating(row)
+        and results[track_id(row)].rating_origin != "user"
     ]
     if not changed_ids:
         return {"stars": 0, "files": 0, "file_failures": 0, "navidrome": 0,
@@ -776,11 +954,23 @@ def apply_v2_stars(
 
     _now = datetime.now()
     _migration_id = migration_id or f"v2-{_now.strftime('%Y%m%d%H%M%S')}"
-    _before_by_id = {track_id(row): int(row.get("stars") or 0) for row in rows}
+    _rows_by_id = {track_id(row): row for row in rows}
+    _before_by_id = {
+        track_id(row): int(row.get("stars") or 0) for row in rows
+    }
     params = [
         {
             "b_id": rid,
             "stars": int(results[rid].stars),
+            "final": int(
+                results[rid].final_stars
+                if results[rid].final_stars is not None
+                else results[rid].stars
+            ),
+            "origin": (
+                results[rid].rating_origin
+                or _row_previous_rating_origin(_rows_by_id.get(rid, {}))
+            ),
             "prev": _before_by_id.get(rid, 0),
             "now": _now,
             "mid": _migration_id,
@@ -793,6 +983,9 @@ def apply_v2_stars(
         .where(Track.__table__.c.id == bindparam("b_id"))
         .values(
             stars=bindparam("stars"),
+            v2_stars=bindparam("stars"),
+            v2_final_stars=bindparam("final"),
+            rating_origin=bindparam("origin"),
             stars_reconciled=bindparam("reconciled"),
             # Explicit provenance: an engine rating is never a user override.
             rating_source="popularr_v2",
@@ -970,6 +1163,7 @@ def run_rating_v2(
     persist_diagnostics: bool | None = None,
     quiet: bool = False,
     reconciled: bool = True,
+    migration_override: bool | None = None,
 ) -> dict[str, Any]:
     """Load, rate, write the preview snapshot or apply ratings.
 
@@ -1156,7 +1350,8 @@ def run_rating_v2(
     # and comparison CSV show raw proposals that Apply will immediately hold
     # (the previous run showed 882 deltas while 857 were REVIEW_LOW_CONFIDENCE).
     confidence_held = 0
-    if scoped_results:
+    _gate_override = _confidence_gate_override_requested(cfg, migration_override)
+    if scoped_results and not _gate_override:
         try:
             from services.popularity.rating_v2.evidence import (
                 confidence_gate,
@@ -1166,34 +1361,42 @@ def run_rating_v2(
             _rows_by_id = {track_id(row): row for row in rows}
             for _rid, _result in scoped_results.items():
                 _row = _rows_by_id.get(_rid)
-                if _row is None or _result.preserved:
+                if (
+                    _row is None
+                    or _result.preserved
+                    or _result.rating_origin == "user"
+                    or _row_is_manual_user_rating(_row)
+                ):
                     continue
                 _previous = int(_row.get("stars") or 0)
                 if _previous <= 0:
                     continue
                 _result.pre_gate_stars = int(_result.stars)
                 _material = material_evidence_change(_row, _result)
-                _new, _reason = confidence_gate(
-                    _previous,
-                    int(_result.stars),
-                    _result.rating_confidence,
-                    _material,
-                    cfg,
-                )
+                if _c9_gate_applies(_row, _result):
+                    _new, _reason = _previous, "REVIEW_LOW_CONFIDENCE"
+                else:
+                    _new, _reason = confidence_gate(
+                        _previous,
+                        int(_result.stars),
+                        _result.rating_confidence,
+                        _material,
+                        cfg,
+                    )
                 if _reason:
                     _result.stars = _new
                     _result.demotion_reason = _reason
-                    if _reason not in _result.tokens:
-                        _result.tokens.append(_reason)
+                    _result.tokens = [
+                        token for token in _result.tokens if token != _reason
+                    ]
+                    _result.tokens.append(_reason)
                     if _new < 5:
                         _result.five_star_route = None
                         _result.five_star_slot_rank = None
                         _result.five_star_candidate = False
                     elif not _result.five_star_route:
-                        # The engine proposed a lower star and cleared its route;
-                        # the gate restored the previous 5★. Name WHY the row is
-                        # still 5★ instead of leaving the comparison CSV blank.
                         _result.five_star_route = f"PRESERVED_{_reason}"
+                    finalize_rating_result(_result)
                     confidence_held += 1
         except Exception as _gate_exc:  # pragma: no cover - defensive
             logger.warning("Rating confidence gate failed", error=str(_gate_exc))

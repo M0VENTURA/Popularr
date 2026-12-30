@@ -291,6 +291,18 @@ class Track(Base):
     v2_coverage_ok: Mapped[bool | None] = mapped_column(Boolean)
     v2_diagnostic: Mapped[str | None] = mapped_column(String(32))
     v2_computed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    rating_origin: Mapped[str | None] = mapped_column(String(32))
+    lb_signal_source: Mapped[str | None] = mapped_column(String(32))
+    lb_identity_suspect: Mapped[bool | None] = mapped_column(
+        Boolean, server_default=text("FALSE")
+    )
+    lb_identity_reason: Mapped[str | None] = mapped_column(String(128))
+    album_class: Mapped[str | None] = mapped_column(String(32))
+    v2_route_stars: Mapped[int | None] = mapped_column(Integer)
+    v2_final_stars: Mapped[int | None] = mapped_column(Integer)
+    stored_score_inputs: Mapped[list[str] | None] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite")
+    )
     # SPEC §1.2 / §9 identity and §12 single dimensions
     canonical_song_id: Mapped[str | None] = mapped_column(String)
     recording_id: Mapped[str | None] = mapped_column(String)

@@ -60,17 +60,17 @@ class TestPopularityStandoutConfirmsSingle:
             z_standout=True,
         ) == "none"
 
-    def test_standout_with_weak_source_is_high(self):
-        # District 9 case: a track with one medium source (Last.fm
-        # confirmation) is BOLSTERED to high when its z-score hits the
-        # standout range.
-        assert _final(
+    def test_standout_with_weak_source_is_not_high(self):
+        # C7: a popularity standout with one weak source is not a high
+        # single-confidence authority.
+        result = _final(
             album_z=1.8,
             artist_z=0.88,
             high_sources=0,
             medium_sources=1,
             z_standout=True,
-        ) == "high"
+        )
+        assert result != "high"
 
     def test_standout_with_metadata_confirmation_is_high(self):
         assert _final(
@@ -278,12 +278,11 @@ class TestAlbumLocalCompositeZ:
         assert result["is_single"] is True, result["reasons"]
         assert result["confidence"] == "medium", result["reasons"]
 
-    def test_album_standout_still_promoted(self, monkeypatch):
-        # "Slit Wrist Theory": the genuine intra-album standout (119k vs ~40k
-        # listeners) keeps its composite z ~2.1 → z_standout + Last.fm → high.
+    def test_album_standout_stays_medium(self, monkeypatch):
+        # C7: Last.fm + popularity standout remains a medium-confidence single.
         result = self._detect(monkeypatch, lastfm_listeners=119490, listenbrainz_listens=178820)
         decision = result["decision"]
         assert decision["z_composite"] > 1.5, decision
         assert decision["z_standout"] is True, result["reasons"]
         assert result["is_single"] is True, result["reasons"]
-        assert result["confidence"] == "high"
+        assert result["confidence"] == "medium"

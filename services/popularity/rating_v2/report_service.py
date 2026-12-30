@@ -39,6 +39,14 @@ _COLUMNS = (
     "v2_five_star_route",
     "v2_reason",
     "v2_diagnostic",
+    "v2_route_stars",
+    "v2_final_stars",
+    "rating_origin",
+    "lb_signal_source",
+    "lb_identity_suspect",
+    "lb_identity_reason",
+    "album_class",
+    "stored_score_inputs",
     "listenbrainz_listens",
     "listenbrainz_users",
 )
@@ -150,6 +158,8 @@ def build_rating_v2_comparison_csv(
     *,
     artist: str | None = None,
     album: str | None = None,
+    held_only: bool = False,
+    only_review_low_confidence: bool = False,
 ) -> str:
     snapshot_rows = load_preview_snapshot()
     if snapshot_rows is not None:
@@ -165,6 +175,10 @@ def build_rating_v2_comparison_csv(
         if album:
             where.append("album = :album")
             params["album"] = album
+        if held_only or only_review_low_confidence:
+            where.append(
+                "UPPER(COALESCE(v2_demotion_reason, '')) = 'REVIEW_LOW_CONFIDENCE'"
+            )
         sql = (
             "SELECT " + ", ".join(_DB_COLUMNS) + " FROM tracks WHERE "
             + " AND ".join(where)
@@ -172,6 +186,20 @@ def build_rating_v2_comparison_csv(
         )
         with db_session() as session:
             rows = session.execute(text(sql), params).fetchall() or []
+        if held_only or only_review_low_confidence:
+            rows = [
+                row for row in rows
+                if str(
+                    (row._mapping if hasattr(row, "_mapping") else row).get("v2_demotion_reason")
+                    or ""
+                ).upper() == "REVIEW_LOW_CONFIDENCE"
+            ]
+    if (held_only or only_review_low_confidence) and snapshot_rows is not None:
+        rows = [
+            row for row in rows
+            if str(row.get("v2_demotion_reason") or "").upper()
+            == "REVIEW_LOW_CONFIDENCE"
+        ]
 
     buffer = io.StringIO()
     writer = csv.writer(buffer)
@@ -204,6 +232,14 @@ def build_rating_v2_comparison_csv(
         "Diagnostic",
         "LB Listens",
         "LB Users",
+        "v2_route_stars",
+        "v2_final_stars",
+        "rating_origin",
+        "lb_signal_source",
+        "lb_identity_suspect",
+        "lb_identity_reason",
+        "album_class",
+        "stored_score_inputs",
     ])
     for row in rows:
         if isinstance(row, dict):
@@ -250,6 +286,18 @@ def build_rating_v2_comparison_csv(
             get_value("v2_diagnostic") or "",
             get_value("listenbrainz_listens") or 0,
             get_value("listenbrainz_users") or 0,
+            get_value("v2_route_stars") if get_value("v2_route_stars") is not None else "",
+            get_value("v2_final_stars") if get_value("v2_final_stars") is not None else "",
+            get_value("rating_origin") or "",
+            get_value("lb_signal_source") or "",
+            (
+                "yes"
+                if get_value("lb_identity_suspect")
+                else ""
+            ),
+            get_value("lb_identity_reason") or "",
+            get_value("album_class") or "",
+            _list_cell(get_value("stored_score_inputs")),
         ])
     return buffer.getvalue()
 
@@ -266,3 +314,21 @@ def _num(value: Any) -> str:
         return f"{float(value):.4f}"
     except (TypeError, ValueError):
         return ""
+
+
+def _list_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        text_value = value.strip()
+        if not text_value or text_value in ("[]", "null", "None"):
+            return ""
+        try:
+            value = json.loads(text_value)
+        except Exception:
+            return text_value
+    if isinstance(value, (list, tuple, set)):
+        return "; ".join(
+            str(item).strip() for item in value if str(item or "").strip()
+        )
+    return str(value)

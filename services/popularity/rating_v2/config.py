@@ -224,7 +224,14 @@ DEFAULT_RATING_V2_CONFIG: dict[str, Any] = {
             r"\btriple\s*j\b.*\bhottest\s*100\b",
             r"\bhottest\s*100\b",
         ],
+        "playlist_album_patterns": [
+            r"^spotify\b",
+            r"release\s+radar",
+            r"discover\s+weekly",
+        ],
     },
+    "migration_override": False,
+    "lastfm_enabled": None,
     # Legacy/automatic freezes are NOT genuine user choices (and neither is a
     # rating that merely exists in a file/Navidrome). They are migrated by
     # default; genuine user ratings (``rating_source == "user"``) are still
@@ -707,7 +714,23 @@ def get_rating_v2_config(config: dict | None = None) -> dict[str, Any]:
     if isinstance(patterns, str):
         patterns = [patterns]
     comp["ranked_title_patterns"] = [str(p) for p in patterns if str(p).strip()]
+    playlist = (
+        comp.get("playlist_album_patterns")
+        if comp.get("playlist_album_patterns") is not None
+        else DEFAULT_RATING_V2_CONFIG["compilations"]["playlist_album_patterns"]
+    )
+    if isinstance(playlist, str):
+        playlist = [playlist]
+    comp["playlist_album_patterns"] = [
+        str(p) for p in playlist if str(p).strip()
+    ]
     cfg["compilations"] = comp
+
+    cfg["migration_override"] = _flag(cfg.get("migration_override"), False)
+    if "lastfm_enabled" in cfg and cfg.get("lastfm_enabled") is not None:
+        cfg["lastfm_enabled"] = _flag(cfg.get("lastfm_enabled"), False)
+    else:
+        cfg["lastfm_enabled"] = None
 
     legacy = cfg.get("legacy_frozen") if isinstance(cfg.get("legacy_frozen"), dict) else {}
     legacy["migrate"] = _flag(legacy.get("migrate"), True)

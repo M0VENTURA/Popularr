@@ -87,18 +87,20 @@ class TestRatingManualSource:
         ]
         result = rate_library(rows, _cfg())["u"]
         assert result.preserved
-        assert result.reason == "USER_MANUAL_RATING"
+        assert "USER_MANUAL_RATING" in result.reason
+        assert "PRESERVED_USER" in result.tokens
 
-    def test_a_bare_rating_manual_flag_is_not_enough(self):
-        """The old import inferred ``rating_manual`` from a file rating — which is
-        not provenance. Only ``rating_source='user'`` exempts a row."""
+    def test_a_rating_manual_flag_preserves_the_row(self):
+        """C4 makes the explicit ``rating_manual`` flag authoritative."""
         rows = [
             _row("m", popularity_frozen=True, rating_manual=True, stars=5,
                  listens=100_000, users=10_000),
             _row("n", listens=1_000, users=100),
         ]
         result = rate_library(rows, _cfg())["m"]
-        assert not result.preserved
+        assert result.preserved
+        assert result.stars == 5
+        assert result.rating_origin == "user"
 
     def test_engine_treats_a_flagless_freeze_as_legacy(self):
         rows = [
@@ -108,7 +110,8 @@ class TestRatingManualSource:
         ]
         result = rate_library(rows, _cfg(legacy_frozen={"migrate": False}))["l"]
         assert result.preserved
-        assert result.reason == "LEGACY_OVERRIDE"
+        assert "LEGACY_OVERRIDE" in result.reason
+        assert "PRESERVED_LEGACY" in result.tokens
 
     def test_default_migrates_a_legacy_freeze(self):
         """A file/Navidrome rating is not a user choice; V2 replaces it."""
