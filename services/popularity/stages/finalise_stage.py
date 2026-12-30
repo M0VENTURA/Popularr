@@ -4267,42 +4267,6 @@ def _sync_essential_playlist(
                 required=_ESSENTIAL_MIN_TRACKS,
             )
 
-    if len(winners) < _ESSENTIAL_MIN_TRACKS:
-        if dry_run:
-            return False
-        # ⚠️⚠️ DO NOT DELETE ON A FETCH THAT SIMPLY FAILED.
-        #
-        # ``winners`` is POST-filter, so an empty/partial ``rows`` set looks
-        # identical to "this artist genuinely dropped below the minimum": a DB
-        # hiccup, a ``final_score IS NULL`` during a partial run, or a run that
-        # only visited some of the artist's albums would all delete a healthy
-        # playlist. Deleting is the one destructive action here, so it requires
-        # positive evidence that the library was actually read.
-        #
-        # ``_essential_fetch_was_complete`` is that evidence: the source query
-        # succeeded AND returned at least one row for this artist. When it did
-        # not, the playlist is LEFT ALONE and the skip is logged.
-        if not _essential_fetch_was_complete:
-            logger.warning(
-                "Essential collection kept — the artist's tracks could not be "
-                "read completely this pass, so the shortfall is not trusted",
-                artist=artist,
-                playlist=playlist_name,
-                winners=len(winners),
-                required=_ESSENTIAL_MIN_TRACKS,
-                fetched=len(rows),
-            )
-            return False
-        logger.info(
-            "Deleting Essential Collection — below the minimum on a complete read",
-            artist=artist,
-            playlist=playlist_name,
-            winners=len(winners),
-            required=_ESSENTIAL_MIN_TRACKS,
-        )
-        _delete_playlist_from_navidrome(playlist_name)
-        return False
-
     # ⭐ STEP 5 — STAR TIER first, then POPULARITY inside each tier.
     #
     # 5★ tracks lead, then 4★, and WITHIN each tier the order is listener reach
@@ -4372,6 +4336,57 @@ def _sync_essential_playlist(
         )
     winners = [row for row in winners if int(row.get("stars") or 0) >= min_stars]
     winners = winners[:max_tracks]
+
+    # The minimum is a count of the FINAL playlist members. Checking before
+    # the star floor / cap let a short list through (e.g. 4★ featured rows
+    # under a Rating V2 5★ floor), creating a playlist under the 12-track
+    # minimum that the next pass then removed. Only an EXISTING playlist is
+    # deleted when the final count drops below the floor.
+    if len(winners) < _ESSENTIAL_MIN_TRACKS:
+        if dry_run:
+            return False
+        # ⚠️⚠️ DO NOT DELETE ON A FETCH THAT SIMPLY FAILED.
+        #
+        # ``winners`` is POST-filter, so an empty/partial ``rows`` set looks
+        # identical to "this artist genuinely dropped below the minimum": a DB
+        # hiccup, a ``final_score IS NULL`` during a partial run, or a run that
+        # only visited some of the artist's albums would all delete a healthy
+        # playlist. Deleting is the one destructive action here, so it requires
+        # positive evidence that the library was actually read.
+        #
+        # ``_essential_fetch_was_complete`` is that evidence: the source query
+        # succeeded AND returned at least one row for this artist. When it did
+        # not, the playlist is LEFT ALONE and the skip is logged.
+        if not _essential_fetch_was_complete:
+            logger.warning(
+                "Essential collection kept — the artist's tracks could not be "
+                "read completely this pass, so the shortfall is not trusted",
+                artist=artist,
+                playlist=playlist_name,
+                winners=len(winners),
+                required=_ESSENTIAL_MIN_TRACKS,
+                fetched=len(rows),
+            )
+            return False
+        _deleted = _delete_playlist_from_navidrome(playlist_name)
+        if _deleted:
+            logger.info(
+                "Deleting Essential Collection — below the minimum on a complete read",
+                artist=artist,
+                playlist=playlist_name,
+                winners=len(winners),
+                required=_ESSENTIAL_MIN_TRACKS,
+            )
+        else:
+            logger.debug(
+                "Essential collection not built — below the minimum and no "
+                "existing playlist to remove",
+                artist=artist,
+                playlist=playlist_name,
+                winners=len(winners),
+                required=_ESSENTIAL_MIN_TRACKS,
+            )
+        return False
 
     # ⭐ NO ROTATION BY DEFAULT — the order IS this playlist's information.
     #
