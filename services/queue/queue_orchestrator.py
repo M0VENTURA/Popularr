@@ -129,6 +129,12 @@ MAINTENANCE_CANDIDATES: tuple[MaintenanceCandidate, ...] = (
         "services.queue.queue_cleanup_service",
         "cleanup_stuck_items",
     ),
+    # Queue rows whose track already landed on the target album should settle
+    # immediately instead of waiting for their next weekly retry/backoff slot.
+    MaintenanceCandidate(
+        "services.downloads.library_copy_service",
+        "reconcile_queue_items_in_target_album",
+    ),
     MaintenanceCandidate(
         "services.downloads.cleanup_engine_service",
         "cleanup_stale_downloads",

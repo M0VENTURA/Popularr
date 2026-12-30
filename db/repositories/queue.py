@@ -643,6 +643,29 @@ def get_ready_for_processing(limit: int = 100) -> list[dict[str, Any]]:
         return []
 
 
+def get_queue_items_for_library_reconcile(limit: int = 500) -> list[dict[str, Any]]:
+    """Queue rows that still need their target-album library check."""
+    try:
+        with db_session() as session:
+            result = session.execute(
+                text("""
+                    SELECT *
+                    FROM download_queue
+                    WHERE file_path IS NULL
+                      AND COALESCE(music_file_path, '') = ''
+                      AND status IN ('queued', 'backed_off', 'pending_release')
+                      AND LOWER(COALESCE(source, '')) NOT IN ('local', 'discovered')
+                    ORDER BY updated_at ASC, id ASC
+                    LIMIT :limit
+                """),
+                {"limit": max(1, int(limit))},
+            )
+            return [dict(r._mapping) for r in result.fetchall()]
+    except Exception as e:
+        logger.error("Failed to get queue items for library reconcile", error=str(e))
+        return []
+
+
 def count_ready_for_processing() -> int:
     """How many rows ``get_ready_for_processing`` could return right now."""
     try:

@@ -156,13 +156,55 @@ class TestLibraryCopy:
         assert name.startswith("5. Coldplay - Yellow")
         assert name.endswith(".mp3")
 
-    def test_a_track_already_on_the_target_album_is_not_copied(self, tmp_path):
+    def test_a_track_already_on_the_target_album_settles_instead_of_searching(self, tmp_path):
         _seed_track(tmp_path, album=_ALBUM)
         item = _item()
         _insert_queue_row(item)
 
-        assert lcs.try_library_copy(item) is None
+        result = lcs.try_library_copy(item)
+
+        assert result is not None
+        assert result["success"] is True
+        assert result["source"] == "already_in_library"
+        assert result["status"] == "in_collection"
+        row = _queue_row()
+        assert row["status"] == "in_collection"
+        assert row["failure_reason"] == "Already in library"
+        assert row["next_retry_at"] is None
+        assert not (tmp_path / "downloads").exists(), "nothing needed copying"
+
+    def test_a_target_album_match_settles_without_an_expected_duration(self, tmp_path):
+        _seed_track(tmp_path, album=_ALBUM)
+        item = _item(duration=None)
+        _insert_queue_row(item)
+
+        result = lcs.try_library_copy(item)
+
+        assert result is not None
+        assert result["source"] == "already_in_library"
+        assert _queue_row()["status"] == "in_collection"
+
+    def test_the_replaced_track_does_not_settle_its_redownload(self, tmp_path):
+        track_id = f"lib-Yellow-{_ALBUM}"
+        _seed_track(tmp_path, album=_ALBUM)
+        item = _item(replace_track_id=track_id)
+        _insert_queue_row(item)
+
+        result = lcs.try_library_copy(item)
+
+        assert result is None
         assert _queue_row()["status"] == "searching"
+
+    def test_reconcile_sweep_settles_a_parked_in_collection_row(self, tmp_path, monkeypatch):
+        _seed_track(tmp_path, album=_ALBUM)
+        item = _item(status="backed_off")
+        _insert_queue_row(item)
+        monkeypatch.setattr(lcs, "_last_reconcile_at", 0.0)
+
+        result = lcs.reconcile_queue_items_in_target_album(force=True)
+
+        assert result["settled"] == 1
+        assert _queue_row()["status"] == "in_collection"
 
     def test_an_unknown_track_is_not_copied(self, tmp_path):
         _seed_track(tmp_path)
@@ -269,6 +311,27 @@ class TestProcessorShortCircuit:
         assert result["source"] == "library_copy"
         assert called == [], "Soulseek must not be required for a library copy"
         assert _queue_row()["status"] == "downloading"
+
+    def test_an_owned_target_album_short_circuits_before_soulseek(
+        self, tmp_path, monkeypatch
+    ):
+        _seed_track(tmp_path, album=_ALBUM)
+        item = _item(status="backed_off")
+        _insert_queue_row(item)
+
+        called: list[str] = []
+        monkeypatch.setattr(
+            qps, "get_slskd_client",
+            lambda: called.append("slskd") or None,
+        )
+
+        result = qps.process_queue_item(dict(item))
+
+        assert result["success"] is True
+        assert result["source"] == "already_in_library"
+        assert result["status"] == "in_collection"
+        assert _queue_row()["status"] == "in_collection"
+        assert called == []
 
     def test_without_a_copy_it_falls_through_to_soulseek(self, tmp_path, monkeypatch):
         item = _item(title="Not In Library")

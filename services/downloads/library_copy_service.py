@@ -17,8 +17,10 @@ The copy is only taken when it would have been accepted as a download:
   is not the requested recording;
 * a candidate on the TARGET album is skipped: the track is already there.
 
-Returns ``None`` whenever nothing qualifies, so the caller falls through to the
-normal Soulseek search.
+Returns ``None`` whenever no owned copy on another album qualifies and the
+track is not already on its target album, so the caller falls through to the
+normal Soulseek search. A track already on the target album is settled as
+``in_collection`` instead.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import time
 from typing import Any
 
 import structlog
@@ -33,6 +36,7 @@ from sqlalchemy import text
 
 from db.engine import db_session
 from helpers.normalization_service import (
+    normalize_album,
     normalize_artist,
     normalize_title_for_lookup,
     queue_duration_seconds,
@@ -128,7 +132,9 @@ def _file_duration_seconds(file_path: str, db_duration: Any) -> float | None:
     return track_duration_seconds(db_duration)
 
 
-def _candidate_rows(item: dict[str, Any]) -> list[dict[str, Any]]:
+def _candidate_rows(
+    item: dict[str, Any], *, resolve_aliases: bool = True
+) -> list[dict[str, Any]]:
     """Library rows whose TRACK ARTIST + TITLE identify this queue item."""
     raw_artist = str(item.get("artist") or "")
     artist = normalize_artist(raw_artist)
@@ -137,17 +143,18 @@ def _candidate_rows(item: dict[str, Any]) -> list[dict[str, Any]]:
         return []
 
     artist_names = [raw_artist]
-    try:
-        from services.metadata.artist_alias_service import get_artist_match_names
+    if resolve_aliases:
+        try:
+            from services.metadata.artist_alias_service import get_artist_match_names
 
-        artist_names = get_artist_match_names(
-            raw_artist,
-            include_musicbrainz=True,
-            allow_network=True,
-            require_known_mbid=True,
-        ) or [raw_artist]
-    except Exception:
-        artist_names = [raw_artist]
+            artist_names = get_artist_match_names(
+                raw_artist,
+                include_musicbrainz=True,
+                allow_network=True,
+                require_known_mbid=True,
+            ) or [raw_artist]
+        except Exception:
+            artist_names = [raw_artist]
     artist_norms = [
         name
         for name in dict.fromkeys(
@@ -217,12 +224,140 @@ def _remember_rejected(queue_id: Any, file_path: str, reason: str) -> None:
         )
 
 
+def _settle_if_in_target_album(
+    item: dict[str, Any],
+    candidates: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Mark *item* delivered when the track is already on its TARGET album.
+
+    A track owned on ANOTHER album is not this album's copy (the target-album
+    copy has separate tags/folder), so only a normalized album match settles.
+    The row a redownload replaces is excluded: that copy exists but is wrong.
+    """
+    queue_id = item.get("id")
+    if not queue_id:
+        return None
+    target_album_norm = normalize_album(str(item.get("album") or ""))
+    if not target_album_norm:
+        return None
+    _replace_id = str(item.get("replace_track_id") or "").strip()
+    for candidate in candidates:
+        if _replace_id and str(candidate.get("id") or "").strip() == _replace_id:
+            continue
+        candidate_album = normalize_album(str(candidate.get("album") or ""))
+        if candidate_album != target_album_norm:
+            continue
+        try:
+            from db.repositories.queue import update_queue_item
+
+            updated = update_queue_item(
+                int(queue_id),
+                status="in_collection",
+                failure_reason="Already in library",
+                next_retry_at=None,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Could not settle a queue item already in the library",
+                queue_id=queue_id,
+                error=str(exc),
+            )
+            return None
+        if not updated:
+            return None
+        artist = str(item.get("artist") or "").strip()
+        title = str(item.get("title") or "").strip()
+        message = (
+            f"[QUEUE] {artist} - {title} → already in the library on "
+            f"'{candidate.get('album') or item.get('album') or 'the target album'}'"
+        )
+        logger.info(
+            "Queue item already in the target album",
+            queue_id=queue_id,
+            album=candidate.get("album"),
+            file_path=candidate.get("file_path"),
+        )
+        try:
+            from helpers.logging_config import log_unified
+
+            log_unified(message)
+        except Exception:
+            pass
+        return {
+            "success": True,
+            "queue_id": queue_id,
+            "source": "already_in_library",
+            "status": "in_collection",
+            "file_path": candidate.get("file_path"),
+            "message": message,
+        }
+    return None
+
+
+_RECONCILE_INTERVAL_SECONDS = float(
+    os.environ.get("QUEUE_LIBRARY_RECONCILE_INTERVAL_SECONDS", "300")
+)
+_RECONCILE_BATCH_LIMIT = int(
+    os.environ.get("QUEUE_LIBRARY_RECONCILE_BATCH_LIMIT", "500")
+)
+_last_reconcile_at = 0.0
+
+
+def reconcile_queue_items_in_target_album(*, force: bool = False) -> dict[str, Any]:
+    """Settle active/parked queue rows whose track is already on their album.
+
+    A queue row left behind after its album was imported (or matched by a
+    Navidrome scan) would otherwise stay 'queued'/'backed_off' until it was
+    eventually claimed and searched. This pass clears that backlog without
+    waiting for the retry window. It is throttled because the maintenance hook
+    runs every queue cycle.
+    """
+    global _last_reconcile_at
+
+    now = time.monotonic()
+    if not force and now - _last_reconcile_at < _RECONCILE_INTERVAL_SECONDS:
+        return {"success": True, "skipped": True, "checked": 0, "settled": 0}
+    _last_reconcile_at = now
+
+    try:
+        from db.repositories.queue import get_queue_items_for_library_reconcile
+
+        rows = get_queue_items_for_library_reconcile(limit=_RECONCILE_BATCH_LIMIT)
+    except Exception as exc:
+        logger.debug("Queue library reconcile read failed", error=str(exc))
+        return {"success": False, "checked": 0, "settled": 0, "error": str(exc)}
+
+    settled = 0
+    checked = 0
+    for row in rows:
+        checked += 1
+        item = dict(row)
+        try:
+            candidates = _candidate_rows(item, resolve_aliases=False)
+            if _settle_if_in_target_album(item, candidates):
+                settled += 1
+        except Exception as exc:
+            logger.debug(
+                "Queue library reconcile item failed",
+                queue_id=item.get("id"),
+                error=str(exc),
+            )
+    if settled:
+        logger.info(
+            "Settled queue items already present on their target album",
+            checked=checked,
+            settled=settled,
+        )
+    return {"success": True, "checked": checked, "settled": settled}
+
+
 def try_library_copy(item: dict[str, Any]) -> dict[str, Any] | None:
     """Copy an owned copy of *item* into the downloads folder, or return None.
 
-    A returned dict means the item was handled: its status is ``downloading``
-    with ``found_filename``/``file_path`` pointing at the copied file, so the
-    normal completion hook imports it into the target album.
+    A returned dict means the item was handled — either copied as
+    ``downloading`` with ``found_filename``/``file_path``, or settled as
+    ``in_collection`` because the track is already on the target album. ``None``
+    means nothing qualified, so the caller falls through to Soulseek.
     """
     queue_id = item.get("id")
     title = str(item.get("title") or "").strip()
@@ -239,16 +374,14 @@ def try_library_copy(item: dict[str, Any]) -> dict[str, Any] | None:
     if str(item.get("music_file_path") or "").strip():
         return None
 
-    target_album = str(item.get("album") or "").strip().casefold()
-    # ⚠️ THE ROW THIS DOWNLOAD REPLACES IS NOT A CANDIDATE FOR ITSELF.
-    #
-    # A "Redownload correct version" is queued precisely because the library
-    # copy is WRONG (wrong length, wrong take). ``_candidate_rows`` returns every
-    # row for the artist+title, so without this the queue could "satisfy" the
-    # redownload by copying the very file it was asked to replace — importing
-    # the same audio under the target album and leaving the bad version in
-    # place.
+    target_album_norm = normalize_album(str(item.get("album") or ""))
     _replace_id = str(item.get("replace_track_id") or "").strip()
+    candidates = _candidate_rows(item)
+
+    settled = _settle_if_in_target_album(item, candidates)
+    if settled:
+        return settled
+
     # The length is part of the identity. With no expected length there is
     # nothing to verify, so the copy is not taken and Soulseek decides.
     expected_duration = queue_duration_seconds(item.get("duration"))
@@ -276,13 +409,13 @@ def try_library_copy(item: dict[str, Any]) -> dict[str, Any] | None:
     except Exception:
         _already_rejected = set()
 
-    for candidate in _candidate_rows(item):
+    for candidate in candidates:
         if _replace_id and str(candidate.get("id") or "").strip() == _replace_id:
             # The file being replaced cannot be its own replacement.
             continue
-        candidate_album = str(candidate.get("album") or "").strip().casefold()
+        candidate_album = normalize_album(str(candidate.get("album") or ""))
         # The track is already on the target album — there is nothing to import.
-        if target_album and candidate_album == target_album:
+        if target_album_norm and candidate_album == target_album_norm:
             continue
         # Studio vs live/acoustic: the same performer and title are not the
         # same recording.
