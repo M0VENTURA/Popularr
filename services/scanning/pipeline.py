@@ -136,10 +136,10 @@ def run_artist_scan_pipeline(
     progress_callback: Callable[[str, int, int, str | None, float | None], None] | None = None,
     freshness_verified: bool | None = None,
     scan_options: dict[str, Any] | None = None,
-) -> None:
+) -> Any:
     if not _try_claim_artist(artist_name):
         log_unified(f"⏭️ Artist scan already running for: {artist_name} — skipping duplicate trigger")
-        return
+        return None
     # ⭐ ONE RESCAN PER ARTIST, NOT PER ALBUM/PLAYLIST. Metadata writes and
     # playlist syncs during this artist's pass mark a rescan as required; the
     # batch holds them until the artist finishes, then sends at most one. A full
@@ -154,7 +154,7 @@ def run_artist_scan_pipeline(
     try:
         if _rescan_batch is not None:
             _rescan_batch.__enter__()
-        _run_artist_scan_pipeline_inner(
+        return _run_artist_scan_pipeline_inner(
             artist_name,
             force,
             progress_callback=progress_callback,
@@ -175,7 +175,7 @@ def _run_artist_scan_pipeline_inner(
     progress_callback: Callable[[str, int, int, str | None, float | None], None] | None = None,
     freshness_verified: bool | None = None,
     scan_options: dict[str, Any] | None = None,
-) -> None:
+) -> Any:
     def _cb(stage: str, idx: int, total: int, item: str | None = None, track_fraction: float | None = None) -> None:
         if callable(progress_callback):
             try:
@@ -257,7 +257,7 @@ def _run_artist_scan_pipeline_inner(
             announce_stage_change(stage, _stage_state, artist_name, current_item)
             _cb(stage, album_index, total_albums, current_item, track_fraction)
 
-        run_popularity_scan(
+        _pop_result = run_popularity_scan(
             verbose=True,
             force=force,
             artist_filter=artist_name,
@@ -271,6 +271,20 @@ def _run_artist_scan_pipeline_inner(
         # shared breaker opened, do NOT report this artist as complete.
         if is_db_outage_active():
             raise DatabaseUnavailable(db_outage_retry_after())
+        # A user stop/cancel is NOT "Artist scan complete": skip the
+        # remaining stages and do not checkpoint the artist as finished.
+        if _pop_result is False:
+            log_unified(f"Artist scan stopped: {artist_name}")
+            try:
+                record_scan(
+                    "artist",
+                    "stopped",
+                    message=f"Artist scan stopped: {artist_name}",
+                    artist=artist_name,
+                )
+            except Exception:
+                pass
+            return False
 
         # ⭐ ``features.run_essentia`` is the operator's switch. This pass used
         # to run regardless, so a full scan paid the Essentia setup (and any
@@ -488,11 +502,14 @@ def run_full_library_scan(force: bool = False, restart: bool = False):
                         _failure_message = "Database unavailable"
                         break
                 try:
-                    run_artist_scan_pipeline(
+                    _artist_result = run_artist_scan_pipeline(
                         name,
                         force=force,
                         freshness_verified=_freshness_verified,
                     )
+                    if _artist_result is False:
+                        _stopped = True
+                        break
                     if is_db_outage_active():
                         # The artist pipeline swallowed the DB failure; pause and
                         # retry THIS artist rather than checkpointing past it.

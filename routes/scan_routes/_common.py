@@ -270,7 +270,9 @@ def guard_and_launch_popularity_scan(
             outcome = "completed"
             with bind_scan_session(session_id):
                 try:
-                    runner(*args, **_runner_kwargs)
+                    _result = runner(*args, **_runner_kwargs)
+                    if _result is False:
+                        outcome = "stopped"
                 except Exception as exc:
                     # A daemon-thread exception would otherwise be swallowed by
                     # ``run_async`` (no handler) — the route returns "started",

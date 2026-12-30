@@ -91,7 +91,7 @@ def run_artist_pipeline(
     artist_name: str,
     force: bool = False,
     **scan_options: Any,
-) -> None:
+) -> Any:
     """Run the complete scan pipeline for one artist.
 
     Delegates to ``services.scanning.pipeline.run_artist_scan_pipeline``,
@@ -117,12 +117,11 @@ def run_artist_pipeline(
         # Engine import must exist; fall back to the original single attempt.
         from services.scanning.pipeline import run_artist_scan_pipeline
 
-        run_artist_scan_pipeline(
+        return run_artist_scan_pipeline(
             artist_name,
             force=force,
             scan_options=scan_options,
         )
-        return
 
     while True:
         if is_db_outage_active():
@@ -138,7 +137,7 @@ def run_artist_pipeline(
                 )
                 return
         try:
-            run_artist_scan_pipeline(
+            result = run_artist_scan_pipeline(
                 artist_name,
                 force=force,
                 scan_options=scan_options,
@@ -154,9 +153,9 @@ def run_artist_pipeline(
                         artist_name,
                         "database did not recover within the wait cap",
                     )
-                    return
+                    return None
                 continue
-            return
+            return result
         except DatabaseUnavailable as exc:
             log_unified(
                 f"[SCAN_PIPELINE] Database unavailable during '{artist_name}' — "

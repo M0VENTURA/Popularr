@@ -3379,6 +3379,7 @@ def run_scan(
     # single coordinator (not one per worker), and every emit is fail-safe.
     _scan_log = None
     _scan_heartbeat = None
+    _scan_scope = ""
     _preserved_tracks = 0
     _scan_started_monotonic = time.monotonic()
     try:
@@ -4005,6 +4006,43 @@ def run_scan(
         except Exception as exc:
             logger.debug("Stall cancellation request failed", artist=_name, error=str(exc))
 
+    def _abort_scan_for_stop(artist: str = "") -> bool:
+        """Unwind the scan cleanly when a stop/cancel interrupts the album loop.
+
+        A stop observed inside a MusicBrainz wait used to ``break`` out of the
+        album loop, which fell through to ``finalise_scan`` (still running the
+        whole-library Rating V2 pass), reported the scan ``completed``, and
+        summarised the run as "All albums were skipped". Take the same unwind
+        the album-boundary stop/cancel checks use instead.
+        """
+        _close_artist_section(_section_artist)
+        if effective_stop_file and is_stop_requested(effective_stop_file):
+            log_unified("Scan stopped by user request")
+        elif artist and _scan_cancellation.is_cancelled(artist):
+            log_unified(
+                f"Scan cancelled for artist '{artist}' — abandoned after exceeding its time budget; moving on"
+            )
+        else:
+            log_unified("Scan cancelled")
+        try:
+            if _scan_log:
+                _scan_log.scan_completed(
+                    scope=_scan_scope or _banner_artist or "library",
+                    outcome="cancelled",
+                    albums=albums_processed,
+                    tracks=tracks_processed,
+                    preserved=_preserved_tracks,
+                    failed=abandoned_albums,
+                    duration_s=time.monotonic() - _scan_started_monotonic,
+                    playlists=_scan_log.playlist_outcome_summary(),
+                )
+                _scan_log.SCAN_WARNINGS.emit_summary()
+                _scan_log.set_playlist_batch(False)
+        except Exception:
+            pass
+        finish(success=False)
+        return False
+
     try:
         if _scan_log:
             try:
@@ -4550,8 +4588,7 @@ def run_scan(
                     should_stop=_should_stop_scan,
                     options=options,
                 ):
-                    log_unified("Scan stopped while waiting for MusicBrainz")
-                    break
+                    return _abort_scan_for_stop(artist)
             except _AlbumParkedForMusicBrainz:
                 skipped_albums += 1
                 parked_albums += 1
@@ -4822,8 +4859,7 @@ def run_scan(
                             )
 
                     if _album_wait_stopped:
-                        log_unified("Scan stopped while waiting for MusicBrainz")
-                        break
+                        return _abort_scan_for_stop(artist)
 
                     log_scan_detail(f"[POPULARITY] Album enriched: {artist} - {album} (type={album_result.get('detected_album_type')})")
 
@@ -5058,8 +5094,7 @@ def run_scan(
                     should_stop=_should_stop_scan,
                     options=options,
                 ):
-                    log_unified("Scan stopped while waiting for MusicBrainz")
-                    break
+                    return _abort_scan_for_stop(artist)
                 try:
                     _album_snapshot = build_album_release_snapshot(
                         artist,
@@ -5167,8 +5202,7 @@ def run_scan(
                                 should_stop=_should_stop_scan,
                                 options=options,
                             ):
-                                log_unified("Scan stopped while waiting for MusicBrainz")
-                                break
+                                return _abort_scan_for_stop(artist)
                             _clean_album = _sanitize_release_name(album)
                             try:
                                 _album_lb_by_title, _album_release_mbid = get_listenbrainz_album_tracklist_with_release(
@@ -5681,8 +5715,7 @@ def run_scan(
                     should_stop=_should_stop_scan,
                     options=options,
                 ):
-                    log_unified("Scan stopped while waiting for MusicBrainz")
-                    break
+                    return _abort_scan_for_stop(artist)
 
                 def _run_track_phase(jobs=None):
                     _jobs = jobs if jobs is not None else _track_jobs
@@ -5781,8 +5814,7 @@ def run_scan(
                     break
 
                 if _track_wait_stopped:
-                    log_unified("Scan stopped while waiting for MusicBrainz")
-                    break
+                    return _abort_scan_for_stop(artist)
 
                 try:
                     _deferred_payloads = _dedupe_track_payloads(_deferred_persist.drain())
@@ -5990,8 +6022,7 @@ def run_scan(
                             _post_wait_stopped = True
                             break
                     if _post_wait_stopped:
-                        log_unified("Scan stopped while waiting for MusicBrainz")
-                        break
+                        return _abort_scan_for_stop(artist)
 
                 # ------------------------------------------------------------------
                 # Cover detection — given the artists the track stage RESOLVED.
@@ -6072,8 +6103,7 @@ def run_scan(
                         should_stop=_should_stop_scan,
                         options=options,
                     ):
-                        log_unified("Scan stopped while waiting for MusicBrainz")
-                        break
+                        return _abort_scan_for_stop(artist)
                     options["_scan_activity"] = (
                         _scan_heartbeat.touch if _scan_heartbeat is not None else None
                     )

@@ -53,6 +53,50 @@ def test_a_stopped_scan_leaves_the_pause(monkeypatch):
     )
 
 
+def test_a_stop_during_musicbrainz_wait_unwinds_the_scan():
+    """A stop mid-album must take the stop unwind, not fall through to finalise.
+
+    Previously every ``_wait_for_musicbrainz`` stop branch logged "Scan stopped
+    while waiting for MusicBrainz" and ``break``-ed out of the album loop. That
+    skipped ``finalise_scan`` bypass (still ran the whole-library Rating V2
+    pass), reported the scan ``completed``, and summarised the run as "All
+    albums were skipped". Each branch must return the stop unwind helper.
+    """
+    import inspect
+
+    source = inspect.getsource(runner.run_scan)
+
+    assert 'log_unified("Scan stopped while waiting for MusicBrainz")' not in source, (
+        "a stopped scan must not be mislabelled as waiting on MusicBrainz"
+    )
+    assert "_abort_scan_for_stop(" in source
+    assert source.count("return _abort_scan_for_stop(artist)") >= 8, (
+        "every _wait_for_musicbrainz stop branch must use the unwind helper"
+    )
+
+    helper = source[source.index("def _abort_scan_for_stop"):]
+    assert "finish(success=False)" in helper, (
+        "the stop path must report the scan as stopped"
+    )
+    assert "outcome=\"cancelled\"" in helper, (
+        "the unified scan event must not report completed"
+    )
+
+
+def test_artist_pipeline_does_not_report_complete_after_a_stop():
+    import inspect
+
+    from services.scanning import pipeline as scanning_pipeline
+
+    source = inspect.getsource(scanning_pipeline._run_artist_scan_pipeline_inner)
+
+    assert "_pop_result is False" in source, (
+        "the artist pipeline must inspect the stopped result from the "
+        "popularity pass instead of logging 'Artist scan complete'"
+    )
+    assert "Artist scan stopped" in source
+
+
 def test_album_enrich_retries_are_bounded_and_parked():
     """Repeated 120s timeouts must not hold the scan on one album forever."""
     import inspect

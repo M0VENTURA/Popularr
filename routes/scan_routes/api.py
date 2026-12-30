@@ -134,7 +134,8 @@ async def api_scan_single_artist():
             outcome = "completed"
             with bind_scan_session(session_id):
                 try:
-                    run_artist_pipeline(artist, force)
+                    if run_artist_pipeline(artist, force) is False:
+                        outcome = "stopped"
                 except Exception:
                     outcome = "failed"
                     raise
