@@ -46,6 +46,7 @@ from helpers.normalization_service import (
     titles_match_for_review,
 )
 from services.enrichment.genre_aggregation_service import strip_track_affiliation_tags
+from helpers.album_titles import album_display_title
 
 logger = structlog.get_logger(__name__)
 
@@ -519,6 +520,24 @@ def _first_present(rows: list[dict[str, Any]], keys: Any) -> str:
     return ""
 
 
+def _proposed_album_title(metadata: dict[str, Any]) -> str:
+    """The release-group identity title, including its MB disambiguation.
+
+    Self-titled releases share a release-group TITLE ("Weezer") and are only
+    distinguished by their MusicBrainz release-group disambiguation ("Gold
+    Album", "Blue Album"). Storing the bare title puts every one of them in
+    the same artist+album bucket, so a lookup must propose the combined
+    identity ("Weezer (Gold Album)") — which is also what the artist/release
+    listings display.
+    """
+    group_title = _as_text(metadata.get("release_group_title"))
+    if group_title:
+        return album_display_title(
+            group_title, metadata.get("release_group_disambiguation")
+        )
+    return _as_text(metadata.get("release_title"))
+
+
 def _album_level_proposals(
     local_tracks: list[dict[str, Any]],
     metadata: dict[str, Any],
@@ -540,8 +559,7 @@ def _album_level_proposals(
     resolved: dict[str, str] = {}
     for form_field, _label, mb_key in _ALBUM_FIELD_SPECS:
         resolved[form_field] = _as_text(metadata.get(mb_key))
-    if not resolved.get("album_title"):
-        resolved["album_title"] = _as_text(metadata.get("release_title"))
+    resolved["album_title"] = _proposed_album_title(metadata)
 
     resolved["album_genres"] = _album_genres(metadata)
 
@@ -1152,10 +1170,9 @@ def album_level_values_from_release(
         value = _as_text(metadata.get(mb_key))
         if value:
             out[form_field] = value
-    if not out.get("album_title"):
-        title = _as_text(metadata.get("release_title"))
-        if title:
-            out["album_title"] = title
+    album_title = _proposed_album_title(metadata)
+    if album_title:
+        out["album_title"] = album_title
     genres = _album_genres(metadata)
     if genres:
         out["album_genres"] = genres

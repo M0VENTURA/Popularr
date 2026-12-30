@@ -199,6 +199,11 @@ class TestMetadataProposalSubtitle:
         change = by_field["album_release_group_disambiguation"]
         assert change["current"] == "Weezer (deluxe edition)"
         assert change["proposed"] == "Gold Album"
+        assert by_field["album_title"]["current"] == "Weezer"
+        assert by_field["album_title"]["proposed"] == "Weezer (Gold Album)", (
+            "self-titled release groups need their disambiguation in the proposed "
+            "Album Title so they do not collide in the artist+album bucket"
+        )
 
     def test_proposes_clear_when_musicbrainz_has_no_subtitle(self):
         from services.metadata import metadata_proposal_service as mps
@@ -217,6 +222,54 @@ class TestMetadataProposalSubtitle:
         change = by_field["album_release_group_disambiguation"]
         assert change["proposed"] == ""
         assert change["clear"] is True
+
+
+def test_album_level_values_include_disambiguated_title(monkeypatch):
+    from services.metadata import metadata_proposal_service as mps
+    from services.enrichment import musicbrainz_service as mbs
+
+    monkeypatch.setattr(
+        mbs,
+        "fetch_musicbrainz_release_metadata",
+        lambda rid: {
+            "release_group_title": "Weezer",
+            "release_group_disambiguation": "Gold Album",
+            "release_title": "Weezer",
+        },
+    )
+    values = mps.album_level_values_from_release("Weezer", "Weezer", "rel-gold")
+    assert values["album_title"] == "Weezer (Gold Album)"
+
+
+def test_save_writes_disambiguated_album_title_and_subtitle(monkeypatch):
+    payloads: list[dict] = []
+
+    def _write(rows):
+        payloads.extend(dict(row) for row in rows)
+        return True
+
+    monkeypatch.setattr(
+        "services.albums.album_save_service.persist_album_track_payloads",
+        lambda rows, write_bulk=None: (write_bulk(rows) and len(rows), 0),
+    )
+    monkeypatch.setattr(
+        "services.metadata.album_service.apply_album_wide_ids",
+        lambda **kwargs: {"rows_updated": 0, "files_updated": 0},
+    )
+    service = AlbumSaveService(AlbumSaveHooks(
+        upsert_tracks_bulk=_write,
+        track_carries_live_state=lambda _t: False,
+        revert_track_live_state=lambda _t: False,
+    ))
+    service.apply(_cfg_context(
+        tracks=[_track("t1"), _track("t2")],
+        new_title="Weezer (Gold Album)",
+        release_group_disambiguation="Gold Album",
+    ))
+
+    assert len(payloads) == 2
+    assert all(p["album"] == "Weezer (Gold Album)" for p in payloads)
+    assert all(p["release_group_disambiguation"] == "Gold Album" for p in payloads)
 
 
 def test_album_template_and_js_carry_group_disambiguation():

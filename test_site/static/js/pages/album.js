@@ -1841,6 +1841,22 @@
         release.release_group_disambiguation || release.disambiguation || ''
       ).trim();
       setFieldValue('album_release_group_disambiguation', _groupDisambiguation);
+      // The disambiguated release-group title is the album's real identity:
+      // self-titled MusicBrainz releases all share the bare title ("Weezer")
+      // and are only told apart by this subtitle. Writing it into Album Title
+      // keeps Lookup MBID from merging them into one artist+album bucket.
+      const _groupTitle = String(release.title || '').trim();
+      if (_groupTitle && _groupDisambiguation) {
+        const _titleLower = _groupTitle.toLowerCase();
+        const _disambigLower = _groupDisambiguation.toLowerCase();
+        const _combinedTitle =
+          _disambigLower !== _titleLower && !_titleLower.includes(`(${_disambigLower})`)
+            ? `${_groupTitle} (${_groupDisambiguation})`
+            : _groupTitle;
+        if (_combinedTitle.toLowerCase() !== pageAlbum().toLowerCase()) {
+          setFieldValue('album_title', _combinedTitle);
+        }
+      }
     }
 
     // The group's first release date is the ORIGINAL year (what `year`
@@ -1849,9 +1865,8 @@
     if (originalYear) setFieldValue('album_originalyear', originalYear);
 
     // The edition's own title, when MusicBrainz exposes one distinct from the
-    // album name. Kept OUT of #album_title: that holds the album's main
-    // identity, and silently renaming an album from a search hit is not
-    // something a "match" should do behind the user's back.
+    // album name. The Album Title above already receives the disambiguated
+    // release-group identity; Release Name stays the specific edition title.
     const editionTitle = String(release.release_title || release.title || '').trim();
     if (editionTitle && editionTitle.toLowerCase() !== pageAlbum().toLowerCase()) {
       setFieldValue('album_release_title', editionTitle);
