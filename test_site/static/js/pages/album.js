@@ -1829,6 +1829,20 @@
     // The release-GROUP id belongs in the release-group field.
     setFieldValue('album_release_group_mbid', release.id);
 
+    // The release group's disambiguation is the album page's distinguishing
+    // subtitle ("Gold Album" on a self-titled release). Carry it into the
+    // form so Save Metadata can replace a stale edition tagline without
+    // having to re-fetch MusicBrainz.
+    const _hasGroupDisambiguation =
+      Object.prototype.hasOwnProperty.call(release, 'release_group_disambiguation') ||
+      Object.prototype.hasOwnProperty.call(release, 'disambiguation');
+    if (_hasGroupDisambiguation) {
+      const _groupDisambiguation = String(
+        release.release_group_disambiguation || release.disambiguation || ''
+      ).trim();
+      setFieldValue('album_release_group_disambiguation', _groupDisambiguation);
+    }
+
     // The group's first release date is the ORIGINAL year (what `year`
     // stores), so a reissue still groups with its original pressing.
     const originalYear = yearOf(release.first_release_date);

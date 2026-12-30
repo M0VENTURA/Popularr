@@ -60,6 +60,11 @@ _ALBUM_FIELD_SPECS: tuple[tuple[str, str, str], ...] = (
     ("album_title", "Album Title", "release_group_title"),
     ("album_artist", "Album Artist", "artist"),
     ("album_release_title", "Release Name", "specific_release_title"),
+    (
+        "album_release_group_disambiguation",
+        "Album Subtitle",
+        "release_group_disambiguation",
+    ),
     ("album_originalyear", "Original Year", "original_year"),
     ("release_year", "Release Year", "version_release_year"),
     ("album_type", "Album Type", "album_type"),
@@ -546,6 +551,9 @@ def _album_level_proposals(
         "album_title": _current("album"),
         "album_artist": _current("album_artist", "artist"),
         "album_release_title": _current("release_title", "albumversion"),
+        "album_release_group_disambiguation": _current(
+            "release_group_disambiguation"
+        ),
         "album_originalyear": _current("year", "originalyear"),
         "release_year": _current("release_year"),
         "album_type": _current(
@@ -599,9 +607,22 @@ def _album_level_proposals(
         _field_order.append("album_genres")
     for form_field in _field_order:
         proposed = _as_text(resolved.get(form_field))
+        current_value = current.get(form_field, "")
         if not proposed:
+            if (
+                form_field == "album_release_group_disambiguation"
+                and "release_group_disambiguation" in metadata
+                and _as_text(current_value)
+            ):
+                proposals.append({
+                    "field": form_field,
+                    "label": "Album Subtitle",
+                    "current": current_value,
+                    "proposed": "",
+                    "clear": True,
+                })
             continue
-        if _norm(proposed) == _norm(current.get(form_field)):
+        if _norm(proposed) == _norm(current_value):
             continue
         # Album genres are the same unordered set question as track genres —
         # "Rock, Metal" vs "Metal, Rock" is not a change (see

@@ -159,6 +159,7 @@ class AlbumSaveContext:
     release_year: str = ""
     original_year: str = ""
     release_title: str = ""
+    release_group_disambiguation: str = ""
     album_type: str = ""
     track_artist: str = ""
     track_composer: str = ""
@@ -199,6 +200,10 @@ class AlbumSaveContext:
     #: ``None`` = the release did not change (leave the subtitle alone);
     #: ``""`` or text = the new release-group disambiguation.
     mb_release_group_disambiguation: str | None = None
+    #: True when the refresh discovered the release group has no
+    #: disambiguation (or replaced a stale one); any old edition tagline must
+    #: go rather than continue titling the refreshed release group.
+    release_group_disambiguation_refreshed: bool = False
     #: True when the save moved the album to a different release-group.
     release_group_changed: bool = False
     #: ``recording_mbid -> {writer, is_cover, original_cover_artist,
@@ -270,6 +275,17 @@ class AlbumSaveService:
         #: File-tag work is COLLECTED and returned to the route, which runs it as
         #: one concurrent phase — see ``_write_album_track_files_concurrently``.
         _file_jobs: list[tuple[Any, dict, Any, bool]] = []
+        _UNSET = object()
+        if context.mb_release_group_disambiguation is not None:
+            _effective_disambig: Any = (
+                str(context.mb_release_group_disambiguation).strip() or None
+            )
+        elif "album_release_group_disambiguation" in form_fields:
+            _effective_disambig = (
+                str(context.release_group_disambiguation or "").strip() or None
+            )
+        else:
+            _effective_disambig = _UNSET
 
         for track in tracks:
             track_id = track.get("id")
@@ -277,18 +293,27 @@ class AlbumSaveService:
                 continue
 
             payload: dict[str, Any] = {"id": track_id}
+            _disambig_changed = False
 
-            if context.mb_release_group_disambiguation is not None:
-                payload["release_group_disambiguation"] = (
-                    context.mb_release_group_disambiguation.strip() or None
+            if _effective_disambig is not _UNSET:
+                _existing_disambig = (
+                    str(track.get("release_group_disambiguation") or "").strip()
+                    or None
                 )
+                if _effective_disambig != _existing_disambig:
+                    payload["release_group_disambiguation"] = _effective_disambig
+                    _disambig_changed = True
             if (
-                context.release_group_changed
+                (
+                    context.release_group_changed
+                    or context.release_group_disambiguation_refreshed
+                    or _disambig_changed
+                )
                 and "album_albumversion" not in form_fields
                 and not str(context.release_values.get("albumversion") or "").strip()
             ):
                 # The old Navidrome edition tagline belongs to the previous
-                # release group and would otherwise title the new one.
+                # release/edition and would otherwise title the new one.
                 payload["albumversion"] = None
 
             if context.new_title and context.new_title != track.get("album"):
@@ -775,7 +800,9 @@ class AlbumSaveService:
                     ),
                     previous_release_group_mbid=_prev_rg or None,
                     release_group_disambiguation=(
-                        context.mb_release_group_disambiguation
+                        _effective_disambig
+                        if _effective_disambig is not _UNSET
+                        else None
                     ),
                     # DB phase only. The bounded/background file phase writes
                     # the files; doing 100 file writes here exceeded the save

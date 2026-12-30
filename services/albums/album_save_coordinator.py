@@ -449,9 +449,70 @@ class AlbumSaveCoordinator:
         }
         _prev_mbid = next((m for m in sorted(_prev_mbids) if m), "")
         _release_changed = bool(context.album_mbid and context.album_mbid != _prev_mbid)
-        if _release_group_changed or _release_changed:
+        _form_disambig = str(context.release_group_disambiguation or "").strip()
+        _stored_disambigs = {
+            str(t.get("release_group_disambiguation") or "").strip()
+            for t in context.tracks
+        }
+        _stored_disambig = next(
+            (value for value in sorted(_stored_disambigs) if value), ""
+        )
+        _stored_albumversions = {
+            str(t.get("albumversion") or "").strip()
+            for t in context.tracks
+        }
+        _stored_albumversion = next(
+            (value for value in sorted(_stored_albumversions) if value), ""
+        )
+        _album_title = str(context.new_title or context.album_name or "").strip()
+        _duplicated_base_subtitle = bool(
+            _stored_disambig
+            and _album_title
+            and (
+                _stored_disambig.casefold().startswith(
+                    f"{_album_title.casefold()} ("
+                )
+                or _stored_disambig.casefold() == _album_title.casefold()
+            )
+        )
+        _stale_subtitle = bool(
+            _stored_disambig
+            and _stored_albumversion
+            and _stored_disambig.casefold()
+            == _stored_albumversion.casefold()
+        )
+        _albumversion_duplicates_base = bool(
+            _stored_albumversion
+            and _album_title
+            and _stored_albumversion.casefold().startswith(
+                f"{_album_title.casefold()} ("
+            )
+        )
+        _disambig_form_posted = (
+            "album_release_group_disambiguation" in context.form_fields
+        )
+        _missing_disambiguation = bool(
+            context.album_mbid
+            and _disambig_form_posted
+            and not _stored_disambig
+            and not _form_disambig
+            and _stored_albumversion
+        )
+        _refresh_disambiguation = bool(
+            context.album_mbid
+            and _disambig_form_posted
+            and not _release_changed
+            and (
+                _missing_disambiguation
+                or _duplicated_base_subtitle
+                or _stale_subtitle
+                or _albumversion_duplicates_base
+            )
+        )
+        _should_backfill = bool(_release_changed or _refresh_disambiguation)
+        if _release_group_changed or _release_changed or _refresh_disambiguation:
             _mb_rg_disambiguation = ""
-        if _release_changed:
+        if _should_backfill:
             _mb_started = time.monotonic()
             try:
                 _back = await asyncio.wait_for(
@@ -476,10 +537,18 @@ class AlbumSaveCoordinator:
             _mb_releasecountry = _back.get("releasecountry") or _mb_releasecountry
             _mb_originalyear = _back.get("originalyear") or _mb_originalyear
             _mb_track_map = _back.get("track_map") or _mb_track_map
+            _form_disambig_changed = bool(
+                _form_disambig
+                and _form_disambig not in _stored_disambigs
+            )
             if "release_group_disambiguation" in _back:
                 _mb_rg_disambiguation = str(
                     _back.get("release_group_disambiguation") or ""
                 ).strip()
+            elif _form_disambig_changed or (not _release_changed and _form_disambig):
+                _mb_rg_disambiguation = _form_disambig
+            elif _release_changed:
+                _mb_rg_disambiguation = ""
             _back_rg = str(_back.get("release_group_mbid") or "").strip()
             if _back_rg and not _release_group_changed and _back_rg != _prev_rg:
                 _release_group_changed = True
@@ -502,6 +571,7 @@ class AlbumSaveCoordinator:
             mb_originalyear=_mb_originalyear,
             mb_track_map=_mb_track_map,
             release_group_changed=_release_group_changed,
+            release_group_disambiguation_refreshed=_refresh_disambiguation,
             mb_release_group_disambiguation=_mb_rg_disambiguation,
         )
 

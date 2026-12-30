@@ -738,6 +738,7 @@
                 <label for="album_release_title" class="form-label small">Release Name <span class="text-muted fw-normal">— specific edition</span></label>
                 <input type="text" class="form-control bg-dark text-light border-secondary" id="album_release_title" name="album_release_title" value="{{ album_data.release_title or '' }}" placeholder="e.g. Experience: Expanded (Remixes and B-Sides)">
                 <div class="form-text text-muted">Leave blank when the collection holds the original release.</div>
+                <input type="hidden" id="album_release_group_disambiguation" name="album_release_group_disambiguation" value="{{ album_data.release_group_disambiguation or '' }}">
               </div>
               <div class="col-6 col-md-3">
                 <label for="album_originalyear" class="form-label small">Original Year</label>

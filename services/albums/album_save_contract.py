@@ -38,6 +38,7 @@ class AlbumSaveInput:
     release_year: str = ""
     original_year: str = ""
     release_title: str = ""
+    release_group_disambiguation: str = ""
     album_type: str = ""
     track_artist: str = ""
     track_composer: str = ""
@@ -110,6 +111,9 @@ class AlbumSaveInput:
             release_year=value("release_year"),
             original_year=value("album_originalyear"),
             release_title=value("album_release_title"),
+            release_group_disambiguation=value(
+                "album_release_group_disambiguation"
+            ),
             album_type=value("album_type"),
             track_artist=value("track_artist"),
             track_composer=value("track_composer"),

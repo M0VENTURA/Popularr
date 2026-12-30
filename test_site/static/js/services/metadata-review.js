@@ -42,6 +42,7 @@
     album_title: 'Album Title',
     album_artist: 'Album Artist',
     album_release_title: 'Release Name',
+    album_release_group_disambiguation: 'Album Subtitle',
     album_originalyear: 'Original Year',
     release_year: 'Release Year',
     album_type: 'Album Type',

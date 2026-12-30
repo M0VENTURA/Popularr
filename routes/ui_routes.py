@@ -2187,6 +2187,7 @@ async def album_detail(album_path: str) -> Any:
         release_year = parsed.release_year
         original_year = parsed.original_year
         release_title = parsed.release_title
+        release_group_disambiguation = parsed.release_group_disambiguation
         album_type = parsed.album_type
         track_artist = parsed.track_artist
         track_composer = parsed.track_composer
@@ -2324,6 +2325,7 @@ async def album_detail(album_path: str) -> Any:
             release_year=release_year,
             original_year=original_year,
             release_title=release_title,
+            release_group_disambiguation=release_group_disambiguation,
             album_type=album_type,
             track_artist=track_artist,
             track_composer=track_composer,
