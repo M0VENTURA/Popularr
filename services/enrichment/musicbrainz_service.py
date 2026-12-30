@@ -4952,6 +4952,12 @@ def compare_musicbrainz_release(
             # a genuine empty result falls through to best-release resolution.
             if direct and direct.get("id"):
                 release_id = release_group_mbid
+            elif mbid_role == "release":
+                # Local rows already confirm this is a concrete release id.
+                # Browsing it as a release-group is a guaranteed 404 and
+                # wasted a slow round-trip on every transient direct-fetch
+                # failure (reported alongside 503s during provider outages).
+                release_id = release_group_mbid
             else:
                 best_result = get_musicbrainz_best_release(artist, album, release_group_mbid)
                 release_id = str(

@@ -526,9 +526,16 @@ def try_get_request(request_id: str) -> tuple[dict[str, Any] | None, bool]:
 
     ``read_ok=False`` means the read itself failed (transient DB error) and is
     deliberately distinct from ``(None, True)`` — a confirmed absent row.
+
+    Reads go through the dedicated dispatcher session (same pool that claims
+    and completes rows). The main ``db_session()`` fail-fasts with
+    ``DatabaseUnavailable`` while its outage breaker is open; during that
+    recovery window a dispatcher-completed row was invisible to the waiter,
+    which logged ``status='unreadable'`` for 90s after the request had already
+    returned ``outcome='ok'``.
     """
     try:
-        with db_session() as session:
+        with _queue_dispatcher_session() as session:
             row = session.execute(
                 text(
                     "SELECT request_id, priority, endpoint, params, timeout, status, "

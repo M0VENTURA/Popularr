@@ -296,6 +296,45 @@ def test_compare_uses_concrete_release_directly(monkeypatch, mb_env):
     assert by_num[1]["matched"] is True
 
 
+def test_failed_direct_release_probe_does_not_browse_release_id_as_group(
+    monkeypatch, mb_env
+):
+    """A locally confirmed release ID stays a release ID if the probe fails."""
+    import services.enrichment.musicbrainz_service as svc
+
+    calls = {"n": 0}
+    browsed: list[str] = []
+
+    class _FakeClient:
+        def get_release(self, release_mbid, inc="", timeout=10.0, **_kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {}  # first probe failed transiently
+            return _make_release_tracks()
+
+        def browse_releases_for_group(self, rg_mbid, inc="media", limit=50):
+            browsed.append(rg_mbid)
+            raise AssertionError("must not browse a release ID as a release-group")
+
+    monkeypatch.setattr(svc, "get_shared_mb_client", lambda: _FakeClient())
+    monkeypatch.setattr(svc, "_album_mbid_role", lambda *a: "release")
+    monkeypatch.setattr(
+        svc,
+        "get_musicbrainz_best_release",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("known release IDs must not use the release-group browse")
+        ),
+    )
+
+    result = svc.compare_musicbrainz_release(
+        "Artist", "Album", "rel-0000-0000-0000-000000000001"
+    )
+
+    assert result["success"] is True
+    assert browsed == []
+    assert result["release_mbid"] == "rel-0000-0000-0000-000000000001"
+
+
 def test_compare_release_group_mbid_does_not_probe_release_endpoint(monkeypatch, mb_env):
     """A known/ambiguous release-group id is checked on the group endpoint first."""
     import services.enrichment.musicbrainz_service as svc

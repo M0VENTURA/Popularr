@@ -57,6 +57,37 @@ def test_try_get_request_marks_a_db_read_error(monkeypatch):
     assert repo.try_get_request("x") == (None, False)
 
 
+def test_try_get_request_reads_through_the_dispatcher_session(monkeypatch):
+    """A main-pool outage breaker must not hide a completed row from its waiter."""
+    import contextlib
+
+    class _Result:
+        def mappings(self):
+            return self
+
+        def first(self):
+            return {"request_id": "r1", "status": "done", "result": "{}"}
+
+    class _Session:
+        def execute(self, *_args, **_kwargs):
+            return _Result()
+
+    @contextlib.contextmanager
+    def _dispatcher_session():
+        yield _Session()
+
+    monkeypatch.setattr(repo, "_queue_dispatcher_session", _dispatcher_session)
+
+    def _main_pool(*_args, **_kwargs):
+        raise AssertionError("queue row reads must not depend on the main pool")
+
+    monkeypatch.setattr(repo, "db_session", _main_pool)
+
+    row, read_ok = repo.try_get_request("r1")
+    assert read_ok is True
+    assert row == {"request_id": "r1", "status": "done", "result": "{}"}
+
+
 def test_pending_requests_are_claimed_in_priority_order():
     repo.enqueue("bg", priority=3, endpoint="release/bg", params="{}", timeout=1.0)
     repo.enqueue("fg", priority=1, endpoint="release/fg", params="{}", timeout=1.0)
