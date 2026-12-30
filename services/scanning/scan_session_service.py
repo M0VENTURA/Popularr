@@ -286,10 +286,17 @@ def claim_scan_session(
             if state is None:
                 state = ScanState(scan_type=canonical)
                 session.add(state)
-            state.is_running = True
-            state.status = "starting"
-            state.stop_requested = False
+            # Do NOT mark this row running here. The canonical session type is a
+            # lock/label (e.g. an artist scan claims "full_scan") and is not
+            # necessarily the progress row the pipeline writes (an artist scan
+            # writes "popularity_scan"). Flipping ``full_scan.is_running`` True
+            # resurrected the previous full scan's extra_data (stale artist /
+            # item / counters) and showed a phantom "Full Scan" row for the
+            # whole artist scan. The pipeline's own progress writer marks the
+            # row it owns running; stamping the session id here still blocks a
+            # stale writer from an older session from overwriting the row.
             state.session_id = sid
+            state.stop_requested = False
 
             logger.info(
                 "Scan session claimed",

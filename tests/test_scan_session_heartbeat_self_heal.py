@@ -255,3 +255,47 @@ def test_boot_reset_reclaims_an_unexpired_lease_from_a_previous_process():
         lease_count = db.execute(text("SELECT COUNT(*) FROM scan_leases")).scalar()
     assert status == "interrupted"
     assert lease_count == 0
+
+
+def test_claiming_an_artist_scan_does_not_resurrect_the_stale_full_scan_row():
+    """A targeted artist scan must not make the old ``full_scan`` row active.
+
+    Artist scans claim the canonical session type ``full_scan`` (the
+    ``artist`` session alias) but write their progress to ``popularity_scan``.
+    The claim used to flip ``full_scan.is_running`` true without clearing its
+    ``extra_data``, so the previous full scan's artist/item/counters reappeared
+    in Active Progress for the whole artist scan.
+    """
+    from services.scanning.pipelines.progress_service import get_scan_progress
+    from services.scanning.scan_session_service import claim_scan_session
+    from services.scanning.scan_state import read_progress_file
+
+    with db_session() as db:
+        db.execute(
+            text(
+                "INSERT INTO scan_states "
+                "(scan_type, is_running, status, extra_data, current_artist) "
+                "VALUES ('full_scan', FALSE, 'interrupted', :extra, "
+                "'Nine Inch Nails')"
+            ),
+            {
+                "extra": (
+                    '{"current_item": "Nine Inch Nails - Things Falling Apart", '
+                    '"percent_complete": 40, "processed_items": 38, '
+                    '"total_items": 513, "current_stage": "Singles Detection"}'
+                )
+            },
+        )
+        db.commit()
+
+    session_row = claim_scan_session("artist")
+    assert session_row is not None
+    assert session_row.scan_type == "full_scan"
+
+    state = read_progress_file("full_scan")
+    assert state.get("is_running") is False, (
+        "claiming an artist scan must not make the full_scan row look active"
+    )
+    assert get_scan_progress()["active_scans"] == [], (
+        "the stale full scan must not appear in Active Progress"
+    )
