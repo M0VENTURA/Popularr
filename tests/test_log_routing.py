@@ -37,7 +37,7 @@ from helpers import logging_config as lc  # noqa: E402
 
 SEARCH_LINE = "[AUTOMATIC] routing probe :: Artist | Title -> 1 results in 20.9s (download_started)"
 QUEUE_LINE = "[QUEUE] routing probe"
-UNIFIED_LINE = "[NAVIDROME_IMPORT] routing probe"
+UNIFIED_LINE = "[SCAN] routing probe"
 CONTROL_LINE = "control info line"
 
 

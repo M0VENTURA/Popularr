@@ -87,8 +87,44 @@ def resolve_log_dir() -> str:
         return fallback
 
 
+_UNIFIED_SCAN_LOGGER_PREFIXES: tuple[str, ...] = (
+    "popularr.unified",
+    "popularr.restart",
+    "services.popularity",
+    "services.scanning.scan_state",
+    "services.scanning.scan_concurrency",
+    "services.scanning.pipeline",
+    "services.scanning.pipelines.popularity_pipeline",
+    "services.scanning.pipelines.artist_pipeline",
+    "services.scanning.pipelines.essentia_pipeline",
+    "services.metadata.album_tag_sync_service",
+    "services.metadata.album_missing_service",
+    "services.metadata.pending_update_service",
+    "services.metadata.album_name_update_service",
+    "services.metadata.artist_scan_service",
+    "services.metadata.tag_write_queue",
+    "services.enrichment.genre_aggregation_service",
+    "services.enrichment.cover_detector_impl",
+)
+
+#: Even inside a scan-ish namespace, import/queue/playlist noise belongs in
+#: the dedicated logs (or debug/info), not the unified scan narrative.
+_UNIFIED_EXCLUDED_MESSAGE_PREFIXES: tuple[str, ...] = (
+    "[NAVIDROME_IMPORT]",
+    "[QUEUE]",
+    "[SEARCH]",
+    "[PLAYLISTS]",
+)
+
+
 class UnifiedLogFilter(logging.Filter):
-    """Filters out noisy API requests and sub-INFO noise from unified logs."""
+    """Keep unified_scan.log to scan progress/albums/ratings only.
+
+    The handler is attached to the root logger (so info/debug/error logs keep
+    every line), which used to leak bootstrap, scheduler, MusicBrainz HTTP,
+    queue, playlist, DB-pool and mutation-lock chatter into the Scanner tab.
+    Only scan-narrative loggers and the restart banner are admitted here.
+    """
 
     def _debug_enabled(self) -> bool:
         try:
@@ -96,7 +132,26 @@ class UnifiedLogFilter(logging.Filter):
         except Exception:
             return False
 
+    def _is_scan_narrative(self, record: logging.LogRecord) -> bool:
+        name = str(getattr(record, "name", "") or "")
+        if not any(
+            name == prefix or name.startswith(prefix + ".")
+            for prefix in _UNIFIED_SCAN_LOGGER_PREFIXES
+        ):
+            return False
+        try:
+            message = str(record.getMessage() or "").lstrip()
+        except Exception:
+            message = ""
+        return not any(
+            message.startswith(blocked)
+            for blocked in _UNIFIED_EXCLUDED_MESSAGE_PREFIXES
+        )
+
     def filter(self, record: logging.LogRecord) -> bool:
+        if not self._is_scan_narrative(record):
+            return False
+
         if self._debug_enabled():
             if record.name.startswith("uvicorn.access") or record.name.startswith("werkzeug"):
                 return False
@@ -811,9 +866,9 @@ def _claim_restart_banner_slot(log_dir: str) -> bool:
         handle.seek(0)
         raw = handle.read().strip()
         if raw:
-            parts = raw.rsplit("|", 2)
-            if len(parts) == 3:
-                last_boot, last_ts_raw = parts[0], parts[1]
+            parts = raw.rsplit("|", 1)
+            if len(parts) == 2:
+                last_boot, last_ts_raw = parts
                 try:
                     last_ts = float(last_ts_raw)
                 except ValueError:
@@ -825,7 +880,7 @@ def _claim_restart_banner_slot(log_dir: str) -> bool:
                     return False
         handle.seek(0)
         handle.truncate()
-        handle.write(f"{boot_id}|{now:.6f}|{service_name_for_marker(now)}")
+        handle.write(f"{boot_id}|{now:.6f}")
         handle.flush()
         return True
     except Exception:
@@ -851,11 +906,6 @@ def _claim_restart_banner_slot(log_dir: str) -> bool:
                     handle.close()
                 except Exception:
                     pass
-
-
-def service_name_for_marker(_timestamp: float) -> str:
-    """Keep the marker payload's third field simple (placeholder)."""
-    return "server"
 
 
 def _emit_server_restart_banner(service_name: str, log_dir: str) -> None:
