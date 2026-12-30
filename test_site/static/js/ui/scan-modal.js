@@ -160,6 +160,53 @@
     return (global.escapeHtml || ((v) => String(v == null ? '' : v)))(value);
   }
 
+  function runBannerHtml(type, phase) {
+    const label = (type && type.label) || 'Scan';
+    const checking = phase === 'checking';
+    const title = checking
+      ? `Checking for running scans — ${label}…`
+      : `Starting ${label} — please wait…`;
+    const detail = checking
+      ? 'Waiting for the pre-flight check to finish.'
+      : 'The page will update as soon as the scan is queued.';
+    return `<div class="scan-run-banner scan-run-banner-${checking ? 'checking' : 'starting'}">
+      <span class="spinner-border spinner-border-sm text-success scan-run-spinner" role="status" aria-hidden="true"></span>
+      <span class="min-w-0">
+        <span class="scan-run-banner-title">${esc(title)}</span>
+        <span class="scan-run-banner-detail">${esc(detail)}</span>
+      </span>
+    </div>`;
+  }
+
+  function showRunBanner(type, phase) {
+    const status = el('scanSheetStatus');
+    if (!status) return;
+    status.innerHTML = runBannerHtml(type, phase);
+    status.setAttribute('aria-busy', 'true');
+  }
+
+  function clearRunBanner() {
+    const status = el('scanSheetStatus');
+    if (!status) return;
+    status.innerHTML = '';
+    status.setAttribute('aria-busy', 'false');
+  }
+
+  function setRunBusy(button, label) {
+    if (button && global.buttonState && typeof global.buttonState.setBusy === 'function') {
+      return global.buttonState.setBusy(button, label);
+    }
+    if (!button) return function noop() {};
+    const originalHtml = button.innerHTML;
+    const originalDisabled = button.disabled;
+    button.disabled = true;
+    button.innerHTML = `<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> ${esc(label)}`;
+    return function restore() {
+      button.innerHTML = originalHtml;
+      button.disabled = originalDisabled;
+    };
+  }
+
   function el(id) {
     return document.getElementById(id);
   }
@@ -476,16 +523,36 @@
     // silently scan the WHOLE LIBRARY. The form endpoints are the only ones
     // that honour the scope, so they are checked first.
     if (scopeMeta.submit === 'form') {
-      // The pre-flight gate has to run HERE, not in the busy wrapper below: the
-      // form submit NAVIGATES, so a gate placed after it could never ask — the
-      // page would already be gone.
-      if (global.ScanPreflight && !await global.ScanPreflight.confirmIfRunning({
-        scanName: type.label,
-        scanType: type.id,
-      })) return;
+      // Show progress immediately: the pre-flight prompt and subsequent form
+      // navigation can take a moment, and silence reads as a dead button.
+      const restoreButton = setRunBusy(button, 'Starting…');
+      showRunBanner(type, 'checking');
+      try {
+        // The pre-flight gate has to run HERE, not after the form is created:
+        // the form submit NAVIGATES, so a gate placed after it could never ask —
+        // the page would already be gone.
+        if (global.ScanPreflight && !await global.ScanPreflight.confirmIfRunning({
+          scanName: type.label,
+          scanType: type.id,
+        })) {
+          restoreButton();
+          clearRunBanner();
+          return;
+        }
 
-      submitTargetedScan(type, force, stages);
-      return;   // the page navigates away; nothing below can run
+        showRunBanner(type, 'starting');
+        submitTargetedScan(type, force, stages);
+        return;   // the page navigates away; nothing below can run
+      } catch (error) {
+        restoreButton();
+        const message = (error && error.message) || String(error || 'Unknown error');
+        if (status) {
+          status.innerHTML = `<span class="text-danger">Could not start: ${esc(message)}</span>`;
+          status.setAttribute('aria-busy', 'false');
+        }
+        if (global.toast) global.toast.error('Could not start scan: ' + message);
+        return;
+      }
     }
 
     const withBusy = (global.buttonState && global.buttonState.withBusy)
@@ -496,6 +563,7 @@
 
     return withBusy(button, 'Starting…', async () => {
       try {
+        showRunBanner(type, 'checking');
         // The pre-flight prompt belongs here rather than on the opening button:
         // the user has now committed to a specific type, so "a scan is already
         // running" is a question about THAT scan.
@@ -504,7 +572,12 @@
             ? global.ScanPreflight.label(type.mode || type.id)
             : type.label,
           scanType: type.id,
-        })) return;
+        })) {
+          clearRunBanner();
+          return;
+        }
+
+        showRunBanner(type, 'starting');
 
         if (type.family === 'essentia') {
           await global.api.postJson('/api/essentia/run', {});
@@ -618,7 +691,10 @@
     node.dataset.scanScope = _scope;
 
     renderTypes();
-    if (el('scanSheetStatus')) el('scanSheetStatus').textContent = '';
+    if (el('scanSheetStatus')) {
+      el('scanSheetStatus').innerHTML = '';
+      el('scanSheetStatus').setAttribute('aria-busy', 'false');
+    }
 
     // ── `preselect` / `force`: opening the sheet ON a specific job ──
     //

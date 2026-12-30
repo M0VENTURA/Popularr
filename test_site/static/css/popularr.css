@@ -421,6 +421,39 @@
     color: var(--text-muted);
 }
 
+.scan-run-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.65rem;
+    padding: 0.65rem 0.75rem;
+    border: 1px solid color-mix(in srgb, var(--spotify-green) 45%, var(--border-color));
+    border-radius: var(--radius-control);
+    background: color-mix(in srgb, var(--spotify-green) 12%, var(--secondary-bg));
+    color: var(--text-primary);
+}
+
+.scan-run-banner-checking {
+    border-color: color-mix(in srgb, var(--spotify-green) 28%, var(--border-color));
+}
+
+.scan-run-spinner {
+    flex: 0 0 auto;
+    margin-top: 0.15rem;
+}
+
+.scan-run-banner-title {
+    display: block;
+    font-weight: 600;
+    font-size: 0.86rem;
+}
+
+.scan-run-banner-detail {
+    display: block;
+    margin-top: 0.15rem;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
 /* ── Album hero ──────────────────────────────────────────────────────────────
    `.album-hero-title`, `.album-art-change-btn` and `.hero-metrics-box` had NO
    rules anywhere in the project before this: the title relied on Bootstrap's

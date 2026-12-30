@@ -24,6 +24,7 @@ import ast
 import csv
 import json
 import logging
+import os
 import re
 import sys
 from collections import Counter, defaultdict
@@ -41,7 +42,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.enrichment import genre_audit  # noqa: E402
 from services.enrichment import genre_selection as gs  # noqa: E402
 from services.enrichment.genre_approval import classify_genre_change  # noqa: E402
-from services.enrichment.genre_vocabulary import get_vocabulary  # noqa: E402
+from services.enrichment.genre_vocabulary import (  # noqa: E402
+    get_vocabulary,
+    normalize_token,
+)
 
 SOURCE_COLUMNS = {
     "musicbrainz_genres": ("musicbrainz", "metabrainz"),
@@ -68,6 +72,77 @@ COV = re.compile(r"\b(covers?|tribute|karaoke)\b", re.I)
 vocab = get_vocabulary()
 SETTINGS = gs.SelectionSettings(**{**gs.SelectionSettings().__dict__,
     "source_weights": {**gs.DEFAULT_SOURCE_WEIGHTS, "lastfm": 0.0}})
+
+_VOCAB_KINDS = ("genre", "mood", "geography", "attribute", "content", "junk", "unknown")
+_VOCAB_KIND_COUNTS = defaultdict(Counter)
+_VOCAB_ALIAS_FOLDS = Counter()
+_VOCAB_ALIAS_BY_SOURCE = Counter()
+_VOCAB_UNKNOWN = Counter()
+_VOCAB_JUNK = Counter()
+_RULE_COUNTS = Counter()
+_REMOVAL_REASONS = Counter()
+_REMOVAL_TRIGGERS = Counter()
+_ANCESTOR_CACHE: dict[str, set[str]] = {}
+
+
+def _reset_report_stats() -> None:
+    _VOCAB_KIND_COUNTS.clear()
+    _VOCAB_ALIAS_FOLDS.clear()
+    _VOCAB_ALIAS_BY_SOURCE.clear()
+    _VOCAB_UNKNOWN.clear()
+    _VOCAB_JUNK.clear()
+    _RULE_COUNTS.clear()
+    _REMOVAL_REASONS.clear()
+    _REMOVAL_TRIGGERS.clear()
+    _ANCESTOR_CACHE.clear()
+
+
+def _record_raw_classification(source: str, raw) -> None:
+    try:
+        classified = vocab.classify(raw)
+    except Exception:
+        return
+    kind = str(getattr(classified, "kind", "") or "unknown")
+    if kind not in _VOCAB_KINDS:
+        kind = "unknown"
+    _VOCAB_KIND_COUNTS[source][kind] += 1
+    canonical = str(getattr(classified, "canonical", "") or "")
+    if kind == "genre" and canonical:
+        key = normalize_token(raw)
+        if key and key != canonical:
+            _VOCAB_ALIAS_FOLDS[(key, canonical)] += 1
+            _VOCAB_ALIAS_BY_SOURCE[source] += 1
+    elif kind == "unknown":
+        _VOCAB_UNKNOWN[(source, str(raw))] += 1
+    elif kind == "junk":
+        _VOCAB_JUNK[str(raw)] += 1
+
+
+def _ancestors_of(cid: str) -> set[str]:
+    if cid not in _ANCESTOR_CACHE:
+        entry = vocab.genres.get(cid)
+        try:
+            _ANCESTOR_CACHE[cid] = set(entry.ancestors(vocab.genres)) if entry else set()
+        except Exception:
+            _ANCESTOR_CACHE[cid] = set()
+    return _ANCESTOR_CACHE[cid]
+
+
+def _specificity_trend(before: set[str], after: set[str]) -> str:
+    before, after = set(before), set(after)
+    demoted = any(
+        cid not in after and bool(_ancestors_of(cid) & after) for cid in before
+    )
+    refined = any(
+        cid not in before and bool(_ancestors_of(cid) & before) for cid in after
+    )
+    if demoted and refined:
+        return "mixed"
+    if demoted:
+        return "demoted"
+    if refined:
+        return "refined"
+    return "other"
 
 
 def _split_one_cell(v):
@@ -191,6 +266,14 @@ def resolve(source_map, album_title="", family_majority=None):
         r = gs.select_album_or_track_genres(source_map, settings=SETTINGS, vocab=vocab,
                                             album_title=album_title or "",
                                             album_family_majority=family_majority)
+        for removal in r.get("removed") or []:
+            if not isinstance(removal, dict):
+                continue
+            reason = str(removal.get("reason") or "UNKNOWN")
+            trigger = str(removal.get("trigger") or "")
+            _REMOVAL_REASONS[reason] += 1
+            if trigger:
+                _REMOVAL_TRIGGERS[(reason, trigger)] += 1
         return canon_set(r.get("genres") or [])
     except Exception:
         return set()
@@ -251,6 +334,8 @@ def build_record(r):
         if vals:
             prov[src] = vals
             groups[src] = grp
+            for value in vals:
+                _record_raw_classification(src, value)
     cur = core_of(canon_set(split_cell(r.get("genres") or r.get("genre_output_core"))))
     # Resolve the ambiguous bare "Hardcore" value against each provider's own
     # genre list BEFORE pool() strips the specificity-0 Rock/Punk context.
@@ -258,9 +343,14 @@ def build_record(r):
     # itself only says "Rock" (Comeback Kid: Hardcore Punk, not metal Hardcore).
     for _src in ("discogs", "musicbrainz", "listenbrainz"):
         if _src in prov:
-            prov[_src] = gs._remap_hardcore_in_context(
+            before = list(prov[_src])
+            after = gs._remap_hardcore_in_context(
                 prov[_src], vocab, existing_genres=cur
             )
+            if after != before:
+                _RULE_COUNTS["hardcore_context_remaps"] += 1
+                _RULE_COUNTS[f"hardcore_context_remaps_{_src}"] += 1
+            prov[_src] = after
     live = str(r.get("is_live") or "0").lower() in ("1", "true", "yes", "t")
     return {
         "artist": (r.get("artist") or "").strip(),
@@ -272,6 +362,182 @@ def build_record(r):
         "groups": groups,
         "cur": cur,
     }
+
+
+def _short(value, width: int) -> str:
+    text = str(value or "")
+    return text if len(text) <= width else text[: max(1, width - 1)] + "…"
+
+
+def _vocab_source_label() -> str:
+    path = str(getattr(vocab, "source_path", "") or "")
+    if not path:
+        return "?"
+    try:
+        rel = os.path.relpath(path, str(Path(__file__).resolve().parents[1]))
+        if not rel.startswith(".."):
+            return rel.replace("\\", "/")
+    except Exception:
+        pass
+    return path
+
+
+def _print_vocabulary_header() -> None:
+    base = getattr(vocab, "base_version", None) or getattr(vocab, "shipped_version", None)
+    shipped = getattr(vocab, "shipped_version", None)
+    origin = "user override" if getattr(vocab, "is_override", False) else "shipped default"
+    fmt = getattr(vocab, "override_format", "shipped")
+    version_text = f"v{base}" if base is not None else "v?"
+    if shipped is not None and shipped != base:
+        version_text += f" (shipped v{shipped})"
+    print("\nVOCABULARY")
+    print(
+        f"  version {version_text} · {origin} · {len(vocab.genres):,} genres "
+        f"· format={fmt}"
+    )
+    print(f"  source: {_vocab_source_label()}")
+    entries = list(vocab.genres.values())
+    multi_parent = sum(1 for entry in entries if len(entry.parents or ()) > 1)
+    redundant_with = sum(1 for entry in entries if entry.redundant_with)
+    compose_from = sum(1 for entry in entries if entry.compose_from)
+    single_source_ok = sum(1 for entry in entries if entry.single_source_ok)
+    declared_scope = sum(1 for entry in entries if not entry.scope.is_default)
+    print(
+        f"  schema: multi-parent={multi_parent:,} · redundant_with={redundant_with:,} "
+        f"· compose_from={compose_from:,} · single_source_ok={single_source_ok:,} "
+        f"· declared-scope={declared_scope:,}"
+    )
+    errors = list(getattr(vocab, "errors", ()) or ())
+    conflicts = list(getattr(vocab, "conflicts", ()) or ())
+    print(
+        f"  load errors: {len(errors):,} · conflicts: {len(conflicts):,} "
+        "· broken entries are ignored by the loader"
+    )
+    for error in errors[:5]:
+        print(f"    error: {_short(error, 100)}")
+    for conflict in conflicts[:5]:
+        print(f"    conflict: {_short(conflict, 100)}")
+    notice = str(getattr(vocab, "notice", "") or "").strip()
+    if notice:
+        print(f"  notice: {notice}")
+
+
+def _print_classification_funnel() -> None:
+    print("\nCLASSIFICATION FUNNEL (raw provider values)")
+    if not _VOCAB_KIND_COUNTS:
+        print("  no provider values")
+        return
+    headers = ["genre", "mood", "geography", "attribute", "content", "junk", "unknown"]
+    print(
+        f"  {'source':12s} {'raw':>8s} "
+        + " ".join(f"{label:>9s}" for label in headers)
+        + f" {'folded':>8s}"
+    )
+    for source in sorted(_VOCAB_KIND_COUNTS):
+        counts = _VOCAB_KIND_COUNTS[source]
+        raw = sum(counts.values())
+        folded = _VOCAB_ALIAS_BY_SOURCE.get(source, 0)
+        print(
+            f"  {source:12s} {raw:>8,} "
+            + " ".join(f"{counts.get(label, 0):>9,}" for label in headers)
+            + f" {folded:>8,}"
+        )
+    if _VOCAB_UNKNOWN:
+        top = ", ".join(
+            f"{_short(raw, 32)} [{source}] ({count:,})"
+            for (source, raw), count in _VOCAB_UNKNOWN.most_common(8)
+        )
+        print(f"  top unknown values: {top}")
+    if _VOCAB_JUNK:
+        top = ", ".join(
+            f"{_short(raw, 32)} ({count:,})"
+            for raw, count in _VOCAB_JUNK.most_common(6)
+        )
+        print(f"  top junk/noise values: {top}")
+    if _VOCAB_ALIAS_FOLDS:
+        top = ", ".join(
+            f"{_short(raw, 28)} -> {canonical} ({count:,})"
+            for (raw, canonical), count in _VOCAB_ALIAS_FOLDS.most_common(10)
+        )
+        print(f"  top alias folds: {top}")
+
+
+def _print_rule_trace() -> None:
+    print("\nRESOLUTION RULE TRACE")
+    rows = (
+        ("NEEDS_EVIDENCE kept (rule 1)", "needs_evidence_kept"),
+        ("hardcore context remaps", "hardcore_context_remaps"),
+        ("specific child promotions (rule 3)", "specific_child_promotions"),
+        ("same-family specific restored", "specific_same_family_restored"),
+        ("album cores built", "album_cores_built"),
+        ("albums with mixed family majority", "albums_mixed_family_majority"),
+        ("tracks resolved from own evidence", "tracks_resolved_from_own_evidence"),
+        ("tracks using album-core fallback", "tracks_used_album_core_fallback"),
+    )
+    for label, key in rows:
+        print(f"  {label:42s} {_RULE_COUNTS.get(key, 0):>8,}")
+    remap_parts = [
+        f"{source}:{count:,}"
+        for source, count in (
+            (source, _RULE_COUNTS.get(f"hardcore_context_remaps_{source}", 0))
+            for source in ("discogs", "musicbrainz", "listenbrainz")
+        )
+        if count
+    ]
+    if remap_parts:
+        print(f"    hardcore remap sources: {', '.join(remap_parts)}")
+    if _REMOVAL_REASONS:
+        print("  candidate removals (all selector resolutions):")
+        max_reason_width = max(len(reason) for reason in _REMOVAL_REASONS)
+        width = max(32, max_reason_width)
+        for reason, count in _REMOVAL_REASONS.most_common(14):
+            print(f"    {reason:{width}s} {count:>8,}")
+        if _REMOVAL_TRIGGERS:
+            print("  top removal triggers:")
+            for (reason, trigger), count in _REMOVAL_TRIGGERS.most_common(8):
+                print(
+                    f"    {reason:28s} <- {_short(trigger, 40):40s} {count:>7,}"
+                )
+
+
+def _print_specificity_trends(approval_counts: Counter, approval_specificity) -> None:
+    if not approval_counts:
+        return
+    print("\nSPECIFICITY TREND BY APPROVAL CLASS")
+    print(
+        f"  {'class':18s} {'total':>7s} {'demoted':>9s} {'refined':>9s} "
+        f"{'mixed':>7s} {'other':>7s}"
+    )
+    for cls, _count in approval_counts.most_common():
+        row = approval_specificity.get(cls, Counter())
+        print(
+            f"  {cls:18s} {sum(row.values()):>7,} {row.get('demoted', 0):>9,} "
+            f"{row.get('refined', 0):>9,} {row.get('mixed', 0):>7,} "
+            f"{row.get('other', 0):>7,}"
+        )
+
+
+def _print_family_transitions(matrix: Counter) -> None:
+    print("\nFAMILY TRANSITIONS")
+    if not matrix:
+        print("  none")
+        return
+    for (before, after), count in matrix.most_common(12):
+        print(f"  {count:>7,}  {before or '?'} -> {after or '?'}")
+
+
+def _print_root_examples(root_values: Counter, covered) -> None:
+    if not root_values:
+        return
+    print("  top root values (specificity-0):")
+    for (source, root), count in root_values.most_common(10):
+        cover_counts = covered.get((source, root), Counter())
+        cover_text = ", ".join(
+            f"{child}:{n:,}" for child, n in cover_counts.most_common(4)
+        ) or "-"
+        print(
+            f"    {source:12s} {root:22s} {count:>7,}  covered_by[{cover_text}]"
+        )
 
 
 def main(argv=None):
@@ -293,6 +559,7 @@ def _main(argv=None):
         help="write one row per lost specific genre (child, parent, sources, core)",
     )
     args = ap.parse_args(argv)
+    _reset_report_stats()
 
     raw = load_csv(args.csv) if args.csv else load_db()
     rows = [build_record(r) for r in raw]
@@ -345,6 +612,7 @@ def _main(argv=None):
     def promote(album_key, core, pooled):
         out, named = set(core), canon_set(sum(pooled.values(), [])) if pooled else set()
         siblings = albums[album_key]
+        added = 0
         for child in named:
             if child in out:
                 continue
@@ -365,6 +633,9 @@ def _main(argv=None):
                     rank_ok = True
             if rank_ok:
                 out.add(child)
+                added += 1
+        if added:
+            _RULE_COUNTS["specific_child_promotions"] += added
         return out
 
     album_core, album_pool, assigned_by_album = {}, {}, {}
@@ -374,18 +645,33 @@ def _main(argv=None):
             continue
         pooled, _broad = pool(recs)
         album_pool[key] = pooled
-        album_core[key] = promote(key, core_of(resolve(
-            selector_map(pooled, pooled=True),
-            album_title=recs[0]["album"],
-            family_majority=album_majority(recs),
-        )), pooled) if pooled else set()
+        if not pooled:
+            album_core[key] = set()
+            continue
+        majority = album_majority(recs)
+        if majority and len([fam for fam, share in majority.items() if share > 0]) > 1:
+            _RULE_COUNTS["albums_mixed_family_majority"] += 1
+        album_core[key] = promote(
+            key,
+            core_of(resolve(
+                selector_map(pooled, pooled=True),
+                album_title=recs[0]["album"],
+                family_majority=majority,
+            )),
+            pooled,
+        )
+        _RULE_COUNTS["album_cores_built"] += 1
 
     # ---- per-track assignment -------------------------------------------
     cat = Counter()
     approval_counts = Counter()
+    approval_specificity = defaultdict(Counter)
+    family_transitions = Counter()
     retention = {t: Counter() for t in TARGETS}
+    retention_lost_to = defaultdict(Counter)
     consistent = {"cur": [], "new": [], "album": []}
     fam_albums = defaultdict(lambda: {"n": 0, "before": Counter(), "after": Counter(),
+                                      "before_genres": Counter(), "after_genres": Counter(),
                                       "album": "", "artist": "", "kind": ""})
     needs_evidence = 0
 
@@ -401,6 +687,8 @@ def _main(argv=None):
     specific_loss_parent_unnamed = Counter()         # parent synthesized, not named
     specific_loss_examples = defaultdict(list)
     root_pressure = defaultdict(Counter)             # source -> counters
+    root_pressure_values = Counter()                 # (source, root) -> tracks
+    root_pressure_covered = defaultdict(Counter)     # (source, root) -> child -> tracks
     audit_rows: list[dict[str, str]] = []
 
     def record_audit(prov, core, example, scope):
@@ -453,12 +741,20 @@ def _main(argv=None):
                         "parent_sources": ";".join(audit_row["parent_sources"]),
                         "child_source_count": str(audit_row["child_source_count"]),
                         "parent_source_count": str(audit_row["parent_source_count"]),
+                        "child_specificity": str(audit_row["child_specificity"]),
+                        "parent_specificity": str(audit_row["parent_specificity"]),
+                        "child_family": audit_row["child_family"],
+                        "parent_family": audit_row["parent_family"],
                         "core": ";".join(sorted(core)),
                     }
                 )
         for root_row in genre_audit.root_pressure_rows(prov, core, vocab):
             bucket = root_pressure[root_row["source"]]
             bucket["roots"] += 1
+            root_key = (root_row["source"], root_row["root"])
+            root_pressure_values[root_key] += 1
+            for child in root_row.get("covered_by") or []:
+                root_pressure_covered[root_key][child] += 1
             if root_row["same_family_specific_selected"]:
                 bucket["redundant"] += 1
             elif root_row["family_selected"]:
@@ -488,10 +784,19 @@ def _main(argv=None):
             )
             if album_core[key] is not None:
                 album_baseline.append(set(album_core[key]))
-                core = set(own_core) if own_core else set(album_core[key])
+                if own_core:
+                    _RULE_COUNTS["tracks_resolved_from_own_evidence"] += 1
+                    core = set(own_core)
+                elif album_core[key]:
+                    _RULE_COUNTS["tracks_used_album_core_fallback"] += 1
+                    core = set(album_core[key])
+                else:
+                    core = set()
             else:
                 album_baseline.append(set(own_core))
                 core = set(own_core)
+                if own_core:
+                    _RULE_COUNTS["tracks_resolved_from_own_evidence"] += 1
             # rule 3: keep more-specific same-family genres with >=2 groups
             if core:
                 fam_max = defaultdict(int)
@@ -509,10 +814,12 @@ def _main(argv=None):
                                 if cid in {canon(x) for x in vv}}
                         if len(grps) >= 2:
                             core.add(cid)
+                            _RULE_COUNTS["specific_same_family_restored"] += 1
             # rule 1: NEVER BLANK
             if not core and rec["cur"]:
                 core = set(rec["cur"])
                 needs_evidence += 1
+                _RULE_COUNTS["needs_evidence_kept"] += 1
                 used_fallback = True
 
             # ⭐ TRACK-SCOPED AUDIT ONLY WHEN THERE IS NO ALBUM CORE.
@@ -536,6 +843,7 @@ def _main(argv=None):
                     cat["same_family"] += 1
                 else:
                     cat["family_change"] += 1
+                    family_transitions[(cf, nf)] += 1
                     fe = fam_albums[key]
                     fe["n"] += 1
                     fe["before"][cf] += 1
@@ -553,7 +861,12 @@ def _main(argv=None):
                 _after = "; ".join(
                     sorted(vocab.genres[i].display for i in new if i in vocab.genres)
                 )
-                approval_counts[classify_genre_change(_before, _after)["class"]] += 1
+                approval = classify_genre_change(_before, _after)["class"]
+                approval_counts[approval] += 1
+                approval_specificity[approval][_specificity_trend(cur, new)] += 1
+                if cf and nf and cf != nf:
+                    fe["before_genres"][_before] += 1
+                    fe["after_genres"][_after] += 1
 
             named = canon_set([x for vals in rec["prov"].values() for x in vals])
             for t in TARGETS:
@@ -561,6 +874,18 @@ def _main(argv=None):
                     retention[t]["named"] += 1
                     retention[t]["kept"] += 1 if t in new else 0
                     retention[t]["before"] += 1 if t in cur else 0
+                    if t not in new:
+                        selected_ancestors = _ancestors_of(t) & new
+                        if selected_ancestors:
+                            lost_parent = max(
+                                selected_ancestors,
+                                key=lambda ancestor: (spec(ancestor), ancestor),
+                            )
+                        elif any(t in _ancestors_of(cid) for cid in new):
+                            lost_parent = "refined-to-child"
+                        else:
+                            lost_parent = "not-selected"
+                        retention_lost_to[t][lost_parent] += 1
 
         def share(sets):
             sets = [frozenset(s) for s in sets if s]
@@ -587,21 +912,33 @@ def _main(argv=None):
         f"{avg(consistent['album']):.1%}"
     )
     print(f"NEEDS_EVIDENCE kept (rule 1): {needs_evidence:,}")
+    _print_vocabulary_header()
+    _print_classification_funnel()
+    _print_rule_trace()
+
     print("\nCHANGES (NEEDS_EVIDENCE excluded)")
     total = sum(cat.values())
-    for k, v in cat.most_common():
-        print(f"  {k:16s} {v:>7d}  ({v/total:.1%})")
+    if total:
+        for k, v in cat.most_common():
+            print(f"  {k:16s} {v:>7d}  ({v/total:.1%})")
+    else:
+        print("  none")
     if approval_counts:
         print("\nAPPROVAL CLASSES (same gate as the apply)")
         for cls, count in approval_counts.most_common():
             print(f"  {cls:18s} {count:>7d}")
         print("  review_required must be held; auto_reject is never written.")
+        _print_specificity_trends(approval_counts, approval_specificity)
     print("\nTOP 20 FAMILY-CHANGE ALBUMS (studio only)")
     for _k, fe in sorted(((k, f) for k, f in fam_albums.items() if f["kind"] == "studio"),
                          key=lambda kv: -kv[1]["n"])[:20]:
         b = fe["before"].most_common(1)[0][0] if fe["before"] else "?"
         a = fe["after"].most_common(1)[0][0] if fe["after"] else "?"
+        before_genres = fe["before_genres"].most_common(1)[0][0] if fe["before_genres"] else "?"
+        after_genres = fe["after_genres"].most_common(1)[0][0] if fe["after_genres"] else "?"
         print(f"  {fe['n']:>4d}  {fe['artist'][:22]:22s} | {fe['album'][:30]:30s} | {b} -> {a}")
+        print(f"        before[{_short(before_genres, 70)}] -> after[{_short(after_genres, 70)}]")
+    _print_family_transitions(family_transitions)
     print("\nRETENTION")
     # ⚠️ PRINT EVERY TARGET, not only the ones with a non-zero ``named`` count.
     #
@@ -615,19 +952,43 @@ def _main(argv=None):
     for t in TARGETS:
         c = retention[t]
         if c["named"]:
-            print(f"  {t:26s} {c['kept']/c['named']:>6.1%}  (named {c['named']:,})")
+            lost = retention_lost_to.get(t, Counter())
+            lost_text = ", ".join(
+                f"{parent}:{count:,}" for parent, count in lost.most_common(3)
+            ) or "-"
+            print(
+                f"  {t:26s} {c['kept']/c['named']:>6.1%}  "
+                f"(named {c['named']:,} · was {c['before']/c['named']:>5.1%} · "
+                f"lost -> {lost_text})"
+            )
         else:
             print(f"  {t:26s}      —  (never named by a source)")
     print("\nFIXTURES")
     for artist, expect in FIXTURES:
         studio = [
-            (albums[k][0]["album"], sorted(assigned_by_album.get(k) or album_core[k] or set()))
+            (albums[k][0]["album"], sorted(assigned_by_album.get(k) or album_core[k] or set()), k)
             for k in albums
             if albums[k][0]["album_artist"].casefold() == artist
             and kind[k] == "studio"
         ]
-        hit = any(expect in genres for _name, genres in studio)
+        hit = any(expect in genres for _name, genres, _k in studio)
         print(f"  {artist:18s} {expect:24s} {'OK' if hit else 'MISS'}")
+        if hit:
+            for album_name, genres, album_key in studio:
+                if expect not in genres:
+                    continue
+                pooled = album_pool.get(album_key) or {}
+                sources = sorted(
+                    source for source, values in pooled.items()
+                    if expect in canon_set(values)
+                )
+                print(
+                    f"      {'':18s} {album_name[:34]:34s} -> {', '.join(genres)}"
+                )
+                print(
+                    f"      {'':18s} sources: {', '.join(sources) or 'composed by vocabulary'}"
+                )
+                break
         if not hit:
             # ⭐ SAY WHAT WAS CHOSEN INSTEAD. A bare "MISS" cannot distinguish
             # "the artist has no studio albums in the library" from "the
@@ -641,7 +1002,7 @@ def _main(argv=None):
                     f"      {'':18s} (single-parent target — composition needs two "
                     "components; it must be named by a source)"
                 )
-            for album_name, genres in studio[:3]:
+            for album_name, genres, _album_key in studio[:3]:
                 shown = ", ".join(genres) if genres else "<none resolved>"
                 print(f"      {'':18s} {album_name[:34]:34s} -> {shown}")
 
@@ -667,6 +1028,26 @@ def _main(argv=None):
                 "  parent not named by any source (root/fallback, not an "
                 f"outvoted child): {specific_loss_parent_unnamed['n']:,}"
             )
+        family_losses = sum(
+            count for (child, parent), count in specific_loss.items()
+            if family_of(child) != family_of(parent)
+        )
+        if family_losses:
+            print(
+                f"  family-changing child/parent losses: {family_losses:,} "
+                "(the parent lands in a DIFFERENT family than the child)"
+            )
+            family_pairs = [
+                (pair, count) for pair, count in specific_loss.items()
+                if family_of(pair[0]) != family_of(pair[1])
+            ]
+            for (child, parent), count in sorted(
+                family_pairs, key=lambda item: -item[1]
+            )[:5]:
+                print(
+                    f"    {count:>7d}  {child}(s{spec(child)},{family_of(child)}) -> "
+                    f"{parent}(s{spec(parent)},{family_of(parent)})"
+                )
         for (child, parent), count in specific_loss.most_common(15):
             child_src = ", ".join(
                 f"{source}:{n}"
@@ -676,8 +1057,10 @@ def _main(argv=None):
                 f"{source}:{n}"
                 for source, n in specific_loss_parent_src[(child, parent)].most_common()
             )
+            family_mark = " [FAMILY CHANGE]" if family_of(child) != family_of(parent) else ""
             print(
-                f"  {count:>7d}  {child:28s} -> {parent:22s} "
+                f"  {count:>7d}  {child:28s} (s{spec(child)},{family_of(child)}) -> "
+                f"{parent:22s} (s{spec(parent)},{family_of(parent)}){family_mark} "
                 f"child[{child_src}] parent[{parent_src}]"
             )
         print("  examples:")
@@ -707,6 +1090,7 @@ def _main(argv=None):
                 f"{bucket['sole_representative']:>12,} "
                 f"{bucket['family_absent']:>14,}"
             )
+        _print_root_examples(root_pressure_values, root_pressure_covered)
 
     if args.audit_csv and audit_rows:
         with open(args.audit_csv, "w", encoding="utf-8", newline="") as handle:

@@ -144,6 +144,10 @@ def specific_loss_rows(
                 "parent_sources": sorted(parent_sources),
                 "child_source_count": len(sources),
                 "parent_source_count": len(parent_sources),
+                "child_specificity": specificity(vocab, genre_id),
+                "parent_specificity": specificity(vocab, parent),
+                "child_family": family_of(vocab, genre_id),
+                "parent_family": family_of(vocab, parent),
                 #: False when the parent was never named by a source. It was
                 #: then synthesized (a family root or an album-majority
                 #: restoration), so "the parent had more votes" is meaningless
@@ -192,6 +196,7 @@ def root_pressure_rows(
                         family_of(vocab, candidate) == family
                         for candidate in core_ids
                     ),
+                    "covered_by": sorted(set(same_family)),
                 }
             )
     return rows
