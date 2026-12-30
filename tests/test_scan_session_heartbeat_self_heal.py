@@ -211,3 +211,47 @@ def test_scan_state_is_live_uses_lease_when_session_id_present():
     # Liveness is the DB lease: expire it and the same snapshot is stale.
     _expire_session(session_row.session_id)
     assert scan_state_is_live(live_state) is False
+
+
+def test_boot_reset_reclaims_an_unexpired_lease_from_a_previous_process():
+    """A scan interrupted by a restart must not stay 'running' until its lease TTL.
+
+    The old 300s lease is still valid after a reboot, so lease-based
+    reconciliation alone left ``scan_states.is_running`` true and the dashboard
+    showed the dead scan as active. Boot-time reset must force-reclaim active
+    sessions regardless of the remaining lease.
+    """
+    from services.scanning.scan_session_service import (
+        bind_scan_session,
+        claim_scan_session,
+    )
+    from services.scanning.scan_state import (
+        read_progress_file,
+        reset_stale_scan_states,
+        write_progress_with_current_artist,
+    )
+
+    session_row = claim_scan_session("full_scan")
+    assert session_row is not None
+
+    with bind_scan_session(session_row.session_id):
+        write_progress_with_current_artist(
+            "full_scan", "full_scan", True, extra={"status": "running"}
+        )
+
+    assert read_progress_file("full_scan").get("is_running") is True
+
+    # No _expire_session call: the lease is fresh, as it is right after a reboot.
+    assert reset_stale_scan_states() == 1
+
+    state = read_progress_file("full_scan")
+    assert state.get("is_running") is False
+    assert state.get("stop_requested") is False
+    with db_session() as db:
+        status = db.execute(
+            text("SELECT status FROM scan_sessions WHERE session_id = :sid"),
+            {"sid": session_row.session_id},
+        ).scalar()
+        lease_count = db.execute(text("SELECT COUNT(*) FROM scan_leases")).scalar()
+    assert status == "interrupted"
+    assert lease_count == 0

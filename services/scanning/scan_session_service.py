@@ -130,12 +130,21 @@ def bind_scan_session(session_id: str | None) -> Iterator[str | None]:
 # -------------------------------------------------------------------------
 
 def _expire_sessions_locked(
-    session, now: datetime, *, lock_key: str | None = None
+    session,
+    now: datetime,
+    *,
+    lock_key: str | None = None,
+    force_active: bool = False,
 ) -> list[str]:
     """Mark sessions whose lease is gone as interrupted; release their rows.
 
     Runs inside the caller's transaction so claim/reconcile never nest DB
     sessions (the in-memory SQLite test harness shares one connection).
+
+    ``force_active`` reclaims every active session regardless of its lease
+    expiry. Boot/crash recovery passes it because no worker from a previous
+    process can still own a session: the old lease stays "fresh" for its full
+    TTL, which otherwise left the scan showing as running in the dashboard.
     """
     query = session.query(ScanSession).filter(
         ScanSession.status.in_(tuple(ACTIVE_STATUSES))
@@ -145,7 +154,11 @@ def _expire_sessions_locked(
     expired_ids: list[str] = []
     for row in query.all():
         expires = _as_utc_naive(row.lease_expires_at)
-        if expires is not None and expires > _now_naive():
+        if (
+            not force_active
+            and expires is not None
+            and expires > _now_naive()
+        ):
             continue
         row.status = "interrupted"
         row.completed_at = now
@@ -607,7 +620,7 @@ def clear_stop_for_session(session_id: str | None) -> None:
 # -------------------------------------------------------------------------
 
 def reconcile_expired_scan_sessions(
-    *, fail_all_orphaned_history: bool = False
+    *, fail_all_orphaned_history: bool = False, force_active: bool = False
 ) -> int:
     """Reclaim every expired lease/session and repair projections.
 
@@ -615,12 +628,18 @@ def reconcile_expired_scan_sessions(
     ``/scan/clear-stuck`` route also call it (with
     ``fail_all_orphaned_history=False`` so an unrelated live session's
     ``started`` history row is never failed).
+
+    ``force_active`` interrupts all still-active sessions regardless of their
+    lease expiry — only valid for boot/crash recovery where no worker from the
+    previous process can still be alive.
     """
     now = _utcnow()
     interrupted_ids: list[str] = []
     try:
         with db_session() as session:
-            interrupted_ids = _expire_sessions_locked(session, now)
+            interrupted_ids = _expire_sessions_locked(
+                session, now, force_active=force_active
+            )
 
             live_ids = {
                 sid

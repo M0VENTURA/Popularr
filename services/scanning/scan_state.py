@@ -341,7 +341,10 @@ def reset_stale_scan_states() -> int:
         return 0
 
     try:
-        reconcile_expired_scan_sessions(fail_all_orphaned_history=True)
+        reconcile_expired_scan_sessions(
+            fail_all_orphaned_history=True,
+            force_active=True,
+        )
     except Exception as exc:
         logger.debug(
             "Expired scan session reconciliation failed",
