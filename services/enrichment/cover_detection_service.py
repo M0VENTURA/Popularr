@@ -530,15 +530,15 @@ def clear_track_cover_verdict(
     if file_path:
         try:
             from services.metadata.tag_file_service import write_tags_to_file
+            from services.metadata.file_write_policy import filter_library_file_tags
 
-            write_tags_to_file(
-                file_path,
-                {
-                    "is_cover": "",
-                    "original_cover_artist": "",
-                    "title": clean_title,
-                },
-            )
+            _clear_tags = filter_library_file_tags({
+                "is_cover": "",
+                "original_cover_artist": "",
+                "title": clean_title,
+            })
+            if _clear_tags:
+                write_tags_to_file(file_path, _clear_tags)
         except Exception as exc:
             logger.debug(
                 "Could not clear cover tags from file",

@@ -69,6 +69,13 @@ class TestAlbumArtAppliedToEveryTrack:
         # ``tag_file_service`` is imported LAZILY inside the function, so the
         # fakes are patched on that module, not on album_art_service.
         monkeypatch.setattr(tfs, "resolve_music_file_path", lambda p: p)
+        import helpers.config_helpers as ch
+
+        monkeypatch.setattr(
+            ch,
+            "get_metadata_update_config",
+            lambda: {"update_on_files": {"cover_art": True}},
+        )
 
         written = []
 

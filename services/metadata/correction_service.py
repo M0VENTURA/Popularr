@@ -251,7 +251,10 @@ def fix_album_fields(
             resolve_music_file_path,
             write_tags_to_file,
         )
-        for track in affected:
+        from services.metadata.file_write_policy import filter_library_file_tags
+
+        file_tags = filter_library_file_tags(clean)
+        for track in affected if file_tags else []:
             fp = str(track.get("file_path") or "").strip()
             if not fp:
                 files_failed += 1
@@ -261,7 +264,7 @@ def fix_album_fields(
                 files_failed += 1
                 continue
             try:
-                if write_tags_to_file(resolved, dict(clean)):
+                if write_tags_to_file(resolved, dict(file_tags)):
                     files_updated += 1
                 else:
                     files_failed += 1
@@ -269,7 +272,7 @@ def fix_album_fields(
                 files_failed += 1
                 logger.warning(
                     "fix_album_fields: file tag write failed",
-                    file_path=resolved, fields=sorted(clean), error=str(tag_exc),
+                    file_path=resolved, fields=sorted(file_tags), error=str(tag_exc),
                 )
 
         if files_failed:

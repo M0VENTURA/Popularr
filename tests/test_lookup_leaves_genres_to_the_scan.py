@@ -47,6 +47,22 @@ def file_writes(monkeypatch):
     The route's ``_write_album_track_file_tags`` wrapper is gone, so the phase is
     driven directly with the primitives it would be given in production.
     """
+    import helpers.config_helpers as ch
+
+    monkeypatch.setattr(
+        ch,
+        "get_metadata_update_config",
+        lambda: {
+            "update_on_files": {
+                "album_name": True,
+                "year": True,
+                "album_artist": True,
+                "genres": True,
+                "cover_art": True,
+                "lyrics": True,
+            }
+        },
+    )
     seen: list[tuple[str, dict]] = []
     hooks = file_phase.AlbumFilePhaseHooks(
         resolve_music_file_path=lambda p: "/music/x.mp3" if p else None,

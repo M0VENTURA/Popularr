@@ -267,7 +267,8 @@
       rest = rest.slice(0, tagMatch.index) + rest.slice(tagMatch.index + tagMatch[0].length);
     }
 
-    return `<div class="log-line log-level-${esc(level)}">${html}${esc(rest)}</div>`;
+    const isRestart = line.indexOf('SERVER RESTART') !== -1;
+    return `<div class="log-line log-level-${esc(level)}${isRestart ? ' log-restart' : ''}">${html}${esc(rest)}</div>`;
   }
 
   function _activityCategoryOf(line) {

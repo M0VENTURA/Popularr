@@ -2276,9 +2276,17 @@ def _write_album_track_file_tags(
             resolve_music_file_path,
             write_tags_to_file,
         )
+        from services.metadata.file_write_policy import (
+            filter_library_file_tags,
+            library_metadata_file_writes_enabled,
+            library_tag_write_allowed,
+        )
     except Exception as exc:
         logger.warning("Tag writer unavailable — file tag sync skipped", error=str(exc))
         return 0, 0, "writer_unavailable"
+
+    if not library_metadata_file_writes_enabled():
+        return 0, 0, "file_writes_disabled"
 
     for track in file_tracks:
         stored_path = str(track.get("file_path") or "").strip()
@@ -2419,25 +2427,29 @@ def _write_album_track_file_tags(
         # row is NOT reconciled until those differences are written or already
         # match; clearing its dirty flag would let the next stale import
         # overwrite the local correction.
+        _file_tags = filter_library_file_tags(fill)
+        # A field whose update_on_files switch is off is a DB-only field: it
+        # must not keep the row unresolved or get stamped as written.
         _unresolved_fields = [
             _k for _k, _v in db_candidates.items()
             if str(_v or "").strip()
             and str(file_values.get(_k) or "").strip()
             and _norm(file_values.get(_k)) != _norm(_v)
             and _k not in fill
+            and library_tag_write_allowed(_k)
         ]
 
         _track_id = str(track.get("id") or "")
-        if fill:
+        if _file_tags:
             try:
                 # ``file_path`` is already resolved and known to exist. Batch
                 # the local-write stamp below instead of doing one full-table
                 # path-normalising UPDATE per file.
                 try:
-                    _written = write_tags_to_file(file_path, fill, defer_stamp=True)
+                    _written = write_tags_to_file(file_path, _file_tags, defer_stamp=True)
                 except TypeError:
                     # Legacy/test doubles accept only (path, tags).
-                    _written = write_tags_to_file(file_path, fill)
+                    _written = write_tags_to_file(file_path, _file_tags)
                 if _written:
                     files_updated += 1
                     _written_paths.append(file_path)

@@ -2199,7 +2199,12 @@ def _apply_stored_metadata(
 
     _tags_written = False
     try:
+        from services.metadata.file_write_policy import allow_download_import_tags
         from services.metadata.tag_file_service import update_file_metadata
+
+        # Downloaded imports are tagged by default; the library file-write
+        # switches (update_on_files) do not apply to the import itself.
+        meta = allow_download_import_tags(meta)
         _tags_written = bool(update_file_metadata(file_path, meta))
     except Exception as exc:
         logger.warning(

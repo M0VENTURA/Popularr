@@ -18,6 +18,19 @@ def _tagging_on(monkeypatch):
         "helpers.config_helpers.get_tagging_config",
         lambda: {"sync_album_tags_on_scan": True, "embed_lyrics": False},
     )
+    monkeypatch.setattr(
+        "helpers.config_helpers.get_metadata_update_config",
+        lambda: {
+            "update_on_files": {
+                "album_name": True,
+                "year": True,
+                "album_artist": True,
+                "genres": True,
+                "cover_art": True,
+                "lyrics": True,
+            }
+        },
+    )
 
 
 def _track(**overrides):

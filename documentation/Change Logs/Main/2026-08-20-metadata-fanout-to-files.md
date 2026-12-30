@@ -60,7 +60,9 @@ across the four edit paths.
 
 No new config — the existing `tagging` toggles (`write_tags_to_file`,
 `ratings_only`, `fill_missing_only`, `preserve_file_timestamps`) still gate
-every write.
+every write. Library-side metadata applies additionally honour
+`metadata_update.update_on_files.*`; downloaded imports remain enabled by
+default.
 
 ## Tests
 

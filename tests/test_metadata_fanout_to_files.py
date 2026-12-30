@@ -361,6 +361,13 @@ class TestAlbumServiceUsesResolver:
     def test_apply_genres_to_album_resolves_path(self, monkeypatch):
         """A relative stored path resolves via the shared helper, not os.path."""
         from services.metadata import album_service as svc
+        import helpers.config_helpers as ch
+
+        monkeypatch.setattr(
+            ch,
+            "get_metadata_update_config",
+            lambda: {"update_on_files": {"genres": True}},
+        )
 
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
             path = f.name
@@ -390,6 +397,13 @@ class TestAlbumServiceUsesResolver:
     def test_update_album_ids_writes_mbid_to_files(self, monkeypatch):
         from services.metadata import album_service as svc
         from sqlalchemy import text
+        import helpers.config_helpers as ch
+
+        monkeypatch.setattr(
+            ch,
+            "get_metadata_update_config",
+            lambda: {"update_on_files": {"album_name": True}},
+        )
 
         calls = []
 
@@ -416,7 +430,9 @@ class TestAlbumServiceUsesResolver:
                 if "UPDATE tracks" in str(sql) and "discogs_album_id" not in str(sql):
                     return _Result(3, [])
                 if "SELECT id, file_path" in str(sql):
-                    return _Result(0, [_Row(("t1", "/music/Artist/Album/Song.mp3"))])
+                    return _Result(0, [_Row((
+                        "t1", "/music/Artist/Album/Song.mp3", "", "", "",
+                    ))])
                 return _Result(1, [])
 
             def commit(self):
@@ -425,14 +441,14 @@ class TestAlbumServiceUsesResolver:
             def rollback(self):
                 pass
 
-        monkeypatch.setattr(svc, "db_session", _session_cm(_Session()))
+        monkeypatch.setattr(svc, "db_session", lambda: _session_cm(_Session()))
         monkeypatch.setattr(
             "services.metadata.tag_file_service.resolve_music_file_path",
             lambda p: p,
         )
         monkeypatch.setattr(
             "services.metadata.tag_file_service.update_file_tags",
-            lambda fp, tags: calls.append((fp, tags)) or True,
+            lambda fp, tags, **kw: calls.append((fp, tags)) or True,
         )
 
         result, code = svc.update_album_ids({

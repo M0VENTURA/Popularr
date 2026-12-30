@@ -1205,11 +1205,11 @@
       <div class="row g-3">
         {% for field in schema_metadata_update.metadata_update_main %}{{ render_config_field(field) }}{% endfor %}
         <div class="col-12 col-sm-6 col-lg-4">
-          <label class="form-label form-label-sm">Update on Files during Scan</label>
+          <label class="form-label form-label-sm">Update Library Audio Files</label>
           <div class="border rounded p-2" style="background: rgba(0,0,0,.15);">
             {% for field in schema_metadata_update.metadata_update_fields %}{{ render_config_field(field) }}{% endfor %}
           </div>
-          <small class="form-text text-muted">Which fields the scan writes to the audio FILES (the database is always updated during the scan). When a field is off, file tags are left untouched for that field.</small>
+          <small class="form-text text-muted">Which metadata fields may be written to existing library audio FILES (the database is always updated). When a field is off, file tags are left untouched for that field. Files imported from downloads are tagged by the import regardless of these switches.</small>
         </div>
       </div>
 
@@ -1230,9 +1230,9 @@
       <div class="alert alert-secondary mb-0 mt-3 py-2">
         <small class="text-muted">
           <strong>How it works:</strong> the popularity scan cleans the album name with the configured source and
-          updates the database every album. Whether the audio files are rewritten for each field is controlled by the
+          updates the database every album. Whether existing library audio files are rewritten for each field is controlled by the
           per-field checkboxes — <strong>Album Name Update Target</strong> is the master switch for the album name
-          specifically (Files = database + file tags).
+          specifically (Files = database + file tags). Downloaded imports tag their own files by default.
         </small>
       </div>
     </div>

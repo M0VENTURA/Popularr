@@ -240,14 +240,17 @@ def rollback(
                     write_rating_to_file,
                     write_tags_to_file,
                 )
+                from services.metadata.file_write_policy import filter_library_file_tags
 
                 ok = True
                 if data.get("previous_stars") is not None:
                     ok = write_rating_to_file(path, int(data["previous_stars"])) and ok
                 if data.get("previous_genres"):
-                    ok = write_tags_to_file(
-                        path, {"genres": data["previous_genres"]}
-                    ) and ok
+                    _genre_tags = filter_library_file_tags(
+                        {"genres": data["previous_genres"]}
+                    )
+                    if _genre_tags:
+                        ok = write_tags_to_file(path, _genre_tags) and ok
                 if ok:
                     file_ok += 1
                 else:

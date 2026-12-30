@@ -10,6 +10,7 @@ Album metadata service (clean version)
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -657,7 +658,13 @@ def get_album_queue_status_db(artist: str, album: str) -> dict[str, Any]:
 # GENRES
 # =============================================================================
 
-def apply_genres_to_album(artist: str, album: str, genres: list[str]) -> dict[str, Any]:
+def apply_genres_to_album(
+    artist: str,
+    album: str,
+    genres: list[str],
+    *,
+    update_db: bool = True,
+) -> dict[str, Any]:
     """Apply genres to every track of an album — DB columns + audio file tags.
 
     ⚠️ ``success`` now reflects whether anything was written. It was hard-coded
@@ -672,6 +679,10 @@ def apply_genres_to_album(artist: str, album: str, genres: list[str]) -> dict[st
     counted as a failure correctly but never surfaced.
     """
     from services.metadata.tag_file_service import update_file_tags, resolve_music_file_path
+    from services.metadata.file_write_policy import (
+        filter_library_file_tags,
+        library_field_write_enabled,
+    )
 
     genres_clean = [g.strip() for g in genres if g.strip()]
     try:
@@ -690,6 +701,9 @@ def apply_genres_to_album(artist: str, album: str, genres: list[str]) -> dict[st
 
     updated = 0
     failed: list[Any] = []
+    files_updated = 0
+    _file_tags = filter_library_file_tags({"genres": genres_clean})
+    _write_files = bool(_file_tags) and library_field_write_enabled("genres")
 
     tracks = fetch_album_tracks_for_tag_update(artist=artist, album=album)
 
@@ -698,31 +712,41 @@ def apply_genres_to_album(artist: str, album: str, genres: list[str]) -> dict[st
         title = t.get("title") if hasattr(t, "get") else t[1]
         path = t.get("file_path") if hasattr(t, "get") else t[2]
 
-        resolved = resolve_music_file_path(path)
+        # The DATABASE always carries the user's genre edit. File writes are
+        # optional and governed by ``metadata_update.update_on_files.genres``:
+        # a disabled/read-only file write must not drop the DB update.
+        if update_db:
+            update_track_genres(
+                track_id=track_id,
+                genres_str=genres_str,
+                genre_source_groups=_manual_groups,
+            )
+            updated += 1
 
-        if resolved:
-            try:
-                if update_file_tags(resolved, {"genres": genres_clean}):
-                    update_track_genres(
-                        track_id=track_id,
-                        genres_str=genres_str,
-                        genre_source_groups=_manual_groups,
-                    )
+        if not _write_files:
+            continue
+        resolved = resolve_music_file_path(path)
+        if not resolved:
+            failed.append(title)
+            continue
+        try:
+            if update_file_tags(resolved, _file_tags):
+                files_updated += 1
+                if not update_db:
                     updated += 1
-                else:
-                    failed.append(title)
-            except Exception as exc:
-                logger.warning(
-                    "apply_genres_to_album: tag write failed",
-                    track_id=track_id, title=title, error=str(exc),
-                )
+            else:
                 failed.append(title)
-        else:
+        except Exception as exc:
+            logger.warning(
+                "apply_genres_to_album: tag write failed",
+                track_id=track_id, title=title, error=str(exc),
+            )
             failed.append(title)
 
     return {
         "success": updated > 0,
         "updated": updated,
+        "files_updated": files_updated,
         "failed": len(failed),
         "failed_files": failed,
         "error": None if updated else "No tracks were updated.",
@@ -825,42 +849,46 @@ def apply_mbid_to_album(
             resolve_music_file_path,
             update_file_tags,
         )
+        from services.metadata.file_write_policy import filter_library_file_tags
         from db.engine import db_session as _db_session
         from sqlalchemy import text as _text
 
-        with _db_session() as session:
-            result = session.execute(
-                _text("""
-                    SELECT file_path FROM tracks
-                    WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist
-                      AND album = :album
-                      AND file_path IS NOT NULL
-                """),
-                {"artist": artist, "album": album},
-            ).fetchall() or []
+        base_tags: dict[str, Any] = {
+            "musicbrainz_albumid": mbid,
+            "musicbrainz_album_mbid": mbid,
+        }
+        if rg_mbid:
+            base_tags["musicbrainz_releasegroupid"] = rg_mbid
+        if cover_bytes:
+            base_tags["cover_art_data"] = cover_bytes
+            base_tags["cover_art_mime"] = cover_mime
+        allowed_tags = filter_library_file_tags(base_tags)
 
-        for (file_path,) in result:
-            resolved = resolve_music_file_path(str(file_path or ""))
-            if not resolved:
-                file_failed += 1
-                continue
-            tags: dict[str, Any] = {
-                "musicbrainz_albumid": mbid,
-                "musicbrainz_album_mbid": mbid,
-            }
-            if rg_mbid:
-                tags["musicbrainz_releasegroupid"] = rg_mbid
-            if cover_bytes:
-                tags["cover_art_data"] = cover_bytes
-                tags["cover_art_mime"] = cover_mime
-            try:
-                if update_file_tags(resolved, tags):
-                    file_updated += 1
-                else:
+        if allowed_tags:
+            with _db_session() as session:
+                result = session.execute(
+                    _text("""
+                        SELECT file_path FROM tracks
+                        WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist
+                          AND album = :album
+                          AND file_path IS NOT NULL
+                    """),
+                    {"artist": artist, "album": album},
+                ).fetchall() or []
+
+            for (file_path,) in result:
+                resolved = resolve_music_file_path(str(file_path or ""))
+                if not resolved:
                     file_failed += 1
-            except Exception as _tag_exc:
-                logger.debug("Album MBID file-tag write failed", file=resolved, error=str(_tag_exc))
-                file_failed += 1
+                    continue
+                try:
+                    if update_file_tags(resolved, allowed_tags):
+                        file_updated += 1
+                    else:
+                        file_failed += 1
+                except Exception as _tag_exc:
+                    logger.debug("Album MBID file-tag write failed", file=resolved, error=str(_tag_exc))
+                    file_failed += 1
     except Exception as exc:
         logger.debug("Album MBID file-tag fan-out failed", error=str(exc))
 
@@ -887,6 +915,7 @@ def apply_discogs_id_to_album(artist: str, album: str, discogs_id: str, is_singl
 def bulk_tag_tracks(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
     """Add genre tags to multiple tracks — DB columns + audio file tags."""
     from services.metadata.tag_file_service import update_file_tags, resolve_music_file_path
+    from services.metadata.file_write_policy import filter_library_file_tags
 
     track_ids = [str(t) for t in (payload.get("track_ids") or []) if t]
     genres = [g.strip() for g in (payload.get("genres") or []) if g and g.strip()]
@@ -897,6 +926,7 @@ def bulk_tag_tracks(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
 
     updated_count = 0
     failed_files: list[str] = []
+    _write_file_tags = bool(filter_library_file_tags({"genres": genres}))
     # Tracks whose DB write or tag write was REFUSED. Counted so the caller can
     # tell "applied to 5 tracks" from "refused on all 5" — the function used to
     # return success: True unconditionally, so the endpoint answered 200 and the
@@ -943,12 +973,13 @@ def bulk_tag_tracks(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
                         {g: ["manual"] for g in sorted(existing)}, ensure_ascii=False
                     )
 
-                resolved = resolve_music_file_path(file_path)
-                if resolved:
-                    if not update_file_tags(resolved, {"genres": sorted(existing)}):
+                if _write_file_tags:
+                    resolved = resolve_music_file_path(file_path)
+                    if resolved:
+                        if not update_file_tags(resolved, {"genres": sorted(existing)}):
+                            failed_files.append(title or f"Track ID: {track_id}")
+                    else:
                         failed_files.append(title or f"Track ID: {track_id}")
-                else:
-                    failed_files.append(title or f"Track ID: {track_id}")
 
                 session.execute(
                     text(
@@ -1212,6 +1243,11 @@ def _clear_album_id_file_tags(
             resolve_music_file_path,
             update_file_tags,
         )
+        from services.metadata.file_write_policy import filter_library_file_tags
+
+        _clear_tags = filter_library_file_tags({"musicbrainz_albumid": ""})
+        if not _clear_tags:
+            return 0
 
         scope_params: dict[str, Any] = {}
         scope_sql = _release_group_scope_clause(scope_release_groups, scope_params)
@@ -1403,6 +1439,10 @@ def update_album_ids(
         file_tag_updates["musicbrainz_albumid"] = musicbrainz_id
     if release_group_id:
         file_tag_updates["musicbrainz_releasegroupid"] = release_group_id
+    if file_tag_updates:
+        from services.metadata.file_write_policy import filter_library_file_tags
+
+        file_tag_updates = filter_library_file_tags(file_tag_updates)
     if not write_files:
         # The album-save DB phase must not perform file I/O: it is bounded by
         # the response budget, and writing 100 files inside it blew that budget

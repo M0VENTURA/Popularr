@@ -3435,6 +3435,9 @@ async def track_detail(track_id: str) -> Any:
                             # (same policy as the album save).
                             for _genre_field in FILE_GENRE_TAG_FIELDS:
                                 tags_to_write.pop(_genre_field, None)
+                            from services.metadata.file_write_policy import filter_library_file_tags
+
+                            tags_to_write = filter_library_file_tags(tags_to_write)
                             if tags_to_write:
                                 file_write_success = await asyncio.to_thread(
                                     write_tags_to_file, resolved_path, tags_to_write,

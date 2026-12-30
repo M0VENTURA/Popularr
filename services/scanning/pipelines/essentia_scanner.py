@@ -621,6 +621,72 @@ def run_essentia_mood_scan(
                 "scanned_tracks": 0, "updated_tracks": 0, "synced_files": 0}
 
     # ------------------------------------------------------------------
+    # Tag-write policy gate.
+    #
+    # The bundled script writes MOOD/GENRE tags DIRECTLY into the audio file,
+    # bypassing ``tag_file_service`` and its config checks.  It may only run
+    # when the user's tag-writing configuration permits touching library
+    # files.  Library files require an enabled per-field switch; with none of
+    # them enabled this scan would be modifying library files behind the
+    # config's back.
+    # ------------------------------------------------------------------
+    try:
+        from helpers.config_helpers import get_tagging_config
+        from services.metadata.file_write_policy import (
+            library_field_write_enabled,
+            library_metadata_file_writes_enabled,
+        )
+
+        _tag_cfg = get_tagging_config() or {}
+        if tag_genres and not library_field_write_enabled("genres"):
+            tag_genres = False
+        if not tag_moods and not tag_genres:
+            msg = (
+                "Essentia scan skipped — the requested tag fields are disabled "
+                "by metadata_update.update_on_files."
+            )
+            logger.info(msg)
+            log_unified(f"Essentia Scan - {msg}")
+            _write_progress(progress_file, {
+                "is_running": False, "scan_type": "essentia_mood_scan",
+                "status": "skipped", "error": msg,
+            })
+            return {"stopped": False, "error": msg,
+                    "skipped": "requested_fields_disabled",
+                    "processed_artists": 0, "total_artists": 0,
+                    "scanned_tracks": 0, "updated_tracks": 0, "synced_files": 0}
+        if not bool(_tag_cfg.get("write_tags_to_file", True)):
+            msg = (
+                "Essentia scan skipped — tagging.write_tags_to_file is off, "
+                "so library audio files must not be modified."
+            )
+            logger.info(msg)
+            log_unified(f"Essentia Scan - {msg}")
+            _write_progress(progress_file, {
+                "is_running": False, "scan_type": "essentia_mood_scan",
+                "status": "skipped", "error": msg,
+            })
+            return {"stopped": False, "error": msg, "skipped": "file_writes_disabled",
+                    "processed_artists": 0, "total_artists": 0,
+                    "scanned_tracks": 0, "updated_tracks": 0, "synced_files": 0}
+        if not library_metadata_file_writes_enabled():
+            msg = (
+                "Essentia scan skipped — no metadata_update.update_on_files field "
+                "is enabled, so library audio files must not be modified."
+            )
+            logger.info(msg)
+            log_unified(f"Essentia Scan - {msg}")
+            _write_progress(progress_file, {
+                "is_running": False, "scan_type": "essentia_mood_scan",
+                "status": "skipped", "error": msg,
+            })
+            return {"stopped": False, "error": msg, "skipped": "library_file_writes_disabled",
+                    "processed_artists": 0, "total_artists": 0,
+                    "scanned_tracks": 0, "updated_tracks": 0, "synced_files": 0}
+    except Exception as exc:
+        logger.debug("Essentia policy gate unavailable — continuing", error=str(exc))
+
+    # ------------------------------------------------------------------
     # Build subprocess command
     # ------------------------------------------------------------------
     models_dir = (models_dir or "").strip()

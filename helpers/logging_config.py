@@ -745,3 +745,147 @@ def _setup_standard_logging(service_name: str, log_dir: str, use_structlog: bool
         ):
             _UNIFIED_FILE_HANDLER = handler
             break
+
+    _emit_server_restart_banner(service_name, log_dir)
+
+
+#: Workers of one server start within a few seconds of each other.  The banner
+#: is written once per restart burst; a later independent restart writes a new
+#: one once the marker is older than this window.
+_RESTART_BANNER_DEDUPE_SECONDS = 30.0
+
+
+def _server_boot_identity() -> str:
+    """Best-effort identity for the current container/boot, used for dedupe.
+
+    Linux exposes the kernel boot id plus PID 1's start time; a container
+    restart changes PID 1's start time, while all workers of one server share
+    both values.  Platforms without /proc fall back to the process id (the
+    banner is still emitted; concurrent workers simply write their own).
+    """
+    try:
+        with open("/proc/sys/kernel/random/boot_id", "r", encoding="utf-8") as fh:
+            boot_id = fh.read().strip()
+        with open("/proc/1/stat", "r", encoding="utf-8") as fh:
+            stat_text = fh.read().strip()
+        close_paren = stat_text.rfind(")")
+        fields = stat_text[close_paren + 2:].split()
+        # Field 22 overall is after comm; fields[19] is its zero-based slot.
+        pid1_start = fields[19] if len(fields) > 19 else ""
+        return f"{boot_id}:{pid1_start}"
+    except Exception:
+        return f"pid:{os.getpid()}"
+
+
+def _claim_restart_banner_slot(log_dir: str) -> bool:
+    """True when this process should emit the restart banner.
+
+    A marker beside the log files makes the banner once per server start,
+    rather than once per Hypercorn worker.  File locking is best-effort: if
+    unavailable the banner still writes (a duplicate is harmless).
+    """
+    if not log_dir:
+        return True
+    marker_path = os.path.join(log_dir, ".server_restart_banner")
+    boot_id = _server_boot_identity()
+    now = time.time()
+    handle = None
+    locked = False
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+        handle = open(marker_path, "a+", encoding="utf-8")
+        try:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            locked = True
+        except Exception:
+            try:
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                locked = True
+            except Exception:
+                locked = False
+        handle.seek(0)
+        raw = handle.read().strip()
+        if raw:
+            parts = raw.rsplit("|", 2)
+            if len(parts) == 3:
+                last_boot, last_ts_raw = parts[0], parts[1]
+                try:
+                    last_ts = float(last_ts_raw)
+                except ValueError:
+                    last_ts = 0.0
+                if (
+                    last_boot == boot_id
+                    and (now - last_ts) < _RESTART_BANNER_DEDUPE_SECONDS
+                ):
+                    return False
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"{boot_id}|{now:.6f}|{service_name_for_marker(now)}")
+        handle.flush()
+        return True
+    except Exception:
+        return True
+    finally:
+        if handle is not None:
+            try:
+                if locked:
+                    try:
+                        import fcntl
+
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    except Exception:
+                        try:
+                            import msvcrt
+
+                            handle.seek(0)
+                            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                        except Exception:
+                            pass
+            finally:
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+
+
+def service_name_for_marker(_timestamp: float) -> str:
+    """Keep the marker payload's third field simple (placeholder)."""
+    return "server"
+
+
+def _emit_server_restart_banner(service_name: str, log_dir: str) -> None:
+    """Write an unmistakable SERVER RESTART separator to every log viewer file.
+
+    Root ERROR reaches unified_scan.log, info.log, debug.log and error.log;
+    the dedicated loggers reach activity.log, navidrome_import.log and
+    musicbrainz.log.  Dedicated loggers use WARNING so navidrome/musicbrainz's
+    error_file handler does not duplicate the line into error.log.
+    """
+    if not _claim_restart_banner_slot(log_dir):
+        return
+    try:
+        from datetime import datetime
+
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        banner = (
+            "============================== SERVER RESTART — "
+            f"{service_name} — {stamp} (pid {os.getpid()}) "
+            "=============================="
+        )
+        logging.getLogger("popularr.restart").error(banner)
+        try:
+            log_activity("infrastructure", banner, level="warning")
+        except Exception:
+            pass
+        for logger_name in ("popularr.navidrome_import", "popularr.musicbrainz"):
+            try:
+                logging.getLogger(logger_name).warning(banner)
+            except Exception:
+                pass
+    except Exception:
+        pass

@@ -451,6 +451,13 @@ class TestApplyProgressAndSpeed:
     def test_the_file_write_uses_the_carried_path(self, monkeypatch):
         """No per-track DB lookup on the slowest phase of the job."""
         from services.metadata import tag_file_service as tfs
+        import helpers.config_helpers as ch
+
+        monkeypatch.setattr(
+            ch,
+            "get_metadata_update_config",
+            lambda: {"update_on_files": {"genres": True}},
+        )
 
         # The real signature now takes ``defer_stamp`` (the local-authority mark
         # is written once per batch, not per file).

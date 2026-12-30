@@ -916,19 +916,29 @@ class AlbumSaveService:
         # that does precisely that — DB and files in one pass, one definition.
         if result.genre_only_writes:
             try:
+                import inspect
+
                 from services.metadata.album_service import (
                     apply_genres_to_album,
                 )
 
-                _push = apply_genres_to_album(
-                    context.new_artist or context.artist_name,
-                    context.new_title or context.album_name,
-                    context.genres_list,
-                ) or {}
+                if "update_db" in inspect.signature(apply_genres_to_album).parameters:
+                    _push = apply_genres_to_album(
+                        context.new_artist or context.artist_name,
+                        context.new_title or context.album_name,
+                        context.genres_list,
+                        update_db=False,
+                    ) or {}
+                else:
+                    _push = apply_genres_to_album(
+                        context.new_artist or context.artist_name,
+                        context.new_title or context.album_name,
+                        context.genres_list,
+                    ) or {}
                 logger.info(
                     "Album save: final genres pushed to files",
                     artist=context.artist_name, album=context.album_name,
-                    files=_push.get("updated"),
+                    files=_push.get("files_updated", _push.get("updated")),
                     failed=_push.get("failed"),
                 )
             except Exception as _genre_file_err:

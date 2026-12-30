@@ -121,18 +121,22 @@ async def apply_track_mb_field(track_id: str) -> Any:
             # the old title while the album page showed the new one.
             if field == "title":
                 try:
-                    _path_row = session.execute(
-                        text("SELECT file_path FROM tracks WHERE CAST(id AS TEXT) = :id"),
-                        {"id": track_id},
-                    ).fetchone()
-                    if _path_row and str(_path_row[0] or "").strip():
-                        from services.metadata.tag_file_service import (
-                            resolve_music_file_path,
-                            write_tags_to_file,
-                        )
-                        _resolved = resolve_music_file_path(str(_path_row[0]))
-                        if _resolved:
-                            write_tags_to_file(_resolved, {"title": str(value)})
+                    from services.metadata.file_write_policy import filter_library_file_tags
+
+                    _write_tags = filter_library_file_tags({"title": str(value)})
+                    if _write_tags:
+                        _path_row = session.execute(
+                            text("SELECT file_path FROM tracks WHERE CAST(id AS TEXT) = :id"),
+                            {"id": track_id},
+                        ).fetchone()
+                        if _path_row and str(_path_row[0] or "").strip():
+                            from services.metadata.tag_file_service import (
+                                resolve_music_file_path,
+                                write_tags_to_file,
+                            )
+                            _resolved = resolve_music_file_path(str(_path_row[0]))
+                            if _resolved:
+                                write_tags_to_file(_resolved, _write_tags)
                 except Exception as _w_exc:
                     # The DB write already succeeded; a file-tag failure must
                     # not turn a 200 into a 500.

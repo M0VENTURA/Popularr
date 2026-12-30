@@ -3305,8 +3305,13 @@ def _correct_soundtrack_album_artist(
             album_context["album_artist"] = mb_credit_name
                 
         from services.metadata.tag_file_service import update_file_tags
+        from services.metadata.file_write_policy import filter_library_file_tags
         from helpers.config_helpers import get_config
         import os
+
+        _album_artist_tags = filter_library_file_tags({"album_artist": mb_credit_name})
+        if not _album_artist_tags:
+            return
         
         music_root = ((get_config().get("music", {}) or {}).get("root") or os.environ.get("MUSIC_ROOT", "/music"))
         
@@ -3322,7 +3327,7 @@ def _correct_soundtrack_album_artist(
                 
             if os.path.exists(resolved):
                 try:
-                    update_file_tags(resolved, {"album_artist": mb_credit_name})
+                    update_file_tags(resolved, _album_artist_tags)
                 except Exception:
                     pass
     except Exception:
@@ -3631,7 +3636,11 @@ def revert_track_live_state(track_id: str) -> bool:
                     tags: dict[str, Any] = {"title": new_title or old_title}
                     if new_genres is not None:
                         tags["genres"] = [value.strip() for value in new_genres.split(",") if value.strip()]
-                    update_file_tags(resolved, tags)
+                    from services.metadata.file_write_policy import filter_library_file_tags
+
+                    tags = filter_library_file_tags(tags)
+                    if tags:
+                        update_file_tags(resolved, tags)
             except Exception:
                 pass
 

@@ -607,6 +607,7 @@ def _push_to_files(
                 _resolve_music_file_path,
                 update_file_tags,
             )
+            from services.metadata.file_write_policy import filter_library_file_tags
         except Exception as exc:
             logger.warning("Genre resync: tag writer unavailable", error=str(exc))
         else:
@@ -641,6 +642,11 @@ def _push_to_files(
                     if not path:
                         out["files_failed"] += 1
                         continue
+                    _genre_tags = filter_library_file_tags(
+                        {"genres": row.get("after") or ""}
+                    )
+                    if not _genre_tags:
+                        continue
                     resolved = _resolve_music_file_path(path) or path
                     # ⚠️ ``defer_stamp``: the local-authority mark is written ONCE
                     # for the whole batch below. Per file it was an UPDATE whose
@@ -648,7 +654,7 @@ def _push_to_files(
                     # so it could not use the path index and scanned the entire
                     # ``tracks`` table on every single file.
                     if update_file_tags(
-                        resolved, {"genres": row.get("after") or ""}, defer_stamp=True
+                        resolved, _genre_tags, defer_stamp=True
                     ):
                         out["files_written"] += 1
                         written_paths.append(resolved)

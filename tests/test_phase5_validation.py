@@ -104,6 +104,13 @@ class TestProvenance:
 
 class TestRollbackSurfaces:
     def test_rollback_rewrites_file_tags_and_navidrome(self, db_session, monkeypatch):
+        import helpers.config_helpers as ch
+
+        monkeypatch.setattr(
+            ch,
+            "get_metadata_update_config",
+            lambda: {"update_on_files": {"genres": True}},
+        )
         db_session.execute(text("DELETE FROM tracks"))
         _seed(db_session, "t-surface", stars=4, source=None, genre="Rock")
         db_session.commit()

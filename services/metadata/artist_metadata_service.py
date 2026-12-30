@@ -938,6 +938,7 @@ def apply_genres(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
         resolve_music_file_path,
         write_tags_to_file,
     )
+    from services.metadata.file_write_policy import filter_library_file_tags
     artist = (payload.get("artist") or "").strip()
     genres = payload.get("genres", [])
     if not artist or not genres:
@@ -945,6 +946,7 @@ def apply_genres(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
     try:
         files_written = 0
         files_failed = 0
+        _write_file_tags = bool(filter_library_file_tags({"genre": genres}))
         with db_session() as session:
             rows = session.execute(
                 text("SELECT id, file_path FROM tracks WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist"),
@@ -983,6 +985,8 @@ def apply_genres(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
                     },
                 )
                 updated += 1
+                if not _write_file_tags:
+                    continue
                 if not (fp and str(fp).strip()):
                     files_failed += 1
                     continue

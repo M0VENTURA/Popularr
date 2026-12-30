@@ -324,6 +324,7 @@ def repair_album_from_paths(
     if write_file_tags:
         try:
             from services.metadata.tag_file_service import update_file_tags
+            from services.metadata.file_write_policy import filter_library_file_tags
 
             for change in changes:
                 proposed = change.get("proposed") or {}
@@ -335,6 +336,9 @@ def repair_album_from_paths(
                         for k in ("album", "album_artist", "year")
                         if k in proposed
                     }
+                    tags = filter_library_file_tags(tags)
+                    if not tags:
+                        continue
                     if update_file_tags(change["file_path"], tags):
                         files_written += 1
                     else:

@@ -5712,6 +5712,7 @@ class CoverDetector:
         """
         try:
             from services.metadata.tag_file_service import write_tags_to_file
+            from services.metadata.file_write_policy import filter_library_file_tags
 
             tags: dict[str, Any] = {
                 "title": title,
@@ -5720,6 +5721,9 @@ class CoverDetector:
             }
             if additional_genres:
                 tags["genre"] = "; ".join(additional_genres)
+            tags = filter_library_file_tags(tags)
+            if not tags:
+                return False
             # ``force=True``: this verdict is authoritative. With
             # ``tagging.fill_missing_only`` a populated TITLE /
             # ORIGINAL_COVER_ARTIST frame was never overwritten, so a stale
@@ -5749,7 +5753,11 @@ class CoverDetector:
             tags["title"] = title
         try:
             from services.metadata.tag_file_service import write_tags_to_file
+            from services.metadata.file_write_policy import filter_library_file_tags
 
+            tags = filter_library_file_tags(tags)
+            if not tags:
+                return False
             # ``force=True`` so a populated TITLE frame is replaced: the point
             # of the clear is to strip the "(X Cover)" suffix from disk, which
             # fill_missing_only would otherwise drop.

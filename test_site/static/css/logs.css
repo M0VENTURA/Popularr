@@ -181,6 +181,21 @@
   font-weight: 800;
 }
 
+/* ── Server restart separator ─────────────────────────────────────────────
+   Every log stream gets a SERVER RESTART banner on startup.  Give it a
+   dedicated cyan band and extra vertical padding so a restart is obvious at
+   a glance even among hundreds of level-coloured lines. */
+.log-line.log-restart {
+  color: #8be9fd !important;
+  background-color: rgba(14, 165, 233, 0.18) !important;
+  border-top: 1px solid rgba(139, 233, 253, 0.55);
+  border-bottom: 1px solid rgba(139, 233, 253, 0.55);
+  font-weight: 700;
+  margin: 0.45rem 0;
+  padding-top: 0.35rem;
+  padding-bottom: 0.35rem;
+}
+
 /* ── Log source / activity <select> ────────────────────────────────────────
    Native select controls and their popup option lists are painted by the OS,
    which can be a LIGHT theme even while the app is dark. The app's light text

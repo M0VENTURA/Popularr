@@ -24,6 +24,26 @@ from contextlib import contextmanager
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _library_file_writes_enabled(monkeypatch):
+    import helpers.config_helpers as ch
+
+    monkeypatch.setattr(
+        ch,
+        "get_metadata_update_config",
+        lambda: {
+            "update_on_files": {
+                "album_name": True,
+                "year": True,
+                "album_artist": True,
+                "genres": True,
+                "cover_art": True,
+                "lyrics": True,
+            }
+        },
+    )
+
 import services.enrichment.cover_detector_impl as impl
 from services.enrichment.cover_detector_impl import CoverDetector
 

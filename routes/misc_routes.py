@@ -1341,22 +1341,28 @@ async def api_merge_duplicate_artists() -> Any:
         updated_files = 0
         if updated_db and not errors:
             try:
-                with db_session() as session:
-                    rows = session.execute(
-                        text("SELECT id, file_path FROM tracks "
-                             "WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist "
-                             "AND file_path IS NOT NULL AND TRIM(file_path) != ''"),
-                        {"artist": new_artist},
-                    ).fetchall() or []
-                for row in rows:
-                    fp = str(row[1] or "")
-                    if not fp or not os.path.isfile(fp):
-                        continue
-                    try:
-                        if update_file_metadata(fp, {"artist": new_artist, "album_artist": new_artist}):
-                            updated_files += 1
-                    except Exception:
-                        pass
+                from services.metadata.file_write_policy import filter_library_file_tags
+
+                _merge_tags = filter_library_file_tags(
+                    {"artist": new_artist, "album_artist": new_artist}
+                )
+                if _merge_tags:
+                    with db_session() as session:
+                        rows = session.execute(
+                            text("SELECT id, file_path FROM tracks "
+                                 "WHERE COALESCE(NULLIF(album_artist, ''), artist) = :artist "
+                                 "AND file_path IS NOT NULL AND TRIM(file_path) != ''"),
+                            {"artist": new_artist},
+                        ).fetchall() or []
+                    for row in rows:
+                        fp = str(row[1] or "")
+                        if not fp or not os.path.isfile(fp):
+                            continue
+                        try:
+                            if update_file_metadata(fp, _merge_tags):
+                                updated_files += 1
+                        except Exception:
+                            pass
             except Exception as exc:
                 errors.append(f"Tag sync failed: {exc}")
 

@@ -66,6 +66,30 @@ COORDINATOR_SOURCE = (
 # ===========================================================================
 # 1. Structure — the ordering that a split must not break
 # ===========================================================================
+def _all_library_file_writes(monkeypatch):
+    import helpers.config_helpers as ch
+
+    monkeypatch.setattr(
+        ch,
+        "get_metadata_update_config",
+        lambda: {
+            "update_on_files": {
+                "album_name": True,
+                "year": True,
+                "album_artist": True,
+                "genres": True,
+                "cover_art": True,
+                "lyrics": True,
+            }
+        },
+    )
+
+
+@pytest.fixture(autouse=True)
+def _library_file_writes_enabled(monkeypatch):
+    _all_library_file_writes(monkeypatch)
+
+
 class TestThePhasesRunInAnOrderThatPreservesTheReview:
     def test_album_wide_values_are_written_before_the_staged_review(self):
         """Pin the field that ACTUALLY collides — ``writer``.

@@ -115,6 +115,9 @@ def audit_va_track_artist_ids(*, apply: bool = False) -> dict[str, Any]:
             resolve_music_file_path,
             update_file_tags,
         )
+        from services.metadata.file_write_policy import filter_library_file_tags
+
+        _file_tags = filter_library_file_tags({"musicbrainz_artistid": ""})
 
         for item in findings:
             track_id = str(item.get("track_id") or "")
@@ -137,10 +140,14 @@ def audit_va_track_artist_ids(*, apply: bool = False) -> dict[str, Any]:
             path = resolve_music_file_path(
                 str(item.get("file_path") or "") or None
             )
-            if path:
+            if path and _file_tags:
                 try:
                     update_file_tags(
-                        path, {"musicbrainz_artistid": expected}, force=True
+                        path,
+                        filter_library_file_tags(
+                            {"musicbrainz_artistid": expected}
+                        ),
+                        force=True,
                     )
                 except Exception:
                     pass

@@ -545,6 +545,13 @@ _COVER_EMBED_CONCURRENCY = 4
 def apply_album_art_to_tracks(artist_name: str, album_name: str, image_data: bytes, mime_type: str = "image/jpeg") -> int:
     if not image_data:
         return 0
+    from services.metadata.file_write_policy import library_field_write_enabled
+
+    if not library_field_write_enabled("cover_art"):
+        logger.debug(
+            "Album art embed skipped — metadata_update.update_on_files.cover_art is off"
+        )
+        return 0
         
     rows = []
     try:

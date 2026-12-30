@@ -388,6 +388,10 @@ def _write_album_track_file_tags(
             if _column in payload and not str(payload.get(_column) or "").strip():
                 file_tags[_tag_name] = ""
         if file_tags:
+            from services.metadata.file_write_policy import filter_library_file_tags
+
+            file_tags = filter_library_file_tags(file_tags)
+        if file_tags:
             # ``force=True``: an explicit album-metadata save is AUTHORITATIVE
             # for the fields it submits. With ``tagging.fill_missing_only`` a
             # populated DATE / MUSICBRAINZ_ALBUMID / ALBUMVERSION frame was
@@ -586,7 +590,9 @@ def _run_album_file_sync_phases(
     cover_embedded = 0
     cover_bytes = payload.get("cover_bytes")
     _cover_started = time.monotonic()
-    if cover_bytes:
+    from services.metadata.file_write_policy import library_field_write_enabled
+
+    if cover_bytes and library_field_write_enabled("cover_art"):
         try:
             from services.enrichment.album_art_service import (
                 apply_album_art_to_tracks,

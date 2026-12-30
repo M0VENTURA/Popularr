@@ -22,6 +22,26 @@ JAPAN = "2606ffe5-3d2d-4549-8fa3-14e3ed6b1cfd"
 
 
 @pytest.fixture(autouse=True)
+def _library_file_writes_enabled(monkeypatch):
+    import helpers.config_helpers as ch
+
+    monkeypatch.setattr(
+        ch,
+        "get_metadata_update_config",
+        lambda: {
+            "update_on_files": {
+                "album_name": True,
+                "year": True,
+                "album_artist": True,
+                "genres": True,
+                "cover_art": True,
+                "lyrics": True,
+            }
+        },
+    )
+
+
+@pytest.fixture(autouse=True)
 def _empty_tracks(db_session):
     db_session.execute(text("DELETE FROM tracks"))
     db_session.commit()

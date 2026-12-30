@@ -13,6 +13,28 @@ FILES (not just the DB), which is what Navidrome reads.
 
 from __future__ import annotations
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _library_file_writes_enabled(monkeypatch):
+    import helpers.config_helpers as ch
+
+    monkeypatch.setattr(
+        ch,
+        "get_metadata_update_config",
+        lambda: {
+            "update_on_files": {
+                "album_name": True,
+                "year": True,
+                "album_artist": True,
+                "genres": True,
+                "cover_art": True,
+                "lyrics": True,
+            }
+        },
+    )
+
 
 class _FakeTXXX:
     def __init__(self, encoding, desc, text):

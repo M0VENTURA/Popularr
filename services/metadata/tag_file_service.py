@@ -1848,6 +1848,16 @@ def sync_track_tags_to_file(track_id: str) -> bool:
         logger.warning("No editable tags to write for track %s", track_id)
         return False
 
+    from services.metadata.file_write_policy import filter_library_file_tags
+
+    tags_to_write = filter_library_file_tags(tags_to_write)
+    if not tags_to_write:
+        logger.debug(
+            "[TAG] Library file writes disabled by metadata_update.update_on_files — track %s stays DB-only",
+            track_id,
+        )
+        return False
+
     return write_tags_to_file(file_path, tags_to_write)
 
 

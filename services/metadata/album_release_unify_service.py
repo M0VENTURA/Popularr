@@ -182,15 +182,19 @@ def _write_files(rows: list[dict[str, Any]], tags: dict[str, Any]) -> int:
             resolve_music_file_path,
             update_file_tags,
         )
+        from services.metadata.file_write_policy import filter_library_file_tags
     except Exception as exc:
         logger.debug("Release unify: tag writer unavailable", error=str(exc))
+        return 0
+    allowed_tags = filter_library_file_tags(tags)
+    if not allowed_tags:
         return 0
     for row in rows:
         path = resolve_music_file_path(_norm(row.get("file_path")))
         if not path:
             continue
         try:
-            if update_file_tags(path, tags, force=True):
+            if update_file_tags(path, allowed_tags, force=True):
                 written += 1
         except Exception as exc:
             logger.debug(
