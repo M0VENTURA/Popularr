@@ -66,6 +66,32 @@ def _retry_delay(attempts: int, error: str) -> timedelta:
     return timedelta(seconds=min(base * (2 ** min(attempts, 4)), 1800))
 
 
+def _navidrome_scan_pause_reason(clients: list[Any]) -> str:
+    pause_reason = ""
+    for client in clients or []:
+        getter = getattr(client, "get_scan_status", None)
+        if not callable(getter):
+            continue
+        try:
+            try:
+                status = getter(timeout=5)
+            except TypeError:
+                status = getter()
+        except Exception as exc:
+            pause_reason = f"Navidrome scan status unavailable ({type(exc).__name__})"
+            continue
+        if not isinstance(status, dict):
+            continue
+        if status.get("scanning"):
+            return "Navidrome scan in progress"
+        if status.get("success") is False:
+            pause_reason = (
+                "Navidrome scan status unavailable "
+                f"({status.get('error') or 'timed out'})"
+            )
+    return pause_reason
+
+
 def drain(limit: int = 200, workers: int = 1) -> dict[str, int]:
     """Push due ratings; never raises for a per-track server failure.
 
@@ -123,6 +149,17 @@ def drain(limit: int = 200, workers: int = 1) -> dict[str, int]:
     except Exception as exc:
         logger.warning("Rating push clients unavailable: %s", exc)
         clients = []
+
+    scan_pause = _navidrome_scan_pause_reason(clients)
+    if scan_pause:
+        logger.info("Rating push drain paused — %s", scan_pause)
+        return {
+            "pushed": 0,
+            "retry": 0,
+            "failed": 0,
+            "deferred": 0,
+            "backlog": backlog_count(),
+        }
 
     def _one(item: tuple[str, int, int]) -> tuple[str, int, int, str, str]:
         track_id, stars, attempts = item

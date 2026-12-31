@@ -124,6 +124,69 @@ class TestTriggerAndWaitForScan:
         assert client.started == 1
         assert client.status_calls >= 5
 
+    def test_recent_scan_within_grace_skips_forced_rescan(self):
+        import time
+        from datetime import datetime, timedelta, timezone
+
+        recent = (
+            datetime.now(timezone.utc) - timedelta(minutes=5)
+        ).isoformat().replace("+00:00", "Z")
+        client = _ScriptedClient([_ok(scanning=False, last_scan=recent)])
+        assert _trigger(
+            client,
+            max_wait_seconds=5.0,
+            reuse_recent_seconds=1800,
+            latest_write_epoch=time.time() - 600,
+        ) is True
+        assert client.started == 0, (
+            "a scan completed recently and after the latest local write must "
+            "not be replaced by a forced full rescan"
+        )
+
+    def test_recent_scan_older_than_local_write_still_triggers_rescan(self):
+        import time
+        from datetime import datetime, timedelta, timezone
+
+        recent = (
+            datetime.now(timezone.utc) - timedelta(minutes=5)
+        ).isoformat().replace("+00:00", "Z")
+        client = _ScriptedClient([_ok(scanning=False, last_scan=recent)])
+        assert _trigger(
+            client,
+            max_wait_seconds=0.05,
+            reuse_recent_seconds=1800,
+            latest_write_epoch=time.time(),
+        ) is False
+        assert client.started == 1, (
+            "a newer local write must still force a scan even inside the grace window"
+        )
+
+    def test_naive_navidrome_timestamp_is_treated_as_utc(self):
+        from api_clients.navidrome import _scan_epoch
+
+        assert _scan_epoch("2026-12-30T20:52:20.582") == _scan_epoch(
+            "2026-12-30T20:52:20.582Z"
+        )
+
+    def test_drained_scan_completing_recently_reuses_without_second_start(self):
+        import time
+        from datetime import datetime, timedelta, timezone
+
+        recent = (
+            datetime.now(timezone.utc) - timedelta(minutes=2)
+        ).isoformat().replace("+00:00", "Z")
+        client = _ScriptedClient([
+            _ok(scanning=True, last_scan="2026-01-01T00:00:00Z"),
+            _ok(scanning=False, last_scan=recent),
+        ])
+        assert _trigger(
+            client,
+            max_wait_seconds=5.0,
+            reuse_recent_seconds=1800,
+            latest_write_epoch=time.time() - 600,
+        ) is True
+        assert client.started == 0
+
     def test_drains_a_running_scan_before_triggering(self):
         """startScan is rejected (ErrAlreadyScanning) while a scan runs — and a
         scan that started BEFORE our trigger may not see the file writes, so

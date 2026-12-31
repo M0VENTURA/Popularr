@@ -33,6 +33,7 @@ import random
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 import structlog
@@ -210,6 +211,54 @@ def _parse_non_json_envelope(body: str) -> dict[str, Any] | None:
             error["message"] = message_match.group(1)
         envelope["error"] = error
     return envelope
+
+
+def _scan_epoch(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        text = str(value).strip()
+        if not text:
+            return None
+        try:
+            return float(text)
+        except (TypeError, ValueError):
+            pass
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _recent_scan_covers_write(
+    last_scan: Any,
+    latest_write_epoch: float | None,
+    grace_seconds: float,
+    *,
+    now: float | None = None,
+) -> bool:
+    if grace_seconds <= 0:
+        return False
+    last_epoch = _scan_epoch(last_scan)
+    if last_epoch is None:
+        return False
+    current = time.time() if now is None else now
+    age = current - last_epoch
+    if age > grace_seconds or age < -300:
+        return False
+    if latest_write_epoch is None:
+        return True
+    try:
+        return last_epoch >= float(latest_write_epoch)
+    except (TypeError, ValueError):
+        return False
 
 
 def _coerce_modified_ts(value: Any) -> int | None:
@@ -1488,6 +1537,8 @@ class NavidromeClient:
         poll_interval_seconds: float = 10.0,
         max_wait_seconds: float = 1800.0,
         full_scan: bool = False,
+        latest_write_epoch: float | None = None,
+        reuse_recent_seconds: float = 0.0,
     ) -> bool:
         """Trigger a Navidrome library rescan and WAIT for verifiable completion.
 
@@ -1562,6 +1613,19 @@ class NavidromeClient:
 
             # Only pass the new keyword when it is needed: the drain/trigger
             # path is also driven by small client doubles and older subclasses.
+            if _recent_scan_covers_write(
+                baseline_last_scan,
+                latest_write_epoch,
+                reuse_recent_seconds,
+            ):
+                logger.info(
+                    "Navidrome scan is recent and covers the latest local write "
+                    "— skipping forced rescan",
+                    last_scan=baseline_last_scan,
+                    latest_write_epoch=latest_write_epoch,
+                    grace_seconds=reuse_recent_seconds,
+                )
+                return True
             started = (
                 self.start_scan(full_scan=True)
                 if full_scan

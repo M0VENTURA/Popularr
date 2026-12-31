@@ -622,6 +622,101 @@ class TestSyncRemoteBeforeImport:
             "claimed 'scan finished' although the sync was not verified"
         )
 
+    def test_a_recent_completed_scan_within_30_minutes_skips_forced_scan(
+        self, logs, monkeypatch,
+    ):
+        """A fresh Navidrome scan (UTC timestamp) with no newer local writes
+        must be reused instead of forcing another full scan."""
+        import time
+        from datetime import datetime, timedelta, timezone
+        from services.scanning.pipelines import navidrome_pipeline as pipe
+
+        recent = (
+            datetime.now(timezone.utc) - timedelta(minutes=5)
+        ).isoformat().replace("+00:00", "Z")
+
+        class _RecentClient:
+            def __init__(self):
+                self.trigger_calls = 0
+
+            def get_scan_status(self):
+                return {
+                    "success": True,
+                    "scanning": False,
+                    "lastScan": recent,
+                    "count": 10,
+                }
+
+            def trigger_and_wait_for_scan(
+                self, *, latest_write_epoch=None, reuse_recent_seconds=0.0
+            ):
+                self.trigger_calls += 1
+                return True
+
+        import services.scanning.navidrome_rescan_service as rescan
+        import services.scanning.scan_state as scan_state
+
+        monkeypatch.setattr(
+            scan_state, "load_scan_checkpoint", lambda path: {}
+        )
+        monkeypatch.setattr(rescan, "is_rescan_required", lambda: False)
+        monkeypatch.setattr(rescan, "consume_rescan_required", lambda: None)
+
+        client = _RecentClient()
+        assert pipe.sync_remote_navidrome_before_import(
+            client, checkpoint_file="x", use_dirty_state=True,
+        ) is True
+        assert client.trigger_calls == 0
+        assert any("already scanned within 30 minutes" in m for m in logs)
+
+    def test_a_recent_scan_is_not_reused_when_a_local_write_is_newer(
+        self, logs, monkeypatch,
+    ):
+        import time
+        from datetime import datetime, timedelta, timezone
+        from services.scanning.pipelines import navidrome_pipeline as pipe
+        import services.scanning.reconciliation as rec
+        import services.scanning.navidrome_rescan_service as rescan
+        import services.scanning.scan_state as scan_state
+
+        recent = (
+            datetime.now(timezone.utc) - timedelta(minutes=5)
+        ).isoformat().replace("+00:00", "Z")
+
+        class _RecentClient:
+            def __init__(self):
+                self.trigger_calls = 0
+
+            def get_scan_status(self):
+                return {
+                    "success": True,
+                    "scanning": False,
+                    "lastScan": recent,
+                    "count": 10,
+                }
+
+            def trigger_and_wait_for_scan(
+                self, *, latest_write_epoch=None, reuse_recent_seconds=0.0
+            ):
+                self.trigger_calls += 1
+                return True
+
+        monkeypatch.setattr(rec, "has_dirty_navidrome_metadata", lambda: False)
+        monkeypatch.setattr(rec, "latest_local_tag_write_epoch", lambda: time.time())
+        monkeypatch.setattr(rescan, "is_rescan_required", lambda: False)
+        monkeypatch.setattr(rescan, "consume_rescan_required", lambda: None)
+        monkeypatch.setattr(
+            scan_state, "load_scan_checkpoint", lambda path: {}
+        )
+
+        client = _RecentClient()
+        assert pipe.sync_remote_navidrome_before_import(
+            client, checkpoint_file="x", use_dirty_state=True,
+        ) is True
+        assert client.trigger_calls == 1, (
+            "a local write newer than lastScan must still force the scan"
+        )
+
     def test_a_clean_state_still_scans_when_the_last_scan_predates_the_write(
         self, logs, monkeypatch,
     ):

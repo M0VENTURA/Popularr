@@ -10,6 +10,7 @@ Uses scan_state as the single source of truth for:
 from __future__ import annotations
 
 import concurrent.futures
+import inspect
 import os
 import threading
 import time
@@ -54,6 +55,8 @@ logger = structlog.get_logger("popularr.navidrome_import")
 _PARALLEL_WORKERS = max(
     1, min(4, int(os.environ.get("POPULARLR_IMPORT_WORKERS", "2")))
 )
+
+SCAN_FRESHNESS_GRACE_SECONDS = 30.0 * 60.0
 
 
 def _import_artist_with_db_wait(
@@ -121,6 +124,45 @@ def _epoch(value: Any) -> float | None:
     return dt.timestamp()
 
 
+def _recent_scan_is_current(
+    status: Any,
+    latest_write_epoch: float | None,
+    *,
+    grace_seconds: float = SCAN_FRESHNESS_GRACE_SECONDS,
+    now: float | None = None,
+) -> bool:
+    if not isinstance(status, dict):
+        return False
+    if not status.get("success") or status.get("scanning"):
+        return False
+    last_scan = _epoch(status.get("lastScan"))
+    if last_scan is None:
+        return False
+    current = time.time() if now is None else now
+    age = current - last_scan
+    if age > grace_seconds or age < -300:
+        return False
+    if latest_write_epoch is None:
+        return True
+    try:
+        return last_scan >= float(latest_write_epoch)
+    except (TypeError, ValueError):
+        return False
+
+
+def _supports_scan_grace(trigger: Any) -> bool:
+    try:
+        params = inspect.signature(trigger).parameters
+    except (TypeError, ValueError):
+        return False
+    if "latest_write_epoch" in params and "reuse_recent_seconds" in params:
+        return True
+    return any(
+        param.kind is inspect.Parameter.VAR_KEYWORD
+        for param in params.values()
+    )
+
+
 def _latest_dirty_local_write_epoch() -> float | None:
     """Newest local tag write among dirty rows, or None."""
     try:
@@ -171,6 +213,8 @@ def sync_remote_navidrome_before_import(
     if not nav_client:
         return True  # no client configured — nothing to sync, nothing to verify
 
+    latest_write_epoch: float | None = None
+
     if use_dirty_state and not force:
         try:
             from services.scanning.navidrome_rescan_service import (
@@ -199,6 +243,7 @@ def sync_remote_navidrome_before_import(
             # gate exists to prevent. ``local_tags_written_at`` survives the
             # clear, so it is what the freshness comparison uses.
             latest_local_write = latest_local_tag_write_epoch()
+            latest_write_epoch = latest_local_write
             local_write_unimported = bool(
                 has_successful_import
                 and latest_local_write is not None
@@ -313,9 +358,55 @@ def sync_remote_navidrome_before_import(
             )
             return False
 
+    grace_seconds = (
+        SCAN_FRESHNESS_GRACE_SECONDS if use_dirty_state and not force else 0.0
+    )
+    if use_dirty_state and not force and hasattr(nav_client, "get_scan_status"):
+        try:
+            status_now = nav_client.get_scan_status()
+            if _recent_scan_is_current(
+                status_now,
+                latest_write_epoch,
+                grace_seconds=grace_seconds,
+            ):
+                try:
+                    from services.scanning.navidrome_rescan_service import (
+                        consume_rescan_required,
+                    )
+
+                    consume_rescan_required()
+                except Exception:
+                    pass
+                logger.info(
+                    "Navidrome already scanned recently and no newer local writes "
+                    "— skipping forced rescan",
+                    last_scan=status_now.get("lastScan"),
+                    latest_write_epoch=latest_write_epoch,
+                    grace_seconds=grace_seconds,
+                )
+                log_unified(
+                    "Navidrome Import - Navidrome already scanned within "
+                    f"{int(grace_seconds // 60)} minutes and no newer local "
+                    "writes; skipping forced scan"
+                )
+                return True
+        except Exception as exc:
+            logger.debug(
+                "Navidrome recent-scan freshness pre-check failed",
+                error=str(exc),
+            )
+
     try:
         log_unified("Navidrome Import - Triggering remote Navidrome scan (waiting for completion)…")
-        remote_sync_ok = bool(nav_client.trigger_and_wait_for_scan())
+        if _supports_scan_grace(nav_client.trigger_and_wait_for_scan):
+            remote_sync_ok = bool(
+                nav_client.trigger_and_wait_for_scan(
+                    latest_write_epoch=latest_write_epoch,
+                    reuse_recent_seconds=grace_seconds,
+                )
+            )
+        else:
+            remote_sync_ok = bool(nav_client.trigger_and_wait_for_scan())
         if remote_sync_ok:
             log_unified("Navidrome Import - Remote Navidrome scan finished")
         else:
