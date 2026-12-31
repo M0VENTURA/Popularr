@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 
 import pytest
 
@@ -211,6 +212,87 @@ class TestLegacyFullOverrides:
         assert vocab.notice and "shipped v7 is in use" in vocab.notice
         assert any("Legacy full override" in c for c in vocab.conflicts)
         assert override.exists(), "the old override file is preserved until migrated"
+
+
+class TestLegacyMigration:
+    def _legacy(self, env):
+        _shipped, override = env
+        legacy = copy.deepcopy(SHIPPED)
+        legacy["version"] = 6
+        legacy["genres"] = [
+            genre for genre in legacy["genres"] if genre["id"] != "punk"
+        ]
+        legacy["genres"][2]["display"] = "Heavy Metal (legacy)"
+        legacy["genres"].append(
+            {
+                "id": "custom_genre",
+                "display": "Custom Genre",
+                "parent": "rock",
+                "specificity": 2,
+            }
+        )
+        _write(override, legacy)
+        gv.clear_vocabulary_cache()
+        return override
+
+    def test_a_dry_run_reports_what_would_carry_over(self, env):
+        override = self._legacy(env)
+        before = override.read_text(encoding="utf-8")
+
+        result = gv.migrate_legacy_override(write=False)
+
+        assert result["success"] is True
+        assert result["wrote"] is False
+        assert result["legacy_version"] == 6
+        assert result["shipped_version"] == 7
+        assert result["changed"] == ["heavy_metal"]
+        assert result["added"] == ["custom_genre"]
+        assert override.read_text(encoding="utf-8") == before
+
+    def test_write_migrates_to_a_diff_and_preserves_shipped_additions(self, env):
+        override = self._legacy(env)
+
+        result = gv.migrate_legacy_override(write=True)
+
+        assert result["success"] is True
+        assert result["wrote"] is True
+        backup = Path(result["backup"])
+        assert backup.exists(), "the legacy file must be backed up"
+        saved = json.loads(override.read_text(encoding="utf-8"))
+        assert gv._is_diff_override(saved)
+        assert saved["base_version"] == 7
+
+        vocab = gv.get_vocabulary()
+        assert vocab.override_format == "diff"
+        assert vocab.genres["heavy_metal"].display == "Heavy Metal (legacy)"
+        assert "custom_genre" in vocab.genres
+        assert "punk" in vocab.genres, (
+            "a shipped-v7 genre the legacy file lacked must not be removed"
+        )
+
+    def test_an_already_migrated_override_is_refused(self, env):
+        _shipped, override = env
+        _write(
+            override,
+            {
+                "base_version": 7,
+                "overrides": {
+                    "genres": [
+                        {
+                            "id": "custom_genre",
+                            "display": "Custom Genre",
+                            "parent": "rock",
+                            "specificity": 2,
+                        }
+                    ]
+                },
+            },
+        )
+
+        result = gv.migrate_legacy_override()
+
+        assert result["success"] is False
+        assert "already a base-versioned diff" in result["error"]
 
 
 class TestSavingAndReading:

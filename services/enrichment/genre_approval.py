@@ -85,13 +85,72 @@ def _is_mood(token: str) -> bool:
 
 
 def _is_generic_alternative(token: str) -> bool:
-    try:
-        from services.enrichment.genre_vocabulary import get_vocabulary
+    # A bare "Alternative" token is a generic placeholder, never a genre answer.
+    # (The old vocabulary branch read a non-existent ``genre_id`` attribute and
+    # always fell through to this same literal test.)
+    return token.strip().casefold() == "alternative"
 
-        classification = get_vocabulary().classify(token)
-        return str(classification.genre_id or "").strip().casefold() == "alternative"
+
+def _drops_specific_to_ancestor(before_core: list[str], after_core: list[str]) -> bool:
+    """True when a named specific genre (specificity >= 2) is lost to an ancestor.
+
+    ⭐ WHY THIS IS A REVIEW CASE, NOT A SAFE CHANGE.
+
+    The dominant-family check only compares FAMILIES, so a child→parent
+    demotion inside one family looked like an ordinary change and was
+    auto-applied. The album-first dry run reported 1,573 demotions inside
+    auto_apply (e.g. ``Industrial Metal -> Industrial``, ``Pop Rock -> Rock``,
+    ``Glam Metal -> Hard Rock``, ``Indie Rock -> Alternative Rock``): the
+    proposal drops information (a specific genre becomes its broader ancestor)
+    and the evidence that drove it is only that the parent was named by more
+    sources. Hold those for review instead of silently flattening them.
+    """
+    if not before_core or not after_core:
+        return False
+    try:
+        from services.enrichment.genre_vocabulary import (
+            KIND_GENRE,
+            get_vocabulary,
+        )
+
+        vocab = get_vocabulary()
     except Exception:
-        return token.strip().casefold() in ("alternative",)
+        return False
+
+    def _ids(tokens: list[str]) -> set[str]:
+        out: set[str] = set()
+        for token in tokens:
+            try:
+                classification = vocab.classify(token)
+            except Exception:
+                continue
+            if classification.kind == KIND_GENRE and classification.canonical:
+                out.add(str(classification.canonical))
+        return out
+
+    after_ids = _ids(after_core)
+    if not after_ids:
+        return False
+    for token in before_core:
+        try:
+            classification = vocab.classify(token)
+        except Exception:
+            continue
+        if classification.kind != KIND_GENRE or not classification.canonical:
+            continue
+        genre_id = str(classification.canonical)
+        if genre_id in after_ids:
+            continue
+        entry = vocab.genres.get(genre_id)
+        if entry is None or int(entry.specificity or 0) < 2:
+            continue
+        try:
+            ancestors = set(entry.ancestors(vocab.genres))
+        except Exception:
+            continue
+        if ancestors & after_ids:
+            return True
+    return False
 
 
 def classify_genre_change(before: Any, after: Any) -> dict[str, Any]:
@@ -146,6 +205,8 @@ def classify_genre_change(before: Any, after: Any) -> dict[str, Any]:
     )
     if len(changed) >= 5:
         review_reasons.append("large_churn")
+    if _drops_specific_to_ancestor(before_core, after_core):
+        review_reasons.append("specificity_demotion")
     if review_reasons:
         return {"class": REVIEW_REQUIRED, "reasons": review_reasons}
 

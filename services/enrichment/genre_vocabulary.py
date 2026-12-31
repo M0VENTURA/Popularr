@@ -1629,10 +1629,11 @@ def get_vocabulary() -> Vocabulary:
                             f"The legacy full override at {override_path} is "
                             f"vocabulary v{legacy_version} while the shipped "
                             f"vocabulary is v{shipped_version}; shipped "
-                            f"v{shipped_version} is in use. Save from the Config "
-                            "page to migrate intentional edits into a "
-                            "base-versioned override (the old file is preserved "
-                            "until then)."
+                            f"v{shipped_version} is in use and the legacy file is "
+                            "ignored. Migrate its edits with "
+                            "tools/migrate_genre_vocabulary_override.py (or delete "
+                            "it); saving the Config page replaces it with a diff of "
+                            "the effective (shipped) vocabulary."
                         )
                     else:
                         data = override_data
@@ -2237,6 +2238,186 @@ def save_vocabulary_text(text: str) -> dict[str, Any]:
         "override_format": vocab.override_format,
         "conflicts": list(vocab.conflicts),
     }
+
+
+def migrate_legacy_override(*, write: bool = False) -> dict[str, Any]:
+    """Convert a stale legacy FULL override into a base-versioned diff override.
+
+    ⭐ WHY THIS EXISTS.
+
+    A legacy full override whose ``version`` differs from the shipped version is
+    IGNORED (shipped vN wins) and reported as a conflict — the user's edits are
+    silently inactive. Saving from the Config page does not bring them back
+    either: the editor shows the effective (shipped) vocabulary, so the save
+    writes an empty diff and replaces the legacy file.
+
+    This diffs the legacy document against the CURRENT shipped vocabulary and
+    writes the result as a base-versioned override:
+      * entries present in both and different -> the legacy value is carried over;
+      * entries added by the legacy -> carried over;
+      * entries only in the shipped vocabulary (newer shipped additions) -> NOT
+        removed.
+
+    ⚠️ The legacy file cannot tell a user edit apart from a v6→v7 shipped change:
+    every entry that differs is carried over. Review the returned ``changed`` /
+    ``added`` lists before using ``write=True``. With ``write=True`` the legacy
+    file is backed up to ``<path>.legacy-v<N>.bak`` before being replaced.
+    """
+    path = override_vocabulary_path()
+    if not os.path.isfile(path):
+        return {"success": False, "error": "no vocabulary override file to migrate"}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            legacy = json.load(handle)
+    except Exception as exc:
+        return {"success": False, "error": f"override unreadable: {exc}"}
+    if not isinstance(legacy, dict):
+        return {"success": False, "error": "override must be a JSON object"}
+    if _is_diff_override(legacy):
+        return {"success": False, "error": "override is already a base-versioned diff"}
+
+    legacy_version = legacy.get("version")
+    shipped_data, shipped_errors = _load_shipped_data()
+    if shipped_errors:
+        return {
+            "success": False,
+            "error": "the shipped vocabulary is not valid",
+            "problems": shipped_errors[:20],
+            "problem_count": len(shipped_errors),
+        }
+    shipped_version = shipped_data.get("version")
+    if legacy_version == shipped_version:
+        return {
+            "success": False,
+            "error": (
+                f"the legacy override already matches the shipped version "
+                f"(v{shipped_version}); nothing to migrate"
+            ),
+        }
+
+    effective = copy.deepcopy(shipped_data)
+    added: list[str] = []
+    changed: list[str] = []
+
+    def _merge_section(section: str) -> None:
+        shipped_entries = {
+            str(entry.get("id")): entry
+            for entry in (shipped_data.get(section) or [])
+            if isinstance(entry, dict) and entry.get("id")
+        }
+        effective_list = [
+            dict(entry)
+            for entry in (shipped_data.get(section) or [])
+            if isinstance(entry, dict)
+        ]
+        positions = {
+            str(entry.get("id")): index
+            for index, entry in enumerate(effective_list)
+            if entry.get("id")
+        }
+        for entry in legacy.get(section) or []:
+            if not isinstance(entry, dict) or not entry.get("id"):
+                continue
+            entry_id = str(entry.get("id"))
+            if entry_id not in shipped_entries:
+                effective_list.append(copy.deepcopy(entry))
+                added.append(entry_id)
+            elif _canonical_json(entry) != _canonical_json(shipped_entries[entry_id]):
+                effective_list[positions[entry_id]] = copy.deepcopy(entry)
+                changed.append(entry_id)
+        effective[section] = effective_list
+
+    _merge_section("genres")
+    _merge_section("moods")
+
+    shipped_geo = (
+        shipped_data.get("geography")
+        if isinstance(shipped_data.get("geography"), dict)
+        else {}
+    )
+    legacy_geo = (
+        legacy.get("geography") if isinstance(legacy.get("geography"), dict) else {}
+    )
+    effective_geo = copy.deepcopy(shipped_geo)
+    for section in ("countries", "regions"):
+        shipped_map = (
+            shipped_geo.get(section) if isinstance(shipped_geo.get(section), dict) else {}
+        )
+        legacy_map = (
+            legacy_geo.get(section) if isinstance(legacy_geo.get(section), dict) else {}
+        )
+        target = effective_geo.get(section)
+        if not isinstance(target, dict):
+            target = dict(shipped_map)
+            effective_geo[section] = target
+        for key, value in legacy_map.items():
+            if key not in shipped_map or _canonical_json(value) != _canonical_json(
+                shipped_map[key]
+            ):
+                target[key] = copy.deepcopy(value)
+    effective["geography"] = effective_geo
+
+    for key in ("attributes", "noise_values", "tokenizer", "evidence_policy"):
+        if key in legacy and _canonical_json(legacy.get(key)) != _canonical_json(
+            shipped_data.get(key)
+        ):
+            effective[key] = copy.deepcopy(legacy.get(key))
+
+    override_doc = _diff_override(shipped_data, effective)
+    override_errors = _validate_diff_override(override_doc)
+    if override_errors:
+        return {
+            "success": False,
+            "error": "the migrated override is not valid",
+            "problems": override_errors[:20],
+            "problem_count": len(override_errors),
+        }
+    merged, _conflicts = _merge_override(shipped_data, override_doc)
+    merged_errors = validate_vocabulary(merged)
+    if merged_errors:
+        return {
+            "success": False,
+            "error": "the merged vocabulary is not valid",
+            "problems": merged_errors[:20],
+            "problem_count": len(merged_errors),
+        }
+
+    result: dict[str, Any] = {
+        "success": True,
+        "path": path,
+        "legacy_version": legacy_version,
+        "shipped_version": shipped_version,
+        "changed": sorted(set(changed)),
+        "added": sorted(set(added)),
+        "wrote": False,
+    }
+    if write:
+        backup = f"{path}.legacy-v{legacy_version}.bak"
+        try:
+            os.replace(path, backup)
+        except Exception as exc:
+            return {"success": False, "error": f"could not back up the legacy override: {exc}"}
+        try:
+            tmp = f"{path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(override_doc, handle, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except Exception as exc:
+            try:
+                os.replace(backup, path)
+            except Exception:
+                pass
+            return {"success": False, "error": str(exc)}
+        clear_vocabulary_cache()
+        vocab = get_vocabulary()
+        result.update({
+            "wrote": True,
+            "backup": backup,
+            "override_format": vocab.override_format,
+            "base_version": vocab.base_version,
+            "conflicts": list(vocab.conflicts),
+        })
+    return result
 
 
 def reset_vocabulary() -> dict[str, Any]:

@@ -73,6 +73,56 @@ def test_dry_run_report_includes_vocabulary_transparency(tmp_path, capsys):
     assert "demoted" in out
 
 
+def _run_csv(tmp_path, capsys, rows):
+    path = tmp_path / "report.csv"
+    header = [
+        "id", "artist", "album_artist", "album", "title", "is_live",
+        "genres", "musicbrainz_genres", "listenbrainz_genres", "lastfm_tags",
+        "discogs_genres", "wikidata_genres", "audiodb_genres", "manual_genres",
+    ]
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        writer.writerows(rows)
+    dry.main(["--csv", str(path)])
+    return capsys.readouterr().out
+
+
+def test_monster_magnet_fixture_accepts_stoner_rock(tmp_path, capsys):
+    out = _run_csv(
+        tmp_path,
+        capsys,
+        [
+            ["t1", "Monster Magnet", "Monster Magnet", "Last Patrol", "Track 1",
+             "0", "Stoner Rock", '["Stoner Rock"]', '["Stoner Rock"]', "",
+             '["Stoner Rock"]', "", "", ""],
+        ],
+    )
+    line = next(
+        (l for l in out.splitlines() if "monster magnet" in l.lower()), ""
+    )
+    assert line, out
+    assert "stoner_rock" in line and "OK" in line, line
+
+
+def test_a_fixture_target_no_source_names_explains_that_it_cannot_be_derived(
+    tmp_path, capsys
+):
+    # Only hard rock is named: stoner_rock is never named and cannot be derived.
+    out = _run_csv(
+        tmp_path,
+        capsys,
+        [
+            ["t1", "Monster Magnet", "Monster Magnet", "Dopes to Infinity", "Track 1",
+             "0", "Hard Rock", '["Hard Rock"]', '["Hard Rock"]', "",
+             '["Hard Rock"]', "", "", ""],
+        ],
+    )
+    assert "monster magnet" in out.lower()
+    assert "never named by a source" in out
+    assert "cannot be derived" in out
+
+
 class TestScanSheetLoadingBanner:
     def test_loading_banner_wired_into_scan_sheet(self):
         js = "test_site/static/js/ui/scan-modal.js"

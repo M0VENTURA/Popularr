@@ -45,6 +45,23 @@ class TestReviewRequired:
         assert result["class"] == REVIEW_REQUIRED
         assert "removes_all_core_genres" in result["reasons"]
 
+    def test_a_same_family_specific_genre_lost_to_its_ancestor_is_held(self):
+        # Dry run: 1,573 child->parent demotions sat in auto_apply
+        # (Indie Rock -> Alternative Rock, Pop Rock -> Rock, ...).
+        result = classify_genre_change("Indie Rock", "Alternative Rock")
+        assert result["class"] == REVIEW_REQUIRED
+        assert "specificity_demotion" in result["reasons"]
+
+    def test_dropping_a_specific_genre_for_a_broader_parent_is_held(self):
+        result = classify_genre_change("Pop Rock", "Rock")
+        assert result["class"] == REVIEW_REQUIRED
+        assert "specificity_demotion" in result["reasons"]
+
+    def test_specificity_one_or_root_demotions_are_not_flagged(self):
+        # Heavy Metal (spec 1) -> Metal (spec 0) is a normal umbrella move.
+        result = classify_genre_change("Heavy Metal", "Metal")
+        assert result["class"] == AUTO_APPLY
+
 
 class TestSafeChanges:
     def test_a_same_family_refinement_is_high_confidence(self):
