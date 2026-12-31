@@ -2012,10 +2012,36 @@ form .form-check-input[name="force"] + .form-check-label {
 }
 
 .playlist-panel-card { overflow: hidden; }
+.playlist-card-body { align-items: flex-start; }
+.playlist-card-info {
+    min-width: 0;
+    flex: 1 1 auto;
+}
+.playlist-card-title-row { min-width: 0; }
+.playlist-card-title {
+    display: block;
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+.playlist-card-icon { margin-top: 0.15rem; }
+.playlist-card-meta { row-gap: 0.2rem; }
+.playlist-card-edit { flex: 0 0 auto; }
+.playlist-card-file {
+    max-width: 100%;
+    line-height: 1.2;
+}
+.playlist-detail-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
+}
 @media (min-width: 992px) {
     .playlist-workspace {
         display: grid;
-        grid-template-columns: clamp(340px, 27vw, 460px) minmax(0, 1fr);
+        grid-template-columns: clamp(380px, 30vw, 540px) minmax(0, 1fr);
         gap: 1rem;
         margin-left: 0;
         margin-right: 0;

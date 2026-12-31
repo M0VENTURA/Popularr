@@ -301,6 +301,20 @@ def generate_genre_cover(
         return {**result, "status": "failed", "reason": reason or "no image"}
 
     try:
+        from services.playlists.playlist_cover_cache import save_playlist_cover
+
+        cached = save_playlist_cover(
+            playlist_name or genre, image, mime, playlist_id=resolved_id
+        )
+        if not cached.get("ok"):
+            logger.debug(
+                "[GENRE_COVER] local cache write skipped: %s",
+                cached.get("error"),
+            )
+    except Exception as exc:
+        logger.debug("[GENRE_COVER] local cache write failed: %s", exc)
+
+    try:
         ok, upload_reason = client.upload_playlist_cover(resolved_id, image, mime)
     except Exception as exc:
         logger.warning("[GENRE_COVER] cover upload raised for %s: %s", playlist_name, exc)

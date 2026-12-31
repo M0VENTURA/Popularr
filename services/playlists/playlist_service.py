@@ -715,6 +715,15 @@ def attach_playlist_cover(
         if not image_bytes:
             return {"ok": False, "method": "none", "reason": "no image"}
 
+        try:
+            from services.playlists.playlist_cover_cache import save_playlist_cover
+
+            save_playlist_cover(
+                playlist_name, image_bytes, playlist_id=playlist_id or ""
+            )
+        except Exception as exc:
+            logger.debug("[PLAYLISTS] local cover cache write failed: %s", exc)
+
         from api_clients.navidrome import NavidromeClient
         last_reason = "no navidrome match"
         # ⚠️ Distinguishes "a server was asked and did not match" from "no server

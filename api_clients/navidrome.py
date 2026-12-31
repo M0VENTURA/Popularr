@@ -1137,7 +1137,12 @@ class NavidromeClient:
             return ""
 
     def upload_playlist_cover(
-        self, playlist_id: str, image_bytes: bytes, mime_type: str = "image/jpeg"
+        self,
+        playlist_id: str,
+        image_bytes: bytes,
+        mime_type: str = "image/jpeg",
+        *,
+        timeout: float = 30.0,
     ) -> tuple[bool, str]:
         """Set a playlist's cover through Navidrome's native artwork upload.
 
@@ -1181,7 +1186,7 @@ class NavidromeClient:
                 url,
                 headers=headers,
                 files={"image": (filename, image_bytes, mime_type)},
-                timeout=30,
+                timeout=timeout,
             )
             if response.status_code == 401:
                 # The token expired between calls — re-login once and retry.
@@ -1193,7 +1198,7 @@ class NavidromeClient:
                     url,
                     headers={"X-ND-Authorization": f"Bearer {token}"},
                     files={"image": (filename, image_bytes, mime_type)},
-                    timeout=30,
+                    timeout=timeout,
                 )
             if response.status_code == 403:
                 return False, "disabled"

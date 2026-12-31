@@ -919,8 +919,6 @@ def api_playlists_all():
 
         file_playlists = list_nsp_playlists()
         file_names = {entry["name"].strip().lower(): entry for entry in file_playlists}
-        # Recorded ownership (playlist index) + naming fallback, so the page can
-        # offer "Regenerate" only on playlists this app actually builds.
         managed_types = _managed_type_lookup()
 
         client = get_navidrome_client()
@@ -938,6 +936,14 @@ def api_playlists_all():
             except Exception as exc:
                 logging.error("Failed to fetch Navidrome playlists: %s", exc, exc_info=True)
 
+        nav_cover_by_name = {
+            str(item.get("name") or "").strip().lower(): str(
+                item.get("coverArt") or ""
+            ).strip()
+            for item in nav_playlists
+            if str(item.get("name") or "").strip()
+        }
+
         merged = []
         for entry in file_playlists:
             is_m3u = entry.get("kind") == "m3u"
@@ -954,7 +960,11 @@ def api_playlists_all():
                 "kind": entry.get("kind", "nsp"),
                 "managed_type": None,
                 "cover_art_url": _playlist_cover_url(
-                    "file", f"file::{entry['file_name']}", entry["file_path"], entry["name"]
+                    "file",
+                    f"file::{entry['file_name']}",
+                    entry["file_path"],
+                    entry["name"],
+                    cover_id=nav_cover_by_name.get(entry["name"].strip().lower(), ""),
                 ),
             })
 
@@ -981,7 +991,11 @@ def api_playlists_all():
                 "rule_based": bool(nav.get("criteria")),
                 "managed_type": _managed_type_for(name, managed_types),
                 "cover_art_url": _playlist_cover_url(
-                    "navidrome", str(nav.get("id") or ""), None, name
+                    "navidrome",
+                    str(nav.get("id") or ""),
+                    None,
+                    name,
+                    cover_id=str(nav.get("coverArt") or "").strip(),
                 ),
             })
 
@@ -1068,7 +1082,11 @@ def _ai_cover_available() -> bool:
 
 
 def _playlist_cover_url(
-    source: str, playlist_id: str, file_path: str | None, name: str
+    source: str,
+    playlist_id: str,
+    file_path: str | None,
+    name: str,
+    cover_id: str = "",
 ) -> str:
     """The in-app URL for a playlist's thumbnail (query params, cacheable)."""
     from urllib.parse import urlencode
@@ -1076,6 +1094,8 @@ def _playlist_cover_url(
     params = {"source": source, "id": playlist_id, "name": name or ""}
     if file_path:
         params["file_path"] = file_path
+    if cover_id:
+        params["cover_id"] = cover_id
     return f"/api/playlist/art?{urlencode(params)}"
 
 
@@ -1289,16 +1309,30 @@ async def api_playlist_art():
     playlist_id = str(request.args.get("id") or "").strip()
     file_path = str(request.args.get("file_path") or "").strip()
     name = str(request.args.get("name") or "").strip()
+    cover_id = str(request.args.get("cover_id") or "").strip()
+
+    try:
+        from services.playlists.playlist_cover_cache import load_playlist_cover
+
+        cached = load_playlist_cover(name, playlist_id)
+        if cached:
+            response = await send_file(io.BytesIO(cached["bytes"]), mimetype=cached["mime"])
+            response.headers["Cache-Control"] = "public, max-age=300"
+            response.headers["X-Playlist-Cover-Source"] = "local-cache"
+            return response
+    except Exception as exc:
+        logging.debug("Playlist local cover cache read failed: %s", exc)
 
     try:
         from routes.navidrome import get_navidrome_client
 
         client = get_navidrome_client()
         if client:
-            resolved = await asyncio.to_thread(
-                _resolve_navidrome_playlist_for_art, source, playlist_id, file_path, name
-            )
-            cover_id = str((resolved or {}).get("coverArt") or "").strip()
+            if not cover_id:
+                resolved = await asyncio.to_thread(
+                    _resolve_navidrome_playlist_for_art, source, playlist_id, file_path, name
+                )
+                cover_id = str((resolved or {}).get("coverArt") or "").strip()
             if cover_id:
                 data = await asyncio.to_thread(client.get_cover_art_bytes, cover_id, 300)
                 if data:
@@ -1345,6 +1379,77 @@ def _genre_from_playlist_name(name: str) -> str:
         if suffix and raw.endswith(suffix):
             raw = raw[: -len(suffix)].strip()
     return raw or str(name or "").strip()
+
+
+@playlists_bp.route("/api/playlist/upload-cover", methods=["POST"])
+async def api_playlist_upload_cover():
+    """Upload a custom cover for one playlist, cached locally on the server."""
+    from services.playlists.playlist_cover_cache import save_playlist_cover
+
+    form = await request.form
+    files = await request.files
+    name = str(form.get("name") or "").strip()
+    playlist_id = str(form.get("id") or "").strip()
+    source = str(form.get("source") or "").strip()
+    file_path = str(form.get("file_path") or "").strip()
+    image_file = files.get("image") or files.get("file")
+
+    if not name:
+        return jsonify({"ok": False, "error": "Playlist name is required"}), 400
+    if not image_file or not image_file.filename:
+        return jsonify({"ok": False, "error": "No image file provided"}), 400
+    mime_type = image_file.mimetype or "image/jpeg"
+    if not str(mime_type).lower().startswith("image/"):
+        return jsonify({"ok": False, "error": "Uploaded file must be an image"}), 400
+    image_data = image_file.read()
+    if not image_data:
+        return jsonify({"ok": False, "error": "Uploaded image is empty"}), 400
+
+    saved = save_playlist_cover(name, image_data, mime_type, playlist_id=playlist_id)
+    if not saved.get("ok"):
+        return jsonify({"ok": False, "error": saved.get("error") or "Could not save cover art"}), 400
+
+    navidrome_synced = False
+    navidrome_error = ""
+    try:
+        from routes.navidrome import get_navidrome_client
+
+        client = get_navidrome_client()
+        if client:
+            resolved_id = ""
+            if source == "navidrome" and playlist_id:
+                resolved_id = playlist_id
+            else:
+                resolved = await asyncio.to_thread(
+                    _resolve_navidrome_playlist_for_art,
+                    source, playlist_id, file_path, name,
+                )
+                resolved_id = str((resolved or {}).get("id") or "").strip()
+            if resolved_id:
+                upload = getattr(client, "upload_playlist_cover", None)
+                if callable(upload):
+                    try:
+                        ok, reason = await asyncio.to_thread(
+                            upload, resolved_id, image_data, saved["mime"], timeout=10
+                        )
+                    except TypeError:
+                        ok, reason = await asyncio.to_thread(
+                            upload, resolved_id, image_data, saved["mime"]
+                        )
+                    navidrome_synced = bool(ok)
+                    navidrome_error = "" if navidrome_synced else str(reason or "upload rejected")
+    except Exception as exc:
+        navidrome_error = str(exc)
+        logging.debug("Playlist manual cover Navidrome sync failed: %s", exc)
+
+    cache_bust = int(time.time() * 1000)
+    return jsonify({
+        "ok": True,
+        "cache_bust": cache_bust,
+        "cover_url": f"{_playlist_cover_url(source, playlist_id, file_path or None, name)}&_cb={cache_bust}",
+        "navidrome_synced": navidrome_synced,
+        "navidrome_error": navidrome_error,
+    })
 
 
 @playlists_bp.route("/api/playlist/regenerate-cover", methods=["POST"])

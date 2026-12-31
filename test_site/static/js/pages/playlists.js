@@ -476,16 +476,12 @@
       && currentPlaylist.source === playlist.source;
 
     const fileHint = playlist.file_name
-      ? `<small class="text-muted d-block text-truncate" title="${esc(playlist.file_name)}">${esc(playlist.file_name)}</small>`
+      ? `<small class="text-muted playlist-card-file text-break" title="${esc(playlist.file_name)}">${esc(playlist.file_name)}</small>`
       : '';
-
     const countBadge = playlist.rule_based
       ? '<span class="badge bg-info-subtle text-info-emphasis text-nowrap">Rules</span>'
       : `<span class="badge bg-secondary-subtle text-secondary-emphasis text-nowrap">${esc(String(playlist.track_count || 0))} tracks</span>`;
 
-    // The server resolves the thumbnail (the browser has no Navidrome session).
-    // ``alt=""`` because the name sits right beside it — a screen reader
-    // reading the playlist name twice is noise.
     const cover = playlist.cover_art_url
       ? `<img class="playlist-cover rounded" src="${esc(playlist.cover_art_url)}" alt="" loading="lazy"
               onerror="this.replaceWith(playlistCoverFallback('${esc(playlistIcon(playlist))}'))">`
@@ -495,25 +491,25 @@
     card.dataset.playlistKey = key;
     card.style.cursor = 'pointer';
     card.innerHTML = `
-      <div class="card-body py-2 d-flex align-items-center gap-2">
+      <div class="card-body py-2 playlist-card-body d-flex align-items-start gap-2">
         <label class="playlist-select-wrap" title="Select playlist">
           <input type="checkbox" class="form-check-input m-0" data-playlist-select="${esc(key)}"
                  aria-label="Select ${esc(playlist.name)}"${isSelected ? ' checked' : ''}>
         </label>
         ${cover}
-        <div class="flex-grow-1" style="min-width:0">
-          <div class="d-flex align-items-center gap-2">
-            <i class="bi ${playlistIcon(playlist)}"></i>
-            <span class="fw-semibold text-truncate">${esc(playlist.name)}</span>
+        <div class="playlist-card-info flex-grow-1">
+          <div class="playlist-card-title-row d-flex align-items-start gap-1">
+            <i class="bi ${playlistIcon(playlist)} playlist-card-icon flex-shrink-0"></i>
+            <span class="playlist-card-title" title="${esc(playlist.name)}">${esc(playlist.name)}</span>
           </div>
-          ${fileHint}
+          <div class="playlist-card-meta d-flex align-items-center gap-2 flex-wrap mt-1">
+            ${countBadge}
+            ${fileHint}
+          </div>
         </div>
-        <div class="d-flex align-items-center gap-2 text-nowrap">
-          ${countBadge}
-          <button type="button" class="btn btn-sm btn-outline-secondary py-0" title="Rename playlist">
-            <i class="bi bi-pencil"></i>
-          </button>
-        </div>
+        <button type="button" class="btn btn-sm btn-outline-secondary py-0 playlist-card-edit" title="Rename playlist">
+          <i class="bi bi-pencil"></i>
+        </button>
       </div>`;
 
     const selectInput = card.querySelector('[data-playlist-select]');
@@ -553,6 +549,7 @@
     document.getElementById('detailEmpty').classList.add('d-none');
     document.getElementById('detailTracksWrap').classList.remove('d-none');
     document.getElementById('detailName').textContent = playlist.name;
+    document.getElementById('detailName').title = playlist.name || '';
     document.getElementById('detailComment').textContent = playlist.comment || '';
 
     // ── Cover art ──────────────────────────────────────────────────────────
@@ -657,6 +654,75 @@
       </tr>`).join('');
   }
 
+  /** Refresh the cover URLs and detail thumbnail after a changed image. */
+  function applyCoverCacheBust(bust, coverUrl) {
+    if (!currentPlaylist) return;
+    const token = bust || Date.now();
+    const base = String(
+      coverUrl || currentPlaylist.cover_art_url || ''
+    ).split('&_cb=')[0];
+    const nextUrl = base ? `${base}&_cb=${token}` : '';
+    if (nextUrl) {
+      currentPlaylist.cover_art_url = nextUrl;
+      const match = playlists.find(
+        (p) => p.id === currentPlaylist.id && p.source === currentPlaylist.source
+      );
+      if (match) match.cover_art_url = nextUrl;
+      const coverEl = document.getElementById('detailCover');
+      if (coverEl) {
+        coverEl.classList.remove('d-none');
+        coverEl.onerror = () => coverEl.classList.add('d-none');
+        coverEl.src = nextUrl;
+      }
+    }
+    renderList();
+  }
+
+  async function uploadCover(file, btn) {
+    if (!currentPlaylist || !file) return;
+    const uploadBtn = btn || document.getElementById('detailUploadCoverBtn');
+    return global.buttonState.withBusy(uploadBtn, 'Uploading…', async () => {
+      try {
+        const form = new FormData();
+        form.append('image', file);
+        form.append('name', currentPlaylist.name || '');
+        form.append('source', currentPlaylist.source || '');
+        form.append('id', currentPlaylist.id || '');
+        if (currentPlaylist.file_path) form.append('file_path', currentPlaylist.file_path);
+        const response = await fetch('/api/playlist/upload-cover', {
+          method: 'POST',
+          body: form,
+          credentials: 'same-origin',
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.ok) {
+          throw new Error(data.error || `Cover upload failed (${response.status})`);
+        }
+        applyCoverCacheBust(data.cache_bust, data.cover_url);
+        if (data.navidrome_synced) {
+          showAlert('Custom cover saved and synced to Navidrome.', false);
+        } else if (data.navidrome_error) {
+          showAlert(
+            `Custom cover saved locally. Navidrome sync failed: ${data.navidrome_error}`,
+            false
+          );
+        } else {
+          showAlert('Custom cover saved locally.', false);
+        }
+      } catch (error) {
+        console.error('uploadCover:', error);
+        showAlert(error.message || 'Cover upload failed', true);
+      }
+    });
+  }
+
+  function handleCoverFileSelected(event) {
+    const input = event.target;
+    const file = input && input.files && input.files[0];
+    input.value = '';
+    if (file) uploadCover(file);
+  }
+
   /**
    * Regenerate the selected playlist's cover with Gemini.
    *
@@ -688,18 +754,7 @@
 
       // The cover is replaced but the thumbnail URL is unchanged, so the browser
       // would serve its cached copy — append the server's cache-bust token.
-      const bust = data.cache_bust || Date.now();
-      const base = String(currentPlaylist.cover_art_url || '').split('&_cb=')[0];
-      if (base) {
-        currentPlaylist.cover_art_url = `${base}&_cb=${bust}`;
-        const coverEl = document.getElementById('detailCover');
-        if (coverEl) {
-          coverEl.classList.remove('d-none');
-          coverEl.src = base + '&_cb=' + bust;
-        }
-      }
-      // The list thumbnail holds the same stale URL; re-render so it refreshes.
-      renderList();
+      applyCoverCacheBust(data.cache_bust || Date.now());
       showAlert(data.status === 'skipped'
         ? 'Cover already up to date.'
         : 'New cover art generated.');
@@ -1886,6 +1941,10 @@
     'playlists-import-csv': () => openCsvImportModal(),
     'playlists-create-from-import': () => createPlaylistFromImport(),
     'playlists-regenerate-cover': () => regenerateCover(),
+    'playlists-upload-cover': () => {
+      const input = document.getElementById('detailCoverFile');
+      if (input) input.click();
+    },
     'rules-new': () => openManualRuleModal(),
     'rules-edit': (el) => openManualRuleModal(el.dataset.ruleId || ''),
     'rules-save': (el) => saveManualRule(el),
@@ -1924,6 +1983,10 @@
     const csvForm = document.getElementById('csvImportForm');
     if (csvForm) {
       csvForm.addEventListener('submit', (event) => submitCsvImport(event));
+    }
+    const coverFile = document.getElementById('detailCoverFile');
+    if (coverFile) {
+      coverFile.addEventListener('change', handleCoverFileSelected);
     }
   }
 

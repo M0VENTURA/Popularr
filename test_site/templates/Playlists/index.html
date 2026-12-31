@@ -145,7 +145,7 @@
                  no Navidrome session). Falls back to the placeholder tile. #}
               <img id="detailCover" class="playlist-detail-cover rounded" alt="" loading="lazy">
               <div class="min-w-0">
-                <h6 class="mb-0 text-truncate" id="detailName"></h6>
+                <h6 class="mb-0 playlist-detail-name" id="detailName"></h6>
                 <small class="text-muted" id="detailMeta"></small>
                 <div class="d-none align-items-center gap-1 mt-1" id="detailPathRow">
                   <code class="small text-truncate" id="detailPath" style="max-width: 100%;" title=""></code>
@@ -156,6 +156,10 @@
               </div>
             </div>
             <div class="playlist-detail-actions d-flex align-items-center gap-2">
+              <button type="button" class="btn btn-sm btn-outline-info text-nowrap" id="detailUploadCoverBtn"
+                      data-action="playlists-upload-cover" title="Upload a custom cover image for this playlist">
+                <i class="bi bi-image"></i> <span class="d-none d-sm-inline">Change Cover</span>
+              </button>
               {# Hidden unless BOTH the Gemini integration and the cover toggle
                  are configured — an action that can only fail is worse than
                  none. The server re-checks the gate on the request. #}
@@ -180,6 +184,8 @@
             </div>
           </div>
         </div>
+        <input type="file" id="detailCoverFile" class="d-none"
+               accept="image/png,image/jpeg,image/webp,image/gif">
         <div class="card-body" id="detailBody">
           <div class="text-center text-muted py-5" id="detailEmpty">
             <i class="bi bi-music-note-list display-6 d-block mb-2"></i>
