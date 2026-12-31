@@ -1112,6 +1112,7 @@ def scan_artist_to_db(
                 _freshness_client,
                 checkpoint_file=get_scan_checkpoint_path("navidrome_scan"),
                 use_dirty_state=True,
+                album_filter=album_filter,
                 status_out=_freshness_status,
             ):
                 _defer_reason = str(

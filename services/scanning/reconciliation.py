@@ -632,6 +632,44 @@ def latest_local_tag_write_epoch() -> float | None:
     return parsed.timestamp()
 
 
+def latest_local_tag_write_epoch_for_album(album_name: str) -> float | None:
+    """Newest local tag write for ONE album (targeted album imports).
+
+    A single-album scan must not force a full Navidrome rescan because a
+    different album was saved. The global timestamp is still used when no
+    album scope is supplied.
+    """
+    album_key = str(album_name or "").strip()
+    if not album_key:
+        return latest_local_tag_write_epoch()
+    try:
+        from sqlalchemy import text
+
+        with db_session() as session:
+            value = session.execute(
+                text(
+                    "SELECT MAX(local_tags_written_at) FROM tracks "
+                    "WHERE LOWER(TRIM(COALESCE(album, ''))) = LOWER(:album)"
+                ),
+                {"album": album_key},
+            ).scalar()
+    except Exception:
+        return None
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.timestamp()
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
 def mark_local_tags_written_for_path(file_path: str) -> int:
     keys = sorted(path_keys(file_path))
     if not keys:
@@ -738,6 +776,34 @@ def has_dirty_navidrome_metadata() -> bool:
     except Exception as exc:
         logger.debug("Dirty Navidrome metadata check failed", error=str(exc))
         # Unknown is not "clean": force the safe path (scan/full reconcile).
+        return True
+
+
+def has_dirty_navidrome_metadata_for_album(album_name: str) -> bool:
+    """Whether ONE album has local corrections pending in Navidrome."""
+    album_key = str(album_name or "").strip()
+    if not album_key:
+        return has_dirty_navidrome_metadata()
+    try:
+        from sqlalchemy import text
+
+        with db_session() as session:
+            row = session.execute(
+                text(
+                    "SELECT 1 FROM tracks "
+                    "WHERE COALESCE(metadata_dirty_for_navidrome, FALSE) = TRUE "
+                    "AND LOWER(TRIM(COALESCE(album, ''))) = LOWER(:album) "
+                    "LIMIT 1"
+                ),
+                {"album": album_key},
+            ).fetchone()
+        return bool(row)
+    except Exception as exc:
+        logger.debug(
+            "Album-scoped dirty Navidrome metadata check failed",
+            album=album_key,
+            error=str(exc),
+        )
         return True
 
 

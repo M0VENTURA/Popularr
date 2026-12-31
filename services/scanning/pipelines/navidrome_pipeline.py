@@ -197,6 +197,7 @@ def sync_remote_navidrome_before_import(
     checkpoint_file: str | None = None,
     use_dirty_state: bool = False,
     force: bool = False,
+    album_filter: str | None = None,
     status_out: dict[str, Any] | None = None,
 ) -> bool:
     """Ensure Navidrome has ingested local file changes, VERIFIED.
@@ -215,6 +216,7 @@ def sync_remote_navidrome_before_import(
         return True  # no client configured — nothing to sync, nothing to verify
 
     latest_write_epoch: float | None = None
+    album_scope = str(album_filter or "").strip()
 
     if use_dirty_state and not force:
         try:
@@ -227,6 +229,22 @@ def sync_remote_navidrome_before_import(
                 latest_local_tag_write_epoch,
             )
             from services.scanning.scan_state import load_scan_checkpoint
+
+            if album_scope:
+                from services.scanning.reconciliation import (
+                    has_dirty_navidrome_metadata_for_album,
+                    latest_local_tag_write_epoch_for_album,
+                )
+
+                latest_local_write = latest_local_tag_write_epoch_for_album(
+                    album_scope
+                )
+                dirty_metadata = has_dirty_navidrome_metadata_for_album(album_scope)
+                rescan_required = False
+            else:
+                latest_local_write = latest_local_tag_write_epoch()
+                dirty_metadata = has_dirty_navidrome_metadata()
+                rescan_required = is_rescan_required()
 
             checkpoint = (
                 load_scan_checkpoint(checkpoint_file)
@@ -243,7 +261,6 @@ def sync_remote_navidrome_before_import(
             # index now would import the PRE-save values — the exact revert this
             # gate exists to prevent. ``local_tags_written_at`` survives the
             # clear, so it is what the freshness comparison uses.
-            latest_local_write = latest_local_tag_write_epoch()
             latest_write_epoch = latest_local_write
             local_write_unimported = bool(
                 has_successful_import
@@ -252,8 +269,8 @@ def sync_remote_navidrome_before_import(
                 > (_epoch(checkpoint.get("last_successful_import_ts")) or 0.0)
             )
             dirty = bool(
-                has_dirty_navidrome_metadata()
-                or is_rescan_required()
+                dirty_metadata
+                or rescan_required
                 or local_write_unimported
             )
             if dirty and _skip_scan_after_local_write_enabled():
@@ -272,7 +289,8 @@ def sync_remote_navidrome_before_import(
                     and last_scan is not None
                     and last_scan >= latest_write
                 ):
-                    consume_rescan_required()
+                    if not album_scope:
+                        consume_rescan_required()
                     logger.info(
                         "Navidrome already scanned after the latest local tag write",
                         last_scan=status.get("lastScan"),
@@ -351,7 +369,8 @@ def sync_remote_navidrome_before_import(
                         "Navidrome Import - Navidrome has not scanned the latest "
                         "local tag writes; scanning before import"
                     )
-            consume_rescan_required()
+            if not album_scope:
+                consume_rescan_required()
         except Exception as exc:
             logger.warning(
                 "Navidrome import freshness pre-check failed — refusing to import stale state",
@@ -413,14 +432,15 @@ def sync_remote_navidrome_before_import(
                     grace_seconds=grace_seconds,
                 )
             ):
-                try:
-                    from services.scanning.navidrome_rescan_service import (
-                        consume_rescan_required,
-                    )
+                if not album_scope:
+                    try:
+                        from services.scanning.navidrome_rescan_service import (
+                            consume_rescan_required,
+                        )
 
-                    consume_rescan_required()
-                except Exception:
-                    pass
+                        consume_rescan_required()
+                    except Exception:
+                        pass
                 logger.info(
                     "Navidrome already scanned recently and no newer local writes "
                     "— skipping forced rescan",
