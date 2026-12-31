@@ -197,6 +197,7 @@ def sync_remote_navidrome_before_import(
     checkpoint_file: str | None = None,
     use_dirty_state: bool = False,
     force: bool = False,
+    status_out: dict[str, Any] | None = None,
 ) -> bool:
     """Ensure Navidrome has ingested local file changes, VERIFIED.
 
@@ -365,6 +366,11 @@ def sync_remote_navidrome_before_import(
         try:
             status_now = nav_client.get_scan_status()
             if isinstance(status_now, dict) and status_now.get("success") is False:
+                if isinstance(status_out, dict):
+                    status_out.update({
+                        "soft_defer": True,
+                        "reason": "Navidrome scan status unavailable",
+                    })
                 logger.info(
                     "Navidrome scan status unavailable — deferring import "
                     "without forcing another scan",
@@ -382,6 +388,11 @@ def sync_remote_navidrome_before_import(
                 and str(status_now.get("scanType") or "").strip().lower()
                 == "quick-selective"
             ):
+                if isinstance(status_out, dict):
+                    status_out.update({
+                        "soft_defer": True,
+                        "reason": "Navidrome quick-selective watcher scan in progress",
+                    })
                 logger.info(
                     "Navidrome quick-selective watcher scan in progress — "
                     "deferring import without forcing another scan",

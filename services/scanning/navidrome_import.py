@@ -1068,6 +1068,7 @@ def scan_artist_to_db(
     client: NavidromeClient | None = None,
     allow_cleanup: bool = True,
     freshness_verified: bool | None = None,
+    freshness_status: dict[str, Any] | None = None,
     dedupe_albums: bool = False,
     scan_marker: str | None = None,
 ):
@@ -1104,16 +1105,27 @@ def scan_artist_to_db(
             )
             from services.scanning.scan_state import get_scan_checkpoint_path
 
+            _freshness_status = (
+                freshness_status if isinstance(freshness_status, dict) else {}
+            )
             if not sync_remote_navidrome_before_import(
                 _freshness_client,
                 checkpoint_file=get_scan_checkpoint_path("navidrome_scan"),
                 use_dirty_state=True,
+                status_out=_freshness_status,
             ):
+                _defer_reason = str(
+                    _freshness_status.get("reason") or "remote scan not verified"
+                )
                 log_unified(
                     f"Navidrome Import - DEFERRED for '{artist_name}' "
-                    "(remote scan not verified); local metadata preserved"
+                    f"({_defer_reason}); local metadata preserved"
                 )
-                return {"deferred": True, "reason": "remote scan not verified"}
+                return {
+                    "deferred": True,
+                    "reason": _defer_reason,
+                    "soft_defer": bool(_freshness_status.get("soft_defer")),
+                }
 
     try:
         _phase_started = time.monotonic()

@@ -91,6 +91,33 @@ def test_a_deferred_import_clears_the_running_row(calls, monkeypatch):
     assert "remote scan not verified" in final["extra"]["message"]
 
 
+def test_a_soft_deferred_import_continues_popularity_scan(calls, monkeypatch):
+    messages: list[str] = []
+    popularity_calls: list[dict] = []
+    monkeypatch.setattr(ap, "log_unified", lambda m, **k: messages.append(str(m)))
+    monkeypatch.setattr(
+        ap,
+        "scan_artist_to_db",
+        lambda *_a, **_k: {
+            "deferred": True,
+            "reason": "Navidrome quick-selective watcher scan in progress",
+            "soft_defer": True,
+        },
+    )
+    monkeypatch.setattr(
+        "services.popularity.pipeline.run_popularity_scan",
+        lambda **kwargs: popularity_calls.append(kwargs) or {"albums_processed": 1},
+    )
+
+    ap.run_album_pipeline("Artist", "Album")
+
+    assert popularity_calls, "a quick-selective defer must not abort the scan"
+    assert any("continuing scan with existing library data" in m for m in messages)
+    final = calls[-1]
+    assert final["running"] is False
+    assert final["extra"]["status"] == "complete"
+
+
 def test_an_exception_clears_the_running_row(calls, monkeypatch):
     def _import(*_args, **_kwargs):
         raise RuntimeError("import exploded")

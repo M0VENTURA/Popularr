@@ -216,26 +216,39 @@ def run_album_pipeline(
 
         if artist_id:
             log_unified(f"Step 1/3: Navidrome import for album '{album_display}'")
+            _freshness_status: dict[str, Any] = {}
             _import_result = scan_artist_to_db(
                 artist_name,
                 artist_id,
                 verbose=True,
                 force=force,
                 album_filter=album_name,
+                freshness_status=_freshness_status,
             )
             if isinstance(_import_result, dict) and (
                 _import_result.get("deferred")
                 or _import_result.get("success") is False
             ):
-                _final_status = "deferred"
-                _final_message = (
+                _soft = bool(
+                    _import_result.get("soft_defer")
+                    or _freshness_status.get("soft_defer")
+                )
+                _reason = str(
                     _import_result.get("reason") or "remote scan not verified"
                 )
-                log_unified(
-                    f"⚠️ Album scan for '{album_display}' did not complete: "
-                    f"{_final_message}"
-                )
-                return
+                if _soft:
+                    log_unified(
+                        f"Navidrome Import skipped for '{album_display}': "
+                        f"{_reason} — continuing scan with existing library data"
+                    )
+                else:
+                    _final_status = "deferred"
+                    _final_message = _reason
+                    log_unified(
+                        f"⚠️ Album scan for '{album_display}' did not complete: "
+                        f"{_final_message}"
+                    )
+                    return
         else:
             track_count = lookup_track_artist_count(artist_name)
             if track_count == 0:
