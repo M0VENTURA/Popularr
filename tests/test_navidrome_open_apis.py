@@ -27,6 +27,24 @@ class TestRequestShapes:
         assert calls[-1][0] == "startScan"
         assert calls[-1][1].get("fullScan") == "true"
 
+    def test_scan_status_preserves_scan_type(self):
+        def responder(endpoint, **kwargs):
+            assert endpoint == "getScanStatus"
+            return {
+                "scanStatus": {
+                    "scanning": True,
+                    "count": 42,
+                    "folderCount": 7,
+                    "lastScan": "2026-12-30T20:52:20.582Z",
+                    "scanType": "quick-selective",
+                }
+            }
+
+        result = _client(responder).get_scan_status()
+        assert result["scanType"] == "quick-selective"
+        assert result["scanning"] is True
+        assert result["lastScan"] == "2026-12-30T20:52:20.582Z"
+
     def test_music_folder_scopes_enumeration_and_search(self):
         endpoints: list[tuple[str, dict]] = []
 

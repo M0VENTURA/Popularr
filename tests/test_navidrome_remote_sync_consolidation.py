@@ -187,6 +187,20 @@ class TestTriggerAndWaitForScan:
         ) is True
         assert client.started == 0
 
+    def test_active_quick_selective_scan_defers_without_waiting_or_starting(self):
+        import time
+
+        status = _ok(scanning=True, last_scan="2026-12-30T20:52:20.582Z")
+        status["scanType"] = "quick-selective"
+        client = _ScriptedClient([status])
+        started = time.monotonic()
+        assert _trigger(client, max_wait_seconds=60.0) is False
+        assert client.started == 0
+        assert client.status_calls == 1
+        assert time.monotonic() - started < 1.0, (
+            "quick-selective must defer immediately, not wait for max_wait_seconds"
+        )
+
     def test_drains_a_running_scan_before_triggering(self):
         """startScan is rejected (ErrAlreadyScanning) while a scan runs — and a
         scan that started BEFORE our trigger may not see the file writes, so

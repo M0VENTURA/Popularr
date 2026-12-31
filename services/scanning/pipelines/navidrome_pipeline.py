@@ -364,6 +364,23 @@ def sync_remote_navidrome_before_import(
     if use_dirty_state and not force and hasattr(nav_client, "get_scan_status"):
         try:
             status_now = nav_client.get_scan_status()
+            if (
+                isinstance(status_now, dict)
+                and status_now.get("scanning")
+                and str(status_now.get("scanType") or "").strip().lower()
+                == "quick-selective"
+            ):
+                logger.info(
+                    "Navidrome quick-selective watcher scan in progress — "
+                    "deferring import without forcing another scan",
+                    last_scan=status_now.get("lastScan"),
+                    scan_type=status_now.get("scanType"),
+                )
+                log_unified(
+                    "Navidrome Import - Navidrome quick-selective watcher scan "
+                    "is in progress; deferring without forcing another scan"
+                )
+                return False
             if _recent_scan_is_current(
                 status_now,
                 latest_write_epoch,

@@ -1516,6 +1516,7 @@ class NavidromeClient:
                 "count": scan_status.get("count", 0),
                 "lastScan": scan_status.get("lastScan"),
                 "folderCount": scan_status.get("folderCount"),
+                "scanType": scan_status.get("scanType") or "",
             }
         except Exception as exc:
             _text = str(exc).lower()
@@ -1585,6 +1586,15 @@ class NavidromeClient:
                     baseline_last_scan = status.get("lastScan")
                     if not status.get("scanning"):
                         break
+                    scan_type = str(status.get("scanType") or "").strip().lower()
+                    if scan_type == "quick-selective":
+                        logger.info(
+                            "Navidrome quick-selective watcher scan in progress "
+                            "— deferring rescan without waiting",
+                            last_scan=status.get("lastScan"),
+                            scan_type=status.get("scanType"),
+                        )
+                        return False
                 else:
                     # ⚠️ A TIMEOUT IS NOT A DEAD SERVER. While Navidrome scans,
                     # its SQLite is busy and getScanStatus can exceed the read
