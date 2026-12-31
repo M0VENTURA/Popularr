@@ -18,8 +18,15 @@ from db.engine import db_session
 logger = logging.getLogger(__name__)
 
 #: The dispatcher thread runs in the same process as HTTP requests and scans,
-#: whose DB pool can be saturated under load. A dedicated one-connection pool
-#: keeps claim/complete state transitions from queueing behind unrelated work.
+#: whose DB pool can be saturated under load. A small DEDICATED pool keeps
+#: claim/complete state transitions from queueing behind unrelated work.
+#:
+#: ⚠️ IT IS NOT ONE CONNECTION. ``_queue_dispatcher_session`` is also used by
+#: every waiter's 1 s poll (``try_get_request``) and the per-request watcher
+#: thread, so with ``pool_size=1`` those polls starved claim/complete — the
+#: reported 1,893 "MusicBrainz queue claim/completion was slow" warnings (the
+#: 2 s threshold tripped on effectively every request). A few connections let
+#: the dispatcher's own transition jump the short waiter reads.
 _DISPATCH_ENGINE_LOCK = threading.Lock()
 _DISPATCH_ENGINE: Any = None
 _DISPATCH_FACTORY: sessionmaker[Session] | None = None
@@ -47,7 +54,7 @@ def _dispatcher_session_factory() -> sessionmaker[Session] | None:
             url = db_engine.db_settings.sync_url
             _DISPATCH_ENGINE = create_engine(
                 url,
-                pool_size=1,
+                pool_size=3,
                 max_overflow=0,
                 pool_timeout=10,
                 pool_recycle=db_engine.db_settings.db_pool_recycle_seconds,

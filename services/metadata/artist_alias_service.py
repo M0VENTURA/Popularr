@@ -55,6 +55,61 @@ _mb_alias_failed: dict[str, float] = {}
 _artist_mbid_cache: dict[str, tuple[float, str]] = {}
 _MBID_CACHE_TTL_SECONDS = 5.0 * 60.0
 
+#: A guest credit: "X feat. Y", "X ft. Y", "X featuring Y", "X w/ Y".
+#: Matches the markers ``split_artist_credit`` already splits on.
+_GUEST_CREDIT_RE = re.compile(
+    r"\s+(?:\[|\()?\s*(?:feat\.?|ft\.?|featuring|with|w/)\s+",
+    re.IGNORECASE,
+)
+#: A multi-artist credit: "X & Y", "X, Y", "X / Y", "X and Y".
+#:
+#: Skipped for MusicBrainz NAME RESOLUTION (not for matching): an artist search
+#: for the joined string always returns nothing, and splitting it is unsafe
+#: because "Simon & Garfunkel" / "Hall & Oates" are single artists — resolving
+#: the primary half alone would answer with the WRONG artist. The raw name is
+#: still part of the match set; it just doesn't buy a useless MB round-trip.
+_MULTI_ARTIST_CREDIT_RE = re.compile(
+    r"\s+&\s+|\s+/\s+|,\s|\s+and\s+", re.IGNORECASE
+)
+
+
+def _musicbrainz_lookup_name(name: str) -> str:
+    """The name to ask MusicBrainz about, or "" when there is nothing to ask.
+
+    A guest credit resolves its PRIMARY artist ("The Specials feat. Rico" →
+    "The Specials"), which usually exists on MusicBrainz and brings the real
+    alias group. A peer-combined credit ("A & B", "A, B") is skipped: MB cannot
+    resolve the joined string, and splitting could resolve the wrong act.
+    """
+    text = str(name or "").strip()
+    if not text:
+        return ""
+    if _GUEST_CREDIT_RE.search(text):
+        try:
+            from helpers.normalization_service import split_artist_credit
+
+            parts = split_artist_credit(text)
+        except Exception:
+            parts = []
+        primary = str(parts[0] if parts else "").strip()
+        return primary if primary and _key(primary) != _key(text) else ""
+    if _MULTI_ARTIST_CREDIT_RE.search(text):
+        return ""
+    return text
+
+
+def _musicbrainz_lookup_names(names: list[str]) -> list[str]:
+    """Remap/drop combined credits, preserving order and de-duplicating."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for name in names:
+        candidate = _musicbrainz_lookup_name(name)
+        key = _key(candidate)
+        if candidate and key not in seen:
+            seen.add(key)
+            out.append(candidate)
+    return out
+
 
 def _key(name: str) -> str:
     """The lookup key: trimmed, casefolded. (``lower`` matches the SQL side.)"""
@@ -377,11 +432,21 @@ def get_artist_match_names(
             with _MB_ALIAS_LOCK:
                 failed_at = _mb_alias_failed.get(cache_key, 0.0)
             if not failed_at or (time.monotonic() - failed_at) >= _MB_ALIAS_FAILURE_TTL_SECONDS:
-                mb_names, attempted = _lookup_mb_alias_group(
-                    out,
-                    allow_search=bool(search_musicbrainz),
-                    require_known_mbid=bool(require_known_mbid),
-                )
+                # ⚠️ Do NOT search MusicBrainz for a combined credit: "X feat. Y"
+                # and "X & Y" never resolve as an artist name and each cost two
+                # rate-limited requests (artist: + alias:) — the reported 128
+                # alias-service lookups, almost all 503s. A guest credit asks
+                # about its PRIMARY artist instead; a peer-combined credit is
+                # skipped (see ``_musicbrainz_lookup_name``).
+                _lookup_names = _musicbrainz_lookup_names(out)
+                mb_names: list[str] = []
+                attempted = False
+                if _lookup_names:
+                    mb_names, attempted = _lookup_mb_alias_group(
+                        _lookup_names,
+                        allow_search=bool(search_musicbrainz),
+                        require_known_mbid=bool(require_known_mbid),
+                    )
                 if mb_names:
                     _remember_mb_group(mb_names, out)
                     for value in mb_names:

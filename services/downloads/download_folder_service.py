@@ -1101,19 +1101,40 @@ def move_folder_track_to_library(folder_path: str, file_name: str) -> dict[str, 
         return {"success": False, "error": str(exc)}
 
 
-def auto_delete_imported_folders() -> int:
+#: Wall-clock ceiling for the maintenance auto-delete pass.
+#:
+#: ``_iter_matched_folder_candidates`` was given a deadline by the folders
+#: ENDPOINT but not by this maintenance caller, and the loop below does a full
+#: walk + per-file stat (``_get_files_in_folder``) for every candidate folder.
+#: On a network mount that made the pass 14-40 s with 0 deletions. A partial
+#: pass is fine here: the next cycle continues, and deleting a folder is
+#: idempotent. Override with ``AUTO_DELETE_BUDGET_SECONDS`` (0 disables).
+_AUTO_DELETE_BUDGET_SECONDS = float(
+    os.environ.get("AUTO_DELETE_BUDGET_SECONDS", "30")
+)
+
+
+def auto_delete_imported_folders(*, budget_seconds: float | None = None) -> int:
     deleted = 0
     try:
         downloads_dir = resolve_downloads_dir()
         if not os.path.isdir(downloads_dir):
             return 0
-            
+
         archive_dir = resolve_original_archive_dir()
         tracked = _tracked_monitoring_folders()
         imported = _imported_source_paths()
         library = _library_index()
 
-        for full, _entry in _iter_matched_folder_candidates(downloads_dir, archive_dir):
+        _budget = (
+            _AUTO_DELETE_BUDGET_SECONDS if budget_seconds is None else float(budget_seconds)
+        )
+        _deadline = (time.monotonic() + _budget) if _budget > 0 else None
+        for full, _entry in _iter_matched_folder_candidates(
+            downloads_dir, archive_dir, deadline=_deadline
+        ):
+            if _deadline is not None and time.monotonic() >= _deadline:
+                break
             if os.path.normpath(full) in tracked:
                 continue
             files = _get_files_in_folder(full)

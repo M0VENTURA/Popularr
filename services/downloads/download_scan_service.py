@@ -353,7 +353,7 @@ def enqueue_discovered_files(
             already_in_queue += 1
             if _duplicate_cleanup_config("delete_duplicate_files", True):
                 try:
-                    from services.downloads.duplicate_pruning_service import prune_inferior_duplicate
+                    from services.downloads.quality_dedup_service import prune_inferior_duplicate
                     prune_inferior_duplicate(meta, f.full_path)
                 except Exception as _exc:
                     logger.debug("Duplicate prune skipped", error=str(_exc))

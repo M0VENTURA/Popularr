@@ -300,6 +300,15 @@ _RECONCILE_INTERVAL_SECONDS = float(
 _RECONCILE_BATCH_LIMIT = int(
     os.environ.get("QUEUE_LIBRARY_RECONCILE_BATCH_LIMIT", "500")
 )
+#: Wall-clock ceiling for ONE reconcile pass. Each row runs ``_candidate_rows``
+#: (a DB lookup plus an ``os.path.isfile`` per candidate on the library volume),
+#: so 500 rows on a slow volume outlived the 120 s maintenance hook
+#: ("Maintenance hook timed out ... still_running=True"). Stopping at the
+#: budget leaves the rest of the backlog for the next cycle (the batch limit is
+#: already re-read from the top each pass; settled rows drop out naturally).
+_RECONCILE_BUDGET_SECONDS = float(
+    os.environ.get("QUEUE_LIBRARY_RECONCILE_BUDGET_SECONDS", "45")
+)
 _last_reconcile_at = 0.0
 
 
@@ -327,9 +336,18 @@ def reconcile_queue_items_in_target_album(*, force: bool = False) -> dict[str, A
         logger.debug("Queue library reconcile read failed", error=str(exc))
         return {"success": False, "checked": 0, "settled": 0, "error": str(exc)}
 
+    started = time.monotonic()
     settled = 0
     checked = 0
+    stopped_early = False
     for row in rows:
+        if (
+            _RECONCILE_BUDGET_SECONDS > 0
+            and checked > 0
+            and (time.monotonic() - started) >= _RECONCILE_BUDGET_SECONDS
+        ):
+            stopped_early = True
+            break
         checked += 1
         item = dict(row)
         try:
@@ -342,13 +360,20 @@ def reconcile_queue_items_in_target_album(*, force: bool = False) -> dict[str, A
                 queue_id=item.get("id"),
                 error=str(exc),
             )
-    if settled:
+    if settled or stopped_early:
         logger.info(
             "Settled queue items already present on their target album",
             checked=checked,
             settled=settled,
+            stopped_early=stopped_early,
+            budget_seconds=_RECONCILE_BUDGET_SECONDS,
         )
-    return {"success": True, "checked": checked, "settled": settled}
+    return {
+        "success": True,
+        "checked": checked,
+        "settled": settled,
+        "stopped_early": stopped_early,
+    }
 
 
 def try_library_copy(item: dict[str, Any]) -> dict[str, Any] | None:

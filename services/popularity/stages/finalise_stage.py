@@ -5611,23 +5611,50 @@ def _verify_playlist_membership(
         # of "failed", and so the push signature is not recorded on a guess.
         synced["unverified"] = max(int(synced.get("unverified") or 0), 1)
     try:
-        publish_service.record_verified_membership(
-            playlist_name,
-            str(synced.get("playlist_id") or playlist_id or ""),
-            verification,
-        )
-        publish_service.log_verification(
-            playlist_name, verification, input_hash=str(synced.get("input_hash") or ""),
-        )
+        with _playlist_publish_lock() as _record_acquired:
+            if not _record_acquired:
+                logger.debug(
+                    "Playlist reverse-membership write skipped — catalogue lock busy",
+                    name=playlist_name,
+                )
+            else:
+                publish_service.record_verified_membership(
+                    playlist_name,
+                    str(synced.get("playlist_id") or playlist_id or ""),
+                    verification,
+                )
+                publish_service.log_verification(
+                    playlist_name, verification, input_hash=str(synced.get("input_hash") or ""),
+                )
     except Exception as exc:
         logger.debug("Playlist verification bookkeeping failed", name=playlist_name, error=str(exc))
     return synced
 
 
-from services.catalogue_mutation_lock import locked
+def _playlist_publish_lock():
+    """The catalogue mutation lock, scoped to the DB bookkeeping it protects.
+
+    ⚠️ THIS USED TO BE A ``@locked("playlist_publish")`` DECORATOR ON THE WHOLE
+    PUBLISH. That held the global catalogue lock across every Navidrome HTTP
+    round-trip (sync, membership readback, ID reconciliation), so one slow
+    Navidrome answer blocked the Navidrome import and every other mutation for
+    30-40 s (``Catalogue mutation lock held for a long time reason='playlist_publish'
+    held_seconds=33.7``). The lock exists to serialise catalogue DB writes, not
+    network I/O: the publish defers while an import is running
+    (``sync_playlist_by_name``) and verification reconciles any ID that changed
+    underneath it. It is acquired as an entry gate and again only around the
+    reverse-membership write.
+
+    Looked up through the module at call time so a test that patches
+    ``catalogue_mutation_lock.catalogue_mutation_lock`` still intercepts it.
+    """
+    import services.catalogue_mutation_lock as _catalogue_lock
+
+    return _catalogue_lock.catalogue_mutation_lock(
+        "playlist_publish", timeout=120.0
+    )
 
 
-@locked("playlist_publish", timeout=120.0)
 def _sync_playlist_to_navidrome_locked(
     playlist_name: str,
     song_ids: list[str],
@@ -5647,7 +5674,16 @@ def _sync_playlist_to_navidrome_locked(
         (the playlist was deleted there) and it MUST be re-created now;
       * ``True``  — present, so the content signature decides;
       * ``None``  — not checked; the signature decides, bounded by age.
+
+    Returns ``None`` when the catalogue mutation lock refuses the publish; the
+    caller (``_sync_playlist_to_navidrome``) records that as FAILED.
     """
+    # Entry gate only — the lock is RELEASED before any Navidrome I/O below
+    # (see ``_playlist_publish_lock``); it is re-acquired around the DB writes.
+    with _playlist_publish_lock() as _gate_acquired:
+        if not _gate_acquired:
+            return None
+
     synced: dict[str, Any] = {
         "updated": 0,
         "created": 0,
@@ -5858,11 +5894,13 @@ def _sync_playlist_to_navidrome_locked(
                     record_verified_membership,
                 )
 
-                record_verified_membership(
-                    playlist_name,
-                    str(synced.get("playlist_id") or ""),
-                    _reverified,
-                )
+                with _playlist_publish_lock() as _reconcile_record_acquired:
+                    if _reconcile_record_acquired:
+                        record_verified_membership(
+                            playlist_name,
+                            str(synced.get("playlist_id") or ""),
+                            _reverified,
+                        )
         except Exception as exc:
             logger.debug(
                 "Playlist ID reconciliation skipped", name=playlist_name,
@@ -5905,10 +5943,10 @@ def _sync_playlist_to_navidrome(
 ) -> dict[str, Any]:
     """Lock-guarded playlist push that reports a lock refusal as a FAILED sync.
 
-    ``@locked`` returns ``None`` when the catalogue mutation lock is busy, which
-    skipped the whole body — including ``playlist_outcome`` — so scan summaries
-    reported ``0 failed`` while every genre sync had in fact been refused. Turn
-    that refusal into a normal failure result and record it.
+    The entry gate returns ``None`` when the catalogue mutation lock is busy,
+    which skipped the whole body — including ``playlist_outcome`` — so scan
+    summaries reported ``0 failed`` while every genre sync had in fact been
+    refused. Turn that refusal into a normal failure result and record it.
     """
     synced = _sync_playlist_to_navidrome_locked(
         playlist_name,

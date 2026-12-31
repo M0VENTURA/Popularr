@@ -119,6 +119,18 @@ _COMPLETION_PASS_BUDGET_SECONDS = float(
     os.getenv("DOWNLOAD_COMPLETION_PASS_BUDGET_SECONDS", "60")
 )
 
+#: How many fuzzy candidates one queue row may read TAGS for.
+#:
+#: ``_fuzzy_candidates`` returns every file sharing ANY token with the title or
+#: artist; on a large downloads tree that is hundreds of files, and each paid a
+#: ``read_mp3_metadata`` (a network round-trip when the (path, mtime, size)
+#: cache is cold) — one row measured 63 s in ``items_ms``. The filename score
+#: is pure string work, so candidates are ranked by it and the tag reads are
+#: capped. The exact slskd filename is always evaluated first.
+_FUZZY_METADATA_CANDIDATE_LIMIT = int(
+    os.getenv("SLSKD_FUZZY_CANDIDATE_LIMIT", "25")
+)
+
 #: queue_id -> monotonic time this pass last attempted the row. Rows are
 #: attempted least-recently-checked first so a pass that spends its budget on
 #: the first couple of rows does not leave the same tail permanently deferred.
@@ -3402,6 +3414,55 @@ def _try_match_exact_candidates(
     return "none", None, None, ""
 
 
+def _ranked_fuzzy_candidates(
+    item: dict[str, Any],
+    found_fn: str,
+    candidates: list[dict[str, Any]],
+    *,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Order fuzzy candidates by a CHEAP filename score and cap the tag reads.
+
+    ``_fuzzy_candidates`` matches on ANY shared token, so a large downloads tree
+    yields hundreds of mostly unrelated files. Each candidate then paid a
+    ``read_mp3_metadata`` (a network round-trip on a NAS when cold) — the
+    63 s ``items_ms`` for a single queue row. The filename score is pure string
+    work, so rank by it first and only read tags for the top N. A candidate
+    whose basename is the exact slskd filename always comes first: its verdict
+    is what decides whether a mismatched download is deleted and rescheduled.
+    """
+    limit = _FUZZY_METADATA_CANDIDATE_LIMIT if limit is None else int(limit)
+    expected_bases: set[str] = set()
+    if found_fn:
+        base = os.path.basename(str(found_fn).replace("\\", "/"))
+        if base:
+            expected_bases.add(base.lower())
+            expected_bases.add(base)
+
+    def _is_expected(candidate: dict[str, Any]) -> bool:
+        base = os.path.basename(str(candidate.get("full_path") or ""))
+        return base.lower() in expected_bases or base in expected_bases
+
+    def _name_score(candidate: dict[str, Any]) -> float:
+        try:
+            from services.queue.queue_scoring import _score_soulseek_candidate
+
+            rel = str(candidate.get("rel_path") or "").replace("\\", "/")
+            return float(_score_soulseek_candidate(rel, item))
+        except Exception:
+            return 0.0
+
+    expected = [c for c in candidates if _is_expected(c)]
+    others = sorted(
+        (c for c in candidates if not _is_expected(c)),
+        key=_name_score,
+        reverse=True,
+    )
+    if limit > 0:
+        others = others[:limit]
+    return expected + others
+
+
 def _try_match_fuzzy_candidates(
     item: dict[str, Any],
     found_fn: str,
@@ -3420,7 +3481,9 @@ def _try_match_fuzzy_candidates(
 
     from db.repositories.queue import mark_failed
 
-    for f in _fuzzy_candidates(fs_index, item, fs_files):
+    for f in _ranked_fuzzy_candidates(
+        item, found_fn, _fuzzy_candidates(fs_index, item, fs_files)
+    ):
         rel = f["rel_path"].replace("\\", "/")
         fn_key = _normalize_transfer_key(rel)
         if fn_key in claimed_files or os.path.basename(fn_key) in claimed_files:

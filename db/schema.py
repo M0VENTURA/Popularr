@@ -989,6 +989,12 @@ INDEXES_TO_ENSURE: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_scan_sessions_lock ON scan_sessions (lock_key, status)",
     "CREATE INDEX IF NOT EXISTS idx_tracks_album_scope ON tracks (LOWER(COALESCE(NULLIF(album_artist, ''), artist)), LOWER(COALESCE(album, '')))",
     "CREATE INDEX IF NOT EXISTS idx_tracks_artist_norm ON tracks (LOWER(COALESCE(NULLIF(album_artist, ''), artist)))",
+    # The FIRST arm of the same OR: `_candidate_rows` (library copy + queue
+    # reconcile) matches `LOWER(COALESCE(NULLIF(artist, ''), album_artist))`
+    # OR the album_artist-first arm above. Without this half the planner cannot
+    # bitmap-OR them and seq-scans `tracks` once per queue row (~500 rows per
+    # maintenance pass — the 120 s hook timeout). See migration 072.
+    "CREATE INDEX IF NOT EXISTS idx_tracks_track_artist_norm ON tracks (LOWER(COALESCE(NULLIF(artist, ''), album_artist)))",
     "CREATE INDEX IF NOT EXISTS idx_tracks_album_norm ON tracks (LOWER(COALESCE(album, '')))",
     "CREATE INDEX IF NOT EXISTS idx_tracks_album_artist_trim ON tracks (LOWER(TRIM(COALESCE(NULLIF(album_artist, ''), artist))))",
     # The OTHER arm of `_sync_essential_playlist`'s four-way OR. Without this the
