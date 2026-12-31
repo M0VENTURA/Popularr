@@ -422,11 +422,7 @@ def submit_and_wait(
     timeout: float | None = None,
     request_id: str | None = None,
 ) -> dict:
-    from services.foreground_priority import (
-        PRIORITY_BACKGROUND_SCAN,
-        PRIORITY_WEBUI,
-        current_priority,
-    )
+    from services.foreground_priority import PRIORITY_WEBUI, current_priority
     from services.scan_work_cancel import ScanWorkCancelled, check_cancelled
 
     check_cancelled()
@@ -457,45 +453,9 @@ def submit_and_wait(
         with musicbrainz_lookup_id_scope(request_id or ""):
             return client._get_direct(endpoint, params=params, timeout=timeout)
 
-    # ⭐ A BACKGROUND LOOKUP FAILS FAST WHILE THE BREAKER IS OPEN — IT DOES NOT
-    # WAIT OUT THE COOLDOWN.
-    #
-    # The dispatcher refuses to claim a background (priority 3+) row while the
-    # breaker is open, so a queued background caller on the single global slot
-    # sat there for the whole 10/30/60s window and then usually failed again —
-    # the reported 30s-per-track scan (`[MB] call still running section=
-    # 'recording.get' elapsed_s=30.8`). WebUI (tier 1) and the download queue
-    # (tier 2) are user-facing and keep waiting/probing; a background scan
-    # instead gets an empty answer with a RECORDED DROP (``_record_circuit_drop``),
-    # which is the signal ``track_stage`` / ``_execute_track_jobs_safely`` use
-    # to mark the track dropped so the orchestrator parks the album and retries
-    # it later (``services.enrichment.musicbrainz_retry_queue``).
-    def _background_breaker_open() -> bool:
-        if priority < PRIORITY_BACKGROUND_SCAN:
-            return False
-        try:
-            from api_clients.musicbrainz_http import _breaker_open
-
-            return bool(callable(_breaker_open) and _breaker_open())
-        except Exception:
-            return False
-
-    def _background_dropped() -> dict:
-        try:
-            from api_clients.musicbrainz_http import _record_circuit_drop
-
-            _record_circuit_drop()
-        except Exception:
-            pass
-        _log_wait_outcome("dropped_breaker")
-        return {}
-
     request_id = request_id or uuid.uuid4().hex
     params_json = json.dumps(params or {}, default=str, sort_keys=True)
     endpoint_text = str(endpoint or "")
-
-    if _background_breaker_open():
-        return _background_dropped()
 
     # ⭐ COALESCE identical in-flight lookups onto ONE queue execution.
     #
@@ -604,18 +564,19 @@ def submit_and_wait(
                         error="running request outlived its execution lease",
                     )
                     return {}
-            if status == "pending" and _background_breaker_open():
-                # The breaker opened after this row was queued. The dispatcher
-                # will not claim a background row until it closes, so stop
-                # holding the scan's worker on it. A claimed ('running') row is
-                # left alone — the dispatcher will run or defer it itself.
-                if owns_request:
-                    repo.cancel_request(request_id)
-                return _background_dropped()
             now = time.monotonic()
             if now >= deadline:
                 if owns_request:
                     repo.cancel_request(request_id)
+                # An unanswered lookup is a DROPPED answer, not a "no data"
+                # result: record it so the scan's per-track outage flag marks
+                # the track for retry instead of accepting the empty payload.
+                try:
+                    from api_clients.musicbrainz_http import _record_circuit_drop
+
+                    _record_circuit_drop()
+                except Exception:
+                    pass
                 _log_wait_outcome("queue_timeout")
                 return {}
             if now - wait_logged_at >= 30.0:

@@ -344,27 +344,61 @@ def _wait_for_musicbrainz(
     should_stop: Callable[[], bool] | None = None,
     options: dict[str, Any] | None = None,
 ) -> bool:
-    """Return True when MusicBrainz is usable; park the album when it is not.
+    """Wait until MusicBrainz is usable again. Returns False only on stop.
 
-    The old implementation slept for up to ``provider_outage_max_wait_seconds``
-    (default 6h) while the breaker was open, holding the whole scan runner on
-    one album. The album is now parked in the durable retry queue and the
-    caller unwinds to the next album. Returns False only when the scan was
-    stopped/cancelled.
+    ⚠️ THE SCAN WAITS THROUGH A PROVIDER OUTAGE — IT DOES NOT PARK THE ALBUM.
+    The previous behaviour parked the album in ``musicbrainz_retry_queue`` and
+    unwound to the next one ("MusicBrainz unavailable — parked ..."). That is
+    wrong for the album scan the user asked to run: the scan ended with 0
+    tracks processed. The requirement is that a scan always attempts to
+    complete, even if it has to wait, so this polls until the circuit breaker
+    closes (or the scan is stopped/cancelled).
+
+    ``options["_scan_activity"]`` is the scan heartbeat's ``touch``; it is
+    called while waiting so the stall watchdog (1800 s quiet) does not cancel
+    a scan that is deliberately waiting on the provider.
     """
     if should_stop and should_stop():
         return False
     try:
         from api_clients.musicbrainz_http import circuit_remaining_seconds
-
-        remaining = float(circuit_remaining_seconds())
     except Exception:
         return True
-    if remaining <= 0:
-        return True
-    reason = f"MusicBrainz circuit breaker open ({int(remaining) + 1}s)"
-    _park_album_for_musicbrainz_retry(artist, album, options, reason)
-    raise _AlbumParkedForMusicBrainz(artist, album, reason)
+
+    def _touch() -> None:
+        callback = (options or {}).get("_scan_activity")
+        if callable(callback):
+            try:
+                callback()
+            except Exception:
+                pass
+
+    started = time.monotonic()
+    logged_at = -1e9
+    while True:
+        if should_stop and should_stop():
+            return False
+        try:
+            remaining = float(circuit_remaining_seconds() or 0.0)
+        except Exception:
+            remaining = 0.0
+        if remaining <= 0.0:
+            waited = time.monotonic() - started
+            if waited >= 1.0:
+                log_unified(
+                    f"[SCAN] MusicBrainz is available again after {int(waited)}s — "
+                    f"continuing '{artist} — {album}'"
+                )
+            return True
+        _touch()
+        now = time.monotonic()
+        if (now - logged_at) >= 30.0:
+            logged_at = now
+            log_unified(
+                f"[SCAN] Waiting for MusicBrainz to recover before '{artist} — {album}' "
+                f"(waited {int(now - started)}s, breaker {int(remaining) + 1}s remaining)"
+            )
+        time.sleep(min(1.0, max(0.05, remaining)))
 
 
 def _recording_mbid_checked_recently(track: dict[str, Any]) -> bool:
@@ -4061,6 +4095,17 @@ def run_scan(
         logger.debug("Scan heartbeat start failed", error=str(_heartbeat_exc))
         _scan_heartbeat = None
 
+    # Publish the heartbeat's touch to the stage helpers. ``_wait_for_musicbrainz``
+    # calls it while waiting out a MusicBrainz outage (and cover detection uses
+    # it as ``on_activity``) so the stall watchdog does not cancel a scan that is
+    # deliberately waiting on the provider.
+    try:
+        options["_scan_activity"] = (
+            _scan_heartbeat.touch if _scan_heartbeat is not None else None
+        )
+    except Exception:
+        pass
+
     _album_loop_exhausted = False
     _registered_cancel_tokens: list[tuple[str, Any]] = []
     try:
@@ -4810,10 +4855,8 @@ def run_scan(
                         # wall-clock budget (typically while waiting on the
                         # MusicBrainz breaker) is retried for THIS SAME ALBUM
                         # instead of skipping it and leaving holes for another
-                        # full scan. A bounded number of attempts absorbs a
-                        # transient stall; after that the album is parked in the
-                        # durable retry queue so one stuck release cannot hold
-                        # the entire scan forever.
+                        # full scan. A scan attempts to complete even if it has
+                        # to wait — it is never parked for a later retry.
                         log_unified(
                             f"[POPULARITY] Album '{artist} - {album}' did not complete "
                             f"({_album_abandon_reason}) — waiting and retrying the same album"
@@ -4851,11 +4894,14 @@ def run_scan(
                                 error=str(_drain_exc),
                             )
                         if _album_attempts >= _ALBUM_ENRICH_MAX_ATTEMPTS:
-                            _park_album_for_musicbrainz_retry(
-                                artist, album, options, _album_abandon_reason
-                            )
-                            raise _AlbumParkedForMusicBrainz(
-                                artist, album, _album_abandon_reason
+                            # ⚠️ KEEP RETRYING — DO NOT PARK THE ALBUM. Parking it
+                            # made an album scan report "0 tracks processed" after
+                            # a transient provider outage. The loop below retries
+                            # the same album until the phase completes.
+                            log_unified(
+                                f"[POPULARITY] Album '{artist} - {album}' still did not "
+                                f"complete after {_album_attempts} attempt(s) "
+                                f"({_album_abandon_reason}) — continuing to retry"
                             )
 
                     if _album_wait_stopped:
@@ -5772,17 +5818,23 @@ def run_scan(
                             break
                         continue
 
-                    # ⭐ RETRY ONLY THE TRACKS THAT DROPPED. Re-running a 95-track VA
-                    # album after any drop doubled a nine-minute phase for a handful
-                    # of affected tracks. The per-thread marker identifies exactly
-                    # which ones; the others keep their first-pass results.
-                    _dropped_indices = [
-                        i
-                        for i, result in enumerate(_track_results_ordered)
-                        if isinstance(result, dict)
-                        and result.get("_mb_outage_dropped")
-                    ]
-                    if _dropped_indices:
+                    # ⭐ RETRY ONLY THE TRACKS THAT DROPPED, UNTIL NONE ARE LEFT.
+                    # Re-running a 95-track VA album after any drop doubled a
+                    # nine-minute phase for a handful of affected tracks. The
+                    # per-thread marker identifies exactly which ones; the others
+                    # keep their first-pass results. A retry that hits the breaker
+                    # again leaves the flag set, so keep retrying those tracks —
+                    # a scan attempts to complete rather than discarding them.
+                    _retry_incomplete = False
+                    while True:
+                        _dropped_indices = [
+                            i
+                            for i, result in enumerate(_track_results_ordered)
+                            if isinstance(result, dict)
+                            and result.get("_mb_outage_dropped")
+                        ]
+                        if not _dropped_indices:
+                            break
                         log_unified(
                             "[SCAN] MusicBrainz dropped requests on "
                             f"{len(_dropped_indices)} track(s) — waiting and "
@@ -5805,12 +5857,21 @@ def run_scan(
                                 f"[POPULARITY] Album '{artist} - {album}' dropped-track "
                                 "retry did not complete — retrying the album track phase"
                             )
-                            continue
+                            _retry_incomplete = True
+                            break
                         _track_results_ordered = _merge_retry_track_results(
                             _track_results_ordered,
                             _retry_results,
                             _dropped_indices,
                         )
+                        if _should_stop_scan():
+                            _track_wait_stopped = True
+                            break
+
+                    if _track_wait_stopped:
+                        break
+                    if _retry_incomplete:
+                        continue
                     break
 
                 if _track_wait_stopped:

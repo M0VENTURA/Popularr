@@ -1,8 +1,10 @@
-"""The scan parks an album instead of sleeping while the MusicBrainz breaker is open.
+"""The scan WAITS for MusicBrainz to recover instead of parking the album.
 
-Reported: a scan spent hours in ``_wait_for_musicbrainz`` while the breaker was
-open, holding the whole runner on one album. The album is now persisted to the
-durable retry queue and the scan moves on.
+Reported: a scan parked an album ("MusicBrainz unavailable — parked ...") when
+the breaker opened mid-album, and the single-album scan finished with 0 tracks
+processed. The requirement is that a scan always attempts to complete, even if
+it has to wait, so ``_wait_for_musicbrainz`` now polls until the breaker closes
+(or the scan is stopped/cancelled) instead of parking for a later retry.
 """
 
 from __future__ import annotations
@@ -23,8 +25,11 @@ def test_it_returns_immediately_when_the_breaker_is_closed(monkeypatch):
     assert slept == []
 
 
-def test_an_open_breaker_parks_the_album_and_does_not_sleep(monkeypatch):
-    monkeypatch.setattr(mb, "circuit_remaining_seconds", lambda: 30.0)
+def test_an_open_breaker_waits_until_it_closes_and_never_parks(monkeypatch):
+    remaining = iter([30.0, 12.0, 12.0, 0.0])
+    monkeypatch.setattr(
+        mb, "circuit_remaining_seconds", lambda: next(remaining, 0.0)
+    )
     slept: list[float] = []
     monkeypatch.setattr(runner.time, "sleep", lambda seconds: slept.append(seconds))
     parked: list[tuple[str, str]] = []
@@ -35,11 +40,27 @@ def test_an_open_breaker_parks_the_album_and_does_not_sleep(monkeypatch):
         or {"queued": True},
     )
 
-    with pytest.raises(runner._AlbumParkedForMusicBrainz):
-        runner._wait_for_musicbrainz(artist="A", album="B")
+    assert runner._wait_for_musicbrainz(artist="A", album="B") is True
 
-    assert parked == [("A", "B")]
-    assert slept == [], "the scan must not sleep on the breaker"
+    assert parked == [], "the album must never be parked for a later retry"
+    assert slept, "the scan must wait while the breaker is open"
+    assert all(0 < seconds <= 30.0 for seconds in slept)
+
+
+def test_the_wait_touches_the_scan_heartbeat(monkeypatch):
+    remaining = iter([10.0, 0.0])
+    monkeypatch.setattr(
+        mb, "circuit_remaining_seconds", lambda: next(remaining, 0.0)
+    )
+    monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
+    touches: list[int] = []
+
+    assert runner._wait_for_musicbrainz(
+        artist="A",
+        album="B",
+        options={"_scan_activity": lambda: touches.append(1)},
+    ) is True
+    assert touches, "the wait must keep the stall watchdog from cancelling the scan"
 
 
 def test_a_stopped_scan_leaves_the_pause(monkeypatch):
@@ -97,8 +118,8 @@ def test_artist_pipeline_does_not_report_complete_after_a_stop():
     assert "Artist scan stopped" in source
 
 
-def test_album_enrich_retries_are_bounded_and_parked():
-    """Repeated 120s timeouts must not hold the scan on one album forever."""
+def test_album_enrich_retry_keeps_retrying_instead_of_parking():
+    """The retry loop must never park/raise — a scan always attempts to finish."""
     import inspect
 
     from services.popularity import scan_stage_runner as runner
@@ -108,8 +129,12 @@ def test_album_enrich_retries_are_bounded_and_parked():
     retry_at = source.index("waiting and retrying the same album")
     window = source[retry_at: retry_at + 2500]
     assert "_ALBUM_ENRICH_MAX_ATTEMPTS" in window
-    assert "_park_album_for_musicbrainz_retry(" in window
-    assert "raise _AlbumParkedForMusicBrainz(" in window
+    assert "_park_album_for_musicbrainz_retry(" not in window, (
+        "an album must not be parked after repeated enrich attempts"
+    )
+    assert "raise _AlbumParkedForMusicBrainz(" not in window, (
+        "an album must not be unwound/failed after repeated enrich attempts"
+    )
 
 
 def test_parking_uses_the_durable_retry_queue(monkeypatch):
