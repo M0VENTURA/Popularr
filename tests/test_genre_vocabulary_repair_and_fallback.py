@@ -33,7 +33,7 @@ from services.enrichment import genre_vocabulary_repair as repair
 
 
 CORRUPT = {
-    "version": 6,
+    "version": 7,
     "genres": [
         {"id": "ndh", "display": "Neue Deutsche H\u00c3\u00a4rte",
          "parent": None, "specificity": 3},

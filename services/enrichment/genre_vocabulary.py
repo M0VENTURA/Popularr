@@ -1537,6 +1537,7 @@ def get_vocabulary() -> Vocabulary:
     conflicts: tuple[str, ...] = ()
     repair_note = ""
     fallback_note = ""
+    fallback_conflicts: list[str] = []
 
     if override_exists:
         override_data: Any = {}
@@ -1618,12 +1619,28 @@ def get_vocabulary() -> Vocabulary:
                     )
                     _log_validation_errors_once(override_path, override_errors)
                 else:
-                    data = override_data
-                    errors = []
-                    is_override = True
-                    override_format = "legacy_full"
-                    base_version = override_data.get("version")
-                    conflicts = tuple(_legacy_conflicts(shipped_data, override_data))
+                    legacy_version = override_data.get("version")
+                    if legacy_version != shipped_version:
+                        legacy_conflicts = _legacy_conflicts(
+                            shipped_data, override_data
+                        )
+                        fallback_conflicts = list(legacy_conflicts)
+                        fallback_note = (
+                            f"The legacy full override at {override_path} is "
+                            f"vocabulary v{legacy_version} while the shipped "
+                            f"vocabulary is v{shipped_version}; shipped "
+                            f"v{shipped_version} is in use. Save from the Config "
+                            "page to migrate intentional edits into a "
+                            "base-versioned override (the old file is preserved "
+                            "until then)."
+                        )
+                    else:
+                        data = override_data
+                        errors = []
+                        is_override = True
+                        override_format = "legacy_full"
+                        base_version = override_data.get("version")
+                        conflicts = tuple(_legacy_conflicts(shipped_data, override_data))
 
     if fallback_note:
         data = shipped_data
@@ -1631,7 +1648,7 @@ def get_vocabulary() -> Vocabulary:
         is_override = False
         override_format = "shipped"
         base_version = shipped_version
-        conflicts = ()
+        conflicts = tuple(fallback_conflicts)
         repair_note = ""
 
     if errors:

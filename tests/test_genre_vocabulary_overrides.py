@@ -190,8 +190,8 @@ class TestDiffOverrides:
 
 
 class TestLegacyFullOverrides:
-    def test_a_legacy_full_override_is_preserved_and_reported(self, env):
-        _shipped, override = env
+    def test_a_stale_legacy_full_override_yields_to_shipped(self, env):
+        shipped, override = env
         legacy = copy.deepcopy(SHIPPED)
         legacy["version"] = 6
         legacy["genres"] = [
@@ -202,13 +202,15 @@ class TestLegacyFullOverrides:
 
         vocab = gv.get_vocabulary()
 
-        assert vocab.is_override is True
-        assert vocab.override_format == "legacy_full"
-        assert vocab.base_version == 6
+        assert vocab.is_override is False
+        assert vocab.override_format == "shipped"
+        assert vocab.base_version == 7
         assert vocab.shipped_version == 7
-        assert vocab.genres["heavy_metal"].display == "Heavy Metal (legacy)"
-        assert vocab.conflicts, "a legacy override must report its version conflict"
+        assert vocab.genres["heavy_metal"].display == "Heavy Metal"
+        assert "punk" in vocab.genres, "shipped v7 genres must take over"
+        assert vocab.notice and "shipped v7 is in use" in vocab.notice
         assert any("Legacy full override" in c for c in vocab.conflicts)
+        assert override.exists(), "the old override file is preserved until migrated"
 
 
 class TestSavingAndReading:
