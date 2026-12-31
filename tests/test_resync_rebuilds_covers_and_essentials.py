@@ -179,6 +179,14 @@ class TestADeferralIsReportedNotHidden:
         assert "PLAYLISTS DEFERRED (import running)" in body
 
     def test_the_ui_renders_the_warning(self):
-        js = _src(REPO_ROOT / "test_site" / "static" / "js" / "pages" / "config.js")
+        js = _src(
+            REPO_ROOT
+            / "test_site"
+            / "static"
+            / "js"
+            / "pages"
+            / "config"
+            / "genre-playlist-resync.js"
+        )
         assert "_resyncDeferredNote" in js
         assert "playlists_deferred" in js

@@ -16,7 +16,7 @@ def test_a_dirty_row_is_not_deleted_as_stale(monkeypatch):
     monkeypatch.setattr(
         cleanup,
         "get_ids_with_unconfirmed_local_edits",
-        lambda ids: {"dirty"} & set(ids),
+        lambda ids, **_kwargs: {"dirty"} & set(ids),
     )
     deleted: list[str] = []
     monkeypatch.setattr(
@@ -41,7 +41,7 @@ def test_cleanup_is_skipped_when_every_stale_row_is_dirty(monkeypatch):
     monkeypatch.setattr(
         cleanup,
         "get_ids_with_unconfirmed_local_edits",
-        lambda ids: set(ids),
+        lambda ids, **_kwargs: set(ids),
     )
     called: list[object] = []
     monkeypatch.setattr(
@@ -58,7 +58,7 @@ def test_cleanup_is_skipped_when_every_stale_row_is_dirty(monkeypatch):
 
 
 def test_a_failed_protection_check_preserves_every_candidate(monkeypatch):
-    def _boom(_ids):
+    def _boom(_ids, **_kwargs):
         raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(cleanup, "get_ids_with_unconfirmed_local_edits", _boom)

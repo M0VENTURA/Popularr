@@ -810,7 +810,12 @@ def _close_breaker() -> None:
 #: and _recording_genres for the same MBID) gets an immediate recorded drop
 #: instead of paying the 1 req/s slot again. While the breaker is CLOSED the
 #: memo is ignored (a retry hits the wire), and a successful response clears it.
-_RECENT_FAILURE_TTL_SECONDS = 20.0
+#:
+#: The TTL must OUTLAST the longest breaker window: the memo is only read while
+#: the breaker is open and is cleared when it closes (from any process), so a
+#: 20 s memo expired halfway through a 300 s escalated hold and let the same
+#: entity be re-attempted inside the same outage. Tied to the top of the ladder.
+_RECENT_FAILURE_TTL_SECONDS = max(_CIRCUIT_BACKOFF_SECONDS) + 5.0
 _RECENT_FAILURE_LOCK = threading.Lock()
 _RECENT_FAILURES: dict[str, float] = {}
 _RECENT_FAILURE_NAMESPACE = "recent_failure"

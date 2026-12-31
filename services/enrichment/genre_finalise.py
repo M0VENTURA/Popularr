@@ -630,10 +630,33 @@ def is_compilation_or_playlist_album(
     return bool(_COMPILATION_TITLE_RE.search(state.get("album_title") or ""))
 
 
+def build_studio_source_index(rows: Iterable[Any]) -> dict[str, list[Any]]:
+    """Index track rows by canonical identity for O(1) studio-row lookup.
+
+    ⭐ ONE PASS INSTEAD OF A FULL-LIBRARY SCAN PER COMPILATION TRACK.
+
+    ``canonical_studio_source_map(row, rows=rows)`` walked every row of the
+    library for each compilation track. In the genre resync that is
+    compilation_tracks × library_rows — measured at 20k rows: 1.4 s per call,
+    ~4k compilation rows → >1.5 h, and hours at 69k. Build this index once and
+    pass it as ``row_index=`` to ``canonical_studio_source_map``.
+    """
+    index: dict[str, list[Any]] = {}
+    for candidate in rows or ():
+        song_id = str(_get(candidate, "canonical_song_id") or "").strip()
+        if song_id:
+            index.setdefault(f"canonical_song_id:{song_id}", []).append(candidate)
+        recording_mbid = str(_get(candidate, "recording_mbid") or "").strip()
+        if recording_mbid:
+            index.setdefault(f"recording_mbid:{recording_mbid}", []).append(candidate)
+    return index
+
+
 def canonical_studio_source_map(
     row: Any,
     *,
     rows: Iterable[Any] | None = None,
+    row_index: Mapping[str, list[Any]] | None = None,
     vocab: Vocabulary | None = None,
     allow_db: bool = False,
 ) -> dict[str, Any]:
@@ -642,6 +665,10 @@ def canonical_studio_source_map(
     ``canonical_song_id`` is preferred, then ``recording_mbid``. Album/playlist
     compilation tags must not paint a track; canonical studio evidence is merged
     as track-level evidence by callers.
+
+    ``row_index`` (from :func:`build_studio_source_index`) avoids the linear
+    scan of ``rows``; callers that pass a whole library should always build and
+    pass one.
     """
     vocab = vocab or get_vocabulary()
     keys = [
@@ -664,7 +691,17 @@ def canonical_studio_source_map(
         return False
 
     found = None
-    for candidate in rows or ():
+    if row_index is not None:
+        # Indexed lookup: candidates are the rows sharing this identity.
+        indexed_candidates: list[Any] = []
+        for key_name, key_val in keys:
+            indexed_candidates.extend(
+                row_index.get(f"{key_name}:{key_val}", ()) or ()
+            )
+        candidate_iter: Iterable[Any] = indexed_candidates
+    else:
+        candidate_iter = rows or ()
+    for candidate in candidate_iter:
         if _matches(candidate):
             found = candidate
             break

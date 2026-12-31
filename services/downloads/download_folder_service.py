@@ -191,7 +191,20 @@ def _tracked_monitoring_folders() -> set[str]:
     return tracked
 
 
+#: ``download_queue`` imported paths, cached with the same TTL as the library
+#: index: auto-delete and the folders panel both read it on every pass/poll.
+_imported_paths_lock = threading.Lock()
+_imported_paths_cache: dict[str, Any] = {"at": 0.0, "value": None}
+
+
 def _imported_source_paths() -> set[str]:
+    ttl = _LIBRARY_INDEX_TTL_SECONDS
+    if ttl > 0:
+        with _imported_paths_lock:
+            cached = _imported_paths_cache.get("value")
+            cached_at = float(_imported_paths_cache.get("at") or 0.0)
+            if cached is not None and (time.monotonic() - cached_at) < ttl:
+                return cached
     imported: set[str] = set()
     try:
         with db_session() as session:
@@ -206,6 +219,10 @@ def _imported_source_paths() -> set[str]:
                     imported.add(os.path.normpath(str(path)))
     except Exception as exc:
         logger.debug("Imported-path lookup failed", error=str(exc))
+    if ttl > 0:
+        with _imported_paths_lock:
+            _imported_paths_cache["at"] = time.monotonic()
+            _imported_paths_cache["value"] = imported
     return imported
 
 
@@ -232,10 +249,13 @@ _library_index_cache: dict[str, Any] = {"at": 0.0, "value": None}
 
 
 def invalidate_library_index() -> None:
-    """Drop the cached library index (tests / after a bulk import)."""
+    """Drop the cached library index + imported paths (tests / after a bulk import)."""
     with _library_index_lock:
         _library_index_cache["at"] = 0.0
         _library_index_cache["value"] = None
+    with _imported_paths_lock:
+        _imported_paths_cache["at"] = 0.0
+        _imported_paths_cache["value"] = None
 
 
 def _library_index() -> dict[str, Any]:

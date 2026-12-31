@@ -133,40 +133,44 @@ class TestEveryWrapperUsesIt:
         assert "timeout: float | None = None" in source
 
     def test_get_sizes_from_the_params(self) -> None:
+        # The request execution (and the proportional timeout) moved from
+        # ``get`` into ``_get_direct``; check the method that actually sizes it.
         assert "_timeout_for_params(params)" in inspect.getsource(
-            MusicBrainzHttpClient.get
+            MusicBrainzHttpClient._get_direct
         )
 
 
 class TestTheFiveHundredPathDoesNotRetryAgain:
-    """The session already retried; retrying around it multiplied the cost."""
+    """A 5xx must open the breaker, not be retried around the transport."""
 
     def test_a_5xx_opens_the_breaker_immediately(self) -> None:
         """⚠️ THIS USED TO SLEEP AND RETRY 3 MORE TIMES.
 
-        Each of those outer attempts re-entered a session that itself makes 4
-        attempts, so one 503 could cost up to 12 requests and ~90s of an album's
-        budget while guaranteed to fail — MusicBrainz was returning 503 because
-        it was overloaded, and the answer to "overloaded" is to stop asking.
+        Each of those outer attempts re-entered a session that itself made
+        several attempts, so one 503 could cost up to 12 requests and ~90s of an
+        album's budget while guaranteed to fail — MusicBrainz was returning 503
+        because it was overloaded, and the answer to "overloaded" is to stop
+        asking.
         """
-        source = inspect.getsource(MusicBrainzHttpClient.get)
+        source = inspect.getsource(MusicBrainzHttpClient._get_direct)
         start = source.index("in (500, 502, 503, 504)")
         end = source.index("in (400, 404)")
         block = source[start:end]
 
         assert "time.sleep" not in block, (
-            "a 5xx must not sleep-and-retry; the shared session already retried "
-            "four times"
+            "a 5xx must not sleep-and-retry; the breaker is the answer"
         )
         assert "_CIRCUIT_OPEN_UNTIL" in block, "it must open the breaker"
 
     def test_a_transport_error_returns_without_re_looping(self) -> None:
         """CONTROL — this path was already fixed; it must stay fixed."""
-        source = inspect.getsource(MusicBrainzHttpClient.get)
+        source = inspect.getsource(MusicBrainzHttpClient._get_direct)
         start = source.index("isinstance(exc, httpx.TransportError)")
         block = source[start:]
-        assert "return {}" in block
-        assert "continue" not in block.split("return {}")[0]
+        transport_return = block.index('return _finish({}, "transport_error"')
+        assert "continue" not in block[:transport_return], (
+            "a transport failure must return, not continue the retry loop"
+        )
 
     def test_a_timeout_opens_the_breaker(self, monkeypatch) -> None:
         """A read timeout is an outage signal, not a cache miss.

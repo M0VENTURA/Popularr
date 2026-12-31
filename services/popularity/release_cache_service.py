@@ -460,6 +460,32 @@ def _fetch_musicbrainz_releases(artist: str) -> list[dict[str, Any]]:
                 if primary in ("single", "ep") and not release_group_statuses(rg):
                     status_unknown_singles.append(rg)
 
+        # ⭐ ONE ROW PER SINGLE: a promo-only release group and the official one
+        # can share title, type and disambiguation under DIFFERENT release-group
+        # ids (a promo pressing of the same single). They are the same single —
+        # the official group wins and the promo duplicate is dropped instead of
+        # surviving as a second row (which made the cached single list flag the
+        # single as promo and displayed it twice).
+        official_keys = {
+            (
+                str(row.get("title") or "").casefold(),
+                str(row.get("release_type") or ""),
+                str(row.get("disambiguation") or "").casefold(),
+            )
+            for row in merged.values()
+            if not row.get("is_promo")
+        }
+        for key, row in list(merged.items()):
+            if not row.get("is_promo"):
+                continue
+            row_key = (
+                str(row.get("title") or "").casefold(),
+                str(row.get("release_type") or ""),
+                str(row.get("disambiguation") or "").casefold(),
+            )
+            if row_key in official_keys:
+                merged.pop(key, None)
+
         # The release-group search index does not always carry nested release
         # statuses. Promotion release-groups must still be flagged so promo
         # singles are capped at medium confidence, not silently promoted high.

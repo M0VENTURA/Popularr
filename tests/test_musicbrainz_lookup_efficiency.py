@@ -103,6 +103,15 @@ class TestRecentFailureMemo:
             "release-group/", {"query": "x", "fmt": "json"}
         )
 
+    def test_the_memo_outlasts_the_longest_breaker_window(self, monkeypatch):
+        mb = _reset_breaker(monkeypatch)
+        assert mb._RECENT_FAILURE_TTL_SECONDS >= max(mb._CIRCUIT_BACKOFF_SECONDS), (
+            "a 20 s memo expired inside an escalated 300 s breaker hold"
+        )
+        key = mb._recent_failure_key("release-group/", {"query": "x", "fmt": "json"})
+        mb._RECENT_FAILURES[key] = time.monotonic() - 25.0
+        assert mb._recent_failure_seen("release-group/", {"query": "x", "fmt": "json"})
+
 
 class TestBreakerEscalationPersistence:
     def test_level_is_kept_across_a_brief_recovery(self, monkeypatch):

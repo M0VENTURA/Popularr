@@ -211,6 +211,27 @@ def set(  # noqa: A001 - mirrors the cache API
             pass
 
 
+def delete(namespace: str, cache_key: str) -> None:
+    """Remove one cached entry (TTLCache.pop mirrors here)."""
+    if not namespace or not cache_key:
+        return
+    with _LOCK:
+        conn = _connection()
+        if conn is None:
+            return
+        try:
+            conn.execute(
+                "DELETE FROM mb_cache WHERE namespace = ? AND cache_key = ?",
+                (namespace, cache_key),
+            )
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+
+
 def clear(namespace: str) -> None:
     if not namespace:
         return
@@ -226,6 +247,29 @@ def clear(namespace: str) -> None:
                 conn.rollback()
             except Exception:
                 pass
+
+
+def clear_all() -> int:
+    """Drop every cached payload and counter (admin action / test isolation).
+
+    Returns the number of cache rows removed. The file is not deleted: the
+    connection stays open and a maintenance/vacuum cycle reclaims space.
+    """
+    with _LOCK:
+        conn = _connection()
+        if conn is None:
+            return 0
+        try:
+            cur = conn.execute("DELETE FROM mb_cache")
+            conn.execute("DELETE FROM mb_counters")
+            conn.commit()
+            return max(0, int(cur.rowcount or 0))
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            return 0
 
 
 def maintenance(

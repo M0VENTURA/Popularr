@@ -2514,3 +2514,59 @@ def api_musicbrainz_remove(download_id: int) -> Any:
     except Exception as exc:
         logger.error("Failed to remove download", download_id=download_id, error=str(exc), exc_info=True)
         return jsonify({"error": str(exc)}), 500
+
+
+# ---------------------------------------------------------------------------
+# GET  /api/musicbrainz/cache/stats
+# POST /api/musicbrainz/cache/clear
+# ---------------------------------------------------------------------------
+
+@mb_bp.route("/cache/stats", methods=["GET"])
+def api_musicbrainz_cache_stats() -> Any:
+    """Shared MusicBrainz cache size, lookup accounting and breaker state."""
+    try:
+        from api_clients import musicbrainz_cache_store as cache_store
+        from api_clients.musicbrainz_http import (
+            circuit_drop_count,
+            circuit_remaining_seconds,
+            lookup_stats_snapshot,
+        )
+
+        return jsonify({
+            "success": True,
+            "cache": cache_store.stats(),
+            "lookups": lookup_stats_snapshot(reset=False),
+            "breaker": {
+                "remaining_seconds": round(
+                    float(circuit_remaining_seconds() or 0.0), 1
+                ),
+                "drops": int(circuit_drop_count() or 0),
+            },
+        })
+    except Exception as exc:
+        logger.error("Failed to read MusicBrainz cache stats", error=str(exc))
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@mb_bp.route("/cache/clear", methods=["POST"])
+def api_musicbrainz_cache_clear() -> Any:
+    """Drop the shared MusicBrainz lookup cache.
+
+    ``musicbrainz_cache_store.clear_all()`` removes the shared rows, so every
+    process stops seeing them. Process-local LRUs in OTHER processes are not
+    reachable from here and age out on their own (entries expire / are evicted);
+    this process's LRUs are cleared immediately too.
+    """
+    try:
+        from api_clients import musicbrainz_cache_store as cache_store
+        from api_clients.musicbrainz_http import MusicBrainzHttpClient
+
+        removed = cache_store.clear_all()
+        try:
+            MusicBrainzHttpClient(enabled=True).clear_caches()
+        except Exception:
+            pass
+        return jsonify({"success": True, "removed": int(removed)})
+    except Exception as exc:
+        logger.error("Failed to clear MusicBrainz cache", error=str(exc))
+        return jsonify({"success": False, "error": str(exc)}), 500

@@ -47,7 +47,9 @@ every number is configurable.
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
@@ -3554,17 +3556,37 @@ def _apply_local_fallback(
 # Entry point
 # ---------------------------------------------------------------------------
 
+#: ``(path, mtime_ns, size) -> version``. This used to OPEN AND JSON-PARSE the
+#: ~130 KB vocabulary file on EVERY ``select_album_or_track_genres`` call — the
+#: selector runs once per track (twice for an album), so a 70k-track genre
+#: resync paid ~70k file opens + JSON parses for a diagnostics-only value
+#: (~1.7 ms per call in a warm profile). The stat key keeps edits live.
+_VOCAB_VERSION_CACHE: dict[tuple[str, int, int], Any] = {}
+_VOCAB_VERSION_LOCK = threading.Lock()
+
+
 def _vocabulary_version(vocab: Vocabulary) -> Any:
     """The taxonomy version from the vocabulary file, or ``None``.
 
     Best-effort: a version is diagnostics, never a decision input, so an
-    unreadable file must not fail a scan.
+    unreadable file must not fail a scan. Cached per (path, mtime_ns, size).
     """
     try:
-        import json
-
-        with open(vocab.source_path, encoding="utf-8") as handle:
-            return json.load(handle).get("version")
+        path = str(getattr(vocab, "source_path", "") or "")
+        if not path:
+            return None
+        stat = os.stat(path)
+        cache_key = (path, int(stat.st_mtime_ns), int(stat.st_size))
+        with _VOCAB_VERSION_LOCK:
+            if cache_key in _VOCAB_VERSION_CACHE:
+                return _VOCAB_VERSION_CACHE[cache_key]
+        with open(path, encoding="utf-8") as handle:
+            version = json.load(handle).get("version")
+        with _VOCAB_VERSION_LOCK:
+            if len(_VOCAB_VERSION_CACHE) > 16:
+                _VOCAB_VERSION_CACHE.clear()
+            _VOCAB_VERSION_CACHE[cache_key] = version
+        return version
     except Exception:
         return None
 

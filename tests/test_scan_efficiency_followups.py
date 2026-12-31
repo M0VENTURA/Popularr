@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 
 import httpx
 
@@ -137,6 +138,85 @@ class TestDiscoveredMetadataCache:
         os.utime(audio, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
         svc._extract_discovered_metadata(str(audio), "song.mp3")
         assert len(calls) == 2, "a modified file must be re-read"
+
+
+class TestSharedTTLCache:
+    def test_entries_are_shared_between_cache_instances(self):
+        from helpers.ttl_cache import TTLCache
+
+        first = TTLCache(shared_namespace="test_shared_ttl_ns")
+        second = TTLCache(shared_namespace="test_shared_ttl_ns")
+
+        first.set(("artist", "album"), {"releases": [1, 2]})
+
+        assert second.get(("artist", "album")) == {"releases": [1, 2]}
+
+    def test_clear_and_pop_remove_the_shared_entry(self):
+        from helpers.ttl_cache import TTLCache
+
+        first = TTLCache(shared_namespace="test_shared_ttl_clear")
+        first.set("k1", {"v": 1})
+        first.set("k2", {"v": 2})
+
+        first.pop("k1")
+        second = TTLCache(shared_namespace="test_shared_ttl_clear")
+        assert second.get("k1") is None
+        assert second.get("k2") == {"v": 2}
+
+        second.clear()
+        third = TTLCache(shared_namespace="test_shared_ttl_clear")
+        assert third.get("k2") is None
+
+    def test_an_expired_shared_entry_is_not_served(self):
+        from helpers.ttl_cache import TTLCache
+
+        first = TTLCache(shared_namespace="test_shared_ttl_expiry")
+        first.set("k", {"v": 1}, ttl_seconds=0.05)
+        time.sleep(0.1)
+
+        second = TTLCache(shared_namespace="test_shared_ttl_expiry")
+        assert second.get("k") is None
+
+
+class TestCacheDiagnosticsRoutes:
+    async def test_cache_stats_endpoint_returns_cache_lookups_and_breaker(self, client):
+        from api_clients import musicbrainz_cache_store as store
+
+        store.set("diag_ns_test", "k", {"v": 1})
+
+        resp = await client.get("/api/musicbrainz/cache/stats")
+        assert resp.status_code == 200
+        data = await resp.get_json()
+        assert data["success"] is True
+        assert "cache" in data and "lookups" in data and "breaker" in data
+        assert data["cache"]["namespaces"]["diag_ns_test"]["entries"] == 1
+
+    async def test_cache_clear_endpoint_empties_the_shared_store(self, client):
+        from api_clients import musicbrainz_cache_store as store
+
+        store.set("diag_clear_ns", "k", {"v": 1})
+
+        resp = await client.post("/api/musicbrainz/cache/clear")
+        assert resp.status_code == 200
+        data = await resp.get_json()
+        assert data["success"] is True
+        assert data["removed"] >= 1
+        assert store.get("diag_clear_ns", "k") is None
+
+
+class TestDiscogsSharedCache:
+    def test_single_cache_is_shared_between_instances(self):
+        from services.enrichment.discogs_service import DiscogsService
+
+        class _Http:
+            pass
+
+        first = DiscogsService(token="t", http_client=_Http())
+        second = DiscogsService(token="t", http_client=_Http())
+
+        first._single_cache.set(("artist", "title"), {"is_single": True})
+
+        assert second._single_cache.get(("artist", "title")) == {"is_single": True}
 
 
 class TestListenBrainzSharedCache:

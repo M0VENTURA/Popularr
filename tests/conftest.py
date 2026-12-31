@@ -107,6 +107,23 @@ def _reset_musicbrainz_http_failure_window():
 
 
 @pytest.fixture(autouse=True)
+def _reset_shared_provider_cache_store():
+    """Keep the cross-process provider cache store isolated between tests."""
+    try:
+        from api_clients import musicbrainz_cache_store as store
+
+        store.clear_all()
+    except Exception:
+        store = None
+    yield
+    if store is not None:
+        try:
+            store.clear_all()
+        except Exception:
+            pass
+
+
+@pytest.fixture(autouse=True)
 def _reset_download_library_index_cache():
     """Keep the downloads-side caches (library index, discovered metadata) isolated."""
     reset_fns = []

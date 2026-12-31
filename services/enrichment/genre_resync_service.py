@@ -890,23 +890,35 @@ def resync_genres(
     _report(0)
 
     from services.enrichment.genre_finalise import (
+        build_studio_source_index,
         canonical_studio_source_map,
         compute_artist_genre_profile,
         is_compilation_or_playlist_album,
     )
 
+    # ⭐ CROSS-ALBUM LOOKUPS MUST BE INDEXED, NOT SCANNED PER TRACK/ARTIST.
+    #
+    # Both of the loops below used to be O(tracks × artists / compilation
+    # tracks): the artist profiles re-scanned ``rows`` for each artist, and
+    # ``canonical_studio_source_map(row, rows=rows)`` scanned the whole library
+    # for every compilation track — measured at 20k rows: 1.4 s PER CALL, i.e.
+    # hours on a 70k library with a few thousand compilation tracks.
+    _rows_by_artist_key: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        _artist_key = str(
+            row.get("album_artist") or row.get("artist") or ""
+        ).strip().casefold()
+        if _artist_key:
+            _rows_by_artist_key.setdefault(_artist_key, []).append(row)
     _profiles_by_artist: dict[str, dict[str, Any]] = {}
     for (_ga, _galb), _grows in groups.items():
         _key = _ga.strip().casefold()
         if _key in _profiles_by_artist:
             continue
-        _artist_rows = [
-            r
-            for r in rows
-            if str(r.get("album_artist") or r.get("artist") or "").strip().casefold()
-            == _key
-        ]
-        _profiles_by_artist[_key] = compute_artist_genre_profile(_artist_rows)
+        _profiles_by_artist[_key] = compute_artist_genre_profile(
+            _rows_by_artist_key.get(_key, [])
+        )
+    _studio_index = build_studio_source_index(rows)
 
     index = 0
     for (group_artist, group_album), group_rows in groups.items():
@@ -1029,7 +1041,7 @@ def resync_genres(
                     from services.enrichment.genre_finalise import _as_list as _gf_list
 
                     _canon = canonical_studio_source_map(
-                        row, rows=rows, allow_db=False
+                        row, row_index=_studio_index, allow_db=False
                     )
                     for _ck, _cv in _canon.items():
                         if _ck in _source_for_final:

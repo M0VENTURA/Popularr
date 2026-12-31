@@ -267,7 +267,9 @@ class LastFmService:
         # Bounded TTL cache: album payloads are static, entries must age out and
         # the cache must not grow for the lifetime of the worker.
         self._album_info_cache = TTLCache(
-            max_entries=2048, ttl_seconds=6 * 60 * 60
+            max_entries=2048,
+            ttl_seconds=6 * 60 * 60,
+            shared_namespace="lastfm_album_info",
         )
         self._album_cache_lock = threading.Lock()
 

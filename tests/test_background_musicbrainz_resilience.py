@@ -1012,12 +1012,15 @@ def test_scan_cleans_noncanonical_genres_and_preserves_user_manual(monkeypatch):
 
     monkeypatch.setattr(db_engine, "db_session", lambda: session)
     tracks = [
-        {"id": "t1", "genres": "alternative rock; catchy; Cover"},
+        # "Cover" survives as a marker because the row carries the authoritative
+        # ``is_cover`` flag — a provider genre string alone does not create one
+        # (see genre_finalise: provider markers are evidence hints only).
+        {"id": "t1", "genres": "alternative rock; catchy; Cover", "is_cover": True},
         {"id": "t2", "genres": "Rock; live", "genre_source": "user_manual"},
     ]
     changed = _cleanup_album_genres_in_scan(tracks, artist="Artist", album="Album")
     assert changed == 1
-    assert tracks[0]["genres"] == "Alternative Rock; Cover"
+    assert tracks[0]["genres"] == "Alternative Rock, Cover"
     assert tracks[1]["genres"] == "Rock; live"
     assert any(
         "UPDATE tracks SET genres" in sql and params["id"] == "t1"

@@ -470,11 +470,25 @@ class DiscogsService:
         "_release_tracks_cache": (2000, 24 * 60 * 60),
         "_release_detail_cache": (2000, 24 * 60 * 60),
     }
+    #: Cross-process cache namespaces (``musicbrainz_cache_store``): the scan,
+    #: the queue worker and every WebUI worker otherwise each paid the same
+    #: Discogs requests. Mirrored by ``TTLCache(shared_namespace=…)``.
+    _CACHE_NAMESPACES: dict[str, str] = {
+        "_single_cache": "discogs_single",
+        "_video_cache": "discogs_video",
+        "_artist_releases_cache": "discogs_artist_releases",
+        "_release_tracks_cache": "discogs_release_tracks",
+        "_release_detail_cache": "discogs_release_detail",
+    }
 
     def __getattr__(self, name: str) -> Any:
         spec = self._CACHE_SPECS.get(name)
         if spec is not None:
-            cache = TTLCache(max_entries=spec[0], ttl_seconds=spec[1])
+            cache = TTLCache(
+                max_entries=spec[0],
+                ttl_seconds=spec[1],
+                shared_namespace=self._CACHE_NAMESPACES.get(name),
+            )
             object.__setattr__(self, name, cache)
             return cache
         raise AttributeError(name)
@@ -488,11 +502,31 @@ class DiscogsService:
         self.token = token or ""
         self.enabled = enabled
         self.http = http_client or DiscogsHttpClient(token=token)
-        self._single_cache = TTLCache(max_entries=5000, ttl_seconds=6 * 60 * 60)
-        self._video_cache = TTLCache(max_entries=5000, ttl_seconds=12 * 60 * 60)
-        self._artist_releases_cache = TTLCache(max_entries=1000, ttl_seconds=6 * 60 * 60)
-        self._release_tracks_cache = TTLCache(max_entries=2000, ttl_seconds=24 * 60 * 60)
-        self._release_detail_cache = TTLCache(max_entries=2000, ttl_seconds=24 * 60 * 60)
+        self._single_cache = TTLCache(
+            max_entries=5000,
+            ttl_seconds=6 * 60 * 60,
+            shared_namespace=self._CACHE_NAMESPACES["_single_cache"],
+        )
+        self._video_cache = TTLCache(
+            max_entries=5000,
+            ttl_seconds=12 * 60 * 60,
+            shared_namespace=self._CACHE_NAMESPACES["_video_cache"],
+        )
+        self._artist_releases_cache = TTLCache(
+            max_entries=1000,
+            ttl_seconds=6 * 60 * 60,
+            shared_namespace=self._CACHE_NAMESPACES["_artist_releases_cache"],
+        )
+        self._release_tracks_cache = TTLCache(
+            max_entries=2000,
+            ttl_seconds=24 * 60 * 60,
+            shared_namespace=self._CACHE_NAMESPACES["_release_tracks_cache"],
+        )
+        self._release_detail_cache = TTLCache(
+            max_entries=2000,
+            ttl_seconds=24 * 60 * 60,
+            shared_namespace=self._CACHE_NAMESPACES["_release_detail_cache"],
+        )
         self._lock = threading.Lock()
 
     # -- helpers ----------------------------------------------------------
