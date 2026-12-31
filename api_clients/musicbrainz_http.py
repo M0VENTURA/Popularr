@@ -25,7 +25,7 @@ from typing import Any, Iterator
 import httpx
 import structlog
 
-from api_clients import timeout_safe_session as _default_http_session
+from api_clients import musicbrainz_cache_store as _cache_store
 from helpers.logging_config import log_musicbrainz
 from services.foreground_priority import (
     PRIORITY_WEBUI,
@@ -116,6 +116,7 @@ _LOOKUP_CONTEXT_SKIP_MODULES = frozenset({
 })
 _LOOKUP_WARNING_OUTCOMES = frozenset({
     "dropped_breaker",
+    "dropped_recent_failure",
     "error",
     "failed",
     "http_5xx",
@@ -317,8 +318,116 @@ def log_musicbrainz_lookup_outcome(
 
 def _emit_lookup_outcome_fields(fields: dict[str, Any]) -> None:
     outcome = str(fields.get("outcome") or "")
+    try:
+        _record_lookup_stat(outcome, str(fields.get("endpoint") or ""))
+    except Exception:
+        pass
     level = "warning" if outcome in _LOOKUP_WARNING_OUTCOMES else "info"
     log_musicbrainz("[MB] lookup result", level=level, **fields)
+
+
+#: Per-process MusicBrainz lookup accounting (outcomes / endpoint families).
+#: Surfaced as ONE summary line per scan — the raw musicbrainz trace is
+#: searchable but has no aggregate, so the heaviest callers and the cache /
+#: coalescing effect had to be counted by hand.
+_LOOKUP_STATS_LOCK = threading.Lock()
+_LOOKUP_STATS: dict[str, Any] = {"total": 0, "by_outcome": {}, "by_endpoint": {}}
+
+
+def _lookup_endpoint_family(endpoint: str) -> str:
+    text = str(endpoint or "").strip().strip("/")
+    if not text:
+        return "unknown"
+    family = text.split("/", 1)[0].split("?", 1)[0].strip().lower()
+    return family or "unknown"
+
+
+def _record_lookup_stat(outcome: str, endpoint: str) -> None:
+    key = str(outcome or "unknown")
+    family = _lookup_endpoint_family(endpoint)
+    with _LOOKUP_STATS_LOCK:
+        _LOOKUP_STATS["total"] = int(_LOOKUP_STATS.get("total") or 0) + 1
+        by_outcome = _LOOKUP_STATS.setdefault("by_outcome", {})
+        by_outcome[key] = int(by_outcome.get(key) or 0) + 1
+        by_endpoint = _LOOKUP_STATS.setdefault("by_endpoint", {})
+        by_endpoint[family] = int(by_endpoint.get(family) or 0) + 1
+    # Mirror into the shared store: a queue-dispatched lookup logs its outcome
+    # in whichever process OWNS the dispatcher slot, not the scan process, so
+    # only the shared counters give the scan a true total.
+    try:
+        _cache_store.increment_many(
+            ("lookup:total", f"lookup:outcome:{key}", f"lookup:endpoint:{family}")
+        )
+    except Exception:
+        pass
+
+
+def _parse_shared_counter_rows(rows: dict[str, int]) -> dict[str, Any]:
+    total = 0
+    by_outcome: dict[str, int] = {}
+    by_endpoint: dict[str, int] = {}
+    for name, value in (rows or {}).items():
+        suffix = name.split("lookup:", 1)[-1]
+        if suffix == "total":
+            total = int(value or 0)
+        elif suffix.startswith("outcome:"):
+            by_outcome[suffix[len("outcome:") :]] = int(value or 0)
+        elif suffix.startswith("endpoint:"):
+            by_endpoint[suffix[len("endpoint:") :]] = int(value or 0)
+    return {"total": total, "by_outcome": by_outcome, "by_endpoint": by_endpoint}
+
+
+def lookup_stats_snapshot(*, reset: bool = False) -> dict[str, Any]:
+    """Return the MusicBrainz lookup counters (cross-process when the store is up).
+
+    The outcome counters live in the shared SQLite store keyed ``lookup:*``; the
+    breaker counters under ``breaker:*``. ``reset=True`` returns and clears the
+    shared counters (used once per scan) as well as the in-process fallback.
+    """
+    shared_rows: dict[str, int] | None = None
+    shared_breaker: dict[str, int] | None = None
+    try:
+        shared_rows = (
+            _cache_store.reset_and_read_counters("lookup:")
+            if reset
+            else _cache_store.read_counters("lookup:")
+        )
+    except Exception:
+        shared_rows = None
+    try:
+        shared_breaker = (
+            _cache_store.reset_and_read_counters("breaker:")
+            if reset
+            else _cache_store.read_counters("breaker:")
+        )
+    except Exception:
+        shared_breaker = None
+
+    with _LOOKUP_STATS_LOCK:
+        local_snapshot = {
+            "total": int(_LOOKUP_STATS.get("total") or 0),
+            "by_outcome": dict(_LOOKUP_STATS.get("by_outcome") or {}),
+            "by_endpoint": dict(_LOOKUP_STATS.get("by_endpoint") or {}),
+        }
+        if reset:
+            _LOOKUP_STATS["total"] = 0
+            _LOOKUP_STATS["by_outcome"] = {}
+            _LOOKUP_STATS["by_endpoint"] = {}
+
+    if shared_rows:
+        snapshot = _parse_shared_counter_rows(shared_rows)
+    else:
+        snapshot = local_snapshot
+
+    breaker_opens = int(_CIRCUIT_OPEN_COUNT)
+    breaker_drops = int(_CIRCUIT_DROP_COUNT)
+    if shared_breaker:
+        breaker_opens = int(shared_breaker.get("breaker:opens") or breaker_opens)
+        breaker_drops = int(shared_breaker.get("breaker:drops") or breaker_drops)
+
+    snapshot["breaker_opens"] = breaker_opens
+    snapshot["breaker_drops"] = breaker_drops
+    return snapshot
 
 
 def flush_deferred_lookup_outcome() -> None:
@@ -377,11 +486,18 @@ _HTTP_FAILURE_EVENTS: list[float] = []
 #: this ladder value is honoured verbatim (cap 60s); a SHORTER one (such as the
 #: ``Retry-After: 1`` MusicBrainz can send while overloaded) does not shrink the
 #: breaker below the ladder — the ladder is used and advanced instead.
-_CIRCUIT_BACKOFF_SECONDS = (10.0, 30.0, 60.0)
+_CIRCUIT_BACKOFF_SECONDS = (10.0, 30.0, 60.0, 120.0, 300.0)
 _CIRCUIT_LEVEL = 0
 _CIRCUIT_OPEN_COUNT = 0
 _CIRCUIT_LAST_WARNING_AT = 0.0
 _CIRCUIT_WARNING_INTERVAL = 300.0
+#: When the breaker last OPENED (monotonic). Used to keep the escalation level
+#: across brief recoveries: in a sustained ~50 %-503 outage a single success
+#: closes the breaker and used to reset the ladder to 10s, so the client
+#: oscillated 10s-open / few requests / 10s-open for hours. The level resets
+#: only after this many seconds with no open at all.
+_CIRCUIT_LAST_OPEN_AT = 0.0
+_CIRCUIT_RECOVERY_WINDOW_SECONDS = 300.0
 #: Shared breaker state cache. Other processes publish their open deadline;
 #: refresh at most twice per second instead of locking a file per request.
 _SHARED_BREAKER_CACHE_EPOCH = 0.0
@@ -431,56 +547,80 @@ def _priority_turn(
             ephemeral_scope = f"fg-http:{os.getpid()}:{threading.get_ident()}:{time.time_ns()}"
             _register_foreground_scope(ephemeral_scope)
 
+    # ⭐ THE SHARED TURN SCHEDULER IS THE SINGLE ORDERING AUTHORITY.
+    #
+    # ``musicbrainz_priority.acquire_turn`` already enforces the whole policy
+    # across processes: a priority-1 request waits for an in-flight background
+    # turn (``active_priorities != {priority}``), a background request waits
+    # while any foreground scope/waiting turn is live, and higher-priority
+    # waiters go first. The in-process ``_PRIORITY_COND`` gate duplicated that
+    # from the previous layer; it is now used ONLY as the fallback when the
+    # shared state file is unavailable (``acquire_turn`` returned ``None``).
     shared_turn: str | None = None
-    entered_local = False
-    if foreground:
-        with _PRIORITY_COND:
-            _FG_WAITING += 1
-        try:
-            shared_turn = _acquire_shared_turn(priority)
-            with _PRIORITY_COND:
-                while _BG_INFLIGHT > 0:
-                    from services.scan_work_cancel import check_cancelled
-
-                    check_cancelled()
-                    _PRIORITY_COND.wait(0.05)
-                _FG_WAITING = max(0, _FG_WAITING - 1)
-                _FG_ACTIVE += 1
-                entered_local = True
-        except BaseException:
-            with _PRIORITY_COND:
-                if not entered_local:
-                    _FG_WAITING = max(0, _FG_WAITING - 1)
-                    _PRIORITY_COND.notify_all()
-            _release_shared_turn(shared_turn)
-            if ephemeral_scope:
-                _release_foreground_scope(ephemeral_scope)
-            raise
-    else:
-        from services.scan_work_cancel import check_cancelled
-
-        with _PRIORITY_COND:
-            while _FG_WAITING > 0 or _FG_ACTIVE > 0:
-                check_cancelled()
-                _PRIORITY_COND.wait(0.1)
+    try:
         shared_turn = _acquire_shared_turn(priority)
-        with _PRIORITY_COND:
-            _BG_INFLIGHT += 1
+    except BaseException:
+        if ephemeral_scope:
+            try:
+                _release_foreground_scope(ephemeral_scope)
+            except Exception:
+                pass
+        raise
+
+    local_foreground = False
+    local_background = False
+    if shared_turn is None:
+        if foreground:
+            with _PRIORITY_COND:
+                _FG_WAITING += 1
+            try:
+                with _PRIORITY_COND:
+                    while _BG_INFLIGHT > 0:
+                        from services.scan_work_cancel import check_cancelled
+
+                        check_cancelled()
+                        _PRIORITY_COND.wait(0.05)
+                    _FG_WAITING = max(0, _FG_WAITING - 1)
+                    _FG_ACTIVE += 1
+                    local_foreground = True
+            except BaseException:
+                with _PRIORITY_COND:
+                    if not local_foreground:
+                        _FG_WAITING = max(0, _FG_WAITING - 1)
+                        _PRIORITY_COND.notify_all()
+                if ephemeral_scope:
+                    try:
+                        _release_foreground_scope(ephemeral_scope)
+                    except Exception:
+                        pass
+                raise
+        else:
+            from services.scan_work_cancel import check_cancelled
+
+            with _PRIORITY_COND:
+                while _FG_WAITING > 0 or _FG_ACTIVE > 0:
+                    check_cancelled()
+                    _PRIORITY_COND.wait(0.1)
+                _BG_INFLIGHT += 1
+                local_background = True
 
     try:
         yield
     finally:
-        if foreground:
+        if local_foreground:
             with _PRIORITY_COND:
                 _FG_ACTIVE = max(0, _FG_ACTIVE - 1)
                 _PRIORITY_COND.notify_all()
-        else:
+        elif local_background:
             with _PRIORITY_COND:
                 _BG_INFLIGHT = max(0, _BG_INFLIGHT - 1)
                 _PRIORITY_COND.notify_all()
         _release_shared_turn(shared_turn)
         if ephemeral_scope:
-            _release_foreground_scope(ephemeral_scope)
+            try:
+                _release_foreground_scope(ephemeral_scope)
+            except Exception:
+                pass
 
 
 @contextmanager
@@ -568,6 +708,10 @@ def _record_circuit_drop() -> None:
     with _CIRCUIT_LOCK:
         _CIRCUIT_DROP_COUNT += 1
     _THREAD_DROP_COUNT.count = int(getattr(_THREAD_DROP_COUNT, "count", 0) or 0) + 1
+    try:
+        _cache_store.increment("breaker:drops")
+    except Exception:
+        pass
 
 
 def _open_circuit_locked(
@@ -587,10 +731,16 @@ def _open_circuit_locked(
     probes).
     """
     global _CIRCUIT_OPEN_UNTIL, _CIRCUIT_LEVEL, _CIRCUIT_OPEN_COUNT
-    global _CIRCUIT_LAST_WARNING_AT
+    global _CIRCUIT_LAST_WARNING_AT, _CIRCUIT_LAST_OPEN_AT
     now = time.monotonic()
-    if _CIRCUIT_OPEN_UNTIL <= 0.0:
-        # A manually reset/test breaker starts its ladder from the top.
+    _recent_outage = bool(
+        _CIRCUIT_LAST_OPEN_AT > 0.0
+        and (now - _CIRCUIT_LAST_OPEN_AT) < _CIRCUIT_RECOVERY_WINDOW_SECONDS
+    )
+    if _CIRCUIT_OPEN_UNTIL <= 0.0 and not _recent_outage:
+        # A fresh outage (or a manually reset/test breaker) starts its ladder
+        # from the top. During a sustained outage the level is KEPT across the
+        # brief recoveries that close the breaker.
         _CIRCUIT_LEVEL = 0
     was_open = now < _CIRCUIT_OPEN_UNTIL
     level = min(_CIRCUIT_LEVEL, len(_CIRCUIT_BACKOFF_SECONDS) - 1) if escalate else 0
@@ -605,6 +755,7 @@ def _open_circuit_locked(
         if escalate:
             _CIRCUIT_LEVEL = min(level + 1, len(_CIRCUIT_BACKOFF_SECONDS) - 1)
     _CIRCUIT_OPEN_UNTIL = max(_CIRCUIT_OPEN_UNTIL, now + cooldown)
+    _CIRCUIT_LAST_OPEN_AT = now
     _CIRCUIT_OPEN_COUNT += 1
     should_warn = (
         not was_open
@@ -612,6 +763,10 @@ def _open_circuit_locked(
     )
     if should_warn:
         _CIRCUIT_LAST_WARNING_AT = now
+    try:
+        _cache_store.increment("breaker:opens")
+    except Exception:
+        pass
     return _CIRCUIT_OPEN_UNTIL, cooldown, should_warn, _CIRCUIT_OPEN_COUNT
 
 
@@ -620,8 +775,16 @@ def _close_breaker() -> None:
     global _HTTP_FAILURES
     global _SHARED_BREAKER_CACHE_EPOCH, _SHARED_BREAKER_CACHE_AT
     with _CIRCUIT_LOCK:
+        now = time.monotonic()
+        # Keep the escalation level through a recovery that happens soon after
+        # an open: in a sustained outage one success closes the breaker and
+        # resetting the ladder here made every reopen a 10 s window again.
+        if (
+            _CIRCUIT_LAST_OPEN_AT <= 0.0
+            or (now - _CIRCUIT_LAST_OPEN_AT) >= _CIRCUIT_RECOVERY_WINDOW_SECONDS
+        ):
+            _CIRCUIT_LEVEL = 0
         _CIRCUIT_OPEN_UNTIL = 0.0
-        _CIRCUIT_LEVEL = 0
         _CIRCUIT_LAST_WARNING_AT = 0.0
         _HTTP_FAILURES = 0
         # Drop any cached shared deadline immediately: the request that just
@@ -634,6 +797,81 @@ def _close_breaker() -> None:
     # queue/scan worker must be able to close it on a successful response.
     try:
         _clear_shared_breaker_until(force=True)
+    except Exception:
+        pass
+    _clear_recent_failures()
+
+
+#: Recently FAILED transient lookups, keyed by endpoint + canonical params.
+#:
+#: Consulted ONLY while the circuit breaker is open, and only for non-foreground
+#: callers: a burst of callers re-asking the same entity that just got a
+#: 5xx/timeout (the reported recording.get from track_stage, single_detection
+#: and _recording_genres for the same MBID) gets an immediate recorded drop
+#: instead of paying the 1 req/s slot again. While the breaker is CLOSED the
+#: memo is ignored (a retry hits the wire), and a successful response clears it.
+_RECENT_FAILURE_TTL_SECONDS = 20.0
+_RECENT_FAILURE_LOCK = threading.Lock()
+_RECENT_FAILURES: dict[str, float] = {}
+_RECENT_FAILURE_NAMESPACE = "recent_failure"
+_RECENT_FAILURE_OUTCOMES = frozenset({
+    "http_5xx", "transport_error", "queue_timeout", "dropped_breaker", "error",
+})
+
+
+def _recent_failure_key(endpoint: str, params: dict[str, Any] | None) -> str:
+    canonical = dict(params or {})
+    inc = canonical.get("inc")
+    if isinstance(inc, str) and "+" in inc:
+        canonical["inc"] = "+".join(
+            sorted({part.strip() for part in inc.split("+") if part.strip()})
+        )
+    return f"{endpoint}::{json.dumps(canonical, default=str, sort_keys=True)}"
+
+
+def _mark_recent_failure(endpoint: str, params: dict[str, Any] | None) -> None:
+    key = _recent_failure_key(endpoint, params)
+    now = time.monotonic()
+    with _RECENT_FAILURE_LOCK:
+        _RECENT_FAILURES[key] = now
+        if len(_RECENT_FAILURES) > 2000:
+            cutoff = now - _RECENT_FAILURE_TTL_SECONDS
+            for stale_key, stamped in list(_RECENT_FAILURES.items()):
+                if stamped < cutoff:
+                    _RECENT_FAILURES.pop(stale_key, None)
+    try:
+        _cache_store.set(_RECENT_FAILURE_NAMESPACE, key, True)
+    except Exception:
+        pass
+
+
+def _recent_failure_seen(endpoint: str, params: dict[str, Any] | None) -> bool:
+    key = _recent_failure_key(endpoint, params)
+    now = time.monotonic()
+    with _RECENT_FAILURE_LOCK:
+        stamped = _RECENT_FAILURES.get(key)
+        if stamped is not None:
+            if (now - stamped) <= _RECENT_FAILURE_TTL_SECONDS:
+                return True
+            _RECENT_FAILURES.pop(key, None)
+    try:
+        return (
+            _cache_store.get(
+                _RECENT_FAILURE_NAMESPACE,
+                key,
+                max_age_seconds=_RECENT_FAILURE_TTL_SECONDS,
+            )
+            is not None
+        )
+    except Exception:
+        return False
+
+
+def _clear_recent_failures() -> None:
+    with _RECENT_FAILURE_LOCK:
+        _RECENT_FAILURES.clear()
+    try:
+        _cache_store.clear(_RECENT_FAILURE_NAMESPACE)
     except Exception:
         pass
 
@@ -796,55 +1034,150 @@ _RELEASE_INC_TOKENS = frozenset(_RELEASE_INC_FULL.split("+"))
 _RELEASE_INC_SUPERSET = _RELEASE_INC_FULL
 
 
-class _LruCache:
-    """Thread-safe, size-bounded LRU cache using fast JSON serialization instead of deepcopy."""
+#: Default lifetime of an entry in the shared (cross-process) cache store.
+#: The in-process LRUs used to live for the process lifetime; a persistent
+#: store needs an expiry so a MusicBrainz payload edited months ago is not
+#: served forever (the ETag layer keeps its own 1 h revalidation window on top).
+_SHARED_CACHE_TTL_SECONDS = 6 * 3600.0
 
-    def __init__(self, max_size: int):
+
+class _LruCache:
+    """Thread-safe, size-bounded LRU cache using fast JSON serialization instead of deepcopy.
+
+    ⚠️ IT IS LAYERED OVER THE CROSS-PROCESS STORE (``musicbrainz_cache_store``).
+    A miss in this process's LRU is answered from the shared SQLite store (and
+    populates the LRU); every ``set`` is mirrored there. The app runs several
+    WebUI workers + the queue worker + the scan process, and each used to
+    re-fetch the same release/recording. With no namespace (or the store
+    unavailable) it behaves exactly like the old process-local LRU.
+
+    Wall-clock translation: entries that embed a ``time.monotonic()`` stamp
+    (the ETag / 404 caches) are stored with the equivalent epoch time and
+    translated back on load, so the caller's age arithmetic works across
+    processes and across a host reboot.
+    """
+
+    def __init__(
+        self,
+        max_size: int,
+        *,
+        namespace: str = "",
+        shared_ttl_seconds: float = _SHARED_CACHE_TTL_SECONDS,
+        ts_index: int | None = None,
+        scalar_ts: bool = False,
+    ):
         self._data: OrderedDict[str, str] = OrderedDict()
         self._lock = threading.Lock()
         self._max_size = max_size
+        self._namespace = str(namespace or "")
+        self._shared_ttl = float(shared_ttl_seconds)
+        self._ts_index = ts_index
+        self._scalar_ts = bool(scalar_ts)
+
+    def _to_shared(self, value: Any) -> Any:
+        if self._ts_index is not None and isinstance(value, (list, tuple)) and len(value) > self._ts_index:
+            converted = list(value)
+            stamp = float(converted[self._ts_index] or 0.0)
+            converted[self._ts_index] = (
+                time.time() - (time.monotonic() - stamp) if stamp else 0.0
+            )
+            return converted
+        if self._scalar_ts:
+            stamp = float(value or 0.0)
+            return time.time() - (time.monotonic() - stamp) if stamp else 0.0
+        return value
+
+    def _from_shared(self, value: Any) -> Any:
+        if self._ts_index is not None and isinstance(value, (list, tuple)) and len(value) > self._ts_index:
+            converted = list(value)
+            stamp = float(converted[self._ts_index] or 0.0)
+            converted[self._ts_index] = (
+                time.monotonic() - (time.time() - stamp) if stamp else 0.0
+            )
+            return converted
+        if self._scalar_ts:
+            stamp = float(value or 0.0)
+            return time.monotonic() - (time.time() - stamp) if stamp else 0.0
+        return value
 
     def get(self, key: str) -> Any:
+        raw = None
         with self._lock:
-            if key not in self._data:
-                return None
-            self._data.move_to_end(key)
-            return json.loads(self._data[key])
+            raw = self._data.get(key)
+            if raw is not None:
+                self._data.move_to_end(key)
+        if raw is not None:
+            try:
+                return json.loads(raw)
+            except Exception:
+                pass
+        if self._namespace:
+            shared = _cache_store.get(
+                self._namespace, key, max_age_seconds=self._shared_ttl
+            )
+            if shared is not None:
+                try:
+                    local_value = self._from_shared(shared)
+                    self.set(key, local_value)
+                    return local_value
+                except Exception:
+                    return None
+        return None
 
     def set(self, key: str, value: Any) -> None:
+        encoded = json.dumps(value)
         with self._lock:
             if key in self._data:
                 self._data.move_to_end(key)
-            self._data[key] = json.dumps(value)
+            self._data[key] = encoded
             while len(self._data) > self._max_size:
                 self._data.popitem(last=False)
+        if self._namespace:
+            try:
+                _cache_store.set(
+                    self._namespace,
+                    key,
+                    self._to_shared(value),
+                    max_entries=self._max_size,
+                )
+            except Exception:
+                pass
 
     def clear(self) -> None:
         with self._lock:
             self._data.clear()
+        if self._namespace:
+            try:
+                _cache_store.clear(self._namespace)
+            except Exception:
+                pass
 
 
-_RECORDING_DETAIL_CACHE = _LruCache(max_size=4000)
-_ISRC_LOOKUP_CACHE = _LruCache(max_size=2000)
-_RELEASE_DETAIL_CACHE = _LruCache(max_size=2000)
-_RELEASE_GROUP_DETAIL_CACHE = _LruCache(max_size=2000)
+_RECORDING_DETAIL_CACHE = _LruCache(max_size=4000, namespace="recording_detail")
+_ISRC_LOOKUP_CACHE = _LruCache(max_size=2000, namespace="isrc_lookup")
+_RELEASE_DETAIL_CACHE = _LruCache(max_size=2000, namespace="release_detail")
+_RELEASE_GROUP_DETAIL_CACHE = _LruCache(max_size=2000, namespace="release_group_detail")
 #: Browse-by-release-group pages. `resolve_release_id`, the edition picker and the
 #: missing-track pass all browse the SAME group; without this each paid a request.
-_RELEASE_BROWSE_CACHE = _LruCache(max_size=1000)
-_WORK_DETAIL_CACHE = _LruCache(max_size=4000)
+_RELEASE_BROWSE_CACHE = _LruCache(max_size=1000, namespace="release_browse")
+_WORK_DETAIL_CACHE = _LruCache(max_size=4000, namespace="work_detail")
 #: A work's recordings (the cover detector's candidate set for the original).
 #: Several covers of one song in one scan used to browse it once each.
-_WORK_RECORDINGS_CACHE = _LruCache(max_size=2000)
+_WORK_RECORDINGS_CACHE = _LruCache(max_size=2000, namespace="work_recordings")
 #: Conditional-GET layer (audit G7): endpoint+params -> [etag, payload].
 #: MusicBrainz honours If-None-Match, so an identical request revalidates
 #: with a ~300-byte exchange instead of re-downloading the body. The key
 #: includes EVERY query param (sorted), so two different queries can never
 #: collide onto one payload.
-_ETAG_CACHE = _LruCache(max_size=2000)
+_ETAG_CACHE = _LruCache(
+    max_size=2000, namespace="etag", ts_index=2, shared_ttl_seconds=2 * 3600.0
+)
 #: Confirmed HTTP 404 lookups, keyed like the ETag cache. A missing MBID does
 #: not start existing between two tracks of the same scan; re-asking costs a
 #: scarce 1 req/s MusicBrainz slot for the same answer.
-_NOT_FOUND_CACHE = _LruCache(max_size=2000)
+_NOT_FOUND_CACHE = _LruCache(
+    max_size=2000, namespace="not_found", scalar_ts=True, shared_ttl_seconds=6 * 3600.0
+)
 
 
 def _etag_cache_key(endpoint: str, params: dict[str, Any] | None) -> str:
@@ -890,17 +1223,41 @@ def _strict_throttle() -> None:
         time.sleep(sleep_time)
 
 
+_mb_session_lock = threading.Lock()
+_mb_default_session: Any = None
+
+
+def _musicbrainz_default_session() -> Any:
+    """The single-attempt httpx session used when the caller passes none."""
+    global _mb_default_session
+    if _mb_default_session is None:
+        with _mb_session_lock:
+            if _mb_default_session is None:
+                from api_clients.http_utils import create_retry_client
+
+                _mb_default_session = create_retry_client(
+                    retries=0,
+                    backoff=0.5,
+                    status_forcelist=(429, 500, 502, 503, 504),
+                )
+    return _mb_default_session
+
+
 class MusicBrainzHttpClient:
     def __init__(self, http_session: Any = None, enabled: bool = True):
-        # ⚠️ THE DEFAULT IS THE ONE-RETRY SESSION, NOT THE SHARED THREE-RETRY ONE.
+        # ⚠️ THE DEFAULT IS A SINGLE-ATTEMPT SESSION, NOT A RETRYING ONE.
         #
         # MusicBrainz is the only provider that answers an overload with 503,
-        # and the circuit breaker below is the correct response to that. Four
-        # transport attempts per logical call (the shared session) spent four
-        # request slots and up to four read timeouts re-learning the same
-        # "overloaded", which is exactly the 8-hour-scan symptom. One retry
-        # absorbs a single transient 5xx without multiplying an outage.
-        self.session = http_session or _default_http_session
+        # and the circuit breaker below is the correct response to that. The
+        # old one-retry session (``timeout_safe_session``) spent a second
+        # rate-limited slot on every 503 — at the measured ~50 % 503 rate that
+        # was 1.5 request slots per logical lookup, and a transport retry only
+        # re-hit the overload before the breaker could react. The retry now
+        # lives where the outage is understood: the breaker (escalating 10→300 s
+        # and shared across processes), the recent-failure memo, the queue
+        # dispatcher's coalescing, and the scan's wait-then-retry of dropped
+        # tracks. A caller-supplied session still wins.
+        self.session = http_session or _musicbrainz_default_session()
         self.enabled = enabled
         self.base_url = "https://musicbrainz.org/ws/2/"
         self.user_agent = get_user_agent()
@@ -924,11 +1281,13 @@ class MusicBrainzHttpClient:
     #:
     #: ⚠️⚠️ 30s WAS MORE THAN A WHOLE ALBUM'S BUDGET, AND THAT IS WHY SCANS STALLED.
     #:
-    #: ``api_clients.timeout_safe_session`` adds ONE transport retry, so one
-    #: logical call is at most TWO HTTP attempts. The old 30s per attempt
-    #: therefore cost up to 60s for a single call — and the per-album budget
+    #: The MusicBrainz session is single-attempt (see
+    #: ``_musicbrainz_default_session``), so one logical call is ONE HTTP
+    #: attempt. Before that it was two (a one-retry session), which cost up to
+    #: 60s for a single call — and the per-album budget
     #: (``popularity.track_timeout_seconds``, default 30s) applied to the
-    #: ``enrich_album`` phase is also 30s:
+    #: ``enrich_album`` phase is also 30s. The budget maths that motivated the
+    #: proportional timeout was:
     #:
     #:     MusicBrainz call, fully retried : 2 x 30s = 60s
     #:     enrich_album budget            :        30s
@@ -1096,6 +1455,25 @@ class MusicBrainzHttpClient:
                         return _payload
             except Exception:
                 pass
+        # ⭐ A BACKGROUND LOOKUP FOR AN ENTITY THAT JUST FAILED WHILE THE BREAKER
+        # IS OPEN IS DROPPED IMMEDIATELY (recorded as a circuit drop so the scan
+        # retries it after waiting). The breaker being OPEN is the gate: when it
+        # closes the memo is ignored and the retry reaches MusicBrainz.
+        if priority > PRIORITY_WEBUI:
+            try:
+                if _breaker_open() and _recent_failure_seen(endpoint, params):
+                    _record_circuit_drop()
+                    log_musicbrainz_lookup_outcome(
+                        request_id=lookup_id,
+                        outcome="dropped_recent_failure",
+                        endpoint=endpoint,
+                        params=params,
+                        priority=priority,
+                        started=lookup_started,
+                    )
+                    return {}
+            except Exception:
+                pass
         if queue_module is not None:
             try:
                 return queue_module.submit_and_wait(
@@ -1163,6 +1541,8 @@ class MusicBrainzHttpClient:
                 error=error,
                 caller=lookup_caller,
             )
+            if outcome in _RECENT_FAILURE_OUTCOMES:
+                _mark_recent_failure(endpoint, params)
             return payload
 
         if not self.enabled:
@@ -1430,11 +1810,11 @@ class MusicBrainzHttpClient:
                     )
                     return _finish({}, "http_429", status_code=429)
                 if exc.response.status_code in (500, 502, 503, 504):
-                    # ⚠️⚠️ DO NOT RETRY HERE — THE TRANSPORT ALREADY DID.
+                    # ⚠️⚠️ DO NOT RETRY HERE.
                     #
-                    # ``timeout_safe_session`` retries once on a 5xx, so a 5xx
-                    # reaching this handler means TWO attempts have failed.
-                    # Looping here again multiplied the cost and, worse, each
+                    # The MusicBrainz session is single-attempt, so this is the
+                    # first and only attempt for this call; looping here again
+                    # multiplied the cost and, worse, each
                     # inner attempt can sit through a ``read_timeout=30s`` — so
                     # ONE call could burn a whole album's budget and still fail:
                     #
@@ -1570,11 +1950,10 @@ class MusicBrainzHttpClient:
                     error=str(exc),
                 )
             except Exception as exc:
-                # ⚠️ THE TRANSPORT ALREADY RETRIED THIS.
+                # ⚠️ DO NOT RETRY A TRANSPORT FAILURE HERE.
                 #
-                # ``timeout_safe_session`` retries once, so a ``TransportError``
-                # reaching here means TWO attempts have already failed. Looping
-                # again multiplied that: during the reported resolver outage
+                # The MusicBrainz session is single-attempt; looping here used
+                # to multiply the attempts: during the reported resolver outage
                 # every track paid several DNS lookups, logged a stack of
                 # ``[HTTP-TRACE]`` lines, and burned the scan budget with no
                 # extra chance of success. Hand the failure to the caller /

@@ -21,6 +21,12 @@ from typing import Dict, Any, TYPE_CHECKING, cast
 
 from services.foreground_priority import is_foreground
 
+#: Per-thread outcome of the last ``_write_tags_to_file_impl``: True when the
+#: file bytes changed, False when the write proved to be a no-op (tags already
+#: matched / the edited copy was byte-identical), None when unknown. The caller
+#: uses it to avoid the DB stamp and a Navidrome rescan request for no-ops.
+_write_outcome = threading.local()
+
 # =============================================================================
 # TYPE LAYER (separate from runtime)
 # =============================================================================
@@ -538,6 +544,10 @@ def _tags_already_match(file_path: str, tags: Dict[str, Any]) -> bool:
 def _write_tags_to_file_impl(
     file_path: str, tags: Dict[str, Any], *, force: bool = False
 ) -> bool:
+    try:
+        _write_outcome.changed = None
+    except Exception:
+        pass
     # ── Resolve the path ───────────────────────────────────────────────────
     # A stored path may be RELATIVE to the music root (Navidrome stores it
     # that way, and ``rename-file`` can too). Resolving here — once, for every
@@ -689,6 +699,10 @@ def _write_tags_to_file_impl(
         # copy+rewrite+compare below would spend 3-4 whole-file passes proving
         # it. One tag read settles it.
         if _tags_already_match(file_path, tags):
+            try:
+                _write_outcome.changed = False
+            except Exception:
+                pass
             return True
         return _write_tags_atomic(file_path, tags)
 
@@ -745,6 +759,10 @@ def _write_tags_atomic(file_path: str, tags: Dict[str, Any]) -> bool:
         # the file, so a real change is found almost immediately).
         try:
             if filecmp.cmp(tmp_path, file_path, shallow=False):
+                try:
+                    _write_outcome.changed = False
+                except Exception:
+                    pass
                 return True
         except OSError:
             pass
@@ -767,6 +785,10 @@ def _write_tags_atomic(file_path: str, tags: Dict[str, Any]) -> bool:
         # Atomic swap: readers see old or new, never partial.
         os.replace(tmp_path, file_path)
         tmp_path = ""
+        try:
+            _write_outcome.changed = True
+        except Exception:
+            pass
         return True
 
     except Exception as exc:
@@ -1306,9 +1328,18 @@ def write_tags_to_file(
     the audio file itself. Batching collapses N scans into one.
     """
     ok = _write_tags_to_file_impl(file_path, tags, force=force)
+    # A no-op write (tags already matched / edited copy byte-identical) must
+    # not stamp the track or ask Navidrome to rescan: the file did not change,
+    # so a rescan only makes Navidrome re-read an unchanged library (the logged
+    # rescan storm ran with tag_writes_ms=0).
+    try:
+        _changed = getattr(_write_outcome, "changed", None)
+    except Exception:
+        _changed = None
+    _is_noop = _changed is False
     _non_metadata = {"rating", "playcount", "skipcount", "cover_art_data", "cover_art_mime"}
     _is_metadata_write = bool(tags) and any(key not in _non_metadata for key in tags)
-    if ok and _is_metadata_write and not defer_stamp:
+    if ok and _is_metadata_write and not defer_stamp and not _is_noop:
         try:
             from services.scanning.reconciliation import (
                 mark_local_tags_written_for_path,
@@ -1317,7 +1348,7 @@ def write_tags_to_file(
             mark_local_tags_written_for_path(file_path)
         except Exception as exc:
             logger.debug("Local tag write marker failed: %s", exc)
-    if ok and _is_metadata_write:
+    if ok and _is_metadata_write and not _is_noop:
         try:
             from services.scanning.navidrome_rescan_service import (
                 mark_rescan_required,

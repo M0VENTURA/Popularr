@@ -2400,6 +2400,7 @@ def process_track(
     album_tracks: list[dict[str, Any]] | None = None,
     mb_cached_singles: set | None = None,
     mb_cached_promos: set | None = None,
+    mb_singles_cache_complete: bool = False,
     discogs_cached_singles: set | None = None,
     discogs_cached_promos: set | None = None,
     prefetched_popularity: dict[str, dict[str, Any]] | None = None,
@@ -3695,6 +3696,7 @@ def process_track(
                     persist_result=False,
                     mb_cached_singles=mb_cached_singles,
                     mb_cached_promos=mb_cached_promos,
+                    mb_singles_cache_complete=mb_singles_cache_complete,
                     discogs_cached_singles=discogs_cached_singles,
                     discogs_cached_promos=discogs_cached_promos,
                     artist_mbid=(
@@ -3924,6 +3926,13 @@ def process_track(
                     def _recording_genres() -> list[Any]:
                         if not _rec_mbid:
                             return []
+                        # ⭐ REUSE THE RECORDING METADATA ALREADY RESOLVED FOR
+                        # THIS TRACK. ``mb_data`` (the album batch entry or
+                        # ``lookup_recording_metadata``) already carries the
+                        # recording's genres; the previous code paid another
+                        # recording fetch per track for the same MBID.
+                        if isinstance(mb_data, dict) and "genres" in mb_data:
+                            return list(mb_data.get("genres") or [])
                         cached = _bounded_cache_get(_MB_RECORDING_GENRE_CACHE, _rec_mbid)
                         if cached is _MISSING:
                             rec = mb_raw.get_recording(_rec_mbid, inc="genres+tags") or {}

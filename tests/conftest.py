@@ -106,6 +106,35 @@ def _reset_musicbrainz_http_failure_window():
     mbhttp._HTTP_FAILURE_EVENTS.clear()
 
 
+@pytest.fixture(autouse=True)
+def _reset_download_library_index_cache():
+    """Keep the downloads-side caches (library index, discovered metadata) isolated."""
+    reset_fns = []
+    try:
+        from services.downloads import download_folder_service as dfs
+
+        reset_fns.append(dfs.invalidate_library_index)
+    except Exception:
+        pass
+    try:
+        from services.downloads import download_scan_service as dss
+
+        reset_fns.append(dss.clear_discovered_metadata_cache)
+    except Exception:
+        pass
+    for reset in reset_fns:
+        try:
+            reset()
+        except Exception:
+            pass
+    yield
+    for reset in reset_fns:
+        try:
+            reset()
+        except Exception:
+            pass
+
+
 def register_sqlite_regexp_replace(engine) -> None:
     """Register a ``REGEXP_REPLACE`` function on a SQLite engine.
 

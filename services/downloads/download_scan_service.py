@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -106,7 +107,33 @@ def check_completed_downloads() -> dict[str, object]:
     return _check()
 
 
+#: Discovered-file tag reads are slow on a network volume, and an unmatched file
+#: is re-discovered on every pass. Cache the extracted metadata against
+#: (path, mtime_ns, size): a file whose bytes and timestamp did not change gives
+#: the same metadata without re-opening it with mutagen.
+_DISCOVERED_META_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_DISCOVERED_META_CACHE_MAX = 4000
+_DISCOVERED_META_LOCK = threading.Lock()
+
+
+def clear_discovered_metadata_cache() -> None:
+    """Drop the discovered-file metadata cache (tests / after a bulk move)."""
+    with _DISCOVERED_META_LOCK:
+        _DISCOVERED_META_CACHE.clear()
+
+
 def _extract_discovered_metadata(file_path: str, filename: str) -> dict[str, str | None]:
+    cache_key: tuple[str, int, int] | None = None
+    try:
+        stat = os.stat(file_path)
+        cache_key = (file_path, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        cache_key = None
+    if cache_key is not None:
+        with _DISCOVERED_META_LOCK:
+            cached = _DISCOVERED_META_CACHE.get(cache_key)
+            if cached is not None:
+                return dict(cached)
     meta: dict = {}
     try:
         meta = read_mp3_metadata(file_path) or {}
@@ -146,13 +173,19 @@ def _extract_discovered_metadata(file_path: str, filename: str) -> dict[str, str
         if folder and folder_lower not in ("downloads", "music", "completed", "inbox"):
             artist = folder
 
-    return {
+    result = {
         "artist": artist or "Unidentified Artist",
         "album": album or "Unidentified Release",
         "title": title or stem or "Unidentified Track",
         "track_number": track_raw or None,
         "year": year_raw[:4] if year_raw else None,
     }
+    if cache_key is not None:
+        with _DISCOVERED_META_LOCK:
+            _DISCOVERED_META_CACHE[cache_key] = dict(result)
+            while len(_DISCOVERED_META_CACHE) > _DISCOVERED_META_CACHE_MAX:
+                _DISCOVERED_META_CACHE.pop(next(iter(_DISCOVERED_META_CACHE)))
+    return result
 
 
 def _duplicate_cleanup_config(key: str, default: bool = True) -> bool:

@@ -219,16 +219,43 @@ def _library_text(value: Any) -> str:
         return str(value or "").strip().casefold()
 
 
+#: How long a built library index is reused. The index is a full read of the
+#: tracks table (70k+ rows, materialised into sets) and is consulted on every
+#: auto-delete pass and every folders-panel poll. Both callers tolerate a short
+#: stale window — auto-delete is already a periodic pass and a missed folder is
+#: simply deleted on the next one.
+_LIBRARY_INDEX_TTL_SECONDS = float(
+    os.environ.get("LIBRARY_INDEX_TTL_SECONDS", "60")
+)
+_library_index_lock = threading.Lock()
+_library_index_cache: dict[str, Any] = {"at": 0.0, "value": None}
+
+
+def invalidate_library_index() -> None:
+    """Drop the cached library index (tests / after a bulk import)."""
+    with _library_index_lock:
+        _library_index_cache["at"] = 0.0
+        _library_index_cache["value"] = None
+
+
 def _library_index() -> dict[str, Any]:
     """One read of the collection: file paths + per-album title sets.
 
     ⚠️ ONE QUERY, NOT ONE PER FILE. The downloads-folder endpoint is the slowest
     on the page (20s walk + 6s tag budget); a per-file ``SELECT`` would blow it
     up exactly as the old ``already_in_library`` loop did. The result is
-    materialised into sets and reused for every folder.
+    materialised into sets and reused for every folder — and for a short TTL
+    across calls (auto-delete + panel poll), via ``_LIBRARY_INDEX_TTL_SECONDS``.
 
     Returns ``{"paths": set[str], "album_titles": {(artist_key, album_key): {title_key}}}``.
     """
+    ttl = _LIBRARY_INDEX_TTL_SECONDS
+    if ttl > 0:
+        with _library_index_lock:
+            cached = _library_index_cache.get("value")
+            cached_at = float(_library_index_cache.get("at") or 0.0)
+            if cached is not None and (time.monotonic() - cached_at) < ttl:
+                return cached
     paths: set[str] = set()
     album_titles: dict[tuple[str, str], set[str]] = {}
     try:
@@ -249,7 +276,12 @@ def _library_index() -> dict[str, Any]:
                 )
     except Exception as exc:
         logger.debug("Library index lookup failed", error=str(exc))
-    return {"paths": paths, "album_titles": album_titles}
+    result = {"paths": paths, "album_titles": album_titles}
+    if ttl > 0:
+        with _library_index_lock:
+            _library_index_cache["at"] = time.monotonic()
+            _library_index_cache["value"] = result
+    return result
 
 
 def _folder_is_in_library(

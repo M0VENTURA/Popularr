@@ -63,6 +63,93 @@ def test_the_wait_touches_the_scan_heartbeat(monkeypatch):
     assert touches, "the wait must keep the stall watchdog from cancelling the scan"
 
 
+def test_the_wait_shows_a_waiting_label_in_the_heartbeat_and_restores_it(monkeypatch):
+    remaining = iter([10.0, 0.0])
+    monkeypatch.setattr(
+        mb, "circuit_remaining_seconds", lambda: next(remaining, 0.0)
+    )
+    monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
+    state: dict[str, object] = {"activity": "previous activity"}
+
+    def _set(value):
+        state["activity"] = value
+
+    def _get():
+        return state["activity"]
+
+    assert runner._wait_for_musicbrainz(
+        artist="A",
+        album="B",
+        options={
+            "_scan_set_activity": _set,
+            "_scan_get_activity": _get,
+            "_scan_activity": lambda: None,
+        },
+    ) is True
+
+    restored = state["activity"]
+    assert restored == "previous activity", "the previous activity must be restored"
+
+
+def test_the_wait_label_shows_the_breaker_remaining(monkeypatch):
+    remaining = iter([10.0, 0.0])
+    monkeypatch.setattr(
+        mb, "circuit_remaining_seconds", lambda: next(remaining, 0.0)
+    )
+    seen: list[str] = []
+
+    def _sleep(_seconds):
+        activity = holder["activity"]
+        if callable(activity):
+            seen.append(str(activity()))
+
+    monkeypatch.setattr(runner.time, "sleep", _sleep)
+    holder: dict[str, object] = {}
+
+    def _set(value):
+        holder["activity"] = value
+
+    assert runner._wait_for_musicbrainz(
+        artist="A",
+        album="B",
+        options={
+            "_scan_set_activity": _set,
+            "_scan_get_activity": lambda: None,
+            "_scan_activity": lambda: None,
+        },
+    ) is True
+
+    assert seen and all(label.startswith("waiting for MusicBrainz") for label in seen)
+    assert any("s remaining" in label for label in seen)
+
+
+def test_a_long_wait_warns_once_past_the_configured_threshold(monkeypatch):
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(runner.time, "monotonic", lambda: clock["t"])
+    remaining = iter([10.0, 10.0, 0.0])
+    monkeypatch.setattr(
+        mb, "circuit_remaining_seconds", lambda: next(remaining, 0.0)
+    )
+
+    def _sleep(_seconds):
+        clock["t"] += 3600.0
+
+    monkeypatch.setattr(runner.time, "sleep", _sleep)
+    monkeypatch.setattr(runner, "_provider_wait_max_seconds", lambda: 60.0)
+    logged: list[str] = []
+    monkeypatch.setattr(
+        runner, "log_unified", lambda message, *a, **k: logged.append(str(message))
+    )
+
+    assert runner._wait_for_musicbrainz(artist="A", album="B") is True
+
+    cap_lines = [
+        line for line in logged if "provider_outage_max_wait_seconds" in line
+    ]
+    assert len(cap_lines) == 1, "the long outage is announced once, never aborts"
+    assert "still waiting" in cap_lines[0]
+
+
 def test_a_stopped_scan_leaves_the_pause(monkeypatch):
     monkeypatch.setattr(mb, "circuit_remaining_seconds", lambda: 5.0)
 

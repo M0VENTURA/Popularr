@@ -51,6 +51,9 @@ _TOP_RECORDINGS_LOCK = threading.Lock()
 _TOP_RECORDINGS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _TOP_RECORDINGS_TTL_SECONDS = 6 * 60 * 60
 _TOP_RECORDINGS_CACHE_MAX = 2048
+#: Namespace in the cross-process cache store (musicbrainz_cache_store): the
+#: same artist is asked for by the scan, the queue worker and the WebUI.
+_TOP_RECORDINGS_SHARED_NS = "listenbrainz_top_recordings"
 
 
 class ListenBrainzError(Exception):
@@ -266,6 +269,26 @@ class ListenBrainzClient:
                 if (now - recorded) < _TOP_RECORDINGS_TTL_SECONDS:
                     return [dict(item) for item in payload]
                 _TOP_RECORDINGS_CACHE.pop(artist_mbid, None)
+        # ⭐ CROSS-PROCESS: this artist-level request was paid once per process
+        # (scan, queue worker, WebUI workers). Check the shared store before the
+        # wire and mirror the result into it.
+        try:
+            from api_clients import musicbrainz_cache_store as _shared_cache
+
+            shared = _shared_cache.get(
+                _TOP_RECORDINGS_SHARED_NS,
+                artist_mbid,
+                max_age_seconds=_TOP_RECORDINGS_TTL_SECONDS,
+            )
+            if isinstance(shared, list) and shared:
+                shared_payload = [dict(item) for item in shared if isinstance(item, dict)]
+                with _TOP_RECORDINGS_LOCK:
+                    _TOP_RECORDINGS_CACHE[artist_mbid] = (time.monotonic(), shared_payload)
+                    while len(_TOP_RECORDINGS_CACHE) > _TOP_RECORDINGS_CACHE_MAX:
+                        _TOP_RECORDINGS_CACHE.pop(next(iter(_TOP_RECORDINGS_CACHE)))
+                return [dict(item) for item in shared_payload]
+        except Exception:
+            pass
         try:
             data = self._get(
                 f"/popularity/top-recordings-for-artist/{artist_mbid}", 
@@ -274,13 +297,22 @@ class ListenBrainzClient:
             )
             result = data if isinstance(data, list) else []
             if result:
+                payload = [dict(item) for item in result if isinstance(item, dict)]
                 with _TOP_RECORDINGS_LOCK:
-                    _TOP_RECORDINGS_CACHE[artist_mbid] = (
-                        time.monotonic(),
-                        [dict(item) for item in result if isinstance(item, dict)],
-                    )
+                    _TOP_RECORDINGS_CACHE[artist_mbid] = (time.monotonic(), payload)
                     while len(_TOP_RECORDINGS_CACHE) > _TOP_RECORDINGS_CACHE_MAX:
                         _TOP_RECORDINGS_CACHE.pop(next(iter(_TOP_RECORDINGS_CACHE)))
+                try:
+                    from api_clients import musicbrainz_cache_store as _shared_cache
+
+                    _shared_cache.set(
+                        _TOP_RECORDINGS_SHARED_NS,
+                        artist_mbid,
+                        payload,
+                        max_entries=_TOP_RECORDINGS_CACHE_MAX,
+                    )
+                except Exception:
+                    pass
             return result
         except Exception as exc:
             logger.debug("Failed to fetch top recordings for artist", artist_mbid=artist_mbid, error=str(exc))

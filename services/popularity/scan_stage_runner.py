@@ -84,6 +84,7 @@ from services.popularity.popularity_sources import (
 from services.popularity.progress_tracker import finish, start, update
 from services.popularity import scan_cancellation as _scan_cancellation
 from services.popularity.release_cache_service import (
+    artist_release_cache_is_fresh,
     get_artist_promo_titles,
     get_artist_single_titles,
     populate_missing_release_tracklists,
@@ -264,7 +265,13 @@ def _album_release_identity_incomplete(tracks: list[dict[str, Any]]) -> bool:
 
 
 def _provider_wait_max_seconds() -> float:
-    """Legacy cap for one MusicBrainz pause (kept for config compatibility)."""
+    """How long a scan may wait out a provider outage before it says so.
+
+    ⚠️ This is an ALERT THRESHOLD, not a cap: the scan still waits (the user's
+    rule is that a scan always tries to complete, even if it has to wait), but
+    once the wait passes this many seconds it logs one warning line so a long
+    outage is visible instead of silent. 0 disables the warning.
+    """
     try:
         value = float(
             get_feature("provider_outage_max_wait_seconds", 6 * 3600) or 0
@@ -356,7 +363,9 @@ def _wait_for_musicbrainz(
 
     ``options["_scan_activity"]`` is the scan heartbeat's ``touch``; it is
     called while waiting so the stall watchdog (1800 s quiet) does not cancel
-    a scan that is deliberately waiting on the provider.
+    a scan that is deliberately waiting on the provider. The heartbeat's
+    activity label is switched to "waiting for MusicBrainz …" while waiting
+    (and restored afterwards) so the dashboard shows WHY the scan is quiet.
     """
     if should_stop and should_stop():
         return False
@@ -373,32 +382,73 @@ def _wait_for_musicbrainz(
             except Exception:
                 pass
 
+    _set_activity = (options or {}).get("_scan_set_activity")
+    _get_activity = (options or {}).get("_scan_get_activity")
+    _previous_activity = None
+    if callable(_set_activity):
+        try:
+            if callable(_get_activity):
+                _previous_activity = _get_activity()
+
+            def _waiting_label() -> str:
+                try:
+                    _remaining = max(0.0, float(circuit_remaining_seconds() or 0.0))
+                except Exception:
+                    _remaining = 0.0
+                return (
+                    "waiting for MusicBrainz to recover "
+                    f"({int(_remaining) + 1}s remaining)"
+                )
+
+            _set_activity(_waiting_label)
+        except Exception:
+            _set_activity = None
+
     started = time.monotonic()
     logged_at = -1e9
-    while True:
-        if should_stop and should_stop():
-            return False
-        try:
-            remaining = float(circuit_remaining_seconds() or 0.0)
-        except Exception:
-            remaining = 0.0
-        if remaining <= 0.0:
-            waited = time.monotonic() - started
-            if waited >= 1.0:
+    _wait_cap_warned = False
+    try:
+        _max_wait = float(_provider_wait_max_seconds() or 0.0)
+    except Exception:
+        _max_wait = 0.0
+    try:
+        while True:
+            if should_stop and should_stop():
+                return False
+            try:
+                remaining = float(circuit_remaining_seconds() or 0.0)
+            except Exception:
+                remaining = 0.0
+            if remaining <= 0.0:
+                waited = time.monotonic() - started
+                if waited >= 1.0:
+                    log_unified(
+                        f"[SCAN] MusicBrainz is available again after {int(waited)}s — "
+                        f"continuing '{artist} — {album}'"
+                    )
+                return True
+            _touch()
+            now = time.monotonic()
+            if not _wait_cap_warned and _max_wait > 0 and (now - started) >= _max_wait:
+                _wait_cap_warned = True
                 log_unified(
-                    f"[SCAN] MusicBrainz is available again after {int(waited)}s — "
-                    f"continuing '{artist} — {album}'"
+                    f"[SCAN] MusicBrainz has been unavailable for {int(now - started)}s "
+                    f"— past provider_outage_max_wait_seconds ({int(_max_wait)}s); "
+                    f"still waiting before '{artist} — {album}'"
                 )
-            return True
-        _touch()
-        now = time.monotonic()
-        if (now - logged_at) >= 30.0:
-            logged_at = now
-            log_unified(
-                f"[SCAN] Waiting for MusicBrainz to recover before '{artist} — {album}' "
-                f"(waited {int(now - started)}s, breaker {int(remaining) + 1}s remaining)"
-            )
-        time.sleep(min(1.0, max(0.05, remaining)))
+            if (now - logged_at) >= 30.0:
+                logged_at = now
+                log_unified(
+                    f"[SCAN] Waiting for MusicBrainz to recover before '{artist} — {album}' "
+                    f"(waited {int(now - started)}s, breaker {int(remaining) + 1}s remaining)"
+                )
+            time.sleep(min(1.0, max(0.05, remaining)))
+    finally:
+        if callable(_set_activity):
+            try:
+                _set_activity(_previous_activity)
+            except Exception:
+                pass
 
 
 def _recording_mbid_checked_recently(track: dict[str, Any]) -> bool:
@@ -3093,6 +3143,7 @@ def _execute_track_jobs_safely(
                     album_tracks=_opts.get("album_tracks", []),
                     mb_cached_singles=_opts.get("mb_cached_singles", set()),
                     mb_cached_promos=_opts.get("mb_cached_promos", set()),
+                    mb_singles_cache_complete=_opts.get("mb_singles_cache_complete", False),
                     discogs_cached_singles=_opts.get("discogs_cached_singles", set()),
                     discogs_cached_promos=_opts.get("discogs_cached_promos", set()),
                     prefetched_popularity=_opts.get("prefetched_popularity", {}),
@@ -3493,6 +3544,10 @@ def run_scan(
 
     artist_lf_context_cache: dict[str, dict[str, Any]] = {}
     artist_mb_singles_cache: dict[str, set[str]] = {}
+    #: Whether the artist's MusicBrainz single/EP title list came from a FRESH
+    #: prefetch (a complete answer) — lets single detection skip a per-track
+    #: release-group search for this artist.
+    artist_mb_singles_complete: dict[str, bool] = {}
     artist_mb_promo_cache: dict[str, set[str]] = {}
     artist_discogs_singles_cache: dict[str, set[str]] = {}
     artist_discogs_promo_cache: dict[str, set[str]] = {}
@@ -4103,6 +4158,12 @@ def run_scan(
         options["_scan_activity"] = (
             _scan_heartbeat.touch if _scan_heartbeat is not None else None
         )
+        options["_scan_set_activity"] = (
+            _scan_heartbeat.set_activity if _scan_heartbeat is not None else None
+        )
+        options["_scan_get_activity"] = (
+            _scan_heartbeat.get_activity if _scan_heartbeat is not None else None
+        )
     except Exception:
         pass
 
@@ -4331,6 +4392,14 @@ def run_scan(
             if artist and artist not in artist_mb_singles_cache and not _is_compilation_artist:
                 artist_mb_singles_cache[artist] = _load_mb_single_titles(artist)
             mb_cached_singles = artist_mb_singles_cache.get(artist) or set()
+            if artist and artist not in artist_mb_singles_complete and not _is_compilation_artist:
+                try:
+                    artist_mb_singles_complete[artist] = artist_release_cache_is_fresh(
+                        artist, "musicbrainz"
+                    )
+                except Exception:
+                    artist_mb_singles_complete[artist] = False
+            mb_singles_complete = bool(artist_mb_singles_complete.get(artist, False))
 
             if artist and artist not in artist_mb_promo_cache and not _is_compilation_artist:
                 artist_mb_promo_cache[artist] = _load_mb_promo_titles(artist)
@@ -5089,6 +5158,15 @@ def run_scan(
                         if artist and not _is_compilation_artist:
                             artist_mb_singles_cache[artist] = _load_mb_single_titles(artist)
                             mb_cached_singles = artist_mb_singles_cache.get(artist) or set()
+                            try:
+                                artist_mb_singles_complete[artist] = artist_release_cache_is_fresh(
+                                    artist, "musicbrainz"
+                                )
+                            except Exception:
+                                artist_mb_singles_complete[artist] = False
+                            mb_singles_complete = bool(
+                                artist_mb_singles_complete.get(artist, False)
+                            )
                             artist_mb_promo_cache[artist] = _load_mb_promo_titles(artist)
                             mb_cached_promos = artist_mb_promo_cache.get(artist) or set()
                             artist_discogs_singles_cache[artist] = _load_discogs_single_titles(artist)
@@ -5710,6 +5788,7 @@ def run_scan(
                     _track_options["album_tracks"] = track_dicts
                     _track_options["mb_cached_singles"] = mb_cached_singles
                     _track_options["mb_cached_promos"] = mb_cached_promos
+                    _track_options["mb_singles_cache_complete"] = mb_singles_complete
                     _track_options["discogs_cached_singles"] = discogs_cached_singles
                     _track_options["discogs_cached_promos"] = discogs_cached_promos
                     # ⚠️ The ALBUM-SCOPED dict (see the seeding block above the
@@ -7070,6 +7149,32 @@ def run_scan(
             )
     except Exception as _completion_exc:
         logger.debug("Scan completion event failed", error=str(_completion_exc))
+
+    # ── MusicBrainz lookup accounting (one summary line per scan) ───────────
+    try:
+        from api_clients.musicbrainz_http import lookup_stats_snapshot
+
+        _mb_stats = lookup_stats_snapshot(reset=True)
+        _mb_outcomes = _mb_stats.get("by_outcome") or {}
+        _mb_families = _mb_stats.get("by_endpoint") or {}
+        _mb_top_families = ", ".join(
+            f"{name}={count}"
+            for name, count in sorted(
+                _mb_families.items(), key=lambda kv: kv[1], reverse=True
+            )[:6]
+        )
+        log_unified(
+            "[SCAN] MusicBrainz lookups: "
+            f"total={_mb_stats.get('total', 0)} "
+            f"ok={_mb_outcomes.get('ok', 0)} "
+            f"cache={_mb_outcomes.get('cache', 0) + _mb_outcomes.get('cache_304', 0) + _mb_outcomes.get('cache_breaker', 0)} "
+            f"5xx={_mb_outcomes.get('http_5xx', 0)} "
+            f"dropped={_mb_outcomes.get('dropped_breaker', 0) + _mb_outcomes.get('dropped_recent_failure', 0)} "
+            f"breaker_opens={_mb_stats.get('breaker_opens', 0)} "
+            f"endpoints=[{_mb_top_families}]"
+        )
+    except Exception as _mb_stats_exc:
+        logger.debug("MusicBrainz lookup summary failed", error=str(_mb_stats_exc))
 
     _preserved_ratio = (
         round((_preserved_tracks / tracks_processed) * 100.0, 1)

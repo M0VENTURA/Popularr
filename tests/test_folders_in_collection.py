@@ -87,6 +87,24 @@ def _insert_track(engine, track_id, artist, album, title, file_path,
         )
 
 
+def test_library_index_is_cached_until_invalidated(library_env):
+    from services.downloads import download_folder_service as svc
+
+    _insert_track(library_env, "t1", "Artist", "Album", "Song One", "/music/a.flac")
+    first = svc._library_index()
+    assert os.path.normpath("/music/a.flac") in first["paths"]
+
+    _insert_track(library_env, "t2", "Artist", "Album", "Song Two", "/music/b.flac")
+    cached = svc._library_index()
+    assert os.path.normpath("/music/b.flac") not in cached["paths"], (
+        "the second call within the TTL must reuse the cached index"
+    )
+
+    svc.invalidate_library_index()
+    fresh = svc._library_index()
+    assert os.path.normpath("/music/b.flac") in fresh["paths"]
+
+
 def test_library_index_collects_paths_and_album_titles(library_env):
     from services.downloads import download_folder_service as svc
 

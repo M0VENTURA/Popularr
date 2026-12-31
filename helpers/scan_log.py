@@ -365,6 +365,10 @@ class ScanHeartbeat:
         with self._lock:
             self._activity = activity
 
+    def get_activity(self) -> Callable[[], str | None] | str | None:
+        with self._lock:
+            return self._activity
+
     def touch(self) -> None:
         now = time.monotonic()
         self._last_progress = now

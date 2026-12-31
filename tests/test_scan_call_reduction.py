@@ -3,9 +3,11 @@ writer pass.
 
 1. MusicBrainz answers overload with 503. The shared session retried those three
    times, so one logical call was four HTTP attempts and four read timeouts
-   before the circuit breaker could react. The client now uses the one-retry
-   session: a transient 5xx still gets a second chance, a sustained outage stops
-   after two requests.
+   before the circuit breaker could react. The client then used a one-retry
+   session; that still spent a second rate-limited slot on every 503 (1.5 slots
+   per lookup at the measured ~50 % 503 rate), so the default is now a
+   SINGLE-ATTEMPT session — the breaker (shared + escalating), the recent-failure
+   memo, the queue dispatcher and the scan's wait-then-retry own the retry.
 
 2. The cover detector resolved every track's writers BEFORE the work-first step.
    That step often settles a track from its stored work MBID without consulting
@@ -19,20 +21,26 @@ from __future__ import annotations
 
 
 # ---------------------------------------------------------------------------
-# 1. MusicBrainz uses the one-retry session
+# 1. MusicBrainz uses a single-attempt session
 # ---------------------------------------------------------------------------
 
 
-def test_musicbrainz_default_session_is_the_one_retry_session() -> None:
+def test_musicbrainz_default_session_is_single_attempt() -> None:
     from api_clients import session, timeout_safe_session
     from api_clients.musicbrainz_http import MusicBrainzHttpClient
 
     client = MusicBrainzHttpClient(enabled=True)
 
-    assert client.session is timeout_safe_session
     assert client.session is not session, (
         "MusicBrainz is back on the three-retry shared session — every 503 "
         "costs four requests and four read timeouts again"
+    )
+    assert client.session is not timeout_safe_session, (
+        "the one-retry session spends a second rate-limited slot on every 503; "
+        "the breaker / queue / scan retry now owns that retry"
+    )
+    assert getattr(client.session._transport, "_retries", None) == 0, (
+        "the MusicBrainz transport must make exactly one HTTP attempt per call"
     )
     # A caller-supplied session (tests, tooling) still wins.
     assert MusicBrainzHttpClient(http_session=session).session is session

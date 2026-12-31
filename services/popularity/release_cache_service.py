@@ -226,6 +226,16 @@ def _artist_cache_fresh(artist: str) -> bool:
     return _artist_source_fresh(artist, "musicbrainz")
 
 
+def artist_release_cache_is_fresh(artist: str, source: str = "musicbrainz") -> bool:
+    """Public alias: were this artist's ``source`` release rows prefetched lately?
+
+    Callers use it to trust the cached single/EP title list as the artist's
+    complete MusicBrainz release-group answer (so a per-track release-group
+    search for the same artist can be skipped).
+    """
+    return _artist_source_fresh(str(artist or "").strip(), source)
+
+
 def get_cached_artist_release_rows(artist: str, source: str = "discogs") -> list[dict[str, Any]] | None:
     """Fresh ``artist_release_cache`` rows for the artist, or None.
 

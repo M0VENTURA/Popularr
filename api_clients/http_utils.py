@@ -29,6 +29,16 @@ _GLOBAL_LOCK = threading.Lock()
 _DOMAIN_LOCKS: dict[str, threading.Lock] = {}
 # Tracks the NEXT allowed execution time, not the last call time.
 _DOMAIN_NEXT_ALLOWED: dict[str, float] = {}
+#: Public hosts whose provider clients already reserve every request on the
+#: deployment-wide ``api_rate_limiter`` (see ``_throttle_shared``). The
+#: per-process ``_DOMAIN_NEXT_ALLOWED`` pacer skips them.
+_SHARED_LIMITER_HOSTS = frozenset({
+    "musicbrainz.org",
+    "api.listenbrainz.org",
+    "labs.api.listenbrainz.org",
+    "ws.audioscrobbler.com",
+    "api.discogs.com",
+})
 _MIN_DELAY_SECONDS = 1.05  # Ensures strictly < 1 req/sec per domain
 
 # ---------------------------------------------------------------------------
@@ -429,27 +439,37 @@ class _RetryTransport(httpx.BaseTransport):
                     _throttle_shared(retry_provider)
 
             if not is_internal:
-                with _GLOBAL_LOCK:
-                    if host not in _DOMAIN_LOCKS:
-                        _DOMAIN_LOCKS[host] = threading.Lock()
-                        _DOMAIN_NEXT_ALLOWED[host] = 0.0
-                domain_lock = _DOMAIN_LOCKS[host]
+                host_key = (host or "").lower()
+                # ⭐ HOSTS COVERED BY THE DEPLOYMENT-WIDE LIMITER ARE NOT PACED
+                # AGAIN HERE. The per-process ``_DOMAIN_NEXT_ALLOWED`` pacer adds
+                # a second 1.05 s delay per host per process, but the clients for
+                # MusicBrainz / ListenBrainz / Last.fm / Discogs already reserve
+                # their slot on the shared ``api_rate_limiter`` before the call
+                # (and retry attempts re-reserve via ``_throttle_shared``), so
+                # this was pure added latency and a second, per-process budget.
+                # Other public hosts keep the pacer as their only throttle.
+                if host_key not in _SHARED_LIMITER_HOSTS:
+                    with _GLOBAL_LOCK:
+                        if host not in _DOMAIN_LOCKS:
+                            _DOMAIN_LOCKS[host] = threading.Lock()
+                            _DOMAIN_NEXT_ALLOWED[host] = 0.0
+                    domain_lock = _DOMAIN_LOCKS[host]
 
-                sleep_time = 0.0
-                # Calculate required sleep AND update the next allowed slot INSIDE the lock.
-                with domain_lock:
-                    now = time.monotonic()
-                    next_allowed = _DOMAIN_NEXT_ALLOWED[host]
-                    if now < next_allowed:
-                        sleep_time = next_allowed - now
-                        _DOMAIN_NEXT_ALLOWED[host] = next_allowed + _MIN_DELAY_SECONDS
-                    else:
-                        _DOMAIN_NEXT_ALLOWED[host] = now + _MIN_DELAY_SECONDS
+                    sleep_time = 0.0
+                    # Calculate required sleep AND update the next allowed slot INSIDE the lock.
+                    with domain_lock:
+                        now = time.monotonic()
+                        next_allowed = _DOMAIN_NEXT_ALLOWED[host]
+                        if now < next_allowed:
+                            sleep_time = next_allowed - now
+                            _DOMAIN_NEXT_ALLOWED[host] = next_allowed + _MIN_DELAY_SECONDS
+                        else:
+                            _DOMAIN_NEXT_ALLOWED[host] = now + _MIN_DELAY_SECONDS
 
-                # Sleep OUTSIDE the lock.
-                if sleep_time > 0:
-                    time.sleep(sleep_time)
-                
+                    # Sleep OUTSIDE the lock.
+                    if sleep_time > 0:
+                        time.sleep(sleep_time)
+
                 # Execute the network request OUTSIDE the lock.
                 try:
                     response = self._transport.handle_request(request)

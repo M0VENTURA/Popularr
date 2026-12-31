@@ -414,6 +414,23 @@ def _queue_wait_status(
     return str(row.get("status") or "").strip().lower() or previous or "pending"
 
 
+def _canonical_params(params: dict | None) -> dict:
+    """Params normalised for the queue's duplicate key.
+
+    The order of the ``inc`` tokens is not meaningful to MusicBrainz, so
+    ``inc=a+b`` and ``inc=b+a`` are the same lookup — sort the tokens so
+    ``find_inflight_duplicate`` coalesces them onto one queue row instead of
+    paying a second rate-limited request for the same payload.
+    """
+    canonical = dict(params or {})
+    inc = canonical.get("inc")
+    if isinstance(inc, str) and "+" in inc:
+        canonical["inc"] = "+".join(
+            sorted({part.strip() for part in inc.split("+") if part.strip()})
+        )
+    return canonical
+
+
 def submit_and_wait(
     client,
     endpoint: str,
@@ -454,7 +471,7 @@ def submit_and_wait(
             return client._get_direct(endpoint, params=params, timeout=timeout)
 
     request_id = request_id or uuid.uuid4().hex
-    params_json = json.dumps(params or {}, default=str, sort_keys=True)
+    params_json = json.dumps(_canonical_params(params), default=str, sort_keys=True)
     endpoint_text = str(endpoint or "")
 
     # ⭐ COALESCE identical in-flight lookups onto ONE queue execution.
@@ -470,19 +487,15 @@ def submit_and_wait(
         existing and existing.get("request_id") and existing.get("request_id") != request_id
     )
     if joined_existing:
-        # A foreground caller must not wait behind a BACKGROUND row that is
-        # already running; run directly (the shared rate limiter still applies)
-        # instead of joining a long claim.
+        # ⚠️ JOIN A RUNNING DUPLICATE — EVEN AS A FOREGROUND CALLER.
+        # The row is the SAME endpoint+params lookup, already in flight: running
+        # a second copy directly (the old bypass) paid a second rate-limited
+        # request for the answer this waiter is about to receive. Promote the
+        # shared row instead so it is served at the higher priority.
         try:
-            _existing_status = str(existing.get("status") or "").lower()
             _existing_priority = int(existing.get("priority") or 3)
         except (TypeError, ValueError):
-            _existing_status, _existing_priority = "", 3
-        if priority < _existing_priority and _existing_status == "running":
-            logger.debug(
-                "Foreground MusicBrainz request bypassing a running background row"
-            )
-            return _direct_with_id()
+            _existing_priority = 3
         request_id = str(existing["request_id"])
         owns_request = False
         try:

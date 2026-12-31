@@ -888,12 +888,67 @@ def _cached_mb_release_group_search(query: str, limit: int, mb_client: Any) -> l
         inflight.set()
 
 
+def _match_cached_single_title(
+    title: str,
+    cached_singles: set[str] | None,
+    cached_promos: set[str] | None = None,
+) -> dict[str, Any] | None:
+    """Match a track title against the artist's pre-fetched MusicBrainz single titles.
+
+    Mirrors the release-group search-result comparison — edition-annotation
+    compatible, exact or fuzzy >= 0.85 — without paying a per-track
+    ``arid:… AND releasegroup:"title"`` MusicBrainz search. The titles come from
+    the artist prefetch (``release_cache_service``), a lowercased set.
+    Returns the match metadata (``match_quality`` / ``is_promo``) or None.
+    """
+    if not cached_singles:
+        return None
+    cleaned = strip_featured_guest_suffix(
+        strip_remaster_qualifier(strip_single_release_suffix(title) or title)
+    )
+    target = normalize_title_for_lookup(cleaned)
+    if not target:
+        return None
+    promo_keys = {single_match_key(t) for t in (cached_promos or set())}
+    best_title: str | None = None
+    best_quality: str | None = None
+    for candidate in cached_singles:
+        cand = str(candidate or "").strip()
+        if not cand:
+            continue
+        if not edition_annotations_compatible(title, cand):
+            continue
+        norm = normalize_title_for_lookup(
+            strip_single_release_suffix(cand) or cand
+        )
+        if not norm:
+            continue
+        if norm == target:
+            best_title, best_quality = cand, "exact"
+            break
+        if _HAVE_RAPIDFUZZ:
+            match = (_fuzz.token_set_ratio(norm, target) / 100.0) >= 0.85
+        else:
+            from difflib import SequenceMatcher as _SM
+
+            match = _SM(None, norm, target).ratio() >= 0.85
+        if match and best_quality != "exact":
+            best_title, best_quality = cand, "fuzzy"
+    if best_quality is None:
+        return None
+    metadata: dict[str, Any] = {"match_quality": best_quality}
+    if best_title is not None and promo_keys and single_match_key(best_title) in promo_keys:
+        metadata["is_promo"] = True
+    return metadata
+
+
 def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
                         album_track_count: int | None, mb_client: Any = None,
                         mb_cached_singles: set[str] | None = None,
                         mb_cached_promos: set[str] | None = None,
                         recording_mbid: str | None = None,
-                        duration: float | None = None) -> dict[str, Any]:
+                        duration: float | None = None,
+                        mb_cache_complete: bool = False) -> dict[str, Any]:
                         
     if mb_cached_singles:
         normalized = single_match_key(title)
@@ -906,6 +961,14 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
                 metadata["is_promo"] = True
             return {"source": "musicbrainz", "matched": True, "confidence": 0.9,
                     "metadata": metadata, "cached": True}
+        # ⭐ The prefetched artist single list is a superset of what a per-track
+        # release-group search could answer: try a local fuzzy match first.
+        _cached_match = _match_cached_single_title(
+            title, mb_cached_singles, mb_cached_promos
+        )
+        if _cached_match is not None:
+            return {"source": "musicbrainz", "matched": True, "confidence": 0.9,
+                    "metadata": _cached_match, "cached": True}
     try:
         if mb_client is None:
             from services.enrichment.musicbrainz_service import get_shared_mb_client
@@ -960,10 +1023,15 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
                     error=str(exc),
                 )
 
+        _recording_releases_checked = False
         if recording_mbid and not matched and _within_budget():
             try:
                 _rec = mb_client.get_recording(recording_mbid)
                 if _rec:
+                    # The recording's own releases were inspected below — the
+                    # ISRC lookup in ``detect_single_for_track`` would return
+                    # this same recording and the same releases.
+                    _recording_releases_checked = True
                     _rec_title = str(_rec.get("title") or "")
                     _norm_rec = normalize_title_for_lookup(
                         strip_single_release_suffix(_rec_title) or _rec_title
@@ -1004,8 +1072,18 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
             except Exception as exc:
                 logger.debug("Recording release-group single check failed", recording_mbid=recording_mbid, error=str(exc))
                 
-        _artist_scoped_search_done = False
-        if artist_mbid and hasattr(mb_client, "search_release_groups") and _within_budget() and not matched:
+        # ⭐ WHEN THE ARTIST'S MB SINGLE LIST WAS PREFETCHED FRESH
+        # (``mb_cache_complete``), the per-track release-group search and the
+        # artist-wide single/EP searches can only repeat those same groups —
+        # the local match above already checked them. Skip the searches.
+        _artist_scoped_search_done = bool(mb_cache_complete)
+        if (
+            artist_mbid
+            and hasattr(mb_client, "search_release_groups")
+            and _within_budget()
+            and not matched
+            and not _artist_scoped_search_done
+        ):
             try:
                 from difflib import SequenceMatcher as _SM
                 target = normalize_title_for_lookup(clean_title)
@@ -1098,6 +1176,8 @@ def _detect_musicbrainz(title: str, artist: str, artist_mbid: str | None,
         metadata: dict[str, Any] = {}
         if recording_mbid:
             metadata["recording_mbid"] = recording_mbid
+        if _recording_releases_checked:
+            metadata["recording_releases_checked"] = True
         if release_date:
             metadata["release_date"] = release_date
         if matched and match_quality:
@@ -1395,6 +1475,7 @@ def detect_single_for_track(
     persist_result: bool = True,
     mb_cached_singles: set[str] | None = None,
     mb_cached_promos: set[str] | None = None,
+    mb_singles_cache_complete: bool = False,
     discogs_cached_singles: set[str] | None = None,
     discogs_cached_promos: set[str] | None = None,
     artist_mbid: str | None = None,
@@ -1591,7 +1672,8 @@ def detect_single_for_track(
                                  mb_cached_singles=mb_cached_singles,
                                  mb_cached_promos=mb_cached_promos,
                                  recording_mbid=recording_mbid,
-                                 duration=duration)
+                                 duration=duration,
+                                 mb_cache_complete=mb_singles_cache_complete)
         sources.append(mr)
         if mr["matched"]:
             musicbrainz_confirmed = True
@@ -1671,7 +1753,18 @@ def detect_single_for_track(
             reasons.append("release_date_match")
 
     isrc_single_confirmed = False
-    if isrc and not _discogs_full_confidence:
+    # Skip the per-track ISRC lookup when the recording's own releases were
+    # already inspected by ``_detect_musicbrainz`` (same recording, same
+    # releases, same answer) or when MusicBrainz already confirmed the single.
+    _mb_releases_checked = bool(
+        ((mr.get("metadata") or {}).get("recording_releases_checked"))
+    )
+    if (
+        isrc
+        and not _discogs_full_confidence
+        and not musicbrainz_confirmed
+        and not _mb_releases_checked
+    ):
         try:
             if mb_client is None:
                 from api_clients.musicbrainz_http import MusicBrainzHttpClient
