@@ -34,11 +34,34 @@ class TestUnifiedLogAllowlist:
             ("services.popularity.stages.album_stage", "Album stars posted"),
             ("services.popularity.stages.finalise_stage", "Album finalisation complete"),
             ("services.popularity.rating_v2.service", "[RATING_V2] Stars written 1,200/1,300"),
+            ("services.scanning.scan_session_service", "Scan session claimed scan_type='full_scan'"),
             ("services.scanning.pipeline", "Artist scan started"),
             ("services.metadata.album_tag_sync_service", "Album file tags synced"),
             ("services.enrichment.cover_detector_impl", "Starting cover detection"),
         ]:
             assert f.filter(_record(name, msg)) is True, name
+
+    def test_startup_milestones_are_kept(self):
+        f = lc.UnifiedLogFilter()
+        for name, msg in [
+            ("helpers.app_bootstrap", "All application blueprints successfully registered total=27"),
+            ("helpers.test_site_mode", "UI active — serving the rebuilt tree"),
+            ("helpers.leader_lock", "[LEADER] this process owns the background workers"),
+            ("helpers.task_manager", "[RETRY_SCHEDULER] Auto-start on boot: ENABLED"),
+            ("app", "Another worker is the leader. Running in web-only mode."),
+            ("services.scheduler.scheduler_service", "Queue processor is managed externally — scheduler queue job disabled"),
+        ]:
+            assert f.filter(_record(name, msg)) is True, (name, msg)
+
+    def test_startup_allowlist_does_not_admit_recurring_worker_noise(self):
+        f = lc.UnifiedLogFilter()
+        for name, msg in [
+            ("helpers.task_manager", "retry scheduler tick complete"),
+            ("services.scheduler.scheduler_service", "Transient DB error in jobstore attempt=1"),
+            ("services.scheduler.scheduler_service", "Drained the Navidrome rating push queue pushed=2"),
+            ("helpers.app_bootstrap", "Reloaded one blueprint after a retry"),
+        ]:
+            assert f.filter(_record(name, msg)) is False, (name, msg)
 
     def test_low_value_scan_internals_are_dropped(self):
         f = lc.UnifiedLogFilter()
@@ -55,11 +78,6 @@ class TestUnifiedLogAllowlist:
     def test_non_scan_namespaces_are_dropped(self):
         f = lc.UnifiedLogFilter()
         for name, msg in [
-            ("helpers.app_bootstrap", "All application blueprints successfully registered"),
-            ("helpers.test_site_mode", "UI active"),
-            ("helpers.leader_lock", "[LEADER] this process owns the background workers"),
-            ("helpers.task_manager", "[RETRY_SCHEDULER] Auto-start on boot"),
-            ("services.scheduler.scheduler_service", "Queue processor is managed externally"),
             ("services.catalogue_mutation_lock", "catalogue mutation lock held"),
             ("api_clients.musicbrainz_http", "GET release returned 200"),
             ("services.playlists.playlist_service", "Cover set for playlist"),

@@ -96,6 +96,7 @@ _UNIFIED_SCAN_LOGGER_PREFIXES: tuple[str, ...] = (
     "services.popularity.stages.finalise_stage",
     "services.popularity.rating_v2",
     "services.scanning.scan_state",
+    "services.scanning.scan_session_service",
     "services.scanning.scan_concurrency",
     "services.scanning.pipeline",
     "services.scanning.pipelines.popularity_pipeline",
@@ -108,6 +109,21 @@ _UNIFIED_SCAN_LOGGER_PREFIXES: tuple[str, ...] = (
     "services.metadata.tag_write_queue",
     "services.enrichment.genre_aggregation_service",
     "services.enrichment.cover_detector_impl",
+)
+
+#: Startup milestones are the one exception to the non-scan logger allowlist:
+#: operators use the Scanner tab to confirm a restart happened and which
+#: process became leader. Match narrow message fragments so recurring scheduler
+#: or task chatter still stays out of the scan narrative.
+_UNIFIED_STARTUP_LINES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("helpers.app_bootstrap", ("All application blueprints successfully registered",)),
+    ("helpers.test_site_mode", ("UI active",)),
+    ("helpers.leader_lock", ("[LEADER]",)),
+    ("helpers.task_manager", ("[RETRY_SCHEDULER] Auto-start on boot",)),
+    ("app", ("Another worker is the leader",)),
+    ("services.scheduler.scheduler_service", (
+        "Queue processor is managed externally",
+    )),
 )
 
 #: Even inside a scan-ish namespace, import/queue/playlist noise belongs in
@@ -141,15 +157,22 @@ class UnifiedLogFilter(logging.Filter):
 
     def _is_scan_narrative(self, record: logging.LogRecord) -> bool:
         name = str(getattr(record, "name", "") or "")
-        if not any(
-            name == prefix or name.startswith(prefix + ".")
-            for prefix in _UNIFIED_SCAN_LOGGER_PREFIXES
-        ):
-            return False
         try:
             message = str(record.getMessage() or "").lstrip()
         except Exception:
             message = ""
+        allowed = any(
+            name == prefix or name.startswith(prefix + ".")
+            for prefix in _UNIFIED_SCAN_LOGGER_PREFIXES
+        )
+        if not allowed:
+            allowed = any(
+                (name == prefix or name.startswith(prefix + "."))
+                and any(fragment in message for fragment in fragments)
+                for prefix, fragments in _UNIFIED_STARTUP_LINES
+            )
+        if not allowed:
+            return False
         return not any(
             message.startswith(blocked)
             for blocked in _UNIFIED_EXCLUDED_MESSAGE_PREFIXES

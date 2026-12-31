@@ -755,6 +755,45 @@ class TestSyncRemoteBeforeImport:
         assert client.trigger_calls == 0
         assert any("quick-selective watcher scan" in m for m in logs)
 
+        assert pipe.sync_remote_navidrome_before_import(
+            client, checkpoint_file="x", use_dirty_state=True, force=True,
+        ) is False
+        assert client.trigger_calls == 0, (
+            "Force must not bypass an active quick-selective watcher scan"
+        )
+
+    def test_an_unavailable_scan_status_defers_without_forcing_a_scan(
+        self, logs, monkeypatch,
+    ):
+        from services.scanning.pipelines import navidrome_pipeline as pipe
+        import services.scanning.reconciliation as rec
+        import services.scanning.navidrome_rescan_service as rescan
+        import services.scanning.scan_state as scan_state
+
+        class _UnavailableClient:
+            def __init__(self):
+                self.trigger_calls = 0
+
+            def get_scan_status(self):
+                return {"success": False, "timeout": True, "error": "timed out"}
+
+            def trigger_and_wait_for_scan(self, **kwargs):
+                self.trigger_calls += 1
+                return True
+
+        monkeypatch.setattr(rec, "has_dirty_navidrome_metadata", lambda: False)
+        monkeypatch.setattr(rec, "latest_local_tag_write_epoch", lambda: None)
+        monkeypatch.setattr(rescan, "is_rescan_required", lambda: False)
+        monkeypatch.setattr(rescan, "consume_rescan_required", lambda: None)
+        monkeypatch.setattr(scan_state, "load_scan_checkpoint", lambda path: {})
+
+        client = _UnavailableClient()
+        assert pipe.sync_remote_navidrome_before_import(
+            client, checkpoint_file="x", use_dirty_state=True,
+        ) is False
+        assert client.trigger_calls == 0
+        assert any("scan status unavailable" in m for m in logs)
+
     def test_a_clean_state_still_scans_when_the_last_scan_predates_the_write(
         self, logs, monkeypatch,
     ):

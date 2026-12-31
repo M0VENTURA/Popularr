@@ -58,6 +58,23 @@ class TestScanResultLinesVisible:
         line = "🔗 Navidrome: synced 3 rating(s) for 'Muse'"
         assert _kept(line)
 
+    def test_server_restart_banner_visible(self):
+        line = (
+            "2026-12-31 11:25:12 [ERROR] [popularr.restart] "
+            "============================== SERVER RESTART — WebUI — 2026-12-31 11:25:12 "
+            "=============================="
+        )
+        assert _kept(line)
+
+    def test_startup_milestones_visible(self):
+        for line in (
+            "[helpers.app_bootstrap] All application blueprints successfully registered total=27",
+            "[helpers.test_site_mode] UI active — serving the rebuilt tree",
+            "[helpers.leader_lock] [LEADER] this process owns the background workers lock",
+            "[app] Another worker is the leader. Running in web-only mode.",
+        ):
+            assert _kept(line), line
+
     def test_frozen_track_result_line(self):
         line = "[TRACK_RESULT] 'Hysteria' -> Final: 85.0 (frozen, SP: 70.0 | LF: 80.0 | LB: 90.0)"
         assert _kept(line)

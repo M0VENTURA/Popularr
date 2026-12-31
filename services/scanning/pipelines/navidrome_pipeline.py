@@ -361,9 +361,21 @@ def sync_remote_navidrome_before_import(
     grace_seconds = (
         SCAN_FRESHNESS_GRACE_SECONDS if use_dirty_state and not force else 0.0
     )
-    if use_dirty_state and not force and hasattr(nav_client, "get_scan_status"):
+    if hasattr(nav_client, "get_scan_status"):
         try:
             status_now = nav_client.get_scan_status()
+            if isinstance(status_now, dict) and status_now.get("success") is False:
+                logger.info(
+                    "Navidrome scan status unavailable — deferring import "
+                    "without forcing another scan",
+                    error=status_now.get("error"),
+                    timeout=status_now.get("timeout"),
+                )
+                log_unified(
+                    "Navidrome Import - Navidrome scan status unavailable; "
+                    "deferring without forcing another scan"
+                )
+                return False
             if (
                 isinstance(status_now, dict)
                 and status_now.get("scanning")
@@ -381,10 +393,14 @@ def sync_remote_navidrome_before_import(
                     "is in progress; deferring without forcing another scan"
                 )
                 return False
-            if _recent_scan_is_current(
-                status_now,
-                latest_write_epoch,
-                grace_seconds=grace_seconds,
+            if (
+                use_dirty_state
+                and not force
+                and _recent_scan_is_current(
+                    status_now,
+                    latest_write_epoch,
+                    grace_seconds=grace_seconds,
+                )
             ):
                 try:
                     from services.scanning.navidrome_rescan_service import (

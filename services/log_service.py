@@ -458,6 +458,9 @@ def _scan_activity_filter() -> re.Pattern:
         r'Scan stopped|single detection|Singles Detection|SCAN RESULTS|'
         r'SINGLE CONF|Distribution:|Navidrome: synced|star ratings|★|'
         r'Processing:|\[MB\]|\[COVER_DETECT\]|\[ALBUM_NAME\]|\[ALBUM_TAG_SYNC\]|'
+        r'SERVER RESTART|\[STARTUP\]|'
+        r'helpers\.app_bootstrap|helpers\.test_site_mode|helpers\.leader_lock|'
+        r'Another worker is the leader|Queue processor is managed externally|'
         r'\[services\.|\[helpers\.|\[api_clients\.',
         re.I,
     )
