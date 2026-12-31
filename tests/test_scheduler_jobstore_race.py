@@ -128,6 +128,7 @@ class TestStoreAwareRegistration:
         "jobs": {
             "navidrome_import": {"enabled": False},
             "playlist_maintenance": {"enabled": False},
+            "playlist_index_flush": {"enabled": False},
             "rating_push_drain": {"enabled": False},
             "cover_retry_drain": {"enabled": False},
             "musicbrainz_retry_drain": {"enabled": False},

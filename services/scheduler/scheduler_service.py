@@ -381,6 +381,7 @@ _JOB_LOCK_KEY_MAP = {
     "library_sync": "popularr_scheduler_library_sync",
     "popularity_scan": "popularr_scheduler_popularity_scan",
     "playlist_maintenance": "popularr_scheduler_playlist_maintenance",
+    "playlist_index_flush": "popularr_scheduler_playlist_index_flush",
     "navidrome_import": "popularr_scheduler_navidrome_import",
     "download_queue_processor": "popularr_scheduler_download_queue",
     "queue_processor_watchdog": "popularr_scheduler_queue_watchdog",
@@ -855,6 +856,24 @@ def _register_default_jobs(
             )
         except Exception as exc:
             logger.warning("APScheduler failed to register playlist_maintenance", error=str(exc))
+
+    # ── Playlist index deferred retry ──────────────────────────────────────
+    flush_interval = _interval("playlist_index_flush", "interval_minutes", 5)
+    if flush_interval <= 0 or not _enabled("playlist_index_flush", None, True):
+        _remove_job("playlist_index_flush")
+    else:
+        try:
+            _put(
+                "playlist_index_flush", "Flush deferred playlist-index sync",
+                IntervalTrigger(minutes=flush_interval),
+                func=_run_playlist_index_flush_job,
+                max_instances=1,
+                coalesce=True,
+            )
+        except Exception as exc:
+            logger.warning(
+                "APScheduler failed to register playlist_index_flush", error=str(exc)
+            )
 
     # ── Navidrome import (keep the database current) ──
     #
@@ -1379,6 +1398,40 @@ def _run_upcoming_musicbrainz_job() -> None:
             return
         from services.upcoming_releases.musicbrainz_fetcher_service import fetch_musicbrainz_upcoming_releases
         fetch_musicbrainz_upcoming_releases()
+
+
+def _run_playlist_index_flush_job() -> None:
+    """Retry a deferred playlist-index sync once V2/Navidrome work is clear."""
+    with _job_tick_lock("playlist_index_flush") as _acquired:
+        if not _acquired:
+            logger.debug(
+                "Skipping playlist_index_flush tick — another worker holds the lock"
+            )
+            return
+        try:
+            from services.playlists.playlist_index_service import (
+                playlist_index_sync_pending,
+            )
+
+            if not playlist_index_sync_pending():
+                return
+            from services.popularity.stages.finalise_stage import refresh_playlist_index
+
+            stats = refresh_playlist_index() or {}
+            if stats.get("deferred"):
+                logger.info(
+                    "Playlist index flush still deferred",
+                    reason=stats.get("deferred_reason"),
+                )
+            else:
+                logger.info(
+                    "Deferred playlist-index sync completed",
+                    changed=stats.get("changed", 0),
+                    entries=stats.get("entries", 0),
+                    errors=stats.get("errors", 0),
+                )
+        except Exception as exc:
+            logger.warning("playlist_index_flush tick failed", error=str(exc))
 
 
 def _run_playlist_maintenance_job() -> None:

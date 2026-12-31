@@ -33,7 +33,9 @@ caller passes the list; tests pass fakes.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
@@ -48,6 +50,86 @@ _SOURCE_NAVIDROME = "navidrome"
 #: ``db.engine._build_connect_args``). Kept here only for the message that tells
 #: the operator how long the competing writer held the index lock.
 _LOCK_TIMEOUT_SECONDS = 15
+_PENDING_FILE_NAME = "playlist_index_sync_pending.json"
+
+
+def _pending_path() -> str:
+    from helpers.config_helpers import get_state_directory
+
+    return os.path.join(get_state_directory(), _PENDING_FILE_NAME)
+
+
+def mark_playlist_index_sync_pending(reason: str) -> None:
+    try:
+        path = _pending_path()
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        payload = {
+            "pending": True,
+            "reason": str(reason or ""),
+            "updated_at": time.time(),
+        }
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, sort_keys=True)
+        os.replace(tmp, path)
+    except Exception as exc:
+        _logger().debug("Playlist index: could not persist pending marker: %s", exc)
+
+
+def playlist_index_sync_pending() -> dict[str, Any] | None:
+    try:
+        with open(_pending_path(), encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if isinstance(payload, dict) and payload.get("pending"):
+            return payload
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        _logger().debug("Playlist index: pending marker unreadable: %s", exc)
+    return None
+
+
+def clear_playlist_index_sync_pending() -> None:
+    try:
+        os.remove(_pending_path())
+    except FileNotFoundError:
+        pass
+    except Exception as exc:
+        _logger().debug("Playlist index: could not clear pending marker: %s", exc)
+
+
+def playlist_index_sync_block_reason(clients: list[Any] | None) -> str:
+    """Why an index sync must wait (Rating V2 or a Navidrome scan is running)."""
+    try:
+        from services.popularity.rating_v2.jobs import is_rating_v2_running
+
+        if is_rating_v2_running():
+            return "Rating V2 preview/apply is running"
+    except Exception:
+        pass
+    unavailable = ""
+    for client in clients or []:
+        getter = getattr(client, "get_scan_status", None)
+        if not callable(getter):
+            continue
+        try:
+            try:
+                status = getter(timeout=5)
+            except TypeError:
+                status = getter()
+        except Exception as exc:
+            unavailable = (
+                unavailable
+                or f"Navidrome scan status unavailable ({type(exc).__name__})"
+            )
+            continue
+        if not isinstance(status, dict):
+            continue
+        if status.get("scanning"):
+            return "Navidrome scan in progress"
+        if status.get("success") is False:
+            unavailable = unavailable or "Navidrome scan status unavailable"
+    return unavailable
 
 
 def _logger():
@@ -624,11 +706,28 @@ def sync_playlist_index(clients: list[Any] | None = None) -> dict[str, int]:
         "pruned": 0,
         "unresolved": 0,
         "errors": 0,
+        "deferred": 0,
+        "deferred_reason": "",
         #: Why the write phase stopped early, when it did (see the lock-timeout
         #: branch below). Empty means every playlist was attempted.
         "error_reason": "",
     }
     clients = list(clients or [])
+
+    block_reason = playlist_index_sync_block_reason(clients)
+    if block_reason:
+        mark_playlist_index_sync_pending(block_reason)
+        stats["deferred"] = 1
+        stats["deferred_reason"] = block_reason
+        _logger().info(
+            "Playlist index: sync deferred — %s (existing index left intact)",
+            block_reason,
+        )
+        log_unified(
+            f"🎧 Playlists: index sync deferred — {block_reason}; "
+            "it will retry after it finishes"
+        )
+        return stats
 
     try:
         entries, errors, listings = _enumerate(clients)
@@ -843,6 +942,8 @@ def sync_playlist_index(clients: list[Any] | None = None) -> dict[str, int]:
             stats["unresolved"],
         )
 
+    if not stats["error_reason"]:
+        clear_playlist_index_sync_pending()
     return stats
 
 
