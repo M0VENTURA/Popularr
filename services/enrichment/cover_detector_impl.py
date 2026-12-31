@@ -2053,7 +2053,7 @@ class CoverDetector:
             )
             return []
 
-        logger.info(
+        logger.debug(
             "Starting cover detection",
             album=album,
             artist=artist,
@@ -2256,12 +2256,12 @@ class CoverDetector:
         _settled = len(seen_track_ids)
         if _to_check:
             log_unified(
-                f"[COVER_DETECT] Checking {len(_to_check)} track(s) for "
+                f"[COVER_DETECT] 🎨 Checking {len(_to_check)} track(s) for "
                 f"'{artist} - {album}' ({_settled} already settled)"
             )
         else:
             log_unified(
-                f"[COVER_DETECT] All {len(tracks)} track(s) already settled for "
+                f"[COVER_DETECT] ✅ All {len(tracks)} track(s) already settled for "
                 f"'{artist} - {album}' — nothing to check"
             )
 
@@ -3005,7 +3005,8 @@ class CoverDetector:
         if getattr(self, "_pass_breaker_deferred", False):
             self.last_pass_counts["deferred"] = True
         log_unified(
-            f"[COVER_DETECT] {artist} - {album}: {_cover_total} cover(s) "
+            f"[COVER_DETECT] ✅ Cover check complete — {artist} - {album}: "
+            f"{_cover_total} cover(s) "
             f"(new={len(cover_results)}) | "
             f"checked={_checked}, settled-verdict={len(_fresh_skipped)}, "
             f"already-confirmed={_already_confirmed}"

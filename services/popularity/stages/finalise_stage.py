@@ -11144,7 +11144,7 @@ def _sync_isrc_popularity() -> tuple[int, list[dict[str, str]]]:
 def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> None:
     """Finalise the scan: assign star ratings, sync to Navidrome, create playlists, log summary."""
     track_count = len(results) if results else 0
-    log_unified(f"[FINALISE_STAGE] Finalising scan — {track_count} tracks processed")
+    log_unified(f"[FINALISE_STAGE] 🏁 Finalising star ratings — {track_count} tracks processed")
 
     # ── Rating Engine V2 ────────────────────────────────────────────────
     # Run ONE whole-library V2 pass at the scan boundary. It needs the whole
@@ -11191,9 +11191,9 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
             except Exception:
                 _v2_deferred_to_scan_end = False
             log_unified(
-                "[FINALISE_STAGE] Rating engine: V2 — V1 rating passes disabled"
+                "[FINALISE_STAGE] ⭐ Rating engine: V2"
                 + (
-                    " (whole-library apply deferred to scan end)"
+                    " — whole-library apply deferred to scan end"
                     if _v2_deferred_to_scan_end
                     else ""
                 )
@@ -11218,8 +11218,7 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
             )
 
             log_unified(
-                "[FINALISE_STAGE] Rating V2: Various Artists compilations are "
-                "finalised per album — skipping the artist-boundary reconcile"
+                "[FINALISE_STAGE] ⭐ Compilation album — finalising ratings per album"
             )
             _sr_cfg = get_star_resync_config()
             _apply_cfg = _v2_cfg.get("apply") or {}
@@ -11618,7 +11617,7 @@ def finalise_scan(*, results: list[dict[str, Any]], options: dict[str, Any]) -> 
                 artist=artist,
                 **{key: round(value, 3) for key, value in _artist_timings.items()},
             )
-            log_unified(
+            log_scan_detail(
                 f"[FINALISE_TIMING] artist='{artist}' "
                 f"ratings={_artist_timings.get('ratings', 0.0):.2f}s "
                 f"persistence={_artist_timings.get('persistence', 0.0):.2f}s "

@@ -113,7 +113,7 @@
     if (/event=track\.(?:started|checked|preserved)|\[SCAN\] Checking:|\[SCAN\] Preserved /i.test(text)) {
       return 'track';
     }
-    if (/event=scan\.started|Starting scan:|ARTIST SCAN STARTED|\[POPULARITY\] Scan mode:|Worker starting/i.test(text)) {
+    if (/event=scan\.started|Starting scan:|Starting popularity scan|ARTIST SCAN STARTED|\[POPULARITY\] Scan mode:|Worker starting/i.test(text)) {
       return 'start';
     }
     if (/event=scan\.completed|\[FULL_SCAN\] Finished|Finished:|Playlist refresh complete/i.test(text)) {
@@ -128,7 +128,7 @@
     if (/event=album\.started|\[SCAN\] \[\d+\/\d+\].*tracks|\[SCAN\] (?:Saving results|Results saved)/i.test(text)) {
       return 'album';
     }
-    if (/\[FINALISE_TIMING\]|\[RATING_V2\]|\[FULL_SCAN\]|\[POPULARITY\]/.test(text)) {
+    if (/\[FINALISE_TIMING\]|\[FINALISE_STAGE\]|\[RATING_V2\]|\[FULL_SCAN\]|\[POPULARITY\]|\[POPULARITY_PIPELINE\]|\[COVER_DETECT\]/.test(text)) {
       return 'detail';
     }
     return '';

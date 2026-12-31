@@ -70,6 +70,7 @@ def log_event(
     *,
     level: str = _INFO,
     debug: bool = False,
+    include_context: bool = True,
     **context: Any,
 ) -> None:
     """Emit one stable scan event, fail-safe.
@@ -77,6 +78,8 @@ def log_event(
     ``debug=True`` routes to ``log_scan_detail`` (DEBUG only). INFO/WARN/ERROR
     lines go to the unified log with a bracketed severity prefix; the event name
     and context ride at the end so the file stays greppable and readable.
+    Lifecycle events can pass ``include_context=False`` to keep the user-facing
+    scan narrative concise while retaining the event identifier.
     """
     try:
         from helpers.logging_config import (
@@ -92,7 +95,13 @@ def log_event(
             prefix += " [WARN]"
         elif level == _ERROR:
             prefix += " [ERROR]"
-        line = f"{prefix} {message}{_context_suffix(event, context)}"
+        if include_context:
+            suffix = _context_suffix(event, context)
+        elif event:
+            suffix = f" (event={event})"
+        else:
+            suffix = ""
+        line = f"{prefix} {message}{suffix}"
         if debug:
             log_scan_detail(line)
         elif level == _INFO:
@@ -125,10 +134,19 @@ def scan_started(
     scan_id: str,
     force: bool = False,
 ) -> None:
+    mode_label = str(mode or "Scan").strip()
+    scope_text = str(scope or "library").strip()
+    details: list[str] = []
+    if int(albums or 0):
+        details.append(f"{int(albums or 0)} album(s)")
+    if int(tracks or 0):
+        details.append(f"{int(tracks or 0)} track(s)")
+    detail_text = f" · {' · '.join(details)}" if details else ""
     log_event(
         "scan.started",
-        f"Starting scan: {scope or 'library'}",
-        mode=mode,
+        f"🎵 Starting {mode_label}: {scope_text}{detail_text}",
+        include_context=False,
+        mode=mode_label,
         albums=int(albums or 0),
         tracks=int(tracks or 0),
         scan_id=scan_id,
@@ -144,9 +162,18 @@ def album_started(
     tracks: int,
     artist: str = "",
 ) -> None:
+    artist_text = str(artist or "").strip()
+    album_text = str(album or "").strip()
+    if artist_text and not album_text:
+        label = artist_text
+    elif artist_text and artist_text.casefold() not in album_text.casefold():
+        label = f"{artist_text} — {album_text}"
+    else:
+        label = album_text
     log_event(
         "album.started",
-        f"[{int(index or 0)}/{int(total or 0)}] {album} · {int(tracks or 0)} tracks",
+        f"🎵 [{int(index or 0)}/{int(total or 0)}] {label} · {int(tracks or 0)} tracks",
+        include_context=False,
         artist=artist or None,
     )
 
@@ -162,9 +189,12 @@ def track_started(
     cfg = config or _logging_config()
     if not cfg["progress"]["show_track_starts"]:
         return
+    artist_text = str(artist or "").strip()
+    suffix = f" — {artist_text}" if artist_text else ""
     log_event(
         "track.started",
-        f"Checking: {title}",
+        f"Checking: {title}{suffix}",
+        include_context=False,
         artist=artist or None,
         album=album or None,
         track_id=track_id or None,
@@ -190,6 +220,7 @@ def track_checked(
         log_event(
             "track.preserved" if preserved else "track.checked",
             f"{verb} {int(index or 0)}/{int(total or 0)}: {title}{suffix}",
+            include_context=False,
             track_id=track_id or None,
         )
     # Provisional values are DEBUG only — they are pre-reconciliation.
@@ -811,7 +842,20 @@ def album_final_results(
 
         lines: list[str] = []
         if cfg["show_final_ratings"] and show_ratings:
-            lines = ["", f"Final results: {album}", ""]
+            star_counts: dict[int, int] = {}
+            for row in ordered:
+                stars = int(row.get("stars") or 0)
+                star_counts[stars] = star_counts.get(stars, 0) + 1
+            distribution = " | ".join(
+                f"{stars}★: {star_counts.get(stars, 0)}"
+                for stars in (5, 4, 3, 2, 1)
+            )
+            lines = [
+                "",
+                f"Final results: {album}",
+                f"Distribution: {distribution}",
+                "",
+            ]
             for row in ordered:
                 title = str(row.get("title") or "?")
                 stars = int(row.get("stars") or 0)
@@ -834,7 +878,8 @@ def album_final_results(
             _emit_lines(lines)
             log_event(
                 "album.final_results",
-                f"Final results emitted for {album} ({len(ordered)} tracks)",
+                f"⭐ Star ratings finalised for {album} — {len(ordered)} tracks",
+                include_context=False,
                 tracks=len(ordered),
             )
 

@@ -107,9 +107,9 @@ def _reload_config_before_scan() -> None:
 
 
 def _log_scan_config() -> None:
-    """Emit every applied scan setting to the unified log at scan start."""
+    """Emit every applied scan setting to the debug scan log at scan start."""
     try:
-        from helpers.logging_config import log_unified
+        from helpers.logging_config import log_scan_detail
         from helpers.config_helpers import get_config, get_genre_weights
 
         cfg = get_config() or {}
@@ -137,7 +137,7 @@ def _log_scan_config() -> None:
         z = get_zscore_thresholds(cfg)
         org_score, org_listeners = get_single_organic_floor(cfg)
         lf, lb, age = resolve_weights(cfg)
-        log_unified(
+        log_scan_detail(
             f"📋 SCAN CONFIG — single_detection ({_src(sd)}): "
             f"z_hi={z['high']:g} z_med={z['medium']:g} gap={z['standout_gap_z']:g} | "
             f"artist_top={float(sd.get('artist_top_percentile') or 0.10):g} "
@@ -160,7 +160,7 @@ def _log_scan_config() -> None:
             _caps = _v2.get("upper_tier_limits") or {}
             _live = _v2.get("live") or {}
             _apply = _v2.get("apply") or {}
-            log_unified(
+            log_scan_detail(
                 "📋 SCAN CONFIG — rating V2: "
                 f"5★>={float(_curve.get('star_5_candidate') or 0):g} "
                 f"4★>={float(_curve.get('star_4_candidate') or 0):g} "
@@ -189,7 +189,7 @@ def _log_scan_config() -> None:
             f"max{r['max_5star_slots']})"
             for era, r in era_rules.items()
         )
-        log_unified(
+        log_scan_detail(
             f"📋 SCAN CONFIG — star tiers: 5★(album_z={th['star5_album_z']:g}, "
             f"artist_z={th['star5_artist_z']:g}) 4★(album_z={th['star4_album_z']:g}) "
             f"3★(album_z={th['star3_album_z']:g}) 2★(album_z={th['star2_album_z']:g}) | "
@@ -204,7 +204,7 @@ def _log_scan_config() -> None:
         _genres_cfg = (cfg.get("genres") or {}).get("weights") if isinstance(cfg.get("genres"), dict) else None
         _g_src = "config" if isinstance(_genres_cfg, dict) and _genres_cfg else "defaults"
         _g_fmt = " ".join(f"{k}={float(v):g}" for k, v in _g_w.items())
-        log_unified(
+        log_scan_detail(
             f"📋 SCAN CONFIG — weights ({_pop_src}): LF={lf:g} LB={lb:g} Age={age:g} | "
             f"genres ({_g_src}): {_g_fmt}"
         )
@@ -218,7 +218,7 @@ def _log_scan_config() -> None:
             _lv_fmt = "unavailable"
         _pl = cfg.get("playlists") or {}
         _pl_cfg = _pl if isinstance(_pl, dict) else {}
-        log_unified(
+        log_scan_detail(
             f"📋 SCAN CONFIG — sources: {_lv_fmt} | playlists ({_src(_pl_cfg)}): "
             f"essential={'on' if _pl_cfg.get('essential_playlists_enabled', True) else 'off'} "
             f"featured={'on' if _pl_cfg.get('essential_include_featured', True) else 'off'} "
@@ -321,15 +321,29 @@ def run_popularity_scan(
     **extra_kwargs: Any,
 ):
     """Run the popularity scan pipeline. Entry point for CLI, WebUI, and scheduler."""
-    from helpers.logging_config import log_unified
+    from helpers.logging_config import log_scan_detail, log_unified
     from services.popularity.scan_scope import global_playlists_deferred
 
     if not global_playlists_deferred():
         _reload_config_before_scan()
-        log_unified(f"[POPULARITY_PIPELINE] Starting scan (artist={artist_filter or 'ALL'}, verbose={verbose}, force={force}) — config.yaml reloaded")
-        _log_scan_config()
+    if artist_filter and album_filter:
+        _scope = f"{artist_filter} — {album_filter}"
+    elif artist_filter:
+        _scope = str(artist_filter).strip()
+    elif album_filter:
+        _scope = f"album '{str(album_filter).strip()}'"
     else:
-        log_unified(f"[POPULARITY_PIPELINE] Starting scan (artist={artist_filter or 'ALL'}, verbose={verbose}, force={force})")
+        _scope = "entire library"
+    log_unified(
+        f"[POPULARITY_PIPELINE] Starting popularity scan — {_scope}"
+        + (" (forced)" if force else "")
+    )
+    log_scan_detail(
+        f"[POPULARITY_PIPELINE] Options: artist={artist_filter or 'ALL'} "
+        f"album={album_filter or 'ALL'} verbose={verbose} force={force}"
+    )
+    if not global_playlists_deferred():
+        _log_scan_config()
 
     # ONLY a top-level launch clears stale stop flags. Inner artist/album
     # passes run with clear_stop=False so a Stop clicked during an earlier
@@ -386,7 +400,7 @@ def run_popularity_scan(
 
     kwargs.update(extra_kwargs)
 
-    log_unified(f"Running popularity scan via {scanner_module.__name__}")
+    log_scan_detail(f"Running popularity scan via {scanner_module.__name__}")
 
     try:
         # Cap concurrent scan workers process-wide (default 2). Every

@@ -529,7 +529,7 @@ def _bounded_call_report(
             "budget_seconds": seconds,
         }
 
-    logger.info(
+    logger.debug(
         "[SCAN] section completed",
         section=section,
         elapsed_s=elapsed,
@@ -3831,7 +3831,7 @@ def run_scan(
             artist=artist,
             **{key: round(value, 3) for key, value in _finalise_timings.items()},
         )
-        log_unified(
+        log_scan_detail(
             f"[FINALISE_TIMING] artist='{artist}' "
             f"ratings={_finalise_timings.get('ratings', 0.0):.2f}s "
             f"persistence={_finalise_timings.get('persistence', 0.0):.2f}s "
@@ -4275,7 +4275,7 @@ def run_scan(
             _letter = "#" if not _first.isalpha() else _first
             if _letter != _last_letter:
                 _last_letter = _letter
-                log_unified(f"Popularity Scan - Letter '{_letter}'")
+                log_scan_detail(f"Popularity Scan - Letter '{_letter}'")
 
             log_scan_detail(
                 f"[{album_index}/{total_albums}] Processing: "
@@ -5519,7 +5519,7 @@ def run_scan(
                         if _auth_edition is not None:
                             album_context["authoritative_release_year"] = _auth_edition
                         if _auth_original is not None or _auth_edition is not None:
-                            logger.info(
+                            logger.debug(
                                 "Album release year unified",
                                 artist=artist,
                                 album=album,
@@ -5822,7 +5822,8 @@ def run_scan(
                         if _scan_log:
                             _scan_log.log_event(
                                 "saving.started",
-                                f"Saving results for {album}...",
+                                f"Saving results for '{album}' — "
+                                f"{len(_deferred_payloads)} track(s)…",
                                 count=len(_deferred_payloads),
                             )
                         # ⚠️ The return value is CHECKED. It was discarded, so a
@@ -5847,7 +5848,8 @@ def run_scan(
                             if _scan_log:
                                 _scan_log.log_event(
                                     "saving.completed",
-                                    f"Results saved: {len(_deferred_payloads)} track(s) for {album}.",
+                                    f"Results saved: {len(_deferred_payloads)} track(s) "
+                                    f"for '{album}'",
                                     count=len(_deferred_payloads),
                                 )
                 except Exception as exc:

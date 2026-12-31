@@ -137,6 +137,9 @@ _UNIFIED_EXCLUDED_MESSAGE_PREFIXES: tuple[str, ...] = (
     # heartbeats are omitted from the scan narrative to keep it readable.
     "[SCAN] section completed",
     "[SCAN] Still checking",
+    "SCAN section completed",
+    "CANONICAL_LINK_CREATED",
+    "[FINALISE_TIMING]",
 )
 
 

@@ -1752,7 +1752,7 @@ def rate_library(
                     suspect = True
                     reason = reason or "CANONICAL_LINK_CREATED"
                     row["_v2_identity_link"] = track_id(counterpart)
-                    logger.info(
+                    logger.debug(
                         "CANONICAL_LINK_CREATED track=%s studio=%s",
                         track_id(row), track_id(counterpart),
                     )

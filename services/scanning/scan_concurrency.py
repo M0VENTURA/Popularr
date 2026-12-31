@@ -109,7 +109,7 @@ def _semaphore() -> threading.BoundedSemaphore:
         if _SEMAPHORE is None:
             _SEMAPHORE_SIZE = _configured_cap()
             _SEMAPHORE = threading.BoundedSemaphore(_SEMAPHORE_SIZE)
-            logger.info(
+            logger.debug(
                 "Concurrent scan cap initialised",
                 max_concurrent_scans=_SEMAPHORE_SIZE,
             )
