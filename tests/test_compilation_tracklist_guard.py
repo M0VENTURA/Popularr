@@ -1,4 +1,4 @@
-"""Tests for the Various Artists compilation tracklist guard.
+"""Tests for the release-group tracklist guard.
 
 WHY THIS EXISTS
 Every MusicBrainz release-group credited "Various Artists" scores a free ``1.0``
@@ -14,6 +14,13 @@ well.  The load-bearing test here is
 (compare by track number/position) would pass every case in this file and still
 be useless, because any two twelve-track compilations pair one-to-one on
 position and score a perfect 1.0.
+
+The guard is now applied to EVERY album (not only VA compilations): a normal
+album bound to a release group on the name score alone had its release-group /
+release MBID fanned onto every local row without the tracklist ever being
+checked.  The release payload the guard reads is the same cached payload the
+rest of the album metadata (the release snapshot) uses — see
+``TestTheTracklistFetchIsShared``.
 """
 from __future__ import annotations
 
@@ -187,6 +194,39 @@ class TestFailsClosed:
         ) == 0.0
 
 
+class TestTheTracklistFetchIsShared:
+    """The guard's release fetch is the SAME cached payload the snapshot reads.
+
+    ``release_group_tracklist_passes`` fetches the release with
+    ``_RELEASE_FETCH_INC``; the scan's album snapshot later calls
+    ``get_release(release_mbid)`` (full includes). Every include subset of
+    ``_RELEASE_INC_FULL`` folds onto ONE canonical cache entry, so the tracklist
+    confirmation costs no second network request.
+    """
+
+    def test_guard_inc_and_snapshot_inc_share_one_cache_entry(self):
+        import api_clients.musicbrainz_http as mbh
+        from services.enrichment.musicbrainz_service import _RELEASE_FETCH_INC
+
+        calls: list[str] = []
+        client = mbh.MusicBrainzHttpClient(enabled=True)
+        client.get = lambda endpoint, **kwargs: (  # type: ignore[method-assign]
+            calls.append(endpoint) or {"id": "00000000-0000-0000-0000-000000000001", "media": []}
+        )
+        mbh._RELEASE_DETAIL_CACHE.clear()
+        rid = "00000000-0000-0000-0000-000000000001"
+        try:
+            first = client.get_release(rid, inc=_RELEASE_FETCH_INC)
+            second = client.get_release(rid)  # what the snapshot fetches
+            assert first and second
+            assert len(calls) == 1, (
+                "the guard's release fetch and the snapshot's release fetch "
+                "must share one cached payload"
+            )
+        finally:
+            mbh._RELEASE_DETAIL_CACHE.clear()
+
+
 class TestIsVariousArtistsCompilation:
     @pytest.mark.parametrize(
         "artist,album_artist",
@@ -322,9 +362,14 @@ class TestLookupGate:
         assert mbid == "rg-candidate"
         assert resolved is not None
 
-    def test_normal_artist_album_skips_the_gate_entirely(self, monkeypatch):
-        """A normal album must not pay for a tracklist fetch — and must not be
-        affected when the guard would reject."""
+    def test_normal_artist_album_is_also_tracklist_checked(self, monkeypatch):
+        """The guard is no longer VA-only.
+
+        A name-only match (``match_score`` >= 0.6) used to bind a normal album's
+        release group with NO tracklist check, and the release-group/release
+        MBID was then fanned onto every local row. A mismatch must refuse the
+        binding for every album, not only compilations.
+        """
         self._patch_service(monkeypatch, secondary=())
 
         calls: list[int] = []
@@ -337,7 +382,19 @@ class TestLookupGate:
         resolved, mbid = album_stage._lookup_musicbrainz_album_type(
             "The Offspring", "Smash", "The Offspring", _library("Nitro")
         )
-        assert calls == []
+        assert calls == [1], "a normal album must be tracklist-checked too"
+        assert (resolved, mbid) == (None, None), (
+            "a name-only match with an unrelated tracklist must not bind"
+        )
+
+    def test_normal_artist_album_with_matching_tracklist_is_accepted(self, monkeypatch):
+        self._patch_service(monkeypatch, secondary=())
+        monkeypatch.setattr(
+            album_stage, "_tracklist_corroborates_release_group", lambda *a, **k: True
+        )
+        resolved, mbid = album_stage._lookup_musicbrainz_album_type(
+            "The Offspring", "Smash", "The Offspring", _library("Nitro")
+        )
         assert mbid == "rg-candidate"
         assert resolved == "album"
 

@@ -375,6 +375,16 @@ TABLES_TO_ENSURE: dict[str, str] = {
             fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """,
+    # The RAW release document (media/tracks/recordings). The flattened payload
+    # above cannot rebuild the scan's AlbumReleaseSnapshot; a release looked up
+    # once is stored here and reused by future scans and download matching.
+    "musicbrainz_release_raw_payloads": """
+        CREATE TABLE IF NOT EXISTS musicbrainz_release_raw_payloads (
+            release_id TEXT PRIMARY KEY,
+            payload JSONB NOT NULL,
+            fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """,
     "missing_releases": """
         CREATE TABLE IF NOT EXISTS missing_releases (
             id BIGSERIAL PRIMARY KEY, artist TEXT NOT NULL, release_id TEXT NOT NULL, 

@@ -64,8 +64,19 @@ __all__ = [
     "get_cached_release_payload_by_group",
     "store_release_payload",
     "invalidate_release_payload",
+    "get_cached_release_raw",
+    "get_cached_release_raw_by_group",
+    "store_release_raw",
+    "invalidate_release_raw",
     "TTL_SECONDS",
 ]
+
+#: The RAW MusicBrainz release document (the ``media[].tracks[].recording``
+#: JSON the scan's ``AlbumReleaseSnapshot`` parses). Stored beside the flattened
+#: payload so a release looked up ONCE (scan, album page, download, missing
+#: tracks) never has to be fetched from MusicBrainz again for a later scan or
+#: import — see ``musicbrainz_service.fetch_release_raw_payload``.
+_RAW_TABLE = "musicbrainz_release_raw_payloads"
 
 #: How long a cached release is served without re-asking MusicBrainz.
 #: 30 days: long enough that repeat imports cost nothing, short enough that a
@@ -118,6 +129,15 @@ def _age_seconds(fetched_at: Any) -> float | None:
         return None
 
 
+def _table_exists(session: Any, table_name: str) -> bool:
+    try:
+        from sqlalchemy import inspect
+
+        return bool(inspect(session.get_bind()).has_table(table_name))
+    except Exception:
+        return False
+
+
 def _cache_table_exists(session: Any) -> bool:
     """True when the cache table is present.
 
@@ -127,14 +147,7 @@ def _cache_table_exists(session: Any) -> bool:
     five queries later. Checking first means a database without this migration
     reads as "no cache" instead of detonating the connection pool.
     """
-    try:
-        from sqlalchemy import inspect
-
-        return bool(
-            inspect(session.get_bind()).has_table("musicbrainz_release_payloads")
-        )
-    except Exception:
-        return False
+    return _table_exists(session, "musicbrainz_release_payloads")
 
 
 def get_cached_release_payload(
@@ -331,4 +344,175 @@ def invalidate_release_payload(release_id: str) -> bool:
         return True
     except Exception as exc:
         logger.debug("Release payload cache delete failed", release_id=release_id, error=str(exc))
+        return False
+
+
+# ---------------------------------------------------------------------------
+# RAW release payloads (the MusicBrainz release document itself)
+# ---------------------------------------------------------------------------
+
+
+def _raw_table_exists(session: Any) -> bool:
+    return _table_exists(session, _RAW_TABLE)
+
+
+def _raw_is_usable(payload: Any) -> bool:
+    return bool(
+        isinstance(payload, dict)
+        and payload.get("id")
+        and payload.get("media")
+    )
+
+
+def get_cached_release_raw(
+    release_id: str,
+    *,
+    max_age_seconds: float = TTL_SECONDS,
+) -> dict[str, Any] | None:
+    """The cached RAW MusicBrainz release document, or None."""
+    release_id = str(release_id or "").strip()
+    if not release_id:
+        return None
+    try:
+        from db.engine import db_session
+    except Exception:
+        return None
+    try:
+        with db_session() as session:
+            if not _raw_table_exists(session):
+                return None
+            row = session.execute(
+                text(
+                    "SELECT payload, fetched_at "
+                    f"FROM {_RAW_TABLE} WHERE release_id = :release_id"
+                ),
+                {"release_id": release_id},
+            ).mappings().first()
+    except Exception as exc:
+        logger.debug(
+            "Raw release payload cache read failed",
+            release_id=release_id,
+            error=str(exc),
+        )
+        return None
+    if row is None:
+        return None
+    if max_age_seconds is not None:
+        age = _age_seconds(row.get("fetched_at"))
+        if age is not None and age > float(max_age_seconds):
+            return None
+    payload = _decode(row.get("payload"))
+    return payload if _raw_is_usable(payload) else None
+
+
+def get_cached_release_raw_by_group(
+    release_group_id: str,
+    *,
+    max_age_seconds: float = TTL_SECONDS,
+) -> dict[str, Any] | None:
+    """Find a cached RAW release document belonging to *release_group_id*."""
+    group_id = str(release_group_id or "").strip()
+    if not group_id:
+        return None
+    try:
+        from db.engine import db_session
+    except Exception:
+        return None
+    try:
+        with db_session() as session:
+            if not _raw_table_exists(session):
+                return None
+            rows = session.execute(
+                text(
+                    "SELECT release_id, payload, fetched_at "
+                    f"FROM {_RAW_TABLE} WHERE CAST(payload AS TEXT) LIKE :needle"
+                ),
+                {"needle": f"%{group_id}%"},
+            ).mappings().all()
+    except Exception as exc:
+        logger.debug(
+            "Raw release group payload cache read failed",
+            release_group_id=group_id,
+            error=str(exc),
+        )
+        return None
+    best: tuple[float, dict[str, Any]] | None = None
+    for row in rows or []:
+        payload = _decode(row.get("payload"))
+        if not _raw_is_usable(payload):
+            continue
+        group = payload.get("release-group")
+        if not isinstance(group, dict) or str(group.get("id") or "").strip() != group_id:
+            continue
+        age = _age_seconds(row.get("fetched_at"))
+        if (
+            max_age_seconds is not None
+            and age is not None
+            and age > float(max_age_seconds)
+        ):
+            continue
+        rank = age if age is not None else float("inf")
+        if best is None or rank < best[0]:
+            best = (rank, payload)
+    return best[1] if best else None
+
+
+def store_release_raw(release_id: str, payload: dict[str, Any]) -> bool:
+    """Persist a RAW MusicBrainz release document verbatim. Best-effort."""
+    release_id = str(release_id or "").strip()
+    if not release_id or not _raw_is_usable(payload):
+        return False
+    try:
+        from db.engine import db_session
+    except Exception:
+        return False
+    try:
+        serialised = json.dumps(payload, default=str)
+    except (TypeError, ValueError) as exc:
+        logger.debug("Raw release payload is not serialisable", release_id=release_id, error=str(exc))
+        return False
+    try:
+        with db_session() as session:
+            if not _raw_table_exists(session):
+                return False
+            try:
+                _dialect = str(session.get_bind().dialect.name or "").lower()
+            except Exception:
+                _dialect = ""
+            _cast = "JSONB" if _dialect == "postgresql" else "TEXT"
+            session.execute(
+                text(
+                    f"INSERT INTO {_RAW_TABLE} "
+                    "  (release_id, payload, fetched_at) "
+                    f"VALUES (:release_id, CAST(:payload AS {_cast}), CURRENT_TIMESTAMP) "
+                    "ON CONFLICT (release_id) DO UPDATE SET "
+                    f"  payload = CAST(:payload AS {_cast}), "
+                    "  fetched_at = CURRENT_TIMESTAMP"
+                ),
+                {"release_id": release_id, "payload": serialised},
+            )
+        return True
+    except Exception as exc:
+        logger.debug("Raw release payload cache write failed", release_id=release_id, error=str(exc))
+        return False
+
+
+def invalidate_release_raw(release_id: str) -> bool:
+    """Drop one release's cached RAW document."""
+    release_id = str(release_id or "").strip()
+    if not release_id:
+        return False
+    try:
+        from db.engine import db_session
+
+        with db_session() as session:
+            if not _raw_table_exists(session):
+                return False
+            session.execute(
+                text(f"DELETE FROM {_RAW_TABLE} WHERE release_id = :release_id"),
+                {"release_id": release_id},
+            )
+        return True
+    except Exception as exc:
+        logger.debug("Raw release payload cache delete failed", release_id=release_id, error=str(exc))
         return False

@@ -1125,6 +1125,12 @@ def _track_proposals(
                 "track_id": track_id,
                 "title": _as_text(local.get("title")),
                 "track_number": _as_text(local.get("track_number")),
+                # A pairing whose local title does not confirm the release
+                # track (matched by position/fuzzy only) rides along flagged
+                # so the review can mark it instead of presenting it as a
+                # confirmed release update.
+                "mismatch": bool(entry.get("mismatch")),
+                "match_method": _as_text(entry.get("match_method")),
                 "changes": changes,
             })
 
@@ -1388,6 +1394,21 @@ def propose_album_metadata(
             for entry in comparison
             if not entry.get("matched")
         ],
+        # Library rows paired with a release track by position/fuzzy only —
+        # their own name does not confirm the release title. Flagged for review.
+        "mismatched": [
+            {
+                "library_track_id": _as_text(entry.get("library_track_id")),
+                "library_title": _as_text(entry.get("library_title")),
+                "library_track_number": entry.get("library_track_number"),
+                "mb_title": _as_text(entry.get("mb_title")),
+                "mb_track_number": entry.get("mb_track_number"),
+                "mb_disc_number": entry.get("mb_disc_number"),
+                "match_method": _as_text(entry.get("match_method")),
+            }
+            for entry in comparison
+            if entry.get("mismatch")
+        ],
         "extra": comparison_result.get("extra_tracks") or [],
         "counts": {
             "album_changes": len(album_changes),
@@ -1395,6 +1416,7 @@ def propose_album_metadata(
             "track_changes": sum(len(t["changes"]) for t in track_changes),
             "total_tracks": len(comparison),
             "duration_mismatches": len(duration_checks),
+            "mismatched": sum(1 for entry in comparison if entry.get("mismatch")),
         },
     }
 

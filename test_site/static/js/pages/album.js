@@ -2346,6 +2346,9 @@
     const needsUpdate = data.comparison.filter((c) => c.needs_update && c.library_track_id);
     const missing = data.comparison.filter((c) => !c.matched);
     const extra = data.extra_tracks || [];
+    // Pairings whose LOCAL title does not confirm the release track (matched by
+    // position/fuzzy only). They are flagged, not presented as confirmed.
+    const mismatched = data.comparison.filter((c) => c.matched && c.mismatch);
 
     if (!needsUpdate.length && !missing.length && !extra.length) {
       showBanner(
@@ -2389,6 +2392,10 @@
     if (extra.length) {
       message += ` <strong>${extra.length}</strong> ${plural(extra.length, 'track is', 'tracks are')} ` +
         'not in the MusicBrainz tracklist.';
+    }
+    if (mismatched.length) {
+      message += ` <strong>${mismatched.length}</strong> ${plural(mismatched.length, 'track is', 'tracks are')} ` +
+        'paired with a release track whose name differs — check before applying.';
     }
 
     showBanner(
@@ -2435,6 +2442,7 @@
               <small class="text-warning-emphasis">
                 <i class="bi bi-lightning-fill me-1"></i><strong>MusicBrainz:</strong>
               </small>
+              ${trackComp.mismatch ? '<span class="badge bg-danger-subtle text-danger border border-danger-subtle" title="The local track name does not match this release track — check the pairing before applying">name differs from release</span>' : ''}
               <small class="text-muted">${FIELD_LABELS[field](trackComp)}</small>
               <button class="btn btn-warning btn-sm ms-auto py-0 px-2 mb-apply-field"
                       style="font-size:0.75rem;white-space:nowrap;">

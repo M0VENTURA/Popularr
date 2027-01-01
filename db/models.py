@@ -828,6 +828,30 @@ class MusicbrainzReleasePayload(Base):
         return f"<MusicbrainzReleasePayload(release_id={self.release_id!r})>"
 
 
+class MusicbrainzReleaseRawPayload(Base):
+    """The RAW MusicBrainz release document, stored verbatim as JSON.
+
+    Sits beside ``musicbrainz_release_payloads`` (the flattened form): the scan's
+    ``AlbumReleaseSnapshot`` parses ``media[].tracks[].recording`` off the raw
+    document, so caching the flattened payload alone could not serve a later
+    scan without re-fetching from MusicBrainz. A release looked up once is
+    persisted here and reused by future scans and download matching.
+
+    See ``db/repositories/release_payload_cache.py``.
+    """
+
+    __tablename__ = "musicbrainz_release_raw_payloads"
+
+    release_id: Mapped[str] = mapped_column(String, primary_key=True)
+    payload: Mapped[dict | None] = mapped_column(JSON)
+    fetched_at: Mapped[datetime | None] = mapped_column(
+        DateTime, server_default=text("CURRENT_TIMESTAMP")
+    )
+
+    def __repr__(self) -> str:
+        return f"<MusicbrainzReleaseRawPayload(release_id={self.release_id!r})>"
+
+
 # =============================================================================
 # missing_releases
 # =============================================================================

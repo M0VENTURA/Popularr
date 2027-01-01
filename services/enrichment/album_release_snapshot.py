@@ -183,26 +183,48 @@ def _stored_release_group_mbid(tracks: list[dict[str, Any]]) -> str:
 
 
 def _fetch_release(release_mbid: str) -> dict[str, Any]:
-    from services.enrichment.musicbrainz_service import get_shared_mb_service
+    """The raw MusicBrainz release document — durable DB cache first.
 
+    The first lookup of a release (any scan, the album page, a download, the
+    missing-track pass) persists the raw document in
+    ``musicbrainz_release_raw_payloads``; every later scan re-uses the saved
+    tracklist/metadata from the database instead of asking MusicBrainz again.
+    """
     if not release_mbid:
         return {}
     try:
-        release = get_shared_mb_service().http.get_release(release_mbid) or {}
+        from services.enrichment.musicbrainz_service import (
+            fetch_release_raw_payload,
+        )
+
+        release = fetch_release_raw_payload(release_mbid)
+        return release if isinstance(release, dict) else {}
     except Exception as exc:
-        logger.debug("Album release fetch failed", release_mbid=release_mbid, error=str(exc))
+        logger.debug(
+            "Album release fetch failed", release_mbid=release_mbid, error=str(exc)
+        )
         return {}
-    return release if isinstance(release, dict) else {}
 
 
 def _resolve_release_mbid(artist: str, album: str, tracks: list[dict[str, Any]]) -> str:
-    """Stored release → stored release group → release search (in that order)."""
+    """Stored release → cached release for the group → resolve → search."""
     stored = _stored_release_mbid(tracks)
     if stored:
         return stored
 
     release_group = _stored_release_group_mbid(tracks)
     if release_group:
+        # ⭐ A release already cached for this group needs no resolution.
+        try:
+            from db.repositories import release_payload_cache
+
+            cached_raw = release_payload_cache.get_cached_release_raw_by_group(
+                release_group
+            )
+            if cached_raw and cached_raw.get("id"):
+                return str(cached_raw["id"])
+        except Exception:
+            pass
         try:
             from services.enrichment.musicbrainz_service import resolve_release_id
 

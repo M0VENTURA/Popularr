@@ -1231,6 +1231,17 @@ def _extract_mb_id(value: str) -> str:
 
 def _resolve_release(client: Any, mb_id: str) -> tuple[dict | None, str]:
     try:
+        # The release may already be saved in the durable release cache (the
+        # scan / album page / a previous download looked it up). Reuse it
+        # instead of asking MusicBrainz again.
+        from db.repositories import release_payload_cache
+
+        cached = release_payload_cache.get_cached_release_raw(mb_id)
+        if cached and cached.get("id"):
+            return cached, str(cached["id"])
+    except Exception:
+        pass
+    try:
         data = client.get_release(mb_id, inc="artist-credits+recordings+media", timeout=15.0)
         if data and data.get("id"):
             return data, str(data["id"])

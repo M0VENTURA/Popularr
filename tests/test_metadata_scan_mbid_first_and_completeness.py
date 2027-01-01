@@ -97,6 +97,11 @@ def _lookup(monkeypatch, matches, tracks):
 
     service = _FakeMbService(matches)
     monkeypatch.setattr(album_stage, "get_shared_mb_service", lambda: service)
+    # The release-group tracklist confirmation is not under test in this file
+    # (the fake service has no release tracklist to compare against).
+    monkeypatch.setattr(
+        album_stage, "_tracklist_corroborates_release_group", lambda *a, **k: True
+    )
     result = album_stage._lookup_musicbrainz_album_type(
         "Artist", "Album", "Artist", tracks
     )

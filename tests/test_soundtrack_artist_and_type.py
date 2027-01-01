@@ -92,6 +92,10 @@ def _install(monkeypatch, service) -> list:
     monkeypatch.setattr(
         a, "_call_with_heartbeat", lambda name, fn, *args, **kwargs: fn(*args, **kwargs)
     )
+    # Tracklist confirmation of the release group is not under test here.
+    monkeypatch.setattr(
+        a, "_tracklist_corroborates_release_group", lambda *args, **kwargs: True
+    )
     # File-tag writes are not under test and must never touch the filesystem.
     import services.metadata.tag_file_service as tfs
 

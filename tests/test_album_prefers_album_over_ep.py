@@ -58,6 +58,11 @@ def _patch_lookup(monkeypatch, matches):
         "_call_with_heartbeat",
         lambda section, func, *args, **kwargs: func(*args, **kwargs),
     )
+    # The release-group tracklist confirmation is not under test here; these
+    # fake services have no release tracklist to compare against.
+    monkeypatch.setattr(
+        album_stage, "_tracklist_corroborates_release_group", lambda *a, **k: True
+    )
 
 
 class TestTheTrackCountPreference:

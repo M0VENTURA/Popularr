@@ -2961,15 +2961,88 @@ _RELEASE_FETCH_INC = (
 _RELEASE_IDENTITY_INC = "artist-credits+release-groups+media+labels+genres"
 
 
+def _persist_release_payloads(release_id: str, release: Any) -> None:
+    """Persist the RAW release document and its flattened form in the database.
+
+    ⭐ FIRST LOOKUP SAVES FOR EVERY LATER CONSUMER.
+
+    The scan's ``AlbumReleaseSnapshot``, the tracklist guard, the album page,
+    the download import and the missing-track pass all read a release from
+    MusicBrainz. Persisting the raw document (plus the flattened payload the
+    downloads/proposals read) the first time ANY of them fetches it means later
+    scans and downloaded-track matching reuse the saved tracklist and metadata
+    instead of asking MusicBrainz again (until the 30-day freshness window).
+
+    Best-effort: a cache write failing must never fail the fetch that produced
+    the payload.
+    """
+    if not isinstance(release, dict) or not release.get("id") or not release.get("media"):
+        return
+    rid = str(release_id or release.get("id") or "").strip()
+    if not rid:
+        return
+    try:
+        from db.repositories import release_payload_cache
+
+        release_payload_cache.store_release_raw(rid, release)
+        try:
+            flattened = _flatten_release(release, rid)
+        except Exception:
+            flattened = None
+        if isinstance(flattened, dict) and flattened.get("tracks"):
+            release_payload_cache.store_release_payload(rid, flattened)
+    except Exception as exc:
+        Logger.debug(
+            "Release payload persist failed", release_id=rid, error=str(exc)
+        )
+
+
 def _fetch_raw_release(release_id: str, client: Any = None) -> dict[str, Any] | None:
     client_obj = client or get_shared_mb_client()
-    return _call_with_heartbeat(
+    release = _call_with_heartbeat(
         "release.fetch_metadata",
         client_obj.get_release,
         release_id,
         inc=_RELEASE_FETCH_INC,
         log_context={"release_id": release_id},
     )
+    _persist_release_payloads(release_id, release)
+    return release
+
+
+def fetch_release_raw_payload(release_id: str) -> dict[str, Any]:
+    """The RAW MusicBrainz release document, served from the durable DB cache.
+
+    The first lookup saves the raw document (and its flattened form) via
+    ``_persist_release_payloads``; every later scan / download reads it from the
+    database with no MusicBrainz request. On a miss the release is fetched once
+    and saved for the next consumer (including the flattened payload the
+    download path matches against).
+    """
+    release_id = str(release_id or "").strip()
+    if not release_id:
+        return {}
+    try:
+        from db.repositories import release_payload_cache
+
+        cached = release_payload_cache.get_cached_release_raw(release_id)
+        if cached:
+            return cached
+    except Exception:
+        pass
+    try:
+        release = get_shared_mb_service().http.get_release(release_id) or {}
+    except Exception as exc:
+        Logger.debug(
+            "Raw release payload fetch failed",
+            release_mbid=release_id,
+            error=str(exc),
+        )
+        return {}
+    if isinstance(release, dict) and release.get("id"):
+        _persist_release_payloads(release_id, release)
+        return release
+    return {}
 
 
 def fetch_musicbrainz_release_metadata(release_id: str) -> dict[str, Any] | None:
@@ -3443,7 +3516,11 @@ def fetch_release_metadata(release_id: str) -> dict[str, Any] | None:
     return _flatten_release(release, release_id)
 
 
-def resolve_release_id(release_id: str, expected_track_count: int | None = None) -> str:
+def resolve_release_id(
+    release_id: str,
+    expected_track_count: int | None = None,
+    library_tracks: list[dict[str, Any]] | None = None,
+) -> str:
     """A concrete RELEASE id for a release OR release-group id.
 
     ⭐ ``expected_track_count`` — prefer the EDITION THE LIBRARY HOLDS.
@@ -3453,9 +3530,37 @@ def resolve_release_id(release_id: str, expected_track_count: int | None = None)
     cuts were reported as missing album tracks (reported: "Planets").
     When the caller knows how many tracks the library has, an edition with
     exactly that count wins over the biggest one.
+
+    ⭐⭐ ``library_tracks`` — choose the edition by TRACKLIST SIMILARITY, NOT
+    COUNT ALONE. Two editions in one group often have the same track count but
+    different songs (a reissue, an alternate pressing, a re-recording). A cached
+    release payload for this group (the one the tracklist guard just verified)
+    wins when its tracks resemble the library; otherwise any candidate whose
+    cached payload resembles the library beats a same-counted edition with
+    different songs. Count remains the fallback when no tracklist is known.
     """
     if not release_id:
         return release_id
+
+    if library_tracks:
+        # ⭐ FIRST: a cached release payload for this group whose tracklist
+        # resembles the library. This is the release the guard verified, and it
+        # needs NO MusicBrainz request (not even the concrete-release probe).
+        try:
+            from db.repositories import release_payload_cache
+
+            cached = release_payload_cache.get_cached_release_payload_by_group(
+                release_id
+            )
+            if cached and cached.get("tracks"):
+                cached_release = str(cached.get("release_mbid") or "").strip()
+                if cached_release and (
+                    _tracklist_title_similarity(library_tracks, cached["tracks"])
+                    >= _TRACKLIST_MATCH_FLOOR
+                ):
+                    return cached_release
+        except Exception:
+            pass
 
     try:
         http = _get_service().http
@@ -3481,6 +3586,39 @@ def resolve_release_id(release_id: str, expected_track_count: int | None = None)
             ]
             candidates = [r for r in (official or releases) if _total_tracks(r) > 0]
             candidates = candidates or (official or releases)
+
+            if library_tracks:
+                # ⭐ A CACHED TRACKLIST FOR A CANDIDATE EDITION DECIDES: the
+                # edition whose tracks resemble the library beats a
+                # same-counted edition whose songs do not.
+                best_similarity = 0.0
+                best_similar_id = ""
+                for candidate in candidates:
+                    candidate_id = str(candidate.get("id") or "").strip()
+                    if not candidate_id:
+                        continue
+                    try:
+                        from db.repositories import release_payload_cache
+
+                        payload = release_payload_cache.get_cached_release_payload(
+                            candidate_id
+                        )
+                    except Exception:
+                        payload = None
+                    if not payload or not payload.get("tracks"):
+                        continue
+                    similarity = _tracklist_title_similarity(
+                        library_tracks, payload["tracks"]
+                    )
+                    if similarity > best_similarity:
+                        best_similarity = similarity
+                        best_similar_id = candidate_id
+                if (
+                    best_similar_id
+                    and best_similarity >= _TRACKLIST_MATCH_FLOOR
+                ):
+                    return best_similar_id
+
             # ⭐ AN EDITION MATCHING THE LIBRARY BEATS THE BIGGEST ONE.
             if expected_track_count and int(expected_track_count) > 0:
                 exact = [
@@ -4333,6 +4471,7 @@ def _match_mb_tracks_to_library(
             else []
         )
         match = None
+        match_method = ""
         if named_verbatim:
             # The file names this exact version. Nothing else outranks that —
             # except the POSITION, when several rows spell the title the same
@@ -4345,6 +4484,7 @@ def _match_mb_tracks_to_library(
                 and _track_num_of(row) == mb_number
             ]
             match = (positioned or named_verbatim)[0]
+            match_method = "title"
         else:
             # ⭐ NO FILE SPELLS THIS VERSION, SO COMPARE THE MARKERS.
             #
@@ -4374,6 +4514,7 @@ def _match_mb_tracks_to_library(
                     and _track_num_of(row) == mb_number
                 ]
                 match = (positioned or allowed)[0]
+                match_method = "title"
 
         if match is None and mb_number:
             for row in remaining:
@@ -4387,6 +4528,7 @@ def _match_mb_tracks_to_library(
                 ):
                     continue
                 match = row
+                match_method = "position"
                 break
 
         if match is None:
@@ -4409,7 +4551,9 @@ def _match_mb_tracks_to_library(
                     best_row.get("duration"), mb_duration
                 ) is False:
                     best_row = None
-                match = best_row
+                if best_row is not None:
+                    match = best_row
+                    match_method = "fuzzy"
 
         if match is not None:
             remaining.remove(match)
@@ -4422,6 +4566,16 @@ def _match_mb_tracks_to_library(
             "mb_duration": mb_track.get("mb_duration"),
             "mb_artist": str(mb_track.get("artist") or ""),
             "matched": match is not None,
+            # How the pairing was found: "title" (name match), "position"
+            # (same disc/number only) or "fuzzy" (weak name similarity).
+            "match_method": match_method,
+            # A pairing whose local name does NOT confirm the release title is
+            # FLAGGED: the row is still shown for review (the user may want the
+            # rename), but the UI marks it and the blind write paths (Align /
+            # Link MBIDs) skip it instead of silently treating a mismatch as a
+            # confirmed release track.
+            "title_confirmed": False,
+            "mismatch": False,
         }
 
         if match is not None:
@@ -4450,6 +4604,8 @@ def _match_mb_tracks_to_library(
                 mb_title,
                 local_is_cover=bool(_as_int(match.get("is_cover"), 0)),
             )
+            entry["title_confirmed"] = bool(titles_confirmed)
+            entry["mismatch"] = not bool(titles_confirmed)
             if not titles_confirmed:
                 diff_fields.append("title")
             if (
@@ -4745,6 +4901,46 @@ def _title_present_in(
             return True
     return False
 
+def matched_library_tracks(
+    library_tracks: list[dict[str, Any]],
+    mb_tracks: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The library rows whose titles actually appear on the MusicBrainz release.
+
+    ⭐ THE ROWS A RELEASE BINDING BELONGS ON.
+
+    ``_persist_album_type_to_tracks`` used to fan the release-group / release
+    MBID onto EVERY row of the album. A row that is not on the chosen release
+    (an extra/bonus track, a wrong row) was then attached to a release it is
+    not part of. The scan now fans the MBID only onto the rows matched here.
+    """
+    mb_titles = [
+        str(track.get("mb_title") or "")
+        for track in (mb_tracks or [])
+        if isinstance(track, dict)
+        and str(track.get("mb_title") or "").strip()
+    ]
+    if not mb_titles:
+        return []
+    return [
+        track
+        for track in library_tracks or []
+        if isinstance(track, dict)
+        and str(track.get("title") or "").strip()
+        and _title_present_in(str(track.get("title") or ""), mb_titles)
+    ]
+
+
+def _tracklist_title_similarity(
+    library_tracks: list[dict[str, Any]],
+    mb_tracks: list[dict[str, Any]],
+) -> float:
+    if not library_tracks:
+        return 0.0
+    matched = matched_library_tracks(library_tracks, mb_tracks)
+    return len(matched) / len(library_tracks)
+
+
 def release_group_tracklist_similarity(
     release_group_mbid: str,
     library_tracks: list[dict[str, Any]],
@@ -4755,34 +4951,52 @@ def release_group_tracklist_similarity(
     if not release_group_mbid or not library_tracks:
         return 0.0
 
-    release_id = str(prefer_release_id or "").strip()
-    if not release_id and artist and album:
+    # ⭐ FIRST: a release payload already persisted for this group.
+    # The first lookup of a release (any scan, the album page, a download, the
+    # missing-track pass) saves its payload in the database; confirming the
+    # tracklist on a later scan then costs NO MusicBrainz request.
+    metadata: dict[str, Any] | None = None
+    if not str(prefer_release_id or "").strip():
         try:
-            best = get_musicbrainz_best_release(artist, album, release_group_mbid)
-        except Exception:
-            best = {}
-        if isinstance(best, dict):
-            release_id = str(
-                ((best.get("best_release") or {}).get("id")) or ""
-            ).strip()
+            from db.repositories import release_payload_cache
 
-    if not release_id:
-        try:
-            releases = _browse_group_releases(
-                release_group_mbid, "tracklist.verify_browse"
+            cached = release_payload_cache.get_cached_release_payload_by_group(
+                release_group_mbid
             )
+            if cached and cached.get("tracks"):
+                metadata = cached
+        except Exception:
+            metadata = None
+
+    if metadata is None:
+        release_id = str(prefer_release_id or "").strip()
+        if not release_id and artist and album:
+            try:
+                best = get_musicbrainz_best_release(artist, album, release_group_mbid)
+            except Exception:
+                best = {}
+            if isinstance(best, dict):
+                release_id = str(
+                    ((best.get("best_release") or {}).get("id")) or ""
+                ).strip()
+
+        if not release_id:
+            try:
+                releases = _browse_group_releases(
+                    release_group_mbid, "tracklist.verify_browse"
+                )
+            except Exception:
+                return 0.0
+            if not releases:
+                return 0.0
+            release_id = str(releases[0].get("id") or "").strip()
+        if not release_id:
+            return 0.0
+
+        try:
+            metadata = fetch_musicbrainz_release_metadata(release_id)
         except Exception:
             return 0.0
-        if not releases:
-            return 0.0
-        release_id = str(releases[0].get("id") or "").strip()
-    if not release_id:
-        return 0.0
-
-    try:
-        metadata = fetch_musicbrainz_release_metadata(release_id)
-    except Exception:
-        return 0.0
     if not metadata:
         return 0.0
 
@@ -4794,13 +5008,7 @@ def release_group_tracklist_similarity(
     if not mb_titles:
         return 0.0
 
-    present = sum(
-        1
-        for track in library_tracks
-        if isinstance(track, dict)
-        and _title_present_in(str(track.get("title") or ""), mb_titles)
-    )
-    return present / len(library_tracks)
+    return _tracklist_title_similarity(library_tracks, metadata.get("tracks") or [])
 
 def release_group_tracklist_passes(
     release_group_mbid: str,
@@ -4989,6 +5197,7 @@ def compare_musicbrainz_release(
             mb_release.get("tracks") or [], library_tracks
         )
         tracks_needing_update = sum(1 for entry in comparison if entry.get("needs_update"))
+        mismatched_tracks = sum(1 for entry in comparison if entry.get("mismatch"))
 
         mb_year = str(mb_release.get("original_release_year") or mb_release.get("release_year") or "")
 
@@ -5012,6 +5221,10 @@ def compare_musicbrainz_release(
             "comparison": comparison,
             "extra_tracks": extra_tracks,
             "tracks_needing_update": tracks_needing_update,
+            # Pairings whose local title does NOT confirm the release track
+            # title (matched by position/fuzzy only). They are shown for
+            # review but flagged, and the blind writers skip them.
+            "mismatched_tracks": mismatched_tracks,
             "total_tracks": len(comparison),
             "mb_original_track_count": original_track_count,
         }
@@ -5073,8 +5286,15 @@ def link_album_mbids(artist: str, album: str, release_mbid: str) -> dict[str, An
 
     linked = 0
     already_linked = 0
+    skipped_mismatched = 0
     for entry in result.get("comparison") or []:
         if not entry.get("matched"):
+            continue
+        # ⭐ A FLAGGED MISMATCH IS NOT LINKED. The pairing's own local title
+        # does not confirm the release track (position/fuzzy match only), so
+        # writing that recording MBID would claim a different song is this one.
+        if entry.get("mismatch"):
+            skipped_mismatched += 1
             continue
         new_mbid = entry.get("mb_recording_mbid")
         if not new_mbid:
@@ -5092,6 +5312,7 @@ def link_album_mbids(artist: str, album: str, release_mbid: str) -> dict[str, An
         "linked": linked,
         "already_linked": already_linked,
         "unmatched": unmatched,
+        "skipped_mismatched": skipped_mismatched,
         "extra_tracks": result.get("extra_tracks") or [],
         "total_tracks": result.get("total_tracks") or 0,
         "release_mbid": result.get("release_mbid"),
@@ -5110,8 +5331,16 @@ def align_album_tracklist(artist: str, album: str, release_mbid: str) -> dict[st
 
     changes: list[dict[str, Any]] = []
     aligned = 0
+    skipped_mismatched = 0
     for entry in result.get("comparison") or []:
         if not entry.get("matched") or not entry.get("needs_update"):
+            continue
+        # ⭐ FLAGGED MISMATCHES ARE NOT RENAMED OR RENUMBERED. The pairing's own
+        # local title does not confirm the release track (position/fuzzy match
+        # only), so a blind title/number write would relabel a different song.
+        # Such rows stay visible for review; the user applies them explicitly.
+        if entry.get("mismatch"):
+            skipped_mismatched += 1
             continue
 
         diff_fields = entry.get("diff_fields") or []
@@ -5142,6 +5371,7 @@ def align_album_tracklist(artist: str, album: str, release_mbid: str) -> dict[st
         "success": True,
         "aligned": aligned,
         "unmatched": unmatched,
+        "skipped_mismatched": skipped_mismatched,
         "changes": changes,
         "extra_tracks": result.get("extra_tracks") or [],
         "total_tracks": result.get("total_tracks") or 0,

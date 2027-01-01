@@ -106,6 +106,9 @@ class TestLookupPassesLocalHints:
             "_call_with_heartbeat",
             lambda section, func, *args, **kwargs: func(*args, **kwargs),
         )
+        monkeypatch.setattr(
+            album_stage, "_tracklist_corroborates_release_group", lambda *a, **k: True
+        )
         tracks = [
             {
                 "id": f"t{i}",
@@ -224,6 +227,9 @@ class TestAmbiguousStoredReleaseGroupIsHealed:
             album_stage,
             "_call_with_heartbeat",
             lambda section, func, *args, **kwargs: func(*args, **kwargs),
+        )
+        monkeypatch.setattr(
+            album_stage, "_tracklist_corroborates_release_group", lambda *a, **k: True
         )
         monkeypatch.setattr(
             album_stage, "_needs_release_mbid", lambda *a, **k: False

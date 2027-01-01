@@ -1871,9 +1871,9 @@ def _tracklist_corroborates_release_group(
     Logger.warning(
         "[ENRICH] MusicBrainz release-group rejected by tracklist check",
         reason=(
-            "a Various Artists compilation matched on title alone, but its "
-            "tracklist does not resemble the local album — refusing to bind "
-            "the release-group MBID or adopt its album type"
+            "the album matched MusicBrainz by name alone, but its tracklist "
+            "does not resemble the local album — refusing to bind the "
+            "release-group/release MBID or adopt its album type"
         ),
         release_group_mbid=release_group_mbid,
         tracklist_similarity=round(float(similarity), 3),
@@ -2177,12 +2177,27 @@ def _lookup_musicbrainz_album_type(
             )
             return _release_group_from_stored_release(tracks, context)
 
-        if _is_various_artists_compilation(artist, album_artist, album, tracks):
-            candidate_mbid = str(best.get("id") or "").strip()
-            if not candidate_mbid or not _tracklist_corroborates_release_group(
-                artist, album, album_artist, tracks or [], candidate_mbid, context
-            ):
-                return None, None
+        # ⭐ THE TRACKLIST CONFIRMS THE RELEASE GROUP — FOR EVERY ALBUM, NOT
+        # ONLY VARIOUS-ARTISTS COMPILATIONS.
+        #
+        # This guard used to run only when ``_is_various_artists_compilation``
+        # matched (a VA credit gets a free 0.4 on the artist half of the search
+        # score, so name-alone was clearly too weak there). A normal album had
+        # NO tracklist check at all: a name match >= 0.6 bound the release group
+        # and ``_persist_album_type_to_tracks`` then fanned its release-group /
+        # release MBID onto EVERY local row — even rows that are not on that
+        # release.
+        #
+        # The check needs the release's tracks, and it does NOT cost a second
+        # fetch: ``release_group_tracklist_passes`` reads the release through
+        # ``fetch_musicbrainz_release_metadata`` / ``get_release``, the SAME
+        # cached payload the rest of the album metadata (the release snapshot,
+        # the tracklist pass) resolves moments later.
+        candidate_mbid = str(best.get("id") or "").strip()
+        if not candidate_mbid or not _tracklist_corroborates_release_group(
+            artist, album, album_artist, tracks or [], candidate_mbid, context
+        ):
+            return None, None
 
         primary = str(best.get("primary_type") or "").casefold()
         release_group_mbid = str(best.get("id") or "").strip() or None
@@ -2358,6 +2373,47 @@ def _needs_release_mbid(artist: str, album: str) -> bool:
         return True
 
 
+def _cached_release_payload_for_group(
+    release_group_mbid: str,
+) -> dict[str, Any] | None:
+    if not str(release_group_mbid or "").strip():
+        return None
+    try:
+        from db.repositories import release_payload_cache
+
+        payload = release_payload_cache.get_cached_release_payload_by_group(
+            str(release_group_mbid).strip()
+        )
+        if isinstance(payload, dict) and payload.get("tracks"):
+            return payload
+    except Exception:
+        pass
+    return None
+
+
+def _matched_track_scope(
+    tracks: list[dict[str, Any]],
+    release_payload: dict[str, Any] | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """The rows a release binding belongs on, and whether a tracklist verified them.
+
+    ⭐ A ROW NOT ON THE RELEASE MUST NOT BE ATTACHED TO IT. The scan used to fan
+    the release-group / release MBID onto EVERY row of the album. When the
+    release tracklist is available only the rows whose titles appear on it are
+    returned (and when nothing matches, NO row is bound). ``verified`` is False
+    when no tracklist is known, in which case the whole album is returned and
+    the pre-verification behaviour stands.
+    """
+    if not isinstance(release_payload, dict) or not release_payload.get("tracks"):
+        return list(tracks or []), False
+    try:
+        from services.enrichment.musicbrainz_service import matched_library_tracks
+
+        return matched_library_tracks(tracks or [], release_payload["tracks"]), True
+    except Exception:
+        return list(tracks or []), False
+
+
 def _persist_album_type_to_tracks(
     artist: str,
     album: str,
@@ -2452,9 +2508,24 @@ def _persist_album_type_to_tracks(
             if release_group_disambiguation is not None
             else _stored_release_group_disambiguation(tracks)
         ).strip()
+        # ⭐ ONLY THE ROWS THAT ARE ON THE RELEASE GET ITS MBID. The release
+        # tracklist the guard verified (cached payload for this group) scopes
+        # the fan-out; a row that is not on the release stays untouched.
+        _scoped_tracks, _verified = _matched_track_scope(
+            tracks or [], _cached_release_payload_for_group(release_group_mbid)
+        )
+        _skip_binding = bool(_verified and not _scoped_tracks)
+        if _skip_binding:
+            Logger.warning(
+                "[ENRICH] No local row matches the release tracklist — "
+                "release-group MBID not bound",
+                release_group_mbid=release_group_mbid,
+                **context,
+            )
+        _bind_tracks = list(_scoped_tracks) if _verified else list(tracks or [])
         track_ids = [
             str(track.get("id"))
-            for track in tracks or []
+            for track in _bind_tracks
             if track.get("id")
         ]
         if track_ids:
@@ -2527,19 +2598,20 @@ def _persist_album_type_to_tracks(
                         },
                     )
 
-        try:
-            from db.engine import run_with_deadlock_retry
+        if not _skip_binding:
+            try:
+                from db.engine import run_with_deadlock_retry
 
-            # Album-wide UPDATE by predicate — retry a deadlock (see the
-            # release-MBID fan-out below).
-            run_with_deadlock_retry(_fan_out_release_group)
-            for track in tracks or []:
-                if replace_release_group or not track.get("musicbrainz_releasegroupid"):
-                    track["musicbrainz_releasegroupid"] = release_group_mbid
-                    if disambiguation_value:
-                        track["release_group_disambiguation"] = disambiguation_value
-        except Exception:
-            pass
+                # Album-wide UPDATE by predicate — retry a deadlock (see the
+                # release-MBID fan-out below).
+                run_with_deadlock_retry(_fan_out_release_group)
+                for track in _bind_tracks:
+                    if replace_release_group or not track.get("musicbrainz_releasegroupid"):
+                        track["musicbrainz_releasegroupid"] = release_group_mbid
+                        if disambiguation_value:
+                            track["release_group_disambiguation"] = disambiguation_value
+            except Exception:
+                pass
 
     if _needs_release_mbid(artist, album):
         release_mbid = ""
@@ -2557,12 +2629,17 @@ def _persist_album_type_to_tracks(
         try:
             if str(release_group_mbid or "").strip():
                 from services.enrichment.musicbrainz_service import resolve_release_id
-                # ⭐ PASS THE LIBRARY'S TRACK COUNT. Without it this picked the
-                # BIGGEST edition in the group (a deluxe/bonus version), which then
-                # became the album's release id — and every missing-track comparison
-                # measured the library against tracks it was never meant to have.
+                # ⭐ PASS THE LIBRARY'S TRACK COUNT AND TRACKS. Without them this
+                # picked the BIGGEST edition in the group (a deluxe/bonus
+                # version), which then became the album's release id — and every
+                # missing-track comparison measured the library against tracks it
+                # was never meant to have. With the tracks, an edition whose
+                # TRACKLIST resembles the library wins over a same-counted
+                # edition with different songs.
                 value = resolve_release_id(
-                    release_group_mbid, expected_track_count=len(tracks or []) or None
+                    release_group_mbid,
+                    expected_track_count=len(tracks or []) or None,
+                    library_tracks=tracks or [],
                 )
                 release_mbid = str(value or "").strip()
         except TypeError:
@@ -2585,10 +2662,44 @@ def _persist_album_type_to_tracks(
         except Exception:
             provider_outage = False
 
+        _release_bind_tracks: list[dict[str, Any]] = list(tracks or [])
+        _skip_release_binding = False
         if release_mbid and release_mbid != str(release_group_mbid).strip():
+            # ⭐ ONLY THE ROWS THAT ARE ON THE CHOSEN RELEASE GET ITS MBID.
+            # The payload is the same cached release payload the snapshot uses,
+            # so this adds no MusicBrainz request.
+            _release_payload = None
+            if tracks:
+                try:
+                    from services.enrichment.musicbrainz_service import (
+                        fetch_musicbrainz_release_metadata,
+                    )
+
+                    _release_payload = fetch_musicbrainz_release_metadata(release_mbid)
+                except Exception:
+                    _release_payload = None
+            _scoped_release_tracks, _release_verified = _matched_track_scope(
+                tracks or [], _release_payload
+            )
+            if _release_verified and not _scoped_release_tracks:
+                Logger.warning(
+                    "[ENRICH] No local row matches the chosen release's "
+                    "tracklist — release MBID not bound",
+                    release_mbid=release_mbid,
+                    **context,
+                )
+                _skip_release_binding = True
+            elif _release_verified:
+                _release_bind_tracks = list(_scoped_release_tracks)
+
+        if (
+            release_mbid
+            and release_mbid != str(release_group_mbid).strip()
+            and not _skip_release_binding
+        ):
             _release_track_ids = [
                 str(track.get("id"))
-                for track in tracks or []
+                for track in _release_bind_tracks
                 if track.get("id")
             ]
 
@@ -2630,7 +2741,7 @@ def _persist_album_type_to_tracks(
                 # SAME album's rows (reported PostgreSQL ``deadlock detected``
                 # on ``album='Planets'``). The loser redoes the fan-out.
                 run_with_deadlock_retry(_fan_out_release_mbid)
-                for track in tracks or []:
+                for track in _release_bind_tracks:
                     if not track.get("musicbrainz_album_mbid"):
                         track["musicbrainz_album_mbid"] = release_mbid
                         track["musicbrainz_albumid"] = release_mbid

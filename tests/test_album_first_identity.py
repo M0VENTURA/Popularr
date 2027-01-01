@@ -140,8 +140,15 @@ def _tracks() -> list[dict]:
 def fake_service(monkeypatch):
     service = _FakeService(_release_payload())
     import services.enrichment.musicbrainz_service as mbs
+    from db.repositories import release_payload_cache as cache
 
     monkeypatch.setattr(mbs, "get_shared_mb_service", lambda: service)
+    # The durable release cache is keyed by release id in the shared DB, while
+    # this fake's release payload changes per test — serve every fetch from the
+    # fake instead of a payload saved by an earlier test for the same id.
+    monkeypatch.setattr(cache, "get_cached_release_raw", lambda *a, **k: None)
+    monkeypatch.setattr(cache, "store_release_raw", lambda *a, **k: False)
+    monkeypatch.setattr(cache, "store_release_payload", lambda *a, **k: False)
     return service
 
 
