@@ -1614,6 +1614,30 @@ _PICKER_FAILURE_OUTCOMES: frozenset[str] = frozenset({
     "error", "http_error", "disabled", "empty",
 })
 
+#: Default pause before the picker re-checks MusicBrainz when no breaker
+#: deadline is published (a single transient failure).
+_PICKER_DEFAULT_RETRY_SECONDS = 4
+
+
+def _picker_retry_after_seconds() -> int:
+    """How long the picker should wait before asking MusicBrainz again.
+
+    The picker keeps itself open and re-checks until the provider answers, so
+    the endpoint tells it WHEN: an open circuit breaker already knows its
+    deadline, so waiting just past it avoids hammering an overloaded provider
+    while still picking the list up as soon as it recovers. With no open
+    breaker the failure was a transient drop — a few seconds is enough.
+    """
+    try:
+        from api_clients.musicbrainz_http import circuit_remaining_seconds
+
+        remaining = float(circuit_remaining_seconds() or 0.0)
+    except Exception:
+        remaining = 0.0
+    if remaining <= 0.0:
+        return _PICKER_DEFAULT_RETRY_SECONDS
+    return int(min(max(remaining + 1.0, 4.0), 300.0))
+
 
 def _picker_total_tracks(release: dict[str, Any]) -> int:
     return sum(int((m.get("track-count") or 0)) for m in (release.get("media") or []))
@@ -1794,17 +1818,30 @@ async def api_musicbrainz_release_picker() -> Any:
         return "<div class='alert alert-danger m-3'>Failed to fetch releases from MusicBrainz.</div>", 500
 
     if _picker_failed and not releases:
+        _retry_after = _picker_retry_after_seconds()
         if request.args.get("format", "").strip().lower() == "json":
             return jsonify({
                 "releases": [],
                 "count": 0,
                 "error": "MusicBrainz is temporarily unavailable — try again shortly.",
+                "retry_after": _retry_after,
             })
+        # ⚠️ THE NOTICE IS A RETRY CONTRACT, NOT A DEAD END.
+        #
+        # The slide-over keeps itself open and re-checks on ``data-retry-after``
+        # (main.js: ``releasePickerRetryDelay`` / ``showSlideOverRetrying``), so
+        # a temporary MusicBrainz outage holds the picker in a "still trying"
+        # state until the provider answers instead of making the user close and
+        # re-open it. The attributes are what the client reads.
+        #
         # Static notice: no template placeholders, so no render step is needed
         # (and the picker's own `_render` call stays the single one in this
         # function for the template tests that locate it by its call site).
         return (
-            "<div class='alert alert-warning m-3'>"
+            "<div class='alert alert-warning m-3 js-mb-retry' "
+            "data-mb-retry='1' data-retry-after='"
+            f"{_retry_after}'"
+            ">"
             "<i class='bi bi-cloud-slash me-1'></i> "
             "MusicBrainz is temporarily unavailable — the release list could not "
             "be loaded. Try again in a moment."

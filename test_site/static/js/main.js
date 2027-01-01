@@ -487,11 +487,67 @@
 
   // ── Slide-over ──────────────────────────────────────────────────────────
 
+  // ⭐ A SLIDE-OVER THAT ANSWERS "MusicBrainz is temporarily unavailable"
+  // KEEPS CHECKING UNTIL THE PROVIDER ANSWERS.
+  //
+  // The release picker (mode=select and mode=queue) returns a warning notice
+  // carrying ``data-mb-retry`` + ``data-retry-after`` when the provider is
+  // down. That notice used to be a dead end — the user had to close and
+  // re-open the picker until MusicBrainz came back. Now the slide-over shows a
+  // "still trying" state (spinner + attempt count + a "Check now" button) and
+  // re-fetches on the server's interval, stopping when the list loads, when
+  // the offcanvas is closed, or when another openSlideOver() replaces it.
+  let slideOverLoadSeq = 0;
+  let slideOverRetryTimer = null;
+
+  function stopSlideOverRetry() {
+    slideOverLoadSeq += 1;
+    if (slideOverRetryTimer) {
+      clearTimeout(slideOverRetryTimer);
+      slideOverRetryTimer = null;
+    }
+  }
+
+  /** Seconds before re-checking a retryable slide-over, or null otherwise. */
+  function slideOverRetryDelay(html) {
+    if (!html || html.indexOf('data-mb-retry') === -1) return null;
+    let seconds = 4;
+    try {
+      const holder = document.createElement('div');
+      holder.innerHTML = html;
+      const notice = holder.querySelector('[data-mb-retry]');
+      const raw = notice ? Number(notice.getAttribute('data-retry-after')) : NaN;
+      if (Number.isFinite(raw) && raw > 0) seconds = Math.min(Math.max(raw, 3), 300);
+    } catch (_e) { /* keep the default */ }
+    return seconds;
+  }
+
+  /** "Still trying" panel shown while the slide-over keeps re-checking. */
+  function showSlideOverRetrying(contentEl, attempt, retryAfter, onCheckNow) {
+    contentEl.innerHTML =
+      '<div class="alert alert-warning m-3 js-mb-retry" data-mb-retry="1">' +
+        '<div class="d-flex align-items-center gap-2">' +
+          '<span class="spinner-border spinner-border-sm text-warning" role="status"></span>' +
+          '<span>MusicBrainz is temporarily unavailable — the release list could not be loaded. ' +
+          'Still trying (attempt ' + attempt + '); checking again in about ' + retryAfter + 's…</span>' +
+        '</div>' +
+        '<div class="mt-2">' +
+          '<button type="button" class="btn btn-sm btn-outline-warning js-mb-retry-now">' +
+            '<i class="bi bi-arrow-clockwise me-1"></i>Check now</button>' +
+        '</div>' +
+      '</div>';
+    const button = contentEl.querySelector('.js-mb-retry-now');
+    if (button) button.addEventListener('click', onCheckNow);
+  }
+
   function openSlideOver(url, title) {
     const el = document.getElementById('detailSlideOver');
     const contentEl = document.getElementById('slideOverContent');
     const titleEl = document.getElementById('slideOverTitle');
     if (!el || !contentEl) return;
+
+    stopSlideOverRetry();
+    const seq = slideOverLoadSeq;
 
     if (titleEl) titleEl.textContent = title || 'Loading…';
     contentEl.innerHTML =
@@ -501,13 +557,54 @@
       new global.bootstrap.Offcanvas(el).show();
     }
 
-    fetch(url)
-      .then((r) => r.text())
-      .then((html) => { contentEl.innerHTML = html; })
-      .catch((err) => {
-        contentEl.innerHTML =
-          `<div class="alert alert-danger m-3">Error loading details: ${esc(err.message)}</div>`;
-      });
+    function retryLater(attempt, seconds) {
+      if (seq !== slideOverLoadSeq) return;
+      slideOverRetryTimer = setTimeout(() => {
+        slideOverRetryTimer = null;
+        if (seq !== slideOverLoadSeq) return;
+        // Closed by the user → stop checking.
+        if (!el.classList.contains('show')) return;
+        load(attempt + 1);
+      }, seconds * 1000);
+    }
+
+    function checkNow(attempt) {
+      if (seq !== slideOverLoadSeq) return;
+      if (slideOverRetryTimer) {
+        clearTimeout(slideOverRetryTimer);
+        slideOverRetryTimer = null;
+      }
+      load(attempt + 1);
+    }
+
+    function load(attempt) {
+      fetch(url)
+        .then((r) => r.text())
+        .then((html) => {
+          if (seq !== slideOverLoadSeq) return;
+          const retryAfter = slideOverRetryDelay(html);
+          if (retryAfter === null) {
+            contentEl.innerHTML = html;
+            return;
+          }
+          showSlideOverRetrying(contentEl, attempt + 1, retryAfter, () => checkNow(attempt));
+          retryLater(attempt, retryAfter);
+        })
+        .catch((err) => {
+          if (seq !== slideOverLoadSeq) return;
+          if (attempt > 0) {
+            // Mid-retry a dropped connection is the same "provider unavailable"
+            // condition — keep checking instead of stranding the picker.
+            showSlideOverRetrying(contentEl, attempt + 1, 4, () => checkNow(attempt));
+            retryLater(attempt, 4);
+            return;
+          }
+          contentEl.innerHTML =
+            `<div class="alert alert-danger m-3">Error loading details: ${esc(err.message)}</div>`;
+        });
+    }
+
+    load(0);
   }
 
   // ── MusicBrainz release picker ──────────────────────────────────────────

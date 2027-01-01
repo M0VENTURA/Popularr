@@ -13,7 +13,12 @@ resolution.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+MAIN_JS = REPO_ROOT / "test_site" / "static" / "js" / "main.js"
 
 RG_ID = "11111111-1111-4111-8111-111111111111"
 RELEASE_ID = "22222222-2222-4222-8222-222222222222"
@@ -141,3 +146,77 @@ class TestAnAnsweredEmptyBrowseStillResolvesTheRelease:
         assert "One Day Remains (Deluxe Edition)" in html
         assert "Use this release" in html
         assert release_id_client.browse_calls == [RELEASE_ID, RG_ID]
+
+
+@pytest.mark.asyncio
+class TestTheUnavailableNoticeIsARetryContract:
+    """The picker keeps checking until MusicBrainz answers.
+
+    Reported: "Choose from release group" showed the unavailable notice as a
+    dead end — the user had to close and re-open the slide-over until
+    MusicBrainz came back. The notice now carries ``data-mb-retry`` plus the
+    interval the slide-over re-checks on, and the slide-over renders a
+    "still trying" state until the release list loads.
+    """
+
+    async def test_the_notice_tells_the_client_to_retry(self, client, failing_client):
+        resp = await client.get(
+            f"/api/musicbrainz/release-picker?mode=select&rg_id={RG_ID}"
+        )
+        html = await resp.get_data(as_text=True)
+        assert "data-mb-retry='1'" in html
+        assert "data-retry-after='" in html
+
+    async def test_the_interval_defaults_to_a_few_seconds_without_a_breaker(
+        self, client, failing_client, monkeypatch
+    ):
+        from api_clients import musicbrainz_http as mbh
+
+        monkeypatch.setattr(mbh, "circuit_remaining_seconds", lambda: 0.0)
+        resp = await client.get(f"/api/musicbrainz/release-picker?rg_id={RG_ID}")
+        html = await resp.get_data(as_text=True)
+        assert "data-retry-after='4'" in html
+
+    async def test_the_interval_waits_for_the_breaker_deadline(
+        self, client, failing_client, monkeypatch
+    ):
+        from api_clients import musicbrainz_http as mbh
+
+        monkeypatch.setattr(mbh, "circuit_remaining_seconds", lambda: 37.0)
+        resp = await client.get(f"/api/musicbrainz/release-picker?rg_id={RG_ID}")
+        html = await resp.get_data(as_text=True)
+        assert "data-retry-after='38'" in html, (
+            "retrying inside an open breaker window would just probe the "
+            "overloaded provider again"
+        )
+
+    async def test_the_json_probe_reports_the_retry_interval(self, client, failing_client):
+        resp = await client.get(
+            f"/api/musicbrainz/release-picker?format=json&rg_id={RG_ID}"
+        )
+        body = await resp.get_json()
+        assert isinstance(body.get("retry_after"), int)
+        assert body["retry_after"] >= 1
+
+
+class TestTheSlideOverKeepsCheckingUntilTheListLoads:
+    def test_the_slide_over_reads_the_retry_notice(self):
+        js = MAIN_JS.read_text(encoding="utf-8")
+        assert "data-mb-retry" in js
+        assert "slideOverRetryDelay(html)" in js, (
+            "openSlideOver must inspect the response for the retry notice"
+        )
+
+    def test_it_renders_a_still_trying_state_with_a_manual_retry(self):
+        js = MAIN_JS.read_text(encoding="utf-8")
+        assert "showSlideOverRetrying(contentEl" in js
+        assert "js-mb-retry-now" in js
+        assert "Still trying" in js
+
+    def test_it_reschedules_until_the_list_loads_and_stops_when_closed(self):
+        js = MAIN_JS.read_text(encoding="utf-8")
+        assert "slideOverRetryTimer = setTimeout(" in js
+        assert "classList.contains('show')" in js, (
+            "a closed slide-over must stop re-checking"
+        )
+        assert "clearTimeout(slideOverRetryTimer)" in js
