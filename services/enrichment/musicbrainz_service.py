@@ -4941,15 +4941,30 @@ def _tracklist_title_similarity(
     return len(matched) / len(library_tracks)
 
 
-def release_group_tracklist_similarity(
+def _tracklist_similarity_state(
     release_group_mbid: str,
     library_tracks: list[dict[str, Any]],
     artist: str = "",
     album: str = "",
     prefer_release_id: str | None = None,
-) -> float:
+) -> tuple[float | None, str]:
+    """``(similarity, state)`` — ``similarity`` is ``None`` when the tracklist
+    could not be READ.
+
+    ⚠️ ``release_group_tracklist_similarity`` collapses two different answers
+    into the same ``0.0``: "the release's tracklist is a different album" AND
+    "the release/tracklist could not be fetched (MusicBrainz answered 503)".
+    The album stage's tracklist guard used that 0.0 as a MISMATCH and refused
+    to bind an otherwise good name match — the reported "release-group rejected
+    by tracklist check tracklist_similarity=0.0" warnings fired during a 503
+    burst, leaving the album unbound and re-checked on every later scan.
+
+    ``state`` is ``"ok"`` when a real comparison was made, ``"no_input"`` when
+    there is nothing to compare, and ``"release_unavailable"`` when the
+    release (or its track titles) could not be obtained.
+    """
     if not release_group_mbid or not library_tracks:
-        return 0.0
+        return None, "no_input"
 
     # ⭐ FIRST: a release payload already persisted for this group.
     # The first lookup of a release (any scan, the album page, a download, the
@@ -4986,19 +5001,19 @@ def release_group_tracklist_similarity(
                     release_group_mbid, "tracklist.verify_browse"
                 )
             except Exception:
-                return 0.0
+                return None, "release_unavailable"
             if not releases:
-                return 0.0
+                return None, "release_unavailable"
             release_id = str(releases[0].get("id") or "").strip()
         if not release_id:
-            return 0.0
+            return None, "release_unavailable"
 
         try:
             metadata = fetch_musicbrainz_release_metadata(release_id)
         except Exception:
-            return 0.0
+            return None, "release_unavailable"
     if not metadata:
-        return 0.0
+        return None, "release_unavailable"
 
     mb_titles = [
         str(track.get("mb_title") or "")
@@ -5006,9 +5021,30 @@ def release_group_tracklist_similarity(
         if isinstance(track, dict)
     ]
     if not mb_titles:
-        return 0.0
+        return None, "release_unavailable"
 
-    return _tracklist_title_similarity(library_tracks, metadata.get("tracks") or [])
+    return (
+        _tracklist_title_similarity(library_tracks, metadata.get("tracks") or []),
+        "ok",
+    )
+
+
+def release_group_tracklist_similarity(
+    release_group_mbid: str,
+    library_tracks: list[dict[str, Any]],
+    artist: str = "",
+    album: str = "",
+    prefer_release_id: str | None = None,
+) -> float:
+    similarity, _state = _tracklist_similarity_state(
+        release_group_mbid,
+        library_tracks,
+        artist=artist,
+        album=album,
+        prefer_release_id=prefer_release_id,
+    )
+    return float(similarity) if similarity is not None else 0.0
+
 
 def release_group_tracklist_passes(
     release_group_mbid: str,
@@ -5019,14 +5055,42 @@ def release_group_tracklist_passes(
     prefer_release_id: str | None = None,
 ) -> tuple[bool, float]:
     threshold = _TRACKLIST_MATCH_FLOOR if floor is None else float(floor)
-    similarity = release_group_tracklist_similarity(
+    similarity, _state = _tracklist_similarity_state(
         release_group_mbid,
         library_tracks,
         artist=artist,
         album=album,
         prefer_release_id=prefer_release_id,
     )
+    if similarity is None:
+        return False, 0.0
     return similarity >= threshold, similarity
+
+
+def release_group_tracklist_verdict(
+    release_group_mbid: str,
+    library_tracks: list[dict[str, Any]],
+    floor: float | None = None,
+    artist: str = "",
+    album: str = "",
+    prefer_release_id: str | None = None,
+) -> tuple[bool | None, float, str]:
+    """``(passed, similarity, state)`` with a tri-state verdict.
+
+    ``passed`` is ``None`` when the tracklist could not be READ (provider
+    outage) — the caller must treat that as "unknown", not as a mismatch.
+    """
+    threshold = _TRACKLIST_MATCH_FLOOR if floor is None else float(floor)
+    similarity, state = _tracklist_similarity_state(
+        release_group_mbid,
+        library_tracks,
+        artist=artist,
+        album=album,
+        prefer_release_id=prefer_release_id,
+    )
+    if similarity is None:
+        return None, 0.0, state
+    return similarity >= threshold, similarity, state
 
 def _album_mbid_role(artist: str, album: str, mbid: str) -> str:
     """Return ``"release"``, ``"release_group"`` or ``""`` from local rows.

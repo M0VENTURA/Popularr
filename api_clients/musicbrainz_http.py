@@ -1273,6 +1273,32 @@ def _strict_throttle() -> None:
         time.sleep(sleep_time)
 
 
+def _defer_musicbrainz_slot(seconds: Any) -> None:
+    """Honour a ``Retry-After`` on a 503/429: hold the shared slot back.
+
+    MusicBrainz asks clients to WAIT the ``Retry-After`` seconds after a 503
+    before sending the next request. That delay was only applied when the
+    failure also tripped the circuit breaker, so a sub-threshold 503 (or a
+    WebUI probe while the breaker was already open) was followed up at the
+    normal 1 req/s pace — which keeps a rate-limited IP being declined. The
+    shared slot is pushed forward so EVERY process waits, not just this one.
+    """
+    try:
+        delay = float(seconds or 0.0)
+    except (TypeError, ValueError):
+        return
+    if delay <= 0:
+        return
+    delay = min(delay, 60.0)
+    try:
+        limiter = _rate_limiter
+        defer = getattr(limiter, "defer_musicbrainz", None)
+        if callable(defer):
+            defer(delay)
+    except Exception:
+        pass
+
+
 _mb_session_lock = threading.Lock()
 _mb_default_session: Any = None
 
@@ -1760,6 +1786,17 @@ class MusicBrainzHttpClient:
                     )
                     check_cancelled()
 
+                # ⭐ A REDIRECT HOP IS A REQUEST TOO.
+                #
+                # MusicBrainz 301-redirects merged MBIDs and httpx follows them
+                # automatically — so the hop reached the wire with NO slot in
+                # the shared limiter (two requests inside one second against the
+                # 1 req/s budget). The budget is per REQUEST, not per call, so
+                # reserve a slot for each hop that was followed.
+                _hops = len(getattr(response, "history", None) or ())
+                for _ in range(_hops):
+                    _strict_throttle()
+
                 # 304 MUST be handled BEFORE raise_for_status(): httpx (0.28+)
                 # raises HTTPStatusError for a 3xx "Redirect response '304
                 # Not Modified'" even with follow_redirects=True, so the
@@ -1853,6 +1890,7 @@ class MusicBrainzHttpClient:
                         )
                         _circuit_until = _CIRCUIT_OPEN_UNTIL
                     _publish_local_breaker_open(_circuit_until)
+                    _defer_musicbrainz_slot(_retry_after_value)
                     _record_circuit_drop()
                     logger.warning(
                         "MusicBrainz rate limited (429). Circuit breaker open.",
@@ -1943,6 +1981,9 @@ class MusicBrainzHttpClient:
                             endpoint=endpoint,
                             status_code=exc.response.status_code,
                         )
+                    # ⭐ A 503 WITH ``Retry-After`` IS AN INSTRUCTION TO WAIT —
+                    # whether or not the failures also tripped the breaker here.
+                    _defer_musicbrainz_slot(_retry_after_value)
                     # The request that got a 5xx did not get an answer. Callers
                     # read the drop counter to avoid stamping a confirmed miss /
                     # cover check for a request the provider never answered.

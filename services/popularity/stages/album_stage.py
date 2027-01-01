@@ -1842,13 +1842,13 @@ def _tracklist_corroborates_release_group(
         return True
 
     from services.enrichment.musicbrainz_service import (
-        release_group_tracklist_passes,
+        release_group_tracklist_verdict,
     )
 
     try:
-        passed, similarity = _call_with_heartbeat(
+        passed, similarity, state = _call_with_heartbeat(
             "album_type.tracklist_corroboration",
-            release_group_tracklist_passes,
+            release_group_tracklist_verdict,
             release_group_mbid,
             tracks,
             floor,
@@ -1857,13 +1857,31 @@ def _tracklist_corroborates_release_group(
             log_context=context,
         )
     except Exception as exc:
+        # ⚠️ A GUARD THAT COULD NOT RUN IS NOT A MISMATCH.
+        #
+        # Under a MusicBrainz 503 burst (or the call timing out on its budget)
+        # this raised and rejected the match — the album stayed unbound and was
+        # re-checked on every later scan. The name match already cleared the
+        # search-score gate, so an unverifiable tracklist leaves it standing.
         Logger.warning(
-            "[ENRICH] tracklist guard errored; rejecting match",
+            "[ENRICH] tracklist guard could not run — keeping the name match",
             release_group_mbid=release_group_mbid,
             error=_safe_error(exc),
             **context,
         )
-        return False
+        return True
+
+    if passed is None:
+        # The tracklist could not be READ (provider outage) — unknown, not a
+        # mismatch. Refusing the binding here is what left albums unbound and
+        # re-checked for as long as the 503s lasted.
+        Logger.warning(
+            "[ENRICH] MusicBrainz tracklist unavailable — keeping the name match",
+            release_group_mbid=release_group_mbid,
+            check_state=state,
+            **context,
+        )
+        return True
 
     if passed:
         return True

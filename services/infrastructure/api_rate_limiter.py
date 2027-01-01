@@ -317,6 +317,39 @@ class APIRateLimiter:
             if wait_time > 0:
                 wait_unless_cancelled(wait_time)
 
+    def defer_musicbrainz(self, seconds: float) -> float:
+        """Hold the next MusicBrainz slot back by *seconds* (a 503 Retry-After).
+
+        MusicBrainz's API rules: a 503 that carries a ``Retry-After`` header
+        asks the client to WAIT that many seconds before the next request.
+        Honouring it only when the failure also trips the circuit breaker left
+        every sub-threshold 503 followed up at the normal 1 req/s pace — which
+        is what keeps a rate-limited IP being declined (their limiter declines
+        ALL requests until the rate drops). This pushes the shared slot forward
+        so every process waits.
+        """
+        try:
+            delay = float(seconds or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        if delay <= 0:
+            return 0.0
+        now = time.time()
+        with _shared_state_lock(self._lock_path("musicbrainz")):
+            state = self._read_state_from_disk()
+            last_request = float(state.get("musicbrainz_last_request") or 0.0)
+            # ``last_request`` stores the ALLOWED TIME of the last reservation,
+            # so the next slot is ``last_request + interval``. To make the next
+            # slot land at ``now + delay`` the stored value becomes
+            # ``now + delay - interval``.
+            target_last = now + delay - MUSICBRAINZ_MIN_INTERVAL
+            if target_last > last_request:
+                state["musicbrainz_last_request"] = target_last
+                self._write_state_to_disk(state)
+                self.state.update(state)
+                return max(0.0, target_last + MUSICBRAINZ_MIN_INTERVAL - now)
+        return 0.0
+
     def throttle_lastfm(self) -> None:
         """Reserve a Last.fm slot, raising once the DAILY budget is spent.
 

@@ -948,6 +948,42 @@ def titles_match_for_review(
     return True
 
 
+#: A leading article is wording, not identity: "Fate of Norns" and "The Fate of
+#: Norns" are the same track, and MusicBrainz often carries the article where
+#: the file lost it (or the reverse).
+_LEADING_ARTICLE_RE = re.compile(r"^(?:the|a|an)\s+", re.IGNORECASE)
+
+
+def titles_are_close_for_rename(current: Any, proposed: Any) -> bool:
+    """True when two titles differ only by a leading article or a trailing year.
+
+    ⭐ REPORTED: the scan left two title changes for manual approval even
+    though the names were plainly the same song:
+
+        "Fate of Norns"            ->  "The Fate of Norns"
+        "Risen From the Sea (2000)" ->  "Risen From the Sea"
+
+    Both are one title written two ways (a leading article, a trailing year
+    annotation), while the rest of the album matched MusicBrainz. The scan's
+    title gate normally needs a position + length confirmation before it
+    rewrites a title; a difference THIS small is its own confirmation — a
+    release that had a different song in the row's slot would not carry a
+    near-identical name there.
+
+    Only the article/year folds are applied on top of the shared
+    ``normalize_title_for_compare`` key (which already folds case, punctuation
+    and performance markers). Any real wording difference still returns False.
+    """
+    def _key(value: Any) -> str:
+        text = _TRAILING_YEAR_RE.sub("", str(value or ""))
+        key = normalize_title_for_compare(text)
+        return _LEADING_ARTICLE_RE.sub("", key).strip()
+
+    left = _key(current)
+    right = _key(proposed)
+    return bool(left) and left == right
+
+
 def strip_remaster_suffix(value: str) -> str:
     return REMASTER_SUFFIX_RE.sub("", value or "").strip()
 

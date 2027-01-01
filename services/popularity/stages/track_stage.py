@@ -102,6 +102,7 @@ from helpers.normalization_service import (
     safe_int,
     safe_str,
     is_track_artist_placeholder,
+    titles_are_close_for_rename,
     titles_match_for_review,
 )
 
@@ -2062,6 +2063,7 @@ def _resolve_track_mb_metadata(
             _release_title = ""
             _local_title = _as_str(track.get("title") or "").strip()
             _title_match_confirmed = False
+            _title_apply_confirmed = False
             _title_differs = False
 
             if mb_data.get("title"):
@@ -2121,6 +2123,27 @@ def _resolve_track_mb_metadata(
                     _raw_release_title,
                     local_is_cover=_local_is_cover,
                 )
+                # ⭐ A CLOSE TITLE IS ITS OWN CONFIRMATION.
+                #
+                # Reported: the scan left the title change for manual approval
+                # on two albums where the names were plainly the same song —
+                # "Fate of Norns" -> "The Fate of Norns" and "Risen From the
+                # Sea (2000)" -> "Risen From the Sea" — while the rest of the
+                # album matched MusicBrainz. The identity was not position +
+                # length confirmed (the release fetch was a 503 / the length
+                # check could not run), so the gate above refused to apply it.
+                # A difference that is only a leading article, a trailing year
+                # annotation or a performance marker IS the same title written
+                # two ways: a misaligned release would carry a DIFFERENT name in
+                # this row's slot, not a near-identical one.
+                _title_close = bool(
+                    _title_differs
+                    and _release_title
+                    and titles_are_close_for_rename(_local_title, _release_title)
+                )
+                _title_apply_confirmed = bool(
+                    _title_match_confirmed or _title_close
+                )
                 if (
                     _from_batch
                     and not frozen_track
@@ -2129,8 +2152,15 @@ def _resolve_track_mb_metadata(
                     and _title_differs
                     and not _field_ignored_for_track(track, "title")
                     and _metadata_update_allowed()
-                    and _title_match_confirmed
+                    and _title_apply_confirmed
                 ):
+                    if _title_close and not _title_match_confirmed:
+                        logger.info(
+                            "[MB] close title applied without length confirmation",
+                            track_id=track_id,
+                            old_title=_local_title,
+                            new_title=_release_title,
+                        )
                     payload["title"] = _release_title
                     logger.info(
                         "[MB] release tracklist title promoted to title",
@@ -2146,7 +2176,7 @@ def _resolve_track_mb_metadata(
                     and _title_differs
                     and not _field_ignored_for_track(track, "title")
                     and _metadata_update_allowed()
-                    and not _title_match_confirmed
+                    and not _title_apply_confirmed
                 ):
                     # Unconfirmed match: NEVER rewrite the title. Offer it for
                     # review so the dashboard's "metadata requiring approval"
@@ -2183,7 +2213,7 @@ def _resolve_track_mb_metadata(
             # local title+artist, so its artist IS the match.
             _batch_artist_untrustworthy = bool(
                 _from_batch
-                and not _title_match_confirmed
+                and not _title_apply_confirmed
                 and bool(_release_title)
                 and bool(_local_title)
                 and _title_differs
