@@ -155,27 +155,54 @@ def get_tracks_for_album(artist: str, album: str) -> List[Dict[str, Any]]:
         """), {"artist": artist, "album": album})
         return [dict(r._mapping) for r in result.fetchall() or []]
 
-def get_scan_tracks(
+#: The columns the scan-plan pre-pass reads (see ``get_scan_track_plan``).
+#:
+#: ⚠️ THIS MUST COVER EVERY FIELD THE DUE-CHECK READS. The completeness and
+#: freshness predicates test fields with ``"x" in track`` guards, so a column
+#: omitted here reads as "the row has no such field" and changes the answer.
+SCAN_PLAN_COLUMNS: tuple[str, ...] = (
+    # identity + grouping
+    "id", "artist", "album_artist", "album", "title", "year", "release_year",
+    # genres in / out (completeness + the scan's canonical cleanup)
+    "genres",
+    "lastfm_tags", "musicbrainz_genres", "discogs_genres", "listenbrainz_genres",
+    "spotify_genres", "essentia_genres", "manual_genres", "navidrome_genres",
+    # provider stamps + popularity counts
+    "lastfm_last_updated", "listenbrainz_last_updated",
+    "musicbrainz_last_updated", "discogs_last_updated",
+    "lastfm_listeners", "listenbrainz_listens",
+    "final_score", "stars", "stars_reconciled", "exclude_from_stats",
+    # singles verdict
+    "single_detection_last_updated", "is_single",
+    # MusicBrainz / Discogs identity + their confirmed-miss stamps
+    "musicbrainz_albumid", "musicbrainz_album_mbid",
+    "musicbrainz_releasegroupid", "musicbrainz_albumtype",
+    "musicbrainz_albumtype_checked_at", "album_lookup_skip",
+    "musicbrainz_albumartistid", "album_artist_mbid_checked_at",
+    "musicbrainz_artistid", "artist_mbid_checked_at",
+    "recording_mbid", "mbid", "musicbrainz_trackid",
+    "recording_mbid_checked_at",
+    "musicbrainz_releasetrackid", "release_identity_checked_at",
+    "musicbrainz_workid", "work_mbid_checked_at",
+    "release_group_checked_at", "release_mbid_checked_at",
+    "discogs_album_id", "discogs_album_id_checked_at",
+    # file freshness (album_files_changed_since_scan)
+    "file_path", "file_tags_synced_at", "navidrome_imported_at",
+    "local_tags_written_at",
+)
+
+
+def _scan_scope_where(
     *,
     artist: str | None = None,
     artists: list[str] | None = None,
     track_id: str | None = None,
-) -> list[dict[str, Any]]:
-    """Every track row the scan loader needs, in ONE ordered query.
+    track_ids: list[str] | None = None,
+) -> tuple[list[str], dict[str, Any], bool] | None:
+    """Shared scope clause for the scan queries.
 
-    ⭐ WHY THIS EXISTS. ``load_candidates`` used to build the scan's
-    artist→album→track structure with ``get_all_artists()`` followed by
-    ``get_albums_for_artist`` + ``get_tracks_for_album`` for every album: one
-    query per album on every scan, plus a full DISTINCT-artists query per
-    ARTIST when the full-scan orchestrator called the popularity runner once
-    per artist. On a large library that was hundreds of round trips before the
-    first album was processed.
-
-    The ordering matches what the scan expects (filing artist, then album, then
-    disc/track), so the caller can group the rows in insertion order.
-
-    ``artists`` (an explicit artist list) wins over ``artist``; an EMPTY list
-    means "no artists" and returns no rows — never the whole library.
+    Returns ``(where, params, use_artist_list)``, or ``None`` when an explicit
+    artist list is empty ("no artists" must never widen to the whole library).
     """
     artist_key = "COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist))"
     params: dict[str, Any] = {}
@@ -193,20 +220,111 @@ def get_scan_tracks(
     if track_id:
         params["track_id"] = track_id
         where.append("CAST(id AS TEXT) = :track_id")
+    elif track_ids is not None:
+        cleaned = [str(t) for t in track_ids if str(t or "").strip()]
+        if not cleaned:
+            return None
+        params["track_ids"] = cleaned
+        where.append("CAST(id AS TEXT) IN :track_ids")
     elif use_artist_list:
         cleaned = [str(a) for a in (artists or []) if str(a).strip()]
         if not cleaned:
-            return []
+            return None
         params["artists"] = cleaned
         where.append(f"{artist_key} IN :artists")
     elif artist:
         params["artist"] = artist
         where.append(f"{artist_key} = :artist")
 
+    return where, params, use_artist_list
+
+
+def get_scan_tracks(
+    *,
+    artist: str | None = None,
+    artists: list[str] | None = None,
+    track_id: str | None = None,
+    track_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Every track row the scan loader needs, in ONE ordered query.
+
+    ⭐ WHY THIS EXISTS. ``load_candidates`` used to build the scan's
+    artist→album→track structure with ``get_all_artists()`` followed by
+    ``get_albums_for_artist`` + ``get_tracks_for_album`` for every album: one
+    query per album on every scan, plus a full DISTINCT-artists query per
+    ARTIST when the full-scan orchestrator called the popularity runner once
+    per artist. On a large library that was hundreds of round trips before the
+    first album was processed.
+
+    The ordering matches what the scan expects (filing artist, then album, then
+    disc/track), so the caller can group the rows in insertion order.
+
+    ``artists`` (an explicit artist list) wins over ``artist``; an EMPTY list
+    means "no artists" and returns no rows — never the whole library.
+
+    ``track_ids`` narrows the load to the albums the scan plan kept (see
+    ``get_scan_track_plan``): the second pass of the two-step load.
+    """
+    artist_key = "COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist))"
+    scope = _scan_scope_where(
+        artist=artist, artists=artists, track_id=track_id, track_ids=track_ids
+    )
+    if scope is None:
+        return []
+    where, params, use_artist_list = scope
+    use_track_id_list = track_ids is not None and not str(track_id or "").strip()
+
     where_sql = f"WHERE {' AND '.join(where)}" if where else ""
     statement = text(
         f"""
         SELECT *
+        FROM tracks
+        {where_sql}
+        ORDER BY {artist_key} ASC,
+                 album ASC NULLS FIRST,
+                 disc_number NULLS FIRST,
+                 track_number NULLS FIRST
+        """
+    )
+    if use_artist_list:
+        statement = statement.bindparams(bindparam("artists", expanding=True))
+    if use_track_id_list:
+        statement = statement.bindparams(bindparam("track_ids", expanding=True))
+
+    with db_session() as session:
+        return [
+            dict(row._mapping)
+            for row in (session.execute(statement, params).fetchall() or [])
+        ]
+
+
+def get_scan_track_plan(
+    *,
+    artist: str | None = None,
+    artists: list[str] | None = None,
+    track_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Slim first pass of the scan load: one row per track, plan columns only.
+
+    The scan's "which albums need a full load" decision reads about 50 fields
+    (see ``SCAN_PLAN_COLUMNS``) — not the ~120 a ``SELECT *`` brings back, with
+    the JSONB genre blobs and long text. This query is the cheap material the
+    caller runs ``album_due_track_ids`` against; only the albums it keeps are
+    then loaded in full via ``get_scan_tracks(track_ids=...)``.
+
+    Same scope rules and ordering as ``get_scan_tracks``.
+    """
+    artist_key = "COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist))"
+    scope = _scan_scope_where(artist=artist, artists=artists, track_id=track_id)
+    if scope is None:
+        return []
+    where, params, use_artist_list = scope
+
+    columns = ", ".join(SCAN_PLAN_COLUMNS)
+    where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+    statement = text(
+        f"""
+        SELECT {columns}
         FROM tracks
         {where_sql}
         ORDER BY {artist_key} ASC,

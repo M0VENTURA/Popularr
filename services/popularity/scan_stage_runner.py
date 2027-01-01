@@ -923,17 +923,24 @@ def is_album_incomplete(
     *,
     require_all_genre_sources: bool = False,
     include_metadata_targets: bool = True,
+    album_is_bound: bool | None = None,
 ) -> tuple[bool, str]:
     """Is any track of this album still missing something a re-run could fill?
 
     Every rule here has the same shape: *only require what a metadata re-run
     can actually produce*. Requiring an unfillable field is how an album ends up
     re-running on EVERY scan forever while the answer never changes.
+
+    ``album_is_bound`` lets a caller judging ONE track pass the album's own
+    answer instead of judging the single row (the album is release-bound when
+    ANY of its tracks carries the release/release-group id).
     """
     if not tracks:
         return True, "no tracks found"
 
-    _album_is_bound = _album_is_release_bound(tracks)
+    _album_is_bound = (
+        _album_is_release_bound(tracks) if album_is_bound is None else bool(album_is_bound)
+    )
 
     # ⚠️ A stored 0.0 is a COMPLETED score, not a missing one. The scan writes
     # ``final_score`` even when the answer is genuinely zero (LF 0, LB 0 — the
@@ -1200,6 +1207,132 @@ def is_album_incomplete(
                     return True, f"track '{title}' missing Discogs album id"
 
     return False, ""
+
+
+def _track_metadata_gap(
+    track: dict[str, Any],
+    *,
+    album_is_bound: bool,
+    require_all_genre_sources: bool = False,
+) -> str | None:
+    """The first thing a metadata pass could still fill for ONE track, or None.
+
+    The per-track reading of :func:`is_album_incomplete`, so a scan can tell
+    WHICH tracks of an album need the pass instead of treating the whole album
+    as all-or-nothing.
+    """
+    incomplete, reason = is_album_incomplete(
+        [track],
+        require_all_genre_sources=require_all_genre_sources,
+        album_is_bound=album_is_bound,
+    )
+    return reason if incomplete else None
+
+
+def _track_popularity_due(track: dict[str, Any], *, force: bool = False) -> bool:
+    """Would a popularity pass give this ONE track new work?
+
+    Mirrors ``track_stage``'s cache decision: a scored track whose sources were
+    all asked and whose stamps are inside the age-based window is reused as-is,
+    so the pass can leave it alone. A missing score, a provider that was never
+    asked, or a stamp older than the window means the track is due.
+    """
+    try:
+        from services.popularity.popularity_cache_policy import (
+            popularity_sources_are_complete,
+            should_freeze_track,
+            should_use_cached_score,
+        )
+    except Exception:  # pragma: no cover - defensive
+        return True
+    if force:
+        return True
+    if not _track_has_assessed_score(track):
+        return True
+    if not popularity_sources_are_complete(track):
+        return True
+    if should_freeze_track(track):
+        return False
+    return not should_use_cached_score(track)
+
+
+def _track_singles_due(track: dict[str, Any]) -> bool:
+    """True when this track has no fresh singles verdict."""
+    try:
+        from services.popularity.popularity_cache_policy import singles_detection_is_fresh
+    except Exception:  # pragma: no cover - defensive
+        return True
+    return not singles_detection_is_fresh(track)
+
+
+def album_due_track_ids(
+    tracks: list[dict[str, Any]],
+    *,
+    options: dict[str, Any],
+) -> list[str]:
+    """Track ids a NORMAL (non-forced) pass over this album can actually change.
+
+    ⭐ THE SCAN PLAN, PER ALBUM.
+
+    A non-forced pass on an album that is not skipped used to run the album's
+    enrichment and a track job for EVERY track, even when a single track had a
+    gap. Reported (Ad Infinitum — Abyss): 10 tracks "Preserved · popularity
+    frozen", 1 checked — yet the album waited 57s on the MusicBrainz breaker,
+    ran cover detection and queued the tag write for all 11 files.
+
+    A track is due when the pass this run represents can change it:
+
+    * metadata pass  — :func:`_track_metadata_gap` says a field is still fillable;
+    * popularity     — :func:`_track_popularity_due` (missing score, source never
+      asked, or stamp older than the window, and not frozen);
+    * singles        — :func:`_track_singles_due` (no stamp or past the window).
+
+    ``finalise_only`` returns every track: a finalise pass rates the whole album
+    from stored scores and subsets nothing.
+    """
+    tracks = [t for t in (tracks or []) if isinstance(t, dict)]
+    if not tracks:
+        return []
+
+    metadata_only = bool(options.get("metadata_only"))
+    genres_only = bool(options.get("genres_only"))
+    popularity_only = bool(options.get("popularity_only"))
+    singles_only = bool(
+        options.get("singles_only")
+        or options.get("singles_with_missing_popularity")
+        or options.get("singles_detection_only")
+    )
+    finalise_only = bool(options.get("finalise_only"))
+    if finalise_only:
+        return [str(t.get("id") or "").strip() for t in tracks if str(t.get("id") or "").strip()]
+
+    full_pass = not (metadata_only or genres_only or popularity_only or singles_only)
+    check_metadata = metadata_only or genres_only or full_pass
+    check_popularity = popularity_only or full_pass
+    check_singles = singles_only or full_pass
+
+    album_is_bound = _album_is_release_bound(tracks)
+    forced_popularity = _stage_is_forced(options, "force_popularity_scoring")
+
+    due: list[str] = []
+    for track in tracks:
+        track_id = str(track.get("id") or "").strip()
+        if not track_id:
+            continue
+        if check_metadata and _track_metadata_gap(
+            track,
+            album_is_bound=album_is_bound,
+            require_all_genre_sources=genres_only,
+        ):
+            due.append(track_id)
+            continue
+        if check_popularity and _track_popularity_due(track, force=forced_popularity):
+            due.append(track_id)
+            continue
+        if check_singles and _track_singles_due(track):
+            due.append(track_id)
+            continue
+    return due
 
 
 def _cleanup_album_genres_in_scan(
@@ -2000,6 +2133,33 @@ def _resolve_scan_type(options: dict[str, Any]) -> str:
     if options.get("popularity_only"):
         return "popularity"
     return "combined"
+
+
+def scan_window_days(options: dict[str, Any], *, album_is_old: bool) -> int:
+    """The configured skip window (days) for this pass's scan mode.
+
+    One definition, two callers: the album loop's skip gate and the load-time
+    scan plan. They must agree — an album the plan drops as "inside its window"
+    must be one the loop would have skipped, and vice versa.
+    """
+    try:
+        from helpers.config_helpers import get_feature
+
+        if options.get("genres_only"):
+            return int(get_feature("genre_skip_days", 7) or 0)
+        if options.get("metadata_only"):
+            key = "metadata_old_album_skip_days" if album_is_old else "metadata_skip_days"
+            return int(get_feature(key, 30 if album_is_old else 7) or 0)
+        if options.get("popularity_only"):
+            key = "popularity_old_album_skip_days" if album_is_old else "popularity_skip_days"
+            return int(get_feature(key, 30 if album_is_old else 7) or 0)
+        if options.get("singles_only") or options.get("singles_with_missing_popularity"):
+            key = "singles_old_album_skip_days" if album_is_old else "singles_skip_days"
+            return int(get_feature(key, 30 if album_is_old else 7) or 0)
+        key = "album_old_album_skip_days" if album_is_old else "album_skip_days"
+        return int(get_feature(key, 30 if album_is_old else 7) or 0)
+    except Exception:
+        return 7
 
 
 def _provider_refresh_due(
@@ -4500,24 +4660,9 @@ def run_scan(
 
             if not force and not album_filter:
                 try:
-                    if _mode_genres:
-                        skip_days = int(get_feature("genre_skip_days", 7) or 0)
-                    elif _mode_meta:
-                        skip_days = int(get_feature("metadata_skip_days", 7) or 0)
-                        if _album_is_old:
-                            skip_days = int(get_feature("metadata_old_album_skip_days", 30) or 0)
-                    elif _mode_pop:
-                        skip_days = int(get_feature("popularity_skip_days", 7) or 0)
-                        if _album_is_old:
-                            skip_days = int(get_feature("popularity_old_album_skip_days", 30) or 0)
-                    elif _mode_singles:
-                        skip_days = int(get_feature("singles_skip_days", 7) or 0)
-                        if _album_is_old:
-                            skip_days = int(get_feature("singles_old_album_skip_days", 30) or 0)
-                    else:
-                        skip_days = int(get_feature("album_skip_days", 7) or 0)
-                        if _album_is_old:
-                            skip_days = int(get_feature("album_old_album_skip_days", 30) or 0)
+                    # One definition with the load-time scan plan
+                    # (``scan_window_days``) so plan and gate cannot disagree.
+                    skip_days = scan_window_days(options, album_is_old=_album_is_old)
                 except Exception:
                     skip_days = 7
 
@@ -4891,7 +5036,72 @@ def run_scan(
                 if _full_pass:
                     options["defer_full_enrichment"] = True
 
-                if _track_scoped or _provider_refresh_only:
+                # ⭐ ONLY THE TRACKS THIS PASS CAN CHANGE.
+                #
+                # A non-forced pass on a non-skipped album used to enrich the
+                # album (MusicBrainz waits included) and run a track job for
+                # EVERY track even when a single track had a gap — the reported
+                # Ad Infinitum — Abyss pass: 10 tracks "Preserved · popularity
+                # frozen", 1 checked, yet it waited on the breaker and queued
+                # the tag write for all 11 files. ``_due_track_ids`` names the
+                # tracks that actually need work; the rest are carried as
+                # stored context (``_context_only``), exactly like a
+                # track-scoped scan.
+                #
+                # Only a STRICT, non-empty subset is used: an empty set means
+                # the album is here for an album-level reason (star heals,
+                # genre cleanup, files changed), which needs the full pass.
+                _due_track_ids: set[str] | None = None
+                _due_needs_metadata = True
+                _album_level_force = bool(
+                    _genre_cleanup_changed
+                    or _album_scored_but_never_rated(tracks)
+                    or _album_needs_star_reconcile(tracks)
+                )
+                if (
+                    not force
+                    and not _track_scoped
+                    and not _provider_refresh_only
+                    and not album_filter
+                    and not _mode_finalise
+                    and not _album_level_force
+                ):
+                    try:
+                        _due_list = album_due_track_ids(tracks, options=options)
+                    except Exception as exc:
+                        logger.debug(
+                            "Scan plan failed — scanning the whole album",
+                            artist=artist, album=album, error=str(exc),
+                        )
+                        _due_list = []
+                    _all_track_ids = {
+                        str(t.get("id") or "").strip()
+                        for t in (tracks or [])
+                        if str(t.get("id") or "").strip()
+                    }
+                    if 0 < len(_due_list) < len(_all_track_ids):
+                        _due_track_ids = set(_due_list)
+                        _bound = _album_is_release_bound(tracks)
+                        _due_needs_metadata = bool(force_metadata_for_this_album) or any(
+                            _track_metadata_gap(
+                                t,
+                                album_is_bound=_bound,
+                                require_all_genre_sources=_mode_genres,
+                            )
+                            for t in (tracks or [])
+                            if str(t.get("id") or "").strip() in _due_track_ids
+                        )
+                        log_scan_detail(
+                            f"[POPULARITY] Scan plan: {len(_due_track_ids)} of "
+                            f"{len(_all_track_ids)} track(s) of '{artist} - {album}' "
+                            "need this pass — the rest are fresh"
+                        )
+
+                if (
+                    _track_scoped
+                    or _provider_refresh_only
+                    or (_due_track_ids is not None and not _due_needs_metadata)
+                ):
                     # Stored album identity only: a track-scoped scan must not
                     # re-persist sibling rows, and a provider-refresh-only pass
                     # must skip metadata updates while still doing due genres/covers.
@@ -4905,7 +5115,8 @@ def run_scan(
                         "album_context": {},
                     }
                     log_scan_detail(
-                        f"[POPULARITY] {'Track-scoped' if _track_scoped else 'Provider-refresh-only'}: "
+                        f"[POPULARITY] "
+                        f"{'Track-scoped' if _track_scoped else ('Scan-plan' if _due_track_ids is not None and not _due_needs_metadata else 'Provider-refresh-only')}: "
                         f"using stored album identity for '{artist} - {album}' (no album enrichment)"
                     )
                 else:
@@ -5768,6 +5979,17 @@ def run_scan(
                         if _ctx_track_id != _track_scan_id:
                             _skipped_non_target += 1
                             continue
+                    elif _due_track_ids is not None:
+                        # The scan plan: this album ran because SOME tracks are
+                        # due; the rest are fresh and are carried as stored
+                        # context (see ``_context_only`` below) instead of
+                        # getting a track job.
+                        _ctx_track_id = str(
+                            (track_context.get("track") or {}).get("id") or ""
+                        ).strip()
+                        if _ctx_track_id not in _due_track_ids:
+                            _skipped_non_target += 1
+                            continue
 
                     prepared_track = apply_context_fields_to_track(track_context)
                     _frozen = False
@@ -5854,8 +6076,20 @@ def run_scan(
                         except Exception:
                             pass
                         continue
+                elif _due_track_ids is not None:
+                    log_unified(
+                        f"[POPULARITY] '{album}': scanning {len(_track_jobs)} of "
+                        f"{len(track_contexts)} track(s) — {_skipped_non_target} "
+                        "fresh track(s) carried as stored context"
+                    )
 
-                if not _wait_for_musicbrainz(
+                # ⭐ THE BREAKER WAIT ONLY WHEN THIS PASS CAN USE MUSICBRAINZ.
+                # With a subset of due tracks and none of them missing metadata
+                # (a popularity/singles-only gap) there is nothing to wait for —
+                # the old unconditional wait parked a whole album for up to 5
+                # minutes (the reported 57 s / 118 s / 300 s waits) for lookups
+                # it was not going to make.
+                if (_due_track_ids is None or _due_needs_metadata) and not _wait_for_musicbrainz(
                     artist=artist,
                     album=album,
                     should_stop=_should_stop_scan,
@@ -6132,10 +6366,17 @@ def run_scan(
                 # Album-wide enrichment is skipped for a TRACK-scoped scan:
                 # similar artists / artist bio / album extras are not part of
                 # one track's score, and re-fetching them defeats the purpose.
+                # Same rule as the pre-track enrichment: a scan-plan pass whose
+                # due tracks have no metadata gap does not need this album-level
+                # work (and its MusicBrainz wait).
+                _scan_plan_skips_enrichment = bool(
+                    _due_track_ids is not None and not _due_needs_metadata
+                )
                 if (
                     (_full_pass or _mode_meta)
                     and not _track_scoped
                     and not _provider_refresh_only
+                    and not _scan_plan_skips_enrichment
                     and not _skip_post_singles
                 ):
                     def _post_singles_enrichment_work() -> None:
@@ -6882,7 +7123,8 @@ def run_scan(
                 # therefore appended as ``_context_only`` rows built from their
                 # STORED values; every write path skips that marker.
                 _rating_rows = _album_results_this
-                if _track_scoped and _album_results_this:
+                _partial_album = _track_scoped or _due_track_ids is not None
+                if _partial_album and _album_results_this:
                     _processed_ids = {
                         str(_r.get("track_id") or "").strip()
                         for _r in _album_results_this
@@ -6899,8 +7141,10 @@ def run_scan(
                     if _context_rows:
                         _rating_rows = _album_results_this + _context_rows
                         log_unified(
-                            f"[POPULARITY] Track-scoped rating context: "
-                            f"{len(_context_rows)} stored album track(s) on '{album}'"
+                            f"[POPULARITY] "
+                            f"{'Track-scoped' if _track_scoped else 'Scan-plan'} "
+                            f"rating context: {len(_context_rows)} stored album "
+                            f"track(s) on '{album}'"
                         )
 
                 if _album_results_this:

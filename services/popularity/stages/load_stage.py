@@ -14,6 +14,7 @@ import structlog
 
 from db.repositories.library import (
     get_all_artists,
+    get_scan_track_plan,
     get_scan_tracks,
 )
 from helpers.logging_config import log_unified
@@ -71,6 +72,102 @@ def _resume_artist_index(artists: list[str], resume_from: str) -> int:
     return 0
 
 
+def _plan_scope(options: dict[str, Any]) -> dict[str, Any] | None:
+    """Scope kwargs for the scan-plan query, or None when a plan cannot be used.
+
+    Forced passes, single-album / single-track / artist-filtered scans load
+    everything on purpose or resolve the artist first — no plan for those.
+    """
+    if (
+        options.get("force")
+        or options.get("album_filter")
+        or options.get("artist_filter")
+        or options.get("track_id_filter")
+    ):
+        return None
+    artist_scope = options.get("artists")
+    if artist_scope is not None:
+        return {"artists": [str(a) for a in artist_scope]}
+    resume_from = options.get("resume_from")
+    if resume_from:
+        all_artists = get_all_artists()
+        start = _resume_artist_index(all_artists, resume_from)
+        return {"artists": all_artists[start:]}
+    return {}
+
+
+def _album_needs_full_load(
+    tracks: list[dict[str, Any]], *, options: dict[str, Any]
+) -> bool:
+    """Would this album's full load be used by this pass?
+
+    ⭐ THE SCAN PLAN'S ALBUM GATE. Conservative: anything not clearly skippable
+    returns True (load it) — a wrong "True" only costs the load; a wrong
+    "False" would skip work the album loop would have done.
+
+    An album is kept when the pass can change something in it (a due track, a
+    star heal), when the scan window does not cover it, or when one of the
+    loop's un-skip conditions applies (files changed outside Popularr, a
+    provider check due for a metadata pass).
+    """
+    from services.popularity import scan_stage_runner as runner
+    from services.scanning.scan_history_service import was_album_scanned
+
+    if not tracks:
+        return False
+    if runner.album_due_track_ids(tracks, options=options):
+        return True
+    if runner._album_scored_but_never_rated(tracks) or runner._album_needs_star_reconcile(
+        tracks
+    ):
+        return True
+
+    first = tracks[0]
+    artist = str(first.get("album_artist") or "").strip() or str(
+        first.get("artist") or ""
+    ).strip()
+    album = str(first.get("album") or "")
+    if not artist or not album:
+        return True
+
+    try:
+        scan_type = runner._resolve_scan_type(options)
+        skip_days = runner.scan_window_days(
+            options, album_is_old=runner._album_release_is_old(tracks)
+        )
+    except Exception:
+        return True
+    if skip_days <= 0:
+        return True
+    try:
+        if not was_album_scanned(artist, album, scan_type, skip_days):
+            return True
+    except Exception:
+        return True
+
+    # The loop un-skips an album inside its window for these reasons:
+    if not options.get("popularity_only"):
+        try:
+            from services.metadata.album_freshness_service import (
+                album_files_changed_since_scan,
+            )
+
+            changed, _detail = album_files_changed_since_scan(
+                tracks, artist=artist, album=album
+            )
+        except Exception:
+            return True
+        if changed:
+            return True
+    if options.get("metadata_only"):
+        try:
+            if runner._provider_refresh_due(tracks, options):
+                return True
+        except Exception:
+            return True
+    return False
+
+
 def load_candidates(options: dict[str, Any]) -> list[dict[str, Any]]:
     """
     Build artist → album → track structure for scan pipeline.
@@ -81,6 +178,11 @@ def load_candidates(options: dict[str, Any]) -> list[dict[str, Any]]:
     ``get_tracks_for_album`` per album — an N+1 that also repeated the full
     DISTINCT-artists query for every artist when the full-scan orchestrator
     called this once per artist.
+
+    ⭐⭐ THE SCAN PLAN RUNS FIRST (non-forced scans). A slim query
+    (``get_scan_track_plan``) reads only the fields the due-check needs; albums
+    with nothing due are dropped BEFORE the full rows are loaded, and the full
+    ``SELECT *`` covers only the kept albums (``get_scan_tracks(track_ids=...)``).
     """
 
     injected = options.get("albums")
@@ -90,6 +192,40 @@ def load_candidates(options: dict[str, Any]) -> list[dict[str, Any]]:
         logger.debug("[LOAD_STAGE] Using injected album data")
     if injected is not None:
         return injected
+
+    # ── The scan plan: which albums need the full load at all ──────────────
+    planned_ids: list[str] | None = None
+    _plan_scope_kwargs = _plan_scope(options)
+    if _plan_scope_kwargs is not None:
+        try:
+            _plan_rows = get_scan_track_plan(**_plan_scope_kwargs)
+        except Exception as exc:
+            logger.debug("[LOAD_STAGE] Scan plan query failed — loading all", error=str(exc))
+            _plan_rows = []
+        if _plan_rows:
+            _plan_groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+            for _row in _plan_rows:
+                _plan_groups.setdefault(album_identity(_row), []).append(_row)
+            _kept_ids: list[str] = []
+            for _tracks in _plan_groups.values():
+                try:
+                    _keep = _album_needs_full_load(_tracks, options=options)
+                except Exception as exc:
+                    logger.debug("[LOAD_STAGE] Scan plan album check failed — keeping", error=str(exc))
+                    _keep = True
+                if not _keep:
+                    continue
+                _kept_ids.extend(
+                    str(_t.get("id") or "").strip()
+                    for _t in _tracks
+                    if str(_t.get("id") or "").strip()
+                )
+            if len(_kept_ids) < len(_plan_rows):
+                planned_ids = sorted(_kept_ids)
+                log_unified(
+                    f"[LOAD_STAGE] Scan plan: {len(_kept_ids)} of {len(_plan_rows)} "
+                    f"track(s) ({len(_plan_groups)} album(s)) need this pass"
+                )
 
     artist_filter = options.get("artist_filter")
     album_filter = options.get("album_filter")
@@ -102,7 +238,9 @@ def load_candidates(options: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     resolved_artist: str | None = None
 
-    if track_id_filter:
+    if planned_ids is not None:
+        rows = get_scan_tracks(track_ids=planned_ids)
+    elif track_id_filter:
         # ⭐ THE TRACK ID IS THE SCOPE. An artist/album filter here would make a
         # guest or Various Artists track unfindable (its filing artist differs
         # from its track artist), which is what broke the single-track rescan.
