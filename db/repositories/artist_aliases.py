@@ -79,6 +79,8 @@ def insert_alias(
     under the first one — the conflict is reported and the UI shows it.
     """
     with db_session() as session:
+        if not _table_exists(session):
+            return False
         result = session.execute(
             text(
                 "INSERT INTO artist_aliases (alias_key, alias, artist_key, artist) "

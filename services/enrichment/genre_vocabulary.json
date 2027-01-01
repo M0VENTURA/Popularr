@@ -102,7 +102,8 @@
         "rock and roll",
         "rock 'n' roll",
         "rock n roll",
-        "rock'n'roll"
+        "rock'n'roll",
+        "rock roll"
       ]
     },
     {
@@ -167,7 +168,8 @@
         "alt-rock",
         "alternative",
         "modern rock",
-        "alternrock"
+        "alternrock",
+        "adult alternative rock"
       ],
       "redundant_with": [
         "pop_punk",
@@ -329,7 +331,8 @@
         "hard-rock",
         "hardnheavy",
         "hard n heavy",
-        "modern hard rock"
+        "modern hard rock",
+        "general hard rock"
       ],
       "redundant_with": [
         "stoner_metal",
@@ -375,7 +378,8 @@
       "specificity": 2,
       "aliases": [
         "psych rock",
-        "acid rock"
+        "acid rock",
+        "psychedelic"
       ]
     },
     {
@@ -709,7 +713,8 @@
       "aliases": [
         "heavy-metal",
         "british metal",
-        "general heavy metal"
+        "general heavy metal",
+        "melodic heavy metal"
       ],
       "redundant_with": [
         "nu_metal",
@@ -768,7 +773,8 @@
         "hair metal",
         "pop metal",
         "pop-metal",
-        "sleaze rock"
+        "sleaze rock",
+        "hairmetal"
       ]
     },
     {
@@ -1439,7 +1445,8 @@
         "pop-punk",
         "punk-pop",
         "punk pop",
-        "classic pop punk"
+        "classic pop punk",
+        "bubblegum punk"
       ]
     },
     {
@@ -3426,7 +3433,8 @@
         "hip hop",
         "hiphop",
         "rap",
-        "hip hop rap"
+        "hip hop rap",
+        "hip hop music"
       ]
     },
     {

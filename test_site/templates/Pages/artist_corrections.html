@@ -54,6 +54,7 @@
             {% endif %}
             <span class="badge bg-secondary shadow-sm py-2" id="title-mismatches-badge" style="display:none;"></span>
             <span class="badge bg-secondary shadow-sm py-2" id="missing-tracks-badge" style="display: none;">checking MB tracks…</span>
+            <span class="badge bg-warning text-dark shadow-sm py-2" id="rating-confidence-badge" style="display: none;">0 held ratings</span>
         </div>
     </div>
 
@@ -78,6 +79,37 @@
                     </tbody>
                 </table>
             </div>
+        </div>
+    </div>
+
+    <!-- Rating V2 confidence-gate holds for this artist (loaded async) -->
+    <div class="card mb-4 shadow-sm" id="rating-confidence-section" style="display: none;">
+        <div class="card-header border-secondary py-2">
+            <h5 class="mb-0 fw-bold"><i class="bi bi-shield-exclamation text-warning me-2"></i> Rating Confidence <small class="text-muted fw-normal ms-2 d-none d-md-inline">(Rating Engine V2 changes held by the confidence gate)</small></h5>
+        </div>
+        <div class="card-body p-0">
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0" data-mobile-cards>
+                    <thead>
+                        <tr class="d-none d-md-table-row text-muted small text-uppercase">
+                            <th>Track</th>
+                            <th class="text-center">Rating</th>
+                            <th>Held Because</th>
+                            <th class="text-end">Catalogue</th>
+                            <th class="text-end">Album</th>
+                            <th>Tier</th>
+                            <th class="text-end">Confidence</th>
+                        </tr>
+                    </thead>
+                    <tbody id="rating-confidence-tbody">
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <div class="card-footer border-secondary py-2 text-muted" style="font-size:0.75rem;">
+            These ratings were proposed by Rating Engine V2 but kept at their previous value because the
+            confidence gate judged the change too uncertain to apply automatically. Review the evidence
+            (ListenBrainz data, single confidence, album tier) or set the rating manually on the track page.
         </div>
     </div>
 

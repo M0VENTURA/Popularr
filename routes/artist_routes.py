@@ -645,6 +645,27 @@ async def api_artist_aliases_remove() -> Any:
     return jsonify(data), code
 
 
+# ----------------------------
+# RATING V2 CONFIDENCE HOLDS
+# ----------------------------
+# The Rating V2 card in Config reports a library-wide "N proposed changes held
+# by the confidence gate" count. The corrections page shows the per-artist
+# detail: the tracks whose star change was proposed but held at the previous
+# rating because confidence was too low (REVIEW_LOW_CONFIDENCE /
+# REVIEW_NO_MATERIAL_EVIDENCE).
+
+
+@artist_bp.route("/api/artist/rating-confidence", methods=["GET"])
+async def api_artist_rating_confidence() -> Any:
+    """Rating V2 confidence-gate holds for one artist (corrections page)."""
+    artist = str(request.args.get("artist") or "").strip()
+    if not artist:
+        return jsonify({"error": "artist is required"}), 400
+    from services.popularity.rating_v2.report_service import artist_confidence_review
+
+    data = await asyncio.to_thread(artist_confidence_review, artist)
+    return jsonify(data), (200 if data.get("success") else 500)
+
 
 @artist_bp.route("/api/artist/<path:artist>/similar")
 def api_get_similar_artists(artist: str) -> Any:

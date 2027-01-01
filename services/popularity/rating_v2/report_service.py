@@ -332,3 +332,147 @@ def _list_cell(value: Any) -> str:
             str(item).strip() for item in value if str(item or "").strip()
         )
     return str(value)
+
+
+#: The confidence-gate hold reasons (see ``evidence.confidence_gate``).
+HELD_BY_CONFIDENCE_REASONS: tuple[str, ...] = (
+    "REVIEW_LOW_CONFIDENCE",
+    "REVIEW_NO_MATERIAL_EVIDENCE",
+)
+
+#: Columns the per-artist confidence review reads.
+_CONFIDENCE_REVIEW_COLUMNS = (
+    "id",
+    "title",
+    "album",
+    "disc_number",
+    "track_number",
+    "stars",
+    "v2_stars",
+    "v2_route_stars",
+    "v2_final_stars",
+    "v2_demotion_reason",
+    "v2_reason",
+    "v2_diagnostic",
+    "v2_catalogue_percentile",
+    "v2_album_percentile",
+    "v2_album_tier",
+    "v2_adjusted_score",
+    "v2_single_confidence",
+    "rating_origin",
+    "rating_confidence",
+    "listenbrainz_listens",
+    "listenbrainz_users",
+)
+
+
+def artist_confidence_review(artist: str, *, limit: int = 500) -> dict[str, Any]:
+    """One artist's tracks whose Rating V2 proposal was HELD by the confidence gate.
+
+    The Rating V2 card in Config reports a library-wide "N proposed change(s)
+    held by the confidence gate" count after a preview/apply. This is the
+    per-artist DETAIL for the corrections page: the rows where the engine
+    proposed a different star but the confidence gate kept the previous rating
+    (``v2_demotion_reason`` = ``REVIEW_LOW_CONFIDENCE`` or
+    ``REVIEW_NO_MATERIAL_EVIDENCE``), with the proposed vs applied star and the
+    evidence behind it.
+
+    ``v2_route_stars`` is the route's PROPOSAL (before the gate); ``stars`` /
+    ``v2_final_stars`` is the rating that was actually kept.
+    """
+    name = str(artist or "").strip()
+    if not name:
+        return {
+            "success": False,
+            "error": "artist is required",
+            "artist": "",
+            "held": [],
+            "held_count": 0,
+        }
+    reasons_placeholder = ", ".join(
+        f":reason_{i}" for i in range(len(HELD_BY_CONFIDENCE_REASONS))
+    )
+    params: dict[str, Any] = {
+        "artist": name,
+        "limit": max(1, int(limit or 500)),
+    }
+    params.update(
+        {f"reason_{i}": reason for i, reason in enumerate(HELD_BY_CONFIDENCE_REASONS)}
+    )
+    sql = (
+        "SELECT " + ", ".join(_CONFIDENCE_REVIEW_COLUMNS) + " FROM tracks "
+        "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
+        f"  AND UPPER(COALESCE(v2_demotion_reason, '')) IN ({reasons_placeholder}) "
+        "ORDER BY album, disc_number NULLS FIRST, track_number NULLS FIRST, title "
+        "LIMIT :limit"
+    )
+    try:
+        with db_session() as session:
+            rows = session.execute(text(sql), params).fetchall() or []
+    except Exception as exc:
+        logger.warning("Artist rating-confidence read failed: %s", exc)
+        return {
+            "success": False,
+            "error": str(exc),
+            "artist": name,
+            "held": [],
+            "held_count": 0,
+        }
+
+    held: list[dict[str, Any]] = []
+    for row in rows:
+        mapping = row._mapping if hasattr(row, "_mapping") else row
+        current = _as_int_safe(mapping.get("stars"))
+        proposed = _as_int_safe(mapping.get("v2_route_stars"))
+        if proposed is None:
+            proposed = _as_int_safe(mapping.get("v2_stars"))
+        held.append({
+            "id": str(mapping.get("id") or ""),
+            "title": str(mapping.get("title") or ""),
+            "album": str(mapping.get("album") or ""),
+            "disc_number": mapping.get("disc_number"),
+            "track_number": mapping.get("track_number"),
+            "stars": current if current is not None else 0,
+            "proposed_stars": proposed if proposed is not None else (current or 0),
+            "v2_stars": _as_int_safe(mapping.get("v2_stars")),
+            "v2_final_stars": _as_int_safe(mapping.get("v2_final_stars")),
+            "demotion_reason": str(mapping.get("v2_demotion_reason") or "").strip(),
+            "reason": str(mapping.get("v2_reason") or "").strip(),
+            "diagnostic": str(mapping.get("v2_diagnostic") or "").strip(),
+            "rating_confidence": _float_or_none(mapping.get("rating_confidence")),
+            "catalogue_percentile": _float_or_none(
+                mapping.get("v2_catalogue_percentile")
+            ),
+            "album_percentile": _float_or_none(mapping.get("v2_album_percentile")),
+            "album_tier": str(mapping.get("v2_album_tier") or "").strip(),
+            "adjusted_score": _float_or_none(mapping.get("v2_adjusted_score")),
+            "single_confidence": str(mapping.get("v2_single_confidence") or "").strip(),
+            "rating_origin": str(mapping.get("rating_origin") or "").strip(),
+            "lb_listens": _as_int_safe(mapping.get("listenbrainz_listens")) or 0,
+            "lb_users": _as_int_safe(mapping.get("listenbrainz_users")) or 0,
+        })
+
+    return {
+        "success": True,
+        "artist": name,
+        "held": held,
+        "held_count": len(held),
+    }
+
+
+def _as_int_safe(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _float_or_none(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None

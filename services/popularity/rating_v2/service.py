@@ -945,6 +945,12 @@ def apply_v2_stars(
             return False
         if force_existing or int(row.get("stars") or 0) != result.stars:
             return True
+        # An UNRATED row whose stored stars is NULL (never rated) and whose V2
+        # result is 0★ compares EQUAL as a number but not as a value: the
+        # column stayed NULL while v2_final_stars recorded 0, so the report
+        # showed "0★" next to a blank rating. Write the 0 once.
+        if row.get("stars") is None and int(result.stars or 0) == 0:
+            return True
         # A provisional row whose stars happen to be unchanged still needs
         # stars_reconciled flipped to TRUE; otherwise the skip gate forces it
         # through every later scan forever.

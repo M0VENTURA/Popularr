@@ -1443,6 +1443,15 @@ async def api_merge_duplicate_artists() -> Any:
 
         if isinstance(source_artists, str):
             source_artists = [source_artists]
+        # The real variant spellings — recorded as Alternate Names after a
+        # successful rename so identity matching survives the merge. The
+        # case-variants of the canonical name added below are NOT linked.
+        _variant_names = [
+            str(s).strip()
+            for s in (source_artists or [])
+            if str(s).strip()
+            and str(s).strip().casefold() != new_artist.casefold()
+        ]
         sources = [str(s).strip() for s in (source_artists or []) if str(s).strip()]
         sources = [s for s in sources if s.lower() != new_artist.lower()]
         sources.append(new_artist.lower())
@@ -1498,12 +1507,50 @@ async def api_merge_duplicate_artists() -> Any:
             except Exception as exc:
                 errors.append(f"Tag sync failed: {exc}")
 
+        # ⭐ KEEP THE IDENTITY AFTER THE RENAME. The old spellings are
+        # registered as Alternate Names of the canonical artist, so cover
+        # detection, downloads and playlists still recognise them as one act
+        # (without them the merged rows are the only record the name existed).
+        aliases_added: list[str] = []
+        aliases_already: list[str] = []
+        aliases_failed: list[dict[str, Any]] = []
+        if updated_db and _variant_names:
+            try:
+                from services.metadata import artist_alias_service as alias_service
+
+                for _name in _variant_names:
+                    _alias_result, _alias_status = alias_service.add_alias(
+                        new_artist, _name
+                    )
+                    if (
+                        _alias_status == 200
+                        and isinstance(_alias_result, dict)
+                        and _alias_result.get("success")
+                    ):
+                        if _alias_result.get("already"):
+                            aliases_already.append(_name)
+                        else:
+                            aliases_added.append(_name)
+                    else:
+                        aliases_failed.append({
+                            "alias": _name,
+                            "error": (
+                                (_alias_result or {}).get("error") or "failed"
+                            ),
+                        })
+            except Exception as exc:
+                errors.append(f"Alternate-name link failed: {exc}")
+
         return jsonify({
             "success": True, "dry_run": False,
             "updated_db": updated_db, "updated_files": updated_files,
             "moved_files": 0, "errors": errors,
+            "aliases_added": aliases_added,
+            "aliases_already": aliases_already,
+            "aliases_failed": aliases_failed,
             "message": (f"Merged {len(sources)} variant(s) into '{new_artist}': "
-                        f"{updated_db} tracks updated, {updated_files} file tags synced"),
+                        f"{updated_db} tracks updated, {updated_files} file tags synced, "
+                        f"{len(aliases_added)} alternate name(s) linked"),
         })
     except Exception as exc:
         logger.error("Duplicate artist merge failed", error=str(exc), exc_info=True)
@@ -1593,6 +1640,63 @@ async def api_add_duplicate_artist_aliases() -> Any:
     except Exception as exc:
         logger.error("Add duplicate artist alternate names failed", error=str(exc))
         return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@misc_api_bp.route("/duplicate-artists", methods=["GET"])
+def api_list_duplicate_artists() -> Any:
+    """Library-wide list of artists that share one MusicBrainz artist id.
+
+    Companion to ``/duplicate-artists/<artist>``: finds the spelling variants
+    carrying the SAME album-artist MBID (the cheap, high-precision half — no
+    MusicBrainz call needed), so a pair like "Blink 182" / "blink-182" is
+    discoverable without opening every artist's corrections page. MusicBrainz
+    alias matching stays per-artist (it costs a MusicBrainz request); each
+    group links to the artist's corrections page where both actions live:
+    rename to the canonical name or add the other spelling as an Alternate
+    Name.
+    """
+    try:
+        with db_session() as session:
+            rows = session.execute(text("""
+                SELECT LOWER(TRIM(musicbrainz_albumartistid)) AS mbid,
+                       COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)) AS artist,
+                       COUNT(*) AS track_count
+                FROM tracks
+                WHERE musicbrainz_albumartistid IS NOT NULL
+                  AND TRIM(musicbrainz_albumartistid) <> ''
+                  AND COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)) <> ''
+                GROUP BY LOWER(TRIM(musicbrainz_albumartistid)),
+                         COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist))
+            """)).fetchall() or []
+    except Exception as exc:
+        logger.error("List duplicate artists failed", error=str(exc))
+        return jsonify({"success": False, "error": str(exc), "groups": []}), 500
+
+    by_mbid: dict[str, dict[str, int]] = {}
+    for row in rows:
+        mapping = row._mapping
+        mbid = str(mapping.get("mbid") or "").strip()
+        artist = str(mapping.get("artist") or "").strip()
+        if not mbid or not artist or _is_placeholder_artist(artist):
+            continue
+        by_mbid.setdefault(mbid, {})[artist] = int(mapping.get("track_count") or 0)
+
+    groups = []
+    for mbid, counts in by_mbid.items():
+        if len(counts) < 2:
+            continue
+        variations = sorted(
+            counts, key=lambda name: (-counts[name], name.casefold())
+        )
+        groups.append({
+            "mbid": mbid,
+            "main_artist": variations[0],
+            "variations": variations,
+            "track_counts": counts,
+            "total_tracks": sum(counts.values()),
+        })
+    groups.sort(key=lambda g: (-g["total_tracks"], g["main_artist"].casefold()))
+    return jsonify({"success": True, "groups": groups, "group_count": len(groups)})
 
 
 # ===========================================================================

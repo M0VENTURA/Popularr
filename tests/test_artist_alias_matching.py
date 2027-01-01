@@ -169,6 +169,49 @@ class TestAddAsAlternateName:
         assert resp.status_code == 400
 
 
+class TestLibraryWideDuplicateArtistSweep:
+    async def test_lists_artists_sharing_one_mb_artist_id(self, client, dup_db):
+        dup_db([
+            ("a1", "blink-182", "mb-b"),
+            ("a2", "blink-182", "mb-b"),
+            ("a3", "Blink 182", "mb-b"),
+            ("a4", "Other Act", "mb-o"),
+            ("a5", "No MBID", ""),
+        ])
+        resp = await client.get("/api/duplicate-artists")
+        payload = await resp.get_json()
+        assert resp.status_code == 200
+        assert payload["success"] is True
+        assert payload["group_count"] == 1
+        group = payload["groups"][0]
+        assert group["mbid"] == "mb-b"
+        assert group["main_artist"] == "blink-182"
+        assert set(group["variations"]) == {"blink-182", "Blink 182"}
+        assert group["track_counts"]["blink-182"] == 2
+        assert group["total_tracks"] == 3
+
+    async def test_placeholders_are_never_grouped(self, client, dup_db):
+        dup_db([
+            ("v1", "Various Artists", "mb-va"),
+            ("v2", "Some Act", "mb-va"),
+        ])
+        payload = await (await client.get("/api/duplicate-artists")).get_json()
+        assert payload["groups"] == []
+
+    def test_the_corrections_page_loads_the_sweep(self):
+        root = Path(__file__).resolve().parent.parent
+        template = (
+            root / "test_site" / "templates" / "Pages" / "corrections.html"
+        ).read_text(encoding="utf-8")
+        script = (
+            root / "test_site" / "static" / "js" / "pages" / "corrections.js"
+        ).read_text(encoding="utf-8")
+        assert 'id="duplicate-artists-section"' in template
+        assert 'id="duplicate-artists-tbody"' in template
+        assert "/api/duplicate-artists" in script
+        assert "loadDuplicateArtistGroups" in script
+
+
 def test_the_ui_offers_the_alternate_name_action():
     js = (
         Path(__file__).resolve().parent.parent

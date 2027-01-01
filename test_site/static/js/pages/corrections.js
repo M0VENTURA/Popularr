@@ -78,6 +78,7 @@
   const CONFLICT_RESOLVE_ENDPOINT = '/api/conflicts/resolve';
   const CONFLICT_IGNORE_ENDPOINT = '/api/conflicts/ignore';
   const CONFLICT_STATS_ENDPOINT = '/api/conflicts/stats';
+  const DUPLICATE_ARTISTS_ENDPOINT = '/api/duplicate-artists';
   const CONFLICT_LIMIT = 50;
 
   /** Field key -> display label, for MusicBrainz suggestions. */
@@ -629,6 +630,54 @@
     }
   }
 
+  // ── Duplicate artists (same MusicBrainz artist id) ─────────────────────
+  //
+  // Library-wide sweep: artists that carry the same album-artist MBID under
+  // more than one spelling. Each group links to the dominant artist's
+  // corrections page, where the rename-to-canonical / add-alternate-name
+  // actions live (the per-artist endpoint also matches MusicBrainz aliases).
+
+  async function loadDuplicateArtistGroups() {
+    const section = byId('duplicate-artists-section');
+    const tbody = byId('duplicate-artists-tbody');
+    const count = byId('duplicate-artists-count');
+    if (!section || !tbody) return;
+    try {
+      const data = await global.api.getJson(DUPLICATE_ARTISTS_ENDPOINT);
+      const groups = (data && Array.isArray(data.groups)) ? data.groups : [];
+      if (!groups.length) {
+        section.style.display = 'none';
+        return;
+      }
+      tbody.innerHTML = groups.map((group) => {
+        const counts = group.track_counts || {};
+        const badges = (group.variations || []).map((name) => {
+          const isMain = String(name).toLowerCase() === String(group.main_artist || '').toLowerCase();
+          return `<a class="badge ${isMain ? 'bg-info text-dark' : 'bg-secondary'} me-1 mb-1 text-decoration-none" ` +
+            `href="/artist/${encodeURIComponent(name)}/corrections" ` +
+            `title="Open ${esc(name)} corrections">${esc(name)} ` +
+            `<span class="opacity-75 ms-1">(${esc(String(counts[name] || 0))})</span></a>`;
+        }).join('');
+        const main = group.main_artist || (group.variations || [])[0] || '';
+        return `<tr>
+          <td data-label="Spellings"><div class="d-flex flex-wrap">${badges}</div></td>
+          <td class="text-end text-nowrap" data-label="Open">
+            <a class="btn btn-sm btn-outline-info"
+               href="/artist/${encodeURIComponent(main)}/corrections">
+              <i class="bi bi-box-arrow-up-right me-1"></i> Open corrections
+            </a>
+          </td>
+        </tr>`;
+      }).join('');
+      if (count) {
+        count.textContent = `${groups.length} group${groups.length !== 1 ? 's' : ''}`;
+      }
+      section.style.display = 'block';
+    } catch (error) {
+      console.error('[corrections] duplicate artists failed:', error);
+    }
+  }
+
   // ── Wiring ──────────────────────────────────────────────────────────────
 
   const ACTIONS = {
@@ -654,6 +703,7 @@
   document.addEventListener('DOMContentLoaded', function () {
     // The conflicts section only exists when the server saw pending conflicts.
     if (byId('conflicts-section')) loadConflicts();
+    loadDuplicateArtistGroups();
   });
 
   global.corrections = {
@@ -665,5 +715,6 @@
     lookupMusicBrainz,
     toggleIgnores,
     fixAllMajority,
+    loadDuplicateArtistGroups,
   };
 })(window);

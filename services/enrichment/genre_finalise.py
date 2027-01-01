@@ -1176,9 +1176,46 @@ def unmapped_value_counts() -> dict[str, int]:
         return dict(_UNMAPPED_COUNTS)
 
 
+#: Memo of ``(token, kind)`` per (vocabulary identity, raw provider value) for
+#: the unmapped-values diagnostic. Provider values repeat heavily across the
+#: library, and split+classify is the expensive part of the report column.
+_UNMAPPED_TOKEN_CACHE: dict[tuple[int, str], tuple[tuple[str, str], ...]] = {}
+_UNMAPPED_TOKEN_CACHE_LIMIT = 8192
+
+
+def _unmapped_tokens(raw: Any, vocab: Vocabulary, splitter: Any) -> tuple[tuple[str, str], ...]:
+    key = (id(vocab), str(raw))
+    cached = _UNMAPPED_TOKEN_CACHE.get(key)
+    if cached is not None:
+        return cached
+    parts = splitter(raw) if splitter else [raw]
+    out = tuple((str(token), vocab.classify(token).kind) for token in parts)
+    if len(_UNMAPPED_TOKEN_CACHE) >= _UNMAPPED_TOKEN_CACHE_LIMIT:
+        _UNMAPPED_TOKEN_CACHE.clear()
+    _UNMAPPED_TOKEN_CACHE[key] = out
+    return out
+
+
 def unmapped_values_for_row(row: Any, *, vocab: Vocabulary | None = None) -> dict[str, int]:
-    """Unknown/noise source values on a row that would not resolve to a genre."""
+    """Unknown/noise source tokens on a row that would not resolve to a genre.
+
+    ⚠️ SPLIT BEFORE CLASSIFYING — THE PIPELINE DOES.
+
+    Provider values are compound strings: "alternative/indie rock",
+    "Funk / Soul", "Folk, World, & Country", "rock/goth rock". The pipeline
+    splits every raw value with ``split_genre_value`` before classifying (so
+    "alternative/indie rock" becomes Alternative Rock + Indie Rock and the
+    "& Country" fragment is dropped). This diagnostic used to classify the RAW
+    value instead, so it reported ~14,500 values as "unmapped" that the
+    pipeline actually resolves — and reported split leftovers ("& Country")
+    that never reach the output. Mirroring the split leaves only tokens that
+    are genuinely lost.
+    """
     vocab = vocab or get_vocabulary()
+    try:
+        from services.enrichment.genre_normalization import split_genre_value
+    except Exception:
+        split_genre_value = None
     counts: dict[str, int] = {}
     for source, column in (
         ("musicbrainz", "musicbrainz_genres"),
@@ -1191,13 +1228,11 @@ def unmapped_values_for_row(row: Any, *, vocab: Vocabulary | None = None) -> dic
     ):
         del source
         for raw in _as_list(_get(row, column)):
-            classification = vocab.classify(raw)
-            if classification.kind in (KIND_UNKNOWN, KIND_JUNK, KIND_MOOD, KIND_GEOGRAPHY,
-                                       KIND_ATTRIBUTE, KIND_CONTENT):
+            for token, kind in _unmapped_tokens(raw, vocab, split_genre_value):
                 # A mood/geography/attribute is not "unmapped" if the vocabulary
                 # recognised it; only genuinely unknown/noise values are reportable.
-                if classification.kind in (KIND_UNKNOWN, KIND_JUNK):
-                    counts[str(raw)] = counts.get(str(raw), 0) + 1
+                if kind in (KIND_UNKNOWN, KIND_JUNK):
+                    counts[token] = counts.get(token, 0) + 1
     return counts
 
 

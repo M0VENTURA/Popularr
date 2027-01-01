@@ -1129,8 +1129,84 @@
     handler(el);
   });
 
+  // ── Rating V2 confidence-gate holds ─────────────────────────────────────
+  //
+  // The confidence area used to be a single library-wide count on the Config
+  // Rating V2 card ("N proposed change(s) held by the confidence gate"). Its
+  // per-artist detail lives here: the tracks whose star change was proposed
+  // but kept at the previous rating because confidence was too low to apply.
+
+  const CONFIDENCE_REASON_TEXT = {
+    REVIEW_LOW_CONFIDENCE: 'Low confidence',
+    REVIEW_NO_MATERIAL_EVIDENCE: 'No material evidence',
+  };
+
+  function confidencePct(value) {
+    if (value === null || value === undefined || value === '') return '—';
+    const n = Number(value);
+    return Number.isFinite(n) ? (n * 100).toFixed(0) + '%' : '—';
+  }
+
+  function renderRatingConfidence(held) {
+    const section = document.getElementById('rating-confidence-section');
+    const tbody = document.getElementById('rating-confidence-tbody');
+    const badge = document.getElementById('rating-confidence-badge');
+    if (!section || !tbody) return;
+    if (!Array.isArray(held) || !held.length) {
+      section.style.display = 'none';
+      if (badge) badge.style.display = 'none';
+      return;
+    }
+    tbody.innerHTML = held.map((t) => {
+      const reason = String(t.demotion_reason || '');
+      const reasonLabel = CONFIDENCE_REASON_TEXT[reason] || reason || 'Held for review';
+      const reasonClass = reason === 'REVIEW_NO_MATERIAL_EVIDENCE'
+        ? 'bg-secondary' : 'bg-warning text-dark';
+      const current = Number(t.stars || 0);
+      const proposed = Number(t.proposed_stars != null ? t.proposed_stars : current);
+      const change = proposed !== current
+        ? `${current}★ → <strong class="text-warning">${proposed}★</strong>`
+        : `${current}★`;
+      const position = [t.disc_number, t.track_number]
+        .filter((v) => v !== null && v !== undefined && String(v).trim() !== '')
+        .join('-');
+      const albumBits = [t.album, position ? 'track ' + position : '']
+        .filter(Boolean).join(' · ');
+      return `<tr>
+        <td data-label="Track">
+          <a href="/track/${encodeURIComponent(t.id || '')}" class="fw-semibold text-decoration-none">${esc(t.title || '(untitled)')}</a>
+          <div class="small text-muted">${esc(albumBits)}</div>
+          ${t.reason ? `<div class="small text-muted">${esc(t.reason)}</div>` : ''}
+        </td>
+        <td class="text-center text-nowrap" data-label="Rating">${change}</td>
+        <td data-label="Held Because"><span class="badge ${reasonClass}">${esc(reasonLabel)}</span></td>
+        <td class="text-end" data-label="Catalogue">${confidencePct(t.catalogue_percentile)}</td>
+        <td class="text-end" data-label="Album">${confidencePct(t.album_percentile)}</td>
+        <td data-label="Tier">${esc(t.album_tier || '—')}</td>
+        <td class="text-end" data-label="Confidence">${confidencePct(t.rating_confidence)}</td>
+      </tr>`;
+    }).join('');
+    section.style.display = 'block';
+    if (badge) {
+      badge.textContent = `${held.length} held rating${held.length !== 1 ? 's' : ''}`;
+      badge.style.display = 'inline-block';
+    }
+  }
+
+  async function loadRatingConfidence() {
+    try {
+      const data = await global.api.getJson(
+        `/api/artist/rating-confidence?artist=${encodeURIComponent(artistName)}`
+      );
+      renderRatingConfidence((data && data.held) || []);
+    } catch (error) {
+      console.error('[artist-corrections] rating confidence failed:', error);
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     loadDuplicateArtists();
+    loadRatingConfidence();
     // The two async checks only make sense when the artist has MB-linked albums.
     if (mbAlbums.length) {
       checkAllAlbumsTitleMismatches();
@@ -1144,6 +1220,8 @@
     showMergeDialog,
     confirmArtistMerge,
     addDuplicateArtistAlternateNames,
+    loadRatingConfidence,
+    renderRatingConfidence,
     checkAllAlbumsTitleMismatches,
     checkAlbumTitleMismatches,
     renameTitleMismatch,
