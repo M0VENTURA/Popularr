@@ -1604,6 +1604,17 @@ def api_musicbrainz_search_releases_modal() -> Any:
 # GET /api/musicbrainz/release-picker
 # ---------------------------------------------------------------------------
 
+#: Lookup outcomes that mean the request FAILED rather than "answered with
+#: nothing". ``client.get()`` returns ``{}`` for both, so the picker has to read
+#: the outcome to tell "this group has no releases" from "MusicBrainz did not
+#: answer" (the reported "it shows 0 results" while MusicBrainz is 503ing).
+_PICKER_FAILURE_OUTCOMES: frozenset[str] = frozenset({
+    "http_5xx", "http_429", "transport_error", "queue_timeout",
+    "dropped_breaker", "queue_deferred_breaker", "dropped_recent_failure",
+    "error", "http_error", "disabled", "empty",
+})
+
+
 def _picker_total_tracks(release: dict[str, Any]) -> int:
     return sum(int((m.get("track-count") or 0)) for m in (release.get("media") or []))
 
@@ -1736,16 +1747,69 @@ async def api_musicbrainz_release_picker() -> Any:
     if not rg_id:
         return "<div class='alert alert-danger m-3'>Missing Release Group ID</div>", 400
 
+    def _picker_lookup_failed() -> bool:
+        try:
+            from api_clients.musicbrainz_http import last_lookup_outcome
+
+            return (
+                str((last_lookup_outcome() or {}).get("outcome") or "")
+                in _PICKER_FAILURE_OUTCOMES
+            )
+        except Exception:
+            return False
+
+    def _reset_picker_outcome() -> None:
+        try:
+            from api_clients.musicbrainz_http import clear_last_lookup_outcome
+
+            clear_last_lookup_outcome()
+        except Exception:
+            pass
+
+    _picker_failed = False
     try:
+        _reset_picker_outcome()
         releases = client.browse_releases_for_group(rg_id, inc="media", limit=100)
         if not releases:
-            release = client.get_release(rg_id, inc="release-groups")
-            group_id = ((release or {}).get("release-group") or {}).get("id")
-            if group_id:
-                releases = client.browse_releases_for_group(group_id, inc="media", limit=100)
+            # ⚠️ A FAILED BROWSE IS NOT "THIS GROUP HAS NO RELEASES".
+            #
+            # ``client.get()`` answers ``{}`` for a 503 / breaker drop / timeout
+            # exactly as it does for an empty answer, so the fallback below ran
+            # for an outage too: it spent a second rate-limited lookup resolving
+            # the id, got nothing, and the page rendered "Found 0 release
+            # versions" — the reported "it often shows 0 results". Read the
+            # lookup outcome before deciding, and only treat an ANSWERED empty
+            # browse as "the id may be a concrete release, resolve its group".
+            _picker_failed = _picker_lookup_failed()
+            if not _picker_failed:
+                _reset_picker_outcome()
+                release = client.get_release(rg_id, inc="release-groups")
+                group_id = ((release or {}).get("release-group") or {}).get("id")
+                if group_id:
+                    _reset_picker_outcome()
+                    releases = client.browse_releases_for_group(group_id, inc="media", limit=100)
+                _picker_failed = not releases and _picker_lookup_failed()
     except Exception as exc:
         logger.error("Release picker browse failed", release_group_id=rg_id, error=str(exc))
         return "<div class='alert alert-danger m-3'>Failed to fetch releases from MusicBrainz.</div>", 500
+
+    if _picker_failed and not releases:
+        if request.args.get("format", "").strip().lower() == "json":
+            return jsonify({
+                "releases": [],
+                "count": 0,
+                "error": "MusicBrainz is temporarily unavailable — try again shortly.",
+            })
+        # Static notice: no template placeholders, so no render step is needed
+        # (and the picker's own `_render` call stays the single one in this
+        # function for the template tests that locate it by its call site).
+        return (
+            "<div class='alert alert-warning m-3'>"
+            "<i class='bi bi-cloud-slash me-1'></i> "
+            "MusicBrainz is temporarily unavailable — the release list could not "
+            "be loaded. Try again in a moment."
+            "</div>"
+        )
 
     processed = []
     for rel in releases:
