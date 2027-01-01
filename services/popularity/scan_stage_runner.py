@@ -1348,7 +1348,21 @@ def _cleanup_album_genres_in_scan(
     junk/non-genre tokens and clamps to the configured core/marker limits, and
     writes only rows whose value actually changed. User-manual genres are left
     untouched.
+
+    ⚠️ ITS OWN SCAN SETTING (``features.genre_cleanup_during_scans``).
+    This is a per-track rewrite (``finalise_genres`` on every row) that runs
+    before the skip gate for every album the scan visits — a different action
+    from "scanning" and one a load-time scan plan can legitimately skip. The
+    flag (Scan Behaviour card, default on) turns it off without a code change,
+    like ``repair_album_annotations`` does for the inline annotation repair.
     """
+    try:
+        from helpers.config_helpers import get_feature
+
+        if not bool(get_feature("genre_cleanup_during_scans", True)):
+            return 0
+    except Exception:
+        pass
     try:
         from helpers.config_helpers import get_genre_track_limit
         from services.enrichment.genre_aggregation_service import _marker_append_limit

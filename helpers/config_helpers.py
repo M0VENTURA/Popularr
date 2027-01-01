@@ -3376,8 +3376,16 @@ def is_flac_conversion(mode: Any) -> bool:
 #   (tour edition)" → "The Fall of Hearts (tour edition)").  One copy of every
 #   distinct annotation is preserved, so editions are never lost.  Set false to
 #   disable the inline repair without a code change.
+#
+# genre_cleanup_during_scans:
+#   The scan's inline re-canonicalisation of stored Final Genres for every
+#   track row of every album it visits (before the skip gate).  It is a
+#   per-track rewrite rather than a lookup, and a load-time scan plan can skip
+#   an album entirely — a separate setting keeps that explicit.  Set false to
+#   turn the per-scan cleanup off.
 _DEFAULT_FEATURE_FLAGS: dict[str, Any] = {
     "repair_album_annotations": True,
+    "genre_cleanup_during_scans": True,
 }
 
 

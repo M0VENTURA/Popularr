@@ -2748,6 +2748,15 @@ _SCAN_BEHAVIOUR_FIELDS: tuple[ConfigField, ...] = (
              "Discogs/MusicBrainz calls.",
     ),
     _scan_feature(
+        "genre_cleanup_during_scans", "Clean Up Stored Genres During Scans", True,
+        kind="select", options=(("true", "True"), ("false", "False")),
+        help="Re-canonicalise the stored Final Genres of every album the scan "
+             "visits (casing, junk tokens, core/marker limits). This is a "
+             "per-track rewrite, not a lookup — turn it off to let the scan "
+             "skip it; the genre resync still cleans on demand. "
+             "Default: <strong>True</strong>",
+    ),
+    _scan_feature(
         "cover_detection_enabled", "Flag Cover Songs During Scans", True,
         kind="select", options=(("true", "True"), ("false", "False")),
         help="MusicBrainz work-history lookup + \"(Artist Cover)\" renames. Turn off "
