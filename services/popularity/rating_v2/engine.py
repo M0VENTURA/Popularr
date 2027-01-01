@@ -2041,6 +2041,35 @@ def rate_library(
             row["_v2_catalogue_pct_shrunk"] = catalogue_pct[cid]
             row["_v2_catalogue_size"] = catalogue_size_by_artist.get(_artist_key)
 
+    # ⭐ AN ARTIST WITH NO CANONICAL CATALOGUE STILL NEEDS A YARDSTICK.
+    #
+    # SPEC §7/§9: compilation copies add no catalogue OBSERVATION. An artist
+    # whose library presence is ONLY compilations (the reported ABBA case —
+    # "Gold: Greatest Hits", "The ABBA Story") therefore has an empty canonical
+    # catalogue: every track's catalogue percentile stayed None, the
+    # single-artist-compilation branch took NO_CATALOGUE_DATA → the fallback
+    # chain → 0★ with ``UNRATED_NO_LB`` even though the tracks carry real
+    # ListenBrainz counts — and the confidence gate then held those drops at
+    # 93-96% confidence ("No material evidence").
+    #
+    # Ranking the artist's own tracks against each other adds no observation to
+    # the canonical catalogue — it is the SPEC §20 "compilation-only songs
+    # scored against the artist catalogue" rule applied with the only
+    # population the artist has.
+    _artist_signal_rows: dict[str, list[float]] = defaultdict(list)
+    for _row in prepared:
+        _age_signal = _row.get("_v2_age_signal")
+        if _age_signal is None:
+            continue
+        _artist_signal_rows[catalogue_artist(_row, cfg).casefold()].append(
+            float(_age_signal)
+        )
+    for _artist, _values in _artist_signal_rows.items():
+        if artist_population.get(_artist):
+            continue
+        artist_population[_artist] = sorted(_values)
+        catalogue_size_by_artist.setdefault(_artist, len(_values))
+
     # Compilation-only songs have no canonical observation, but SPEC §20 says
     # they may still be scored against the artist catalogue. Rank their signal
     # in that population WITHOUT adding an observation.
