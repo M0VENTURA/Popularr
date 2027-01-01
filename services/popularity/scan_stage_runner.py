@@ -4268,6 +4268,27 @@ def run_scan(
                 finish(success=False)
                 return False
 
+            # ── Pause while the user is doing an interactive MusicBrainz lookup ──
+            # A browser request that touches MusicBrainz holds a foreground
+            # lease for its lifetime (released when the request ends, plus a
+            # short grace). Waiting at the album boundary keeps the scan out of
+            # the way so the lookup is instant and the scan's own traffic
+            # cannot re-open the circuit breaker underneath it. Bounded and
+            # cancellable — a leaked lease can never wedge the scan.
+            try:
+                from services.musicbrainz_priority import (
+                    wait_while_foreground_active,
+                )
+
+                _fg_waited = wait_while_foreground_active()
+                if _fg_waited >= 0.5:
+                    logger.debug(
+                        "Scan paused for an interactive MusicBrainz lookup",
+                        waited_s=round(_fg_waited, 2),
+                    )
+            except Exception:
+                pass
+
             artist = album_row.get("artist") or ""
             if artist and artist != _section_artist:
                 _artist_norm = str(artist).strip().lower()

@@ -348,6 +348,62 @@ def foreground_scope_active() -> bool:
         )
 
 
+def wait_while_foreground_active(
+    *,
+    max_wait_seconds: float = 120.0,
+    poll_seconds: float = 0.2,
+) -> float:
+    """Pause background work while a WebUI MusicBrainz lookup is running.
+
+    A browser request that touches MusicBrainz publishes a foreground lease for
+    its lifetime (see ``register_foreground_scope`` and the HTTP client's
+    ``_publish_foreground_request_lease``); the lease is released when the
+    request ends, plus a short grace for the next request of the same UI action.
+    Background scans call this at an album/artist boundary so they STOP starting
+    new work while the user is looking something up — the scan's own
+    MusicBrainz turns are gated by the same lease, and this also keeps the rest
+    of the scan out of the way so the lookup is instant and the scan cannot
+    re-open the circuit breaker underneath it.
+
+    Returns the seconds waited. Never raises and is bounded by
+    ``max_wait_seconds`` so a leaked lease can never wedge a scan; a cancelled
+    scan work token stops the wait early (the caller's own stop/cancel checks
+    then unwind normally).
+    """
+    waited = 0.0
+    if max_wait_seconds <= 0:
+        return 0.0
+    started = time.monotonic()
+    try:
+        from services.scan_work_cancel import current_cancel_token
+    except Exception:
+        current_cancel_token = None  # type: ignore[assignment]
+    while True:
+        try:
+            active = foreground_scope_active()
+        except Exception:
+            return waited
+        if not active:
+            return waited
+        elapsed = time.monotonic() - started
+        if elapsed >= max_wait_seconds:
+            return waited
+        step = min(poll_seconds, max(0.05, max_wait_seconds - elapsed))
+        token = None
+        if current_cancel_token is not None:
+            try:
+                token = current_cancel_token()
+            except Exception:
+                token = None
+        if token is not None:
+            if token.is_set():
+                return waited
+            token.wait(step)
+        else:
+            time.sleep(step)
+        waited = time.monotonic() - started
+
+
 def acquire_turn(
     priority: int,
     *,

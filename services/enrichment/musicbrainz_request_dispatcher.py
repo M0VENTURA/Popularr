@@ -635,11 +635,18 @@ def submit_and_wait(
                     )
                 except Exception:
                     pass
-            # Cross-process waiters poll the request row; keep this at 1s so
-            # dozens of queued lookups do not add hundreds of reads per second
-            # to an already-busy database. Same-process waiters are woken
-            # immediately by _signal().
-            event.wait(min(1.0, max(0.01, deadline - now)))
+            # Cross-process waiters poll the request row; keep this at 1s for
+            # background work so dozens of queued lookups do not add hundreds
+            # of reads per second to an already-busy database. Same-process
+            # waiters are woken immediately by _signal().
+            #
+            # ⚠️ A WebUI waiter polls tightly: when the dispatcher runs in
+            # ANOTHER process (the usual case), ``_signal()`` cannot wake this
+            # thread and a 1s poll put a full second of dead time on every
+            # interactive lookup. One short-lived interactive request costs a
+            # handful of row reads.
+            _poll_seconds = 0.05 if priority == PRIORITY_WEBUI else 1.0
+            event.wait(min(_poll_seconds, max(0.01, deadline - now)))
     except ScanWorkCancelled:
         if owns_request:
             repo.cancel_request(request_id)

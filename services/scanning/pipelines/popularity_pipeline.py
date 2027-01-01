@@ -715,6 +715,17 @@ def _run_full_scan_as_artist_pipeline(
                 log_unified("[FULL_SCAN] Stop requested — halting artist loop")
                 break
 
+            # Pause between artists while a WebUI MusicBrainz lookup is active
+            # (the browser request's foreground lease). Bounded + cancellable.
+            try:
+                from services.musicbrainz_priority import (
+                    wait_while_foreground_active,
+                )
+
+                wait_while_foreground_active()
+            except Exception:
+                pass
+
             attempt_id = object()
             _active_attempt["id"] = attempt_id
             artist_base = (i / total) * 100.0 if total else 100.0

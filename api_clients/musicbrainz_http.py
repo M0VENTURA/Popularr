@@ -639,6 +639,35 @@ def _priority_turn(
                 pass
 
 
+def _publish_foreground_request_lease() -> None:
+    """Publish the WebUI request's foreground lease as soon as it touches MusicBrainz.
+
+    ⚠️ THE QUEUED PATH NEVER PUBLISHED THE LEASE.
+
+    ``_priority_turn`` registers the lease for the DIRECT request path, but a
+    queued WebUI lookup skips that turn (the queue dispatcher executes the
+    row), so ``foreground_scope_active()`` stayed False for the whole browser
+    request. The background scan was therefore NOT paused between the UI's
+    sequential MusicBrainz calls: its rows were claimed again straight away,
+    kept competing for the shared 1 req/s slot and could re-open the circuit
+    breaker underneath the lookup — the reported "UI lookups are slow / hit the
+    circuit breaker while a scan is running".
+
+    Registering here (at the top of ``get``) covers every path: queued, direct
+    and cache-hit. The lease is released by the request teardown
+    (``end_foreground_request_scope``) with a short grace. Only a real
+    browser-request token is published — a bare ``foreground_mode(True)`` has
+    no request lifetime to tie the lease to, and ``_priority_turn`` already
+    handles its ephemeral scope per turn.
+    """
+    try:
+        request_token = current_foreground_request_token()
+        if request_token:
+            _register_foreground_scope(request_token)
+    except Exception:
+        pass
+
+
 @contextmanager
 def _scheduled_turn(foreground: bool, priority: int) -> Iterator[None]:
     """Wait for any breaker delay outside the turn, then hold a priority turn.
@@ -1397,6 +1426,8 @@ class MusicBrainzHttpClient:
         lookup_id = uuid.uuid4().hex
         lookup_started = time.monotonic()
         priority = int(current_priority())
+        if priority == PRIORITY_WEBUI:
+            _publish_foreground_request_lease()
         params = dict(params or {})
         params.setdefault("fmt", "json")
         queue_module = None

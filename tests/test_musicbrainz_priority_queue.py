@@ -144,6 +144,121 @@ def test_background_requests_are_delayed_by_the_breaker_not_dropped():
     assert hasattr(mb, "_scheduled_turn")
 
 
+class TestForegroundLeaseOnEveryPath:
+    """A WebUI lookup must publish its foreground lease even when it is QUEUED.
+
+    ``_priority_turn`` registers the lease for the direct path, but a queued
+    WebUI lookup skips that turn (the queue dispatcher executes the row), so
+    ``foreground_scope_active()`` stayed False: the background scan was not
+    paused between the UI's sequential MusicBrainz calls and kept competing for
+    the 1 req/s slot / re-opening the breaker underneath the lookup.
+    """
+
+    @staticmethod
+    def _reset_mb(monkeypatch):
+        monkeypatch.setattr(mb, "_strict_throttle", lambda: None)
+        monkeypatch.setattr(mb, "_CIRCUIT_OPEN_UNTIL", 0.0)
+        monkeypatch.setattr(mb, "_TRANSPORT_FAILURES", 0)
+        monkeypatch.setattr(mb, "_HTTP_FAILURES", 0)
+        monkeypatch.setattr(mb, "_FG_WAITING", 0)
+        monkeypatch.setattr(mb, "_FG_ACTIVE", 0)
+        monkeypatch.setattr(mb, "_BG_INFLIGHT", 0)
+        mb._ETAG_CACHE.clear()
+        mb._NOT_FOUND_CACHE.clear()
+
+    def test_a_queued_webui_lookup_publishes_the_foreground_lease(
+        self, priority_state, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv(mp.BREAKER_FILE_ENV, str(tmp_path / "musicbrainz_breaker.json"))
+        self._reset_mb(monkeypatch)
+        from services.enrichment import musicbrainz_request_dispatcher as dispatcher
+
+        monkeypatch.setattr(dispatcher, "queue_available", lambda *a, **k: True)
+        monkeypatch.setattr(
+            dispatcher, "submit_and_wait", lambda *a, **k: {"release-groups": []}
+        )
+
+        client = mb.MusicBrainzHttpClient(http_session=object())
+        scope = begin_foreground_request_scope()
+        try:
+            assert mp.foreground_scope_active() is False
+            with foreground_mode(True):
+                payload = client.get("release-group/", params={"query": 'artist:"X"'})
+            assert payload == {"release-groups": []}
+            assert mp.foreground_scope_active() is True, (
+                "a queued WebUI lookup must publish the request lease so the "
+                "background scan pauses for the whole browser request"
+            )
+        finally:
+            end_foreground_request_scope(scope)
+        assert mp.foreground_scope_active() is False
+
+    def test_a_background_lookup_does_not_publish_a_lease(
+        self, priority_state, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv(mp.BREAKER_FILE_ENV, str(tmp_path / "musicbrainz_breaker.json"))
+        self._reset_mb(monkeypatch)
+        from services.enrichment import musicbrainz_request_dispatcher as dispatcher
+
+        monkeypatch.setattr(dispatcher, "queue_available", lambda *a, **k: True)
+        monkeypatch.setattr(dispatcher, "submit_and_wait", lambda *a, **k: {})
+
+        client = mb.MusicBrainzHttpClient(http_session=object())
+        client.get("release-group/", params={"query": 'artist:"X"'})
+        assert mp.foreground_scope_active() is False
+
+
+class TestScanPausesForForegroundLookups:
+    def test_background_waits_until_the_lease_is_released(self, priority_state):
+        scope = begin_foreground_request_scope()
+        assert mp.register_foreground_scope(scope)
+        waited: list[float] = []
+
+        def _bg():
+            waited.append(
+                mp.wait_while_foreground_active(max_wait_seconds=5.0, poll_seconds=0.05)
+            )
+
+        thread = threading.Thread(target=_bg)
+        thread.start()
+        time.sleep(0.2)
+        assert waited == [], "background work must wait while a foreground lookup is active"
+        end_foreground_request_scope(scope)
+        thread.join(5)
+        assert waited and waited[0] > 0.1
+
+    def test_the_wait_is_bounded(self, priority_state):
+        scope = begin_foreground_request_scope()
+        assert mp.register_foreground_scope(scope)
+        try:
+            started = time.monotonic()
+            waited = mp.wait_while_foreground_active(
+                max_wait_seconds=0.2, poll_seconds=0.05
+            )
+            elapsed = time.monotonic() - started
+        finally:
+            end_foreground_request_scope(scope)
+        assert waited > 0
+        assert elapsed < 2.0
+
+    def test_no_wait_when_no_lookup_is_active(self, priority_state):
+        assert mp.wait_while_foreground_active(max_wait_seconds=1.0, poll_seconds=0.05) == 0.0
+
+    def test_the_scan_loops_call_the_pause(self):
+        import pathlib
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+        for rel in (
+            "services/popularity/scan_stage_runner.py",
+            "services/scanning/pipelines/popularity_pipeline.py",
+        ):
+            source = (root / rel).read_text(encoding="utf-8")
+            assert "wait_while_foreground_active" in source, (
+                f"{rel} must pause at the album/artist boundary while a WebUI "
+                "MusicBrainz lookup is active"
+            )
+
+
 def test_compare_does_not_fail_fast_on_a_background_opened_breaker(monkeypatch):
     from services.enrichment import musicbrainz_service as mbs
 
