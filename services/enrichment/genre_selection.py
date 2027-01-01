@@ -2876,6 +2876,33 @@ def _is_ancestor(ancestor: str, descendant: str, vocab: Vocabulary) -> bool:
     return ancestor in entry.ancestors(vocab.genres)
 
 
+def _child_of_selected(
+    candidate: "Candidate",
+    selected: list["Candidate"],
+    settings: "SelectionSettings",
+) -> bool:
+    """True when a selected genre is *candidate*'s own ANCESTOR and the pair is
+    declared ``keep_together`` — the collection's statement that both belong on
+    the track, so the relative floor (measured against that ancestor's larger
+    score) must not reject the narrower claim."""
+    if not selected:
+        return False
+    try:
+        vocab = get_vocabulary()
+    except Exception:  # pragma: no cover - defensive
+        return False
+    by_id = vocab.genres
+    entry = by_id.get(candidate.genre_id)
+    if entry is None:
+        return False
+    ancestors = entry.ancestors(by_id)
+    return any(
+        other.genre_id in ancestors
+        and _pair_is_kept(candidate.genre_id, other.genre_id, settings.keep_together)
+        for other in selected
+    )
+
+
 def _pair_is_kept(a: str, b: str, keep: frozenset[tuple[str, str]]) -> bool:
     return (a, b) in keep or (b, a) in keep
 
@@ -3500,6 +3527,26 @@ def select_genres(
             # "how much weaker is this than the best" question.
             top_score = selected[0].score or 1.0
             if top_score > 0 and (candidate.score / top_score) < relative:
+                # ⭐ A CHILD IS NOT WEAKER FOR BEING NAMED LESS OFTEN THAN ITS
+                # OWN PARENT.
+                #
+                # The relative floor asks "is this as well supported as the
+                # leader". When the leader IS the candidate's own ancestor the
+                # question is malformed: the parent is named more often by
+                # construction (MusicBrainz names Alternative Metal, Discogs
+                # adds Nu Metal), so the ratio rejects the more specific claim
+                # for the very reason it is more specific. A keep_together pair
+                # is the collection's statement that both belong on the track
+                # (American Head Charge — Can't Stop the Machine lost Nu Metal
+                # at 40% of Alternative Metal).
+                if _child_of_selected(candidate, selected, settings):
+                    logger.debug(
+                        "Genre is a child of an already-selected genre — the "
+                        "relative floor does not apply",
+                        genre=candidate.display,
+                    )
+                    selected.append(candidate)
+                    continue
                 logger.debug(
                     "Genre below the relative floor — not filling the position",
                     genre=candidate.display,
