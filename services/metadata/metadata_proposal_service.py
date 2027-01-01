@@ -1283,7 +1283,7 @@ def propose_album_metadata(
                               "library_duration", "mb_duration",
                               "disc_number", "recording_mbid", "duration"}, ...],
           "counts":    {"album_changes": n, "tracks_changed": m, "track_changes": k,
-                        "duration_mismatches": d},
+                        "duration_mismatches": d, "mismatched": v, "extra": e},
           "missing":   [{"mb_track_number", "mb_title", ...}, ...],
           "extra":     [{"library_track_id", "library_title", ...}, ...],
         }
@@ -1417,6 +1417,11 @@ def propose_album_metadata(
             "total_tracks": len(comparison),
             "duration_mismatches": len(duration_checks),
             "mismatched": sum(1 for entry in comparison if entry.get("mismatch")),
+            # Library rows the comparison could not pair with any release
+            # track (a bonus cut, a duplicate copy, a file from the wrong
+            # folder). The review renders them as "Extra" — the count rides on
+            # ``counts`` so the lookup banner can announce them.
+            "extra": len(comparison_result.get("extra_tracks") or []),
         },
     }
 

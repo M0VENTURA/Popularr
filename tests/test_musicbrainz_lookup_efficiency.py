@@ -182,6 +182,30 @@ class TestLookupAccounting:
         assert snap["by_endpoint"]["release"] == 1
         assert mb.lookup_stats_snapshot()["total"] == 0
 
+    def test_a_detail_cache_hit_is_counted_as_a_cache_lookup(self):
+        """get_release() serves from its own LRU — that hit must appear in the summary."""
+        from api_clients import musicbrainz_http as mb
+
+        mb.lookup_stats_snapshot(reset=True)
+        client = mb.MusicBrainzHttpClient(enabled=True)
+        calls: list[str] = []
+        client.get = lambda endpoint, **kwargs: (  # type: ignore[method-assign]
+            calls.append(endpoint) or {"id": "rid-1", "media": []}
+        )
+        mb._RELEASE_DETAIL_CACHE.clear()
+        rid = "00000000-0000-0000-0000-000000000001"
+        try:
+            first = client.get_release(rid)
+            second = client.get_release(rid)
+        finally:
+            mb._RELEASE_DETAIL_CACHE.clear()
+
+        assert first and second
+        assert len(calls) == 1, "the second fetch must be served from the detail cache"
+        snap = mb.lookup_stats_snapshot(reset=True)
+        assert snap["by_outcome"].get("cache") == 1
+        assert snap["by_endpoint"].get("release", 0) >= 1
+
     def test_snapshot_reads_counters_written_by_another_process(self):
         from api_clients import musicbrainz_cache_store as store
         from api_clients import musicbrainz_http as mb

@@ -362,6 +362,22 @@ def _record_lookup_stat(outcome: str, endpoint: str) -> None:
         pass
 
 
+def _record_detail_cache_hit(endpoint: str) -> None:
+    """Count a detail-cache hit as a ``cache`` lookup outcome.
+
+    ``get_release`` / ``get_release_group`` / ``get_recording`` / ``get_work``
+    and the browse / ISRC caches answer from an ``_LruCache`` without reaching
+    ``get()``, so their hits were INVISIBLE to the per-scan summary: a scan that
+    served every release from cache still printed ``cache=0`` (the counter only
+    saw the ETag cache in ``_lookup``). Counting them keeps
+    ``total = network + etag cache + detail cache`` honest.
+    """
+    try:
+        _record_lookup_stat("cache", endpoint)
+    except Exception:
+        pass
+
+
 def _parse_shared_counter_rows(rows: dict[str, int]) -> dict[str, Any]:
     total = 0
     by_outcome: dict[str, int] = {}
@@ -2068,6 +2084,7 @@ class MusicBrainzHttpClient:
 
         cached = _RELEASE_DETAIL_CACHE.get(cache_key)
         if cached is not None:
+            _record_detail_cache_hit(f"release/{release_mbid}")
             return cached
 
         params = {"fmt": "json"}
@@ -2092,6 +2109,7 @@ class MusicBrainzHttpClient:
         cache_key = f"{release_group_mbid}::{actual_inc}"
         cached = _RELEASE_GROUP_DETAIL_CACHE.get(cache_key)
         if cached is not None:
+            _record_detail_cache_hit(f"release-group/{release_group_mbid}")
             return cached
         params: dict[str, Any] = {"fmt": "json"}
         if actual_inc:
@@ -2120,6 +2138,7 @@ class MusicBrainzHttpClient:
         cache_key = f"{recording_mbid}::{actual_inc}"
         cached = _RECORDING_DETAIL_CACHE.get(cache_key)
         if cached is not None:
+            _record_detail_cache_hit(f"recording/{recording_mbid}")
             return cached
         params = {"fmt": "json"}
         if actual_inc:
@@ -2150,6 +2169,7 @@ class MusicBrainzHttpClient:
         cache_key = f"{recording_mbid}::{actual_inc}::exact"
         cached = _RECORDING_DETAIL_CACHE.get(cache_key)
         if cached is not None:
+            _record_detail_cache_hit(f"recording/{recording_mbid}")
             return cached
         params = {"fmt": "json"}
         if actual_inc:
@@ -2175,6 +2195,7 @@ class MusicBrainzHttpClient:
         cache_key = f"{work_mbid}::{actual_inc}"
         cached = _WORK_DETAIL_CACHE.get(cache_key)
         if cached is not None:
+            _record_detail_cache_hit(f"work/{work_mbid}")
             return cached
         params = {"fmt": "json"}
         if actual_inc:
@@ -2323,6 +2344,7 @@ class MusicBrainzHttpClient:
         cache_key = f"{release_group_mbid}::{inc}::{int(limit)}"
         cached = _RELEASE_BROWSE_CACHE.get(cache_key)
         if cached is not None:
+            _record_detail_cache_hit("release")
             return cached
         payload = self.get("release", params={"fmt": "json", "release-group": release_group_mbid, "inc": inc, "limit": limit})
         releases = payload.get("releases", []) if isinstance(payload.get("releases"), list) else []
@@ -2356,6 +2378,7 @@ class MusicBrainzHttpClient:
         cache_key = f"{work_mbid}::{inc}::{page}::{offset}"
         cached = _WORK_RECORDINGS_CACHE.get(cache_key)
         if cached is not None:
+            _record_detail_cache_hit("recording")
             return cached
 
         def _fetch(include: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -2416,6 +2439,7 @@ class MusicBrainzHttpClient:
         cache_key = f"{clean_isrc}::{actual_inc}"
         cached = _ISRC_LOOKUP_CACHE.get(cache_key)
         if cached is not None:
+            _record_detail_cache_hit(f"isrc/{clean_isrc}")
             return cached
 
         params = {"fmt": "json", "inc": actual_inc}

@@ -4491,6 +4491,9 @@
     // the queue/dedupe/busy handling must stay in one place rather than being
     // re-implemented per caller.
     queueMissingTrack,
+    // Exported for metadata-review's Lookup-MBID proposal — the "Extra" badge
+    // and note rows must look (and clear) the same as the Compare flow's.
+    markExtraTracks,
     clearMBComparison: clearComparison,
     updateAllTracksFromMB,
     toggleSelectAll,

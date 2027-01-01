@@ -279,6 +279,47 @@
     syncStagedInput();
   }
 
+  /** Remove the "Extra" badges/notes a previous lookup or compare marked. */
+  function clearExtraTracks() {
+    document.querySelectorAll('.mb-extra-row, .mb-extra-badge-dynamic')
+      .forEach((el) => el.remove());
+  }
+
+  /**
+   * Mark library rows that are NOT in the MusicBrainz release tracklist.
+   *
+   * ⚠️ LOOKUP MBID IGNORED THESE. ``propose_album_metadata`` returns an
+   * ``extra`` list — local rows the comparison could not pair with any release
+   * track (a bonus cut, a copy of a track that exists twice, a file from the
+   * wrong folder). The review never rendered it, so after a lookup the page
+   * showed the metadata matching while the tracks that do not belong to the
+   * release stayed invisible. The Compare button already renders them via
+   * album.js's ``markExtraTracks``; reuse it so both flows look (and clear)
+   * identically.
+   */
+  function renderExtraTracks(extraTracks) {
+    const list = Array.isArray(extraTracks) ? extraTracks : [];
+    if (!list.length) return 0;
+    const tbody = document.getElementById('albumTracksTbody');
+    const escId = (id) => (global.CSS && CSS.escape ? CSS.escape(String(id)) : String(id));
+    // The page may be RELEASE-GROUP scoped (a split album): the comparison
+    // reads every row of the artist+album, so count only the extras that are
+    // actually rendered on this page.
+    const visible = tbody
+      ? list.filter((extra) => {
+          const id = String((extra && extra.library_track_id) || '');
+          return id && tbody.querySelector('tr[data-track-id="' + escId(id) + '"]');
+        })
+      : list;
+    if (!visible.length) return 0;
+    const detail = global.albumDetail;
+    if (detail && typeof detail.markExtraTracks === 'function') {
+      detail.markExtraTracks(visible);
+      return visible.length;
+    }
+    return 0;
+  }
+
   function renderTrackRow(entry) {
     const row = trackRow(entry.track_id);
     if (!row) return false;
@@ -317,6 +358,11 @@
           '<small class="text-warning-emphasis">' +
             '<i class="bi bi-lightning-fill me-1"></i><strong>MusicBrainz:</strong>' +
           '</small>' +
+          (entry.mismatch
+            ? '<span class="badge bg-danger-subtle text-danger border border-danger-subtle" ' +
+              'title="The local track name does not match this release track — ' +
+              'check the pairing before applying">name differs from release</span>'
+            : '') +
           '<small class="flex-grow-1" style="font-size:.75rem;">' + lines + '</small>' +
           '<button type="button" class="btn btn-warning btn-sm py-0 px-2 mb-stage-toggle" ' +
             'style="font-size:.7rem;white-space:nowrap;">' +
@@ -506,17 +552,39 @@
     const albumCount = counts.album_changes || 0;
     const trackCount = counts.tracks_changed || 0;
     const durationCount = counts.duration_mismatches || 0;
+    const extraCount = Number(counts.extra || 0);
+    const mismatchCount = Number(counts.mismatched || 0);
+    const hasStaged = albumCount > 0 || trackCount > 0;
 
     banner.innerHTML =
       '<i class="bi bi-lightning-fill"></i>' +
       '<div class="flex-grow-1">' +
-        '<strong>MusicBrainz metadata ready to review' +
-          (releaseTitle ? ': ' + esc(releaseTitle) : '') + '</strong>' +
-        '<div class="text-muted">' +
-          albumCount + ' album field' + (albumCount === 1 ? '' : 's') + ' and ' +
-          trackCount + ' track' + (trackCount === 1 ? '' : 's') +
-          ' can be updated. Nothing is saved until you press Save Metadata.' +
-        '</div>' +
+        '<strong>' +
+          (hasStaged
+            ? 'MusicBrainz metadata ready to review' +
+              (releaseTitle ? ': ' + esc(releaseTitle) : '')
+            : 'No metadata updates to apply' +
+              (releaseTitle ? ' for ' + esc(releaseTitle) : '')) +
+        '</strong>' +
+        (hasStaged
+          ? '<div class="text-muted">' +
+              albumCount + ' album field' + (albumCount === 1 ? '' : 's') + ' and ' +
+              trackCount + ' track' + (trackCount === 1 ? '' : 's') +
+              ' can be updated. Nothing is saved until you press Save Metadata.' +
+            '</div>'
+          : '') +
+        (extraCount
+          ? '<div class="text-secondary"><strong>' + extraCount + '</strong> ' +
+              (extraCount === 1 ? 'track in the library is' : 'tracks in the library are') +
+              ' not in this release\'s MusicBrainz tracklist — marked ' +
+              '<strong>Extra</strong> below.</div>'
+          : '') +
+        (mismatchCount
+          ? '<div class="text-danger-emphasis"><strong>' + mismatchCount + '</strong> ' +
+              (mismatchCount === 1 ? 'track was' : 'tracks were') +
+              ' paired with a release track whose name differs — check the pairing ' +
+              'before applying.</div>'
+          : '') +
         (durationCount
           ? '<div class="text-info-emphasis">' +
               durationCount + ' track' + (durationCount === 1 ? '' : 's') +
@@ -524,7 +592,7 @@
               'below (informational; a file\'s length cannot be changed).' +
             '</div>'
           : '') +
-        '<div class="text-muted" data-mb-review-count></div>' +
+        (hasStaged ? '<div class="text-muted" data-mb-review-count></div>' : '') +
       '</div>' +
       '<button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" ' +
         'data-mb-review-dismiss><i class="bi bi-x-lg"></i> Dismiss</button>';
@@ -538,10 +606,62 @@
     return banner;
   }
 
+  /**
+   * Notice for a lookup that found NOTHING to save but DID find tracks that are
+   * not on the release.
+   *
+   * Deliberately separate from ``showBanner``: the no-updates contract (pinned
+   * by test_no_updates_to_apply) is that the REVIEW banner — the one with the
+   * Save/Discard affordances — never appears when there is nothing to write.
+   * This notice carries only a Dismiss and never offers a save.
+   */
+  function showFindingsBanner(counts, releaseTitle) {
+    clearBanner();
+    const host = bannerHost();
+    if (!host) return null;
+
+    const extraCount = Number(counts.extra || 0);
+    const mismatchCount = Number(counts.mismatched || 0);
+
+    const banner = document.createElement('div');
+    banner.id = 'mb-review-banner';
+    banner.className = 'alert alert-warning d-flex align-items-start gap-2 flex-wrap';
+    banner.style.cssText = 'font-size:.85rem;';
+
+    banner.innerHTML =
+      '<i class="bi bi-exclamation-triangle-fill"></i>' +
+      '<div class="flex-grow-1">' +
+        '<strong>No metadata updates to apply' +
+          (releaseTitle ? ' for ' + esc(releaseTitle) : '') + '</strong>' +
+        (extraCount
+          ? '<div class="text-secondary"><strong>' + extraCount + '</strong> ' +
+              (extraCount === 1 ? 'track in the library is' : 'tracks in the library are') +
+              ' not in this release\'s MusicBrainz tracklist — marked ' +
+              '<strong>Extra</strong> below.</div>'
+          : '') +
+        (mismatchCount
+          ? '<div class="text-danger-emphasis"><strong>' + mismatchCount + '</strong> ' +
+              (mismatchCount === 1 ? 'track was' : 'tracks were') +
+              ' paired with a release track whose name differs — check the pairing ' +
+              'before applying.</div>'
+          : '') +
+      '</div>' +
+      '<button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" ' +
+        'data-mb-review-dismiss><i class="bi bi-x-lg"></i> Dismiss</button>';
+
+    banner.querySelector('[data-mb-review-dismiss]').addEventListener('click', () => {
+      clearAll();
+    });
+
+    host.insertBefore(banner, host.firstChild);
+    return banner;
+  }
+
   function clearAll() {
     clearBanner();
     clearAlbumBars();
     clearTrackRows();
+    clearExtraTracks();
     // ⚠️ ".mb-duration-row" is deliberately NOT cleared here. clearAll is what
     // Save Metadata and "Discard all" both run through, and neither can change
     // a file's LENGTH — so the notice must outlive the proposal it was found
@@ -609,6 +729,14 @@
     const hasUpdates = proposalHasUpdates(data);
     data.has_updates = hasUpdates;
 
+    const extras = Array.isArray(data.extra) ? data.extra : [];
+    const counts = Object.assign({}, data.counts || {});
+    if (counts.extra == null) counts.extra = extras.length;
+    if (counts.mismatched == null) {
+      counts.mismatched = Array.isArray(data.mismatched) ? data.mismatched.length : 0;
+    }
+    data.counts = counts;
+
     // ⭐ NOTHING TO APPLY.
     //
     // Reported: after a lookup on an album that already matches MusicBrainz,
@@ -622,7 +750,14 @@
       // form would still post (and "save") that older review.
       const pendingInput = document.getElementById('pending_recommendations');
       if (pendingInput) pendingInput.value = '';
+      // ⚠️ A track NOT ON THE RELEASE is a finding even when there is nothing
+      // to update: the metadata matches, but the extra rows must still be
+      // marked rather than leaving the page silent.
+      counts.extra = renderExtraTracks(extras);
       renderDurationChecks(data.duration_checks || []);
+      if (Number(counts.extra || 0) > 0 || Number(counts.mismatched || 0) > 0) {
+        showFindingsBanner(counts, data.release_title || '');
+      }
       return data;
     }
 
@@ -637,8 +772,9 @@
     });
 
     stageTrackChanges(data.track_changes || []);
+    counts.extra = renderExtraTracks(extras);
     renderDurationChecks(data.duration_checks || []);
-    showBanner(data.counts || {}, data.release_title);
+    showBanner(counts, data.release_title);
 
     // The propose endpoint STASHES this proposal server-side so the review
     // survives a reload. Mirror that into #pending_recommendations, exactly
@@ -733,7 +869,9 @@
     // ⚠️ Duration rows are deliberately NOT rendered from the stash — a stash
     // is consumed by Save/Discard, and a length mismatch is neither. They come
     // from loadDurationChecks(), which runs on every page load.
-    showBanner(data.counts || {}, data.release_title || '');
+    const counts = Object.assign({}, data.counts || {});
+    counts.extra = renderExtraTracks(data.extra || []);
+    showBanner(counts, data.release_title || '');
 
     const pendingInput = document.getElementById('pending_recommendations');
     if (pendingInput) pendingInput.value = JSON.stringify(data);
@@ -819,6 +957,7 @@
   global.albumMetadataReview = {
     applyProposal,
     proposalHasUpdates,
+    renderExtraTracks,
     loadPendingRecommendations,
     loadDurationChecks,
     discardPendingRecommendations,
