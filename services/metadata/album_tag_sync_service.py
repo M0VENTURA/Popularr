@@ -2565,30 +2565,54 @@ def _stamp_tag_sync(
 ) -> None:
     """Mark exactly ``track_ids`` as file-tag-reconciled as of now.
 
-    Executed as ONE UPDATE (the skip-gate reads ``file_tags_synced_at`` per
-    track). Tracks whose files did not exist are deliberately EXCLUDED by the
-    caller: a track with no file must not read as "already synced", or the
-    missing file would never be filled when it appears. Failures are logged,
-    never fatal: a missing stamp only costs a future re-read.
+    Tracks whose files did not exist are deliberately EXCLUDED by the caller: a
+    track with no file must not read as "already synced", or the missing file
+    would never be filled when it appears. Failures are logged, never fatal: a
+    missing stamp only costs a future re-read.
+
+    ⚠️⚠️ ONE ROW PER STATEMENT, IN SORTED ID ORDER — AND A DEADLOCK RETRY.
+
+    Reported (PostgreSQL)::
+
+        ERROR: deadlock detected
+        Process 4723 waits for ShareLock on transaction 6711514; blocked by 4699.
+        Process 4699 waits for ShareLock on transaction 6711551; blocked by 4723.
+        CONTEXT: while updating tuple (3810,7) in relation "tracks"
+        UPDATE tracks SET file_tags_synced_at = CURRENT_TIMESTAMP
+        WHERE CAST(id AS TEXT) IN (11 ids)
+
+    The background tag write stamped the album's rows with one multi-row
+    UPDATE while another writer touched the same rows — a multi-row UPDATE
+    takes its row locks in scan order, so two writers interleave and Postgres
+    kills one session. Sorted single-row statements give every writer the same
+    lock order (the fix already used by ``mark_local_tags_written_for_track_ids``),
+    and a deadlock that still happens is retried rather than logged as failed.
     """
     from sqlalchemy import text as _text
-    from db.engine import db_session as _db_session
 
-    ids = [str(i) for i in track_ids if str(i or "").strip()]
+    ids = sorted({str(i).strip() for i in track_ids if str(i or "").strip()})
     if not ids:
         return
-    placeholders = ", ".join(f":id{i}" for i in range(len(ids)))
-    params: dict[str, Any] = {f"id{i}": tid for i, tid in enumerate(ids)}
     _sql = _text(
-        f"UPDATE tracks SET file_tags_synced_at = CURRENT_TIMESTAMP "
-        f"WHERE CAST(id AS TEXT) IN ({placeholders})"
+        "UPDATE tracks SET file_tags_synced_at = CURRENT_TIMESTAMP "
+        "WHERE CAST(id AS TEXT) = :track_id"
     )
+
+    def _stamp_on(active: Any) -> None:
+        for track_id in ids:
+            active.execute(_sql, {"track_id": track_id})
+
     try:
         if session is not None:
-            session.execute(_sql, params)
+            _stamp_on(session)
             return
-        with _db_session() as active:
-            active.execute(_sql, params)
+        from db.engine import db_session as _db_session, run_with_deadlock_retry
+
+        def _run() -> None:
+            with _db_session() as active:
+                _stamp_on(active)
+
+        run_with_deadlock_retry(_run)
     except Exception as exc:
         # WARNING: a stamp that never lands makes every scan re-read every
         # file of the album — the exact cost the skip exists to remove.
