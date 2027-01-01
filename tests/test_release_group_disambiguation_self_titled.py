@@ -327,7 +327,11 @@ def _sqlite_regexp_replace():
 
 
 class TestAlbumPageScopesSelfTitledReleases:
-    ARTIST = "Self Titled Test"
+    # A self-titled release is one whose album title IS the artist's name —
+    # that is what earns a subtitle (see album_display_title). The fixture
+    # therefore uses the real Weezer pairing: an album called "Weezer" by an
+    # artist called "Weezer".
+    ARTIST = "Weezer"
 
     def _seed(self, db_session, *, with_release_id: bool):
         from sqlalchemy import text

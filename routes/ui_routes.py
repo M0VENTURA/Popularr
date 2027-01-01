@@ -1402,6 +1402,7 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
             album_entry.get("release_group_disambiguation"),
             album_entry.get("albumversion"),
             album_entry.get("release_title"),
+            artist=name,
         )
         # Tracklists are fetched lazily per release by the page. Keeping every
         # album's tracks in the payload duplicated the artist's whole library
@@ -2789,6 +2790,7 @@ async def album_detail(album_path: str) -> Any:
         album_data.get("release_group_disambiguation"),
         album_data.get("albumversion"),
         album_data.get("release_title"),
+        artist=artist_name,
     )
 
     is_album_favourite = False

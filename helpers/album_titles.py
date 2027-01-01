@@ -47,19 +47,59 @@ def album_subtitle_for_row(row: Any, album_name: str = "") -> str:
     return ""
 
 
-def album_display_title(album_name: Any, *subtitles: Any) -> str:
-    """Return the album title with its distinguishing subtitle appended."""
+def _subtitle_within_base(subtitle: str, base: str) -> str:
+    """The edition marker of a subtitle that repeats the album title.
+
+    "One Day Remains (Deluxe Edition)" beside the album "One Day Remains" names
+    the EDITION — "Deluxe Edition" — not a second title. Used so a subtitle is
+    never nested into itself ("One Day Remains (One Day Remains (Deluxe Edition))").
+    """
+    text = subtitle.strip()
+    base_text = base.strip()
+    if not text or not base_text:
+        return text
+    if text.casefold().startswith(base_text.casefold()):
+        rest = text[len(base_text):].strip()
+        if rest.startswith("(") and rest.endswith(")") and rest[1:-1].strip():
+            return rest[1:-1].strip()
+    return text
+
+
+def album_display_title(album_name: Any, *subtitles: Any, artist: Any = "") -> str:
+    """Return the album title, with a distinguishing subtitle for SELF-TITLED albums.
+
+    ⚠️⚠️ A SUBTITLE IS FOR A SELF-TITLED RELEASE ONLY.
+
+    Reported: Alter Bridge — "One Day Remains" rendered as
+    "One Day Remains (One Day Remains (Deluxe Edition))". The specific release
+    title was passed as a subtitle and appended to an album that already named
+    itself. The edition name is a tagline under the title, not part of it; only
+    a self-titled album (album title == artist, e.g. Weezer's "Blue Album")
+    needs the subtitle to tell its releases apart.
+
+    ``artist`` is optional: callers that do not pass it keep the historical
+    behaviour (append the first usable subtitle).
+
+    A subtitle that repeats the album name ("One Day Remains (Deluxe Edition)")
+    is reduced to its inner edition marker, so it can never nest.
+    """
     base = str(album_name or "").strip()
     if not base:
         return ""
     base_key = base.casefold()
+    artist_key = str(artist or "").strip().casefold()
+    if artist_key and artist_key != base_key:
+        return base
     for raw in subtitles:
         subtitle = normalize_album_subtitle(raw)
         if not subtitle or subtitle.casefold() == base_key:
             continue
-        if f"({subtitle.casefold()})" in base_key:
+        inner = _subtitle_within_base(subtitle, base)
+        if not inner or inner.casefold() == base_key:
+            continue
+        if f"({inner.casefold()})" in base_key:
             return base
-        return f"{base} ({subtitle})"
+        return f"{base} ({inner})"
     return base
 
 
