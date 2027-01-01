@@ -4308,7 +4308,7 @@ def _version_marker_tokens(title: Any) -> frozenset[str]:
 
     Used to keep two DIFFERENT versions of one song apart when their names
     collapse to the same lookup key. "Walkin On Water (Sleigh Ver.)" yields
-    ``{sleigh}`` and the plain "Walkin On Water" yields ``{}`` — so the plain
+    ``{sleigh}`` and the plain "Walkin On Water" yields ``{}`` - so the plain
     release track can no longer be paired with the Sleigh file.
     """
     text = Normalize_title_for_mbid_match(str(title or ""))
@@ -4316,6 +4316,27 @@ def _version_marker_tokens(title: Any) -> frozenset[str]:
         token for token in text.split()
         if token in _VERSION_MARKER_TOKENS and token not in _VERSION_MARKER_NOISE
     )
+
+
+def _version_markers_compatible(
+    row_markers: frozenset[str],
+    mb_markers: frozenset[str],
+    *,
+    release_is_live: bool = False,
+) -> bool:
+    """Whether a local row may take a release track with these version markers.
+
+    A row with no markers, or with exactly the release track's markers, always
+    fits. On a LIVE release the "(Live)" suffix on the file is not a marker for
+    a different recording — every track on the release is live, and MusicBrainz
+    routinely leaves the word out of the release titles — so the only
+    difference allowed is that word.
+    """
+    if row_markers in (mb_markers, frozenset()):
+        return True
+    if release_is_live:
+        return (row_markers - {"live"}) == (mb_markers - {"live"})
+    return False
 
 
 def _title_adds_a_second_song(norm_a: str, norm_b: str) -> bool:
@@ -4347,6 +4368,8 @@ def _track_number_pairing_allowed(
     mb_title: Any,
     library_duration: Any,
     mb_duration: Any,
+    *,
+    release_is_live: bool = False,
 ) -> bool:
     if _titles_agree_for_pairing(library_title, mb_title):
         # ⚠️⚠️ A TITLE MATCH MUST NOT OUTRANK A CONTRADICTING LENGTH WHEN THE
@@ -4379,6 +4402,18 @@ def _track_number_pairing_allowed(
             != Normalize_title_for_mbid_match(str(mb_title or ""))
         )
         if lookup_same and verbatim_differs:
+            # ⭐ A "(Live)" SUFFIX ON A LIVE RELEASE'S TRACK IS NOT A VERSION
+            # MARKER. "Sequel (Live)" beside the live album's "Sequel" is the
+            # same recording; the length CANNOT confirm it — a live take runs
+            # to applause, and the rip and the release can differ by tens of
+            # seconds. Without this the comparison refused the pairing and the
+            # album page showed the track as "not in the release" beside a
+            # phantom "Missing" row.
+            if release_is_live:
+                row_markers = _version_marker_tokens(library_title)
+                mb_markers = _version_marker_tokens(mb_title)
+                if (row_markers - {"live"}) == (mb_markers - {"live"}):
+                    return True
             lengths = _lengths_agree_for_pairing(library_duration, mb_duration)
             if lengths is False:
                 return False
@@ -4397,6 +4432,8 @@ def _track_number_pairing_allowed(
 def _match_mb_tracks_to_library(
     mb_tracks: list[dict[str, Any]],
     library_tracks: list[dict[str, Any]],
+    *,
+    release_is_live: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     remaining = list(library_tracks)
     comparison: list[dict[str, Any]] = []
@@ -4501,9 +4538,17 @@ def _match_mb_tracks_to_library(
             mb_markers = _version_marker_tokens(mb_title)
             allowed = [
                 row for row in named
-                if _version_marker_tokens(_matching_title(row)) in (mb_markers, frozenset())
+                if _version_markers_compatible(
+                    _version_marker_tokens(_matching_title(row)),
+                    mb_markers,
+                    release_is_live=release_is_live,
+                )
                 and _track_number_pairing_allowed(
-                    row.get("title"), mb_title, row.get("duration"), mb_duration
+                    row.get("title"),
+                    mb_title,
+                    row.get("duration"),
+                    mb_duration,
+                    release_is_live=release_is_live,
                 )
             ]
             if allowed:
@@ -4525,6 +4570,7 @@ def _match_mb_tracks_to_library(
                     mb_title,
                     row.get("duration"),
                     mb_duration,
+                    release_is_live=release_is_live,
                 ):
                     continue
                 match = row
@@ -4677,6 +4723,9 @@ def match_mb_tracks_to_files(
 ) -> list[dict[str, Any]]:
     if not isinstance(release_metadata, dict) or not files:
         return []
+    release_is_live = "live" in str(
+        release_metadata.get("album_type") or ""
+    ).casefold()
 
     def _track_number(value: Any) -> int | None:
         text = str(value).split("/")[0].strip() if value is not None else ""
@@ -4770,6 +4819,7 @@ def match_mb_tracks_to_files(
                     identity["title"],
                     candidate.get("duration"),
                     identity["duration"],
+                    release_is_live=release_is_live,
                 )
             ]
             or exact
@@ -4795,6 +4845,7 @@ def match_mb_tracks_to_files(
                 identity["title"],
                 candidate.get("duration"),
                 identity["duration"],
+                release_is_live=release_is_live,
             ):
                 continue
             chosen[index] = candidate
@@ -5257,8 +5308,13 @@ def compare_musicbrainz_release(
                 "error": "No library tracks found for this album",
             }
 
+        _release_is_live = "live" in str(
+            mb_release.get("album_type") or ""
+        ).casefold()
         comparison, extra_tracks = _match_mb_tracks_to_library(
-            mb_release.get("tracks") or [], library_tracks
+            mb_release.get("tracks") or [],
+            library_tracks,
+            release_is_live=_release_is_live,
         )
         tracks_needing_update = sum(1 for entry in comparison if entry.get("needs_update"))
         mismatched_tracks = sum(1 for entry in comparison if entry.get("mismatch"))

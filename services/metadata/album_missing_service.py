@@ -808,7 +808,13 @@ def get_missing_tracks(
                 ):
                     _lib_duration = _file_duration_seconds(str(_lib_path))
                 position_occupied = _track_number_pairing_allowed(
-                    _lib_title, mb_title, _lib_duration, mt.get("duration"),
+                    _lib_title,
+                    mb_title,
+                    _lib_duration,
+                    mt.get("duration"),
+                    release_is_live="live" in str(
+                        mb_release.get("album_type") or ""
+                    ).casefold(),
                 )
         if position_occupied or norm in lib_norm:
             # ⚠️ Position counts even when the TITLE differs: a wrong track

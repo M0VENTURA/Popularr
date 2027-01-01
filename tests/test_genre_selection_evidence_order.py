@@ -72,13 +72,14 @@ class TestSupportGuardOnUmbrellaAbsorption:
 
 
 class TestGateRunsBeforeCondensation:
-    def test_a_gated_child_cannot_take_its_parent_with_it(self) -> None:
-        """⭐ THE OFFSPRING — Want You Bad.
+    def test_a_corroborated_parent_keeps_its_single_source_child(self) -> None:
+        """⭐ THE OFFSPRING — Want You Bad (specificity-2 exemption).
 
-        Pop Punk is MusicBrainz-only, so the gate drops it. Condensation used to
-        run FIRST, deleting Punk Rock (MusicBrainz + ListenBrainz) as Pop Punk's
-        ancestor; then the gate removed Pop Punk. Neither survived, and the
-        track kept only Alternative Rock.
+        Pop Punk is MusicBrainz-only; Punk is named by MusicBrainz, Discogs and
+        ListenBrainz. Under the specificity-2 corroborated-ancestry exemption
+        the child rides the parent's corroboration — Pop Punk is kept and the
+        broader Punk is condensed away as its redundant parent, instead of the
+        child being gated out.
         """
         result = select({
             "musicbrainz@track": [
@@ -92,27 +93,26 @@ class TestGateRunsBeforeCondensation:
                 "alternative rock",
             ],
         })
-        assert "Pop Punk" not in result, result
-        assert "Punk" in result, (
-            f"the corroborated punk identity was deleted altogether: {result}"
-        )
+        assert "Pop Punk" in result, result
+        assert "Punk" not in result, result
 
-    def test_a_corroborated_ancestor_is_not_condensed_away_by_a_lone_tag(self) -> None:
-        """Minimal shape of the same defect, so a broad pipeline change cannot
-        hide it: ``punk rock`` has two voices, ``pop punk`` one.
+    def test_a_gated_child_cannot_take_its_parent_with_it(self) -> None:
+        """The gate runs BEFORE condensation.
 
-        ⚠️ ``punk rock`` and ``punk`` are now ONE genre (the spelling is an
-        alias), so the survivor is reported as ``Punk``.
+        Minimal shape with a child that is STILL gated: Alternative Rock is
+        specificity 1 (below the exemption) and named by one group only, while
+        its parent Rock has two voices. The lone child must not condense the
+        corroborated parent away before the gate removes it.
         """
         result = select({
-            "musicbrainz@track": ["pop punk", "punk rock", "alternative rock"],
-            "listenbrainz@track": ["punk rock", "alternative rock"],
-            # An independent group corroborates Punk; MusicBrainz + ListenBrainz
+            "musicbrainz@track": ["alternative rock"],
+            "listenbrainz@track": ["rock"],
+            # An independent group corroborates Rock; MusicBrainz + ListenBrainz
             # alone are one source group (MetaBrainz), not two voices.
-            "discogs@track": ["Punk"],
+            "discogs@album": ["Rock"],
         })
-        assert "Pop Punk" not in result, result
-        assert "Punk" in result, result
+        assert "Alternative Rock" not in result, result
+        assert "Rock" in result, result
 
 
 class TestGateRescueSurvivesTheFloors:

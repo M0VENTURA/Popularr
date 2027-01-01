@@ -2455,6 +2455,19 @@ def _absorb_umbrella_genres(
     return [c for c in candidates if c.genre_id not in drop]
 
 
+#: Minimum specificity for the CORROBORATED-ANCESTRY exemption: a single-source
+#: child at or above this specificity may ride a parent/ancestor that another
+#: independent source group corroborates.
+#:
+#: It was 3 (microgenres only — Traditional Doom Metal, Progressive Death
+#: Metal …). At 2 it also covers the specificity-2 children that were still
+#: being lost to a corroborated parent — Indie Rock → Alternative Rock, Pop
+#: Punk → Punk, Nu Metal → Alternative Metal, Pop Rock → Rock. Measured on the
+#: album-first dry run: 87% of the remaining specific-child losses have an
+#: ancestor named by a second source group.
+CORROBORATED_ANCESTRY_MIN_SPECIFICITY = 2
+
+
 def require_source_corroboration(
     candidates: list[Candidate],
     *,
@@ -2635,15 +2648,29 @@ def require_source_corroboration(
         parent (Doom Metal). The parent must itself have the required number of
         independent source groups, so a lone sibling or a same-group echo does
         not qualify.
+
+        ⚠️ AT SPECIFICITY 2 ONLY THE DIRECT PARENT COUNTS.
+
+        Walking every ancestor reaches the family root ("rock", "metal", "pop"),
+        which two groups corroborate on nearly every album — so a lone
+        "Nu Metal" tag would ride the album's "Rock" and the reported Judas
+        Priest / Redeemer of Souls regression returns ("the stray tag deleted
+        Heavy Metal"). The direct parent is the claim the child refines; at
+        specificity 3+ the deeper walk is kept as it was.
         """
         if not by_id:
             return False
         entry = by_id.get(candidate.genre_id)
-        if entry is None or entry.specificity < 3:
+        if entry is None or entry.specificity < CORROBORATED_ANCESTRY_MIN_SPECIFICITY:
             return False
         if not (candidate.has_entity(ENTITY_TRACK) or candidate.has_entity(ENTITY_ALBUM)):
             return False
-        for key in (*entry.parents, *entry.ancestors(by_id)):
+        ancestry = (
+            tuple(entry.parents)
+            if entry.specificity < 3
+            else (*entry.parents, *entry.ancestors(by_id))
+        )
+        for key in ancestry:
             if not key:
                 continue
             parent = next(
@@ -3026,7 +3053,8 @@ def remove_redundant_ancestors(
                     _child_entry is not None
                     and (
                         _child_entry.single_source_ok
-                        or _child_entry.specificity >= 3
+                        or _child_entry.specificity
+                        >= CORROBORATED_ANCESTRY_MIN_SPECIFICITY
                     )
                 )
                 # A narrow child whose ancestor is corroborated by ANOTHER
@@ -3680,8 +3708,9 @@ def rescue_specific_evidence(
         # corroborated parent (the reported "pop punk from one source removes
         # punk from two"). A single-group child is rescued when it is at least
         # AS STRONG as the parent it would replace, OR when it is a narrow
-        # (specificity 3+ / single_source_ok) genre and ANOTHER independent
-        # group corroborates the ancestor being replaced.
+        # (specificity ≥ CORROBORATED_ANCESTRY_MIN_SPECIFICITY, or
+        # single_source_ok) genre and ANOTHER independent group corroborates
+        # the ancestor being replaced.
         _groups = independent_source_groups(candidate.sources)
         if len(_groups) < max(1, int(settings.min_independent_sources)):
             _parent_max = max(float(c.score or 0.0) for c in covered)
@@ -3695,7 +3724,8 @@ def rescue_specific_evidence(
                 _entry is not None
                 and (
                     _entry.single_source_ok
-                    or _entry.specificity >= 3
+                    or _entry.specificity
+                    >= CORROBORATED_ANCESTRY_MIN_SPECIFICITY
                 )
                 and any(
                     independent_source_groups(c.sources) - _groups
