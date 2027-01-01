@@ -90,6 +90,19 @@ def _do_get_tracks_table_column_types(session) -> Dict[str, str]:
     return _TRACKS_COLUMN_TYPES_CACHE
 
 
+#: Real genre names that contain a comma and must NOT be split by the CSV path
+#: below. Mirrors ``tokenizer.protected_values`` in the genre vocabulary (kept
+#: local so this warehouse helper stays free of the enrichment package).
+#: Discogs files "Folk, World, & Country" as ONE genre; splitting it produced
+#: the ``& Country`` fragment that leaked into unmapped values.
+_PROTECTED_GENRE_NAMES = frozenset({
+    "folk, world, & country",
+    "stage & screen",
+    "brass & military",
+    "children's",
+})
+
+
 def parse_genre_value(value):
     """Parse ANY genre value into a list of clean strings.
 
@@ -115,6 +128,9 @@ def parse_genre_value(value):
     raw = str(value).strip()
     if not raw:
         return []
+
+    if raw.casefold() in _PROTECTED_GENRE_NAMES:
+        return [raw]
 
     if raw[0] in "[{":
         try:

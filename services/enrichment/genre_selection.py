@@ -905,14 +905,78 @@ def _hardcore_is_punk_in_context(
     return has_punk_context and not has_other_metal
 
 
+def _tokens_name_punk(values: Iterable[Any], vocab: Vocabulary) -> bool:
+    """True when the list names an explicit punk-family genre (not bare "Hardcore")."""
+    for value in values:
+        try:
+            classification = vocab.classify(str(value or "").strip())
+        except Exception:
+            continue
+        canonical = str(classification.canonical or "").casefold()
+        if not canonical or canonical == "hardcore":
+            continue
+        if str(classification.family or "").casefold() == "punk" or canonical in {
+            "punk",
+            "hardcore_punk",
+        }:
+            return True
+    return False
+
+
+def _tokens_name_metal(values: Iterable[Any], vocab: Vocabulary) -> bool:
+    """True when the list names a metal-family genre other than bare "Hardcore"."""
+    for value in values:
+        try:
+            classification = vocab.classify(str(value or "").strip())
+        except Exception:
+            continue
+        canonical = str(classification.canonical or "").casefold()
+        if (
+            canonical
+            and canonical != "hardcore"
+            and str(classification.family or "").casefold() == "metal"
+        ):
+            return True
+    return False
+
+
 def _remap_hardcore_in_context(
     values: list[str],
     vocab: Vocabulary,
     existing_genres: Any = None,
+    *,
+    punk_context: bool | None = None,
 ) -> list[str]:
     """Replace an ambiguous bare "Hardcore" token with "Hardcore Punk" when the
-    provider's own list says punk (see :func:`_hardcore_is_punk_in_context`)."""
-    if not _hardcore_is_punk_in_context(values, vocab, existing_genres):
+    provider's own list says punk (see :func:`_hardcore_is_punk_in_context`).
+
+    ``punk_context`` lets the caller decide the context on the WHOLE row: a
+    provider naming only "Hardcore" (Discogs' style, ListenBrainz's tag) cannot
+    see the punk evidence another provider gave in the same row, so per-list
+    context left Discogs "Rock; Hardcore" beside MusicBrainz "Hardcore Punk"
+    as the metal-family genre.
+    """
+    is_punk = (
+        _hardcore_is_punk_in_context(values, vocab, existing_genres)
+        if punk_context is None
+        else bool(punk_context)
+    )
+    if not is_punk:
+        return values
+    # ⭐ A LIST THAT NAMES BOTH FORMS IS DISTINGUISHING THEM.
+    #
+    # "Hardcore Punk and Hardcore are different genres. Hardcore Punk is Punk,
+    # Hardcore is Metal." A provider that lists both in one list has made that
+    # distinction itself, so its bare token stays the metallic genre — the
+    # context rule exists for the provider that names only the bare word.
+    has_bare = any(
+        str(value or "").strip().casefold() == "hardcore" for value in values
+    )
+    has_explicit_punk = any(
+        str(value or "").strip().casefold() in {"hardcore punk", "hc punk"}
+        for value in values
+    )
+    if has_bare and has_explicit_punk:
         return values
     return [
         "Hardcore Punk" if str(value or "").strip().casefold() == "hardcore" else value
@@ -1069,6 +1133,41 @@ def collect_candidates(
                 out.append(text)
         return out
 
+    # ⭐ THE BARE "HARDCORE" TOKEN IS DECIDED ON THE WHOLE ROW, NOT ONE SOURCE.
+    #
+    # ``_remap_hardcore_in_context`` used to look only at the current source's
+    # list, so a provider that names a bare "Hardcore" (Discogs' style,
+    # ListenBrainz's tag) could not see the punk evidence another provider
+    # supplied for the same track: Discogs "Rock; Hardcore" beside MusicBrainz
+    # "Hardcore Punk" stayed the METAL-family genre (Comeback Kid, Afi, Toxpack).
+    # The context is now decided once over all sources. A metal-family value
+    # anywhere still vetoes it (Hatebreed: Metalcore + Hardcore is metallic
+    # hardcore).
+    _row_tokens: list[str] = []
+    for _key, _raw in (source_map or {}).items():
+        _source, _entity = parse_source_key(_key)
+        if not _source or _source == "spotify":
+            continue
+        _items = [_raw] if isinstance(_raw, str) else list(_raw or [])
+        if _source == "discogs_style":
+            _items = _discogs_style_values(_items)
+        for _item in _items:
+            if isinstance(_item, dict):
+                _name = _item.get("name") or _item.get("names") or _item.get("style")
+                if isinstance(_name, str) and _name.strip():
+                    _row_tokens.append(_name.strip())
+                elif isinstance(_name, (list, tuple)):
+                    _row_tokens.extend(
+                        str(n).strip() for n in _name if str(n or "").strip()
+                    )
+            elif str(_item or "").strip():
+                _row_tokens.append(str(_item).strip())
+    row_hardcore_is_punk = bool(
+        _row_tokens
+        and _tokens_name_punk(_row_tokens, vocab)
+        and not _tokens_name_metal(_row_tokens, vocab)
+    )
+
     for key, raw_values in (source_map or {}).items():
         source, entity = parse_source_key(key)
         if not source:
@@ -1093,8 +1192,17 @@ def collect_candidates(
 
         parsed = tokenize_values(kept_raw, vocab)
         if source in {"discogs", "musicbrainz", "musicbrainz_tags", "listenbrainz"}:
+            local_punk = _hardcore_is_punk_in_context(parsed, vocab, existing_genres)
+            if not local_punk and not _tokens_name_metal(parsed, vocab):
+                # ⭐ CROSS-SOURCE CONTEXT: this list names only the bare
+                # "Hardcore" (Discogs "Rock; Hardcore") but another provider in
+                # the same row says punk — and nothing in the row says metal.
+                local_punk = row_hardcore_is_punk
             parsed = _remap_hardcore_in_context(
-                parsed, vocab, existing_genres=existing_genres
+                parsed,
+                vocab,
+                existing_genres=existing_genres,
+                punk_context=local_punk,
             )
         alphabetically_sorted = values_are_alphabetical(parsed)
         entity_weight = settings.entity_weights.get(entity, DEFAULT_ENTITY_WEIGHTS[ENTITY_TRACK])
