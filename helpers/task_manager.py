@@ -59,6 +59,26 @@ def initialize_app_services(app=None, is_leader=None):
     except Exception as exc:
         logger.debug("[TASK_MANAGER] Stale scan-state reset skipped: %s", exc)
 
+    # Ship a stale legacy FULL genre-vocabulary override on this start: the
+    # loader ignores a legacy file whose version differs from the shipped
+    # vocabulary, so boot migrates it to a base-versioned diff (legacy file
+    # backed up). The container's db.bootstrap does this too — this covers
+    # direct `python app.py` runs where bootstrap was skipped.
+    try:
+        from services.enrichment.genre_vocabulary import auto_migrate_legacy_override
+
+        vocab_migration = auto_migrate_legacy_override()
+        if vocab_migration.get("migrated"):
+            logger.info(
+                "[VOCABULARY] Legacy genre override auto-migrated to a diff "
+                "(%d changed, %d added); legacy file backed up to %s",
+                len(vocab_migration.get("changed") or []),
+                len(vocab_migration.get("added") or []),
+                vocab_migration.get("backup"),
+            )
+    except Exception as exc:
+        logger.warning("[VOCABULARY] Legacy genre override auto-migration skipped: %s", exc)
+
     try:
         from services.scheduler.scheduler_service import start_scheduler
         start_scheduler(app=app)

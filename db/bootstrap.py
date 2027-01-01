@@ -541,7 +541,51 @@ def _repair_shallowly_cleared_cover_verdicts_at_boot() -> None:
         target=_run, daemon=True, name="boot-cover-verdict-repair"
     ).start()
 
+def _auto_migrate_genre_vocabulary_override_at_boot() -> None:
+    """Ship a stale legacy FULL genre-vocabulary override on this start.
+
+    A legacy full override whose version differs from the shipped vocabulary is
+    IGNORED by the loader (shipped wins) and reported as a conflict, so the
+    user's edits stay inactive until someone runs
+    ``tools/migrate_genre_vocabulary_override.py``. Boot migrates it instead
+    (legacy edits → base-versioned diff override; legacy file backed up).
+
+    Synchronous on purpose: this runs in the one-shot ``python -m db.bootstrap``
+    process BEFORE the web server and queue worker start, so a daemon thread
+    would be killed when the process exits. It is a fast no-op (two raw JSON
+    reads, no validation) when there is no override, the override is already a
+    diff, or its version matches — the full migration only runs when a stale
+    legacy file is actually present.
+    """
+    try:
+        from services.enrichment.genre_vocabulary import auto_migrate_legacy_override
+
+        result = auto_migrate_legacy_override()
+        if result.get("migrated"):
+            logger.info(
+                "Legacy genre vocabulary override auto-migrated at boot",
+                legacy_version=result.get("legacy_version"),
+                shipped_version=result.get("shipped_version"),
+                changed=len(result.get("changed") or []),
+                added=len(result.get("added") or []),
+                backup=result.get("backup"),
+            )
+        elif result.get("success") is False:
+            logger.warning(
+                "Genre vocabulary override auto-migration skipped at boot",
+                error=result.get("error"),
+            )
+    except Exception as exc:
+        logger.warning(
+            "Genre vocabulary override auto-migration skipped at boot", error=str(exc)
+        )
+
+
 def init_database_and_schema() -> bool:
+    # File-based, and independent of the database: run it FIRST so a stale
+    # legacy vocabulary override is migrated even when the DB bootstrap below
+    # has to defer (the web server and queue worker start after this process).
+    _auto_migrate_genre_vocabulary_override_at_boot()
     max_attempts = 4
     for attempt in range(1, max_attempts + 1):
         try:
@@ -602,6 +646,7 @@ def _run_deferred_startup_migrations() -> None:
         _prune_genre_playlists_at_boot()
         _repair_jsonb_drift_at_boot()
         _repair_shallowly_cleared_cover_verdicts_at_boot()
+        _auto_migrate_genre_vocabulary_override_at_boot()
     except Exception as exc:
         logger.error("Deferred schema bootstrap failed", exc_info=True)
 

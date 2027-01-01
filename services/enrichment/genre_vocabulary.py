@@ -2420,6 +2420,103 @@ def migrate_legacy_override(*, write: bool = False) -> dict[str, Any]:
     return result
 
 
+def auto_migrate_legacy_override() -> dict[str, Any]:
+    """Boot-time migration of a stale legacy FULL override into a diff override.
+
+    ⭐ SHIPS THE OVERRIDE ON THE NEXT START. When the user's override file is a
+    legacy FULL vocabulary whose ``version`` differs from the shipped
+    vocabulary, the loader IGNORES it (shipped wins) and reports conflicts — so
+    its edits stay inactive until someone runs
+    ``tools/migrate_genre_vocabulary_override.py``. Startup calls this instead:
+    the legacy edits are diffed against the shipped vocabulary and saved as a
+    base-versioned diff override (the legacy file is backed up to
+    ``<path>.legacy-v<N>.bak``), so the override takes effect on this start.
+
+    Idempotent and never raises. A normal boot pays nothing: the cheap header
+    check (two raw JSON reads, no validation) returns early when there is no
+    override, it is already a diff, or its version matches the shipped one.
+    """
+    try:
+        path = override_vocabulary_path()
+        if not os.path.isfile(path):
+            return {"success": True, "migrated": False, "reason": "no override file"}
+        try:
+            with open(path, encoding="utf-8") as handle:
+                current = json.load(handle)
+        except Exception as exc:
+            return {
+                "success": False,
+                "migrated": False,
+                "error": f"override unreadable: {exc}",
+            }
+        if not isinstance(current, dict):
+            return {
+                "success": False,
+                "migrated": False,
+                "error": "override must be a JSON object",
+            }
+        if _is_diff_override(current):
+            return {
+                "success": True,
+                "migrated": False,
+                "reason": "already a diff override",
+            }
+        try:
+            with open(DEFAULT_VOCABULARY_PATH, encoding="utf-8") as handle:
+                shipped_version = (json.load(handle) or {}).get("version")
+        except Exception as exc:
+            return {
+                "success": False,
+                "migrated": False,
+                "error": f"shipped vocabulary unreadable: {exc}",
+            }
+        if current.get("version") == shipped_version:
+            return {
+                "success": True,
+                "migrated": False,
+                "reason": "override version matches shipped",
+            }
+
+        result = migrate_legacy_override(write=True)
+        if not result.get("success"):
+            logger.warning(
+                "Legacy genre-vocabulary override auto-migration failed",
+                path=path,
+                error=result.get("error"),
+            )
+            return {**result, "migrated": False}
+
+        logger.info(
+            "Legacy genre-vocabulary override auto-migrated to a diff override",
+            path=path,
+            legacy_version=result.get("legacy_version"),
+            shipped_version=result.get("shipped_version"),
+            changed=len(result.get("changed") or []),
+            added=len(result.get("added") or []),
+            backup=result.get("backup"),
+        )
+        try:
+            from helpers.logging_config import log_unified
+
+            log_unified(
+                f"[GENRE] Legacy genre vocabulary override "
+                f"v{result.get('legacy_version')} auto-migrated to a "
+                f"v{result.get('shipped_version')} diff "
+                f"({len(result.get('changed') or [])} changed, "
+                f"{len(result.get('added') or [])} added); "
+                f"legacy file backed up to {result.get('backup')}"
+            )
+        except Exception:
+            pass
+        return {**result, "migrated": True}
+    except Exception as exc:
+        logger.warning(
+            "Legacy genre-vocabulary override auto-migration failed",
+            error=str(exc),
+        )
+        return {"success": False, "migrated": False, "error": str(exc)}
+
+
 def reset_vocabulary() -> dict[str, Any]:
     """Delete the override, falling back to the shipped default."""
     path = override_vocabulary_path()

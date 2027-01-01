@@ -56,6 +56,24 @@ EXEMPT = [
     # Celtic -> Folk) even though the specific value was the better answer.
     "kawaii_metal",
     "celtic",
+    # ⭐ ADDED AFTER THE 2027-01-01 ALBUM-FIRST DRY RUN.
+    #
+    # industrial_metal / industrial_rock: the Industrial family flip. The
+    # single-source gate dropped Industrial Metal (named by the metabrainz
+    # group only) in favour of the broader Industrial (metabrainz + discogs),
+    # and `industrial`'s family is electronic — Marilyn Manson ×3, Nine Inch
+    # Nails, Deathstars, Stabbing Westward, Fear Factory all flipped family.
+    # With the exemption the child survives on the parent's corroboration,
+    # Industrial is dropped as declared-redundant, and the family stays metal.
+    #
+    # melodic_death_metal: retention fell 78.1% -> 70.4% (964 lost to
+    # not-selected). technical_death_metal (61.2%) and melodic_hardcore (67.4%)
+    # are the same single-group pattern in the retention table.
+    "industrial_metal",
+    "industrial_rock",
+    "melodic_death_metal",
+    "technical_death_metal",
+    "melodic_hardcore",
 ]
 
 #: Wikibase + AudioDB both say Alternative Rock, so the gate always keeps
@@ -143,6 +161,34 @@ class TestTheExemptionFires:
                 BACKDROP,
             )
         )
+
+    def test_industrial_metal_survives_on_the_industrial_support(self):
+        """The family flip: child (metabrainz only) beside parent (+discogs)."""
+        assert "industrial_metal" in gated(
+            evidence(
+                {"musicbrainz@track": ["Industrial Metal"]},
+                {"discogs@album": ["Industrial"]},
+                BACKDROP,
+            )
+        )
+
+
+class TestTheIndustrialFamilyFlipIsFixed:
+    """Industrial Metal must win the metal/electronic family flip."""
+
+    def test_industrial_metal_is_selected_instead_of_industrial(self):
+        result = gs.select_album_or_track_genres(
+            {
+                "musicbrainz@track": ["Industrial Metal", "Industrial"],
+                "listenbrainz@track": ["Industrial Metal", "Industrial"],
+                "discogs@album": ["Industrial"],
+            },
+            vocab=get_vocabulary(),
+            settings=settings(),
+        )
+        genres = [g.casefold() for g in result["genres"]]
+        assert "industrial metal" in genres, result["genres"]
+        assert "industrial" not in genres, result["genres"]
 
 
 class TestTheSafeguard:

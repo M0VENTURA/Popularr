@@ -104,6 +104,27 @@ def _reset_report_stats() -> None:
 
 
 def _record_raw_classification(source: str, raw) -> None:
+    """Tally one provider value's classification for the funnel table.
+
+    ⚠️ SPLIT LIKE THE PIPELINE. The selector splits compound provider values
+    ("alternative/indie rock", "Funk / Soul") before classifying — it resolves
+    them to Alternative Rock + Indie Rock, Funk + Soul. Recording the RAW value
+    here (as this used to) reported those as "unknown" even though they
+    resolve, so the funnel's unknown column and "top unknown values" overstated
+    the gaps; the report's unmapped-values diagnostic had the same bug and was
+    fixed the same way. A value the splitter drops outright ("& Country" —
+    a split leftover) records nothing, exactly like the pipeline.
+    """
+    try:
+        from services.enrichment.genre_normalization import split_genre_value
+    except Exception:
+        split_genre_value = None
+    tokens = split_genre_value(raw) if split_genre_value else [raw]
+    for token in tokens:
+        _record_one_classification(source, token)
+
+
+def _record_one_classification(source: str, raw) -> None:
     try:
         classified = vocab.classify(raw)
     except Exception:

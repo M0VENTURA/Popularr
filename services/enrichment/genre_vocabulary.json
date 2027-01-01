@@ -651,7 +651,8 @@
       "family": "rock",
       "aliases": [
         "industrial-rock"
-      ]
+      ],
+      "single_source_ok": true
     },
     {
       "id": "electronic_rock",
@@ -860,7 +861,8 @@
       "aliases": [
         "melodeath",
         "modern melodic death metal"
-      ]
+      ],
+      "single_source_ok": true
     },
     {
       "id": "technical_death_metal",
@@ -869,7 +871,8 @@
       "specificity": 3,
       "aliases": [
         "tech death"
-      ]
+      ],
+      "single_source_ok": true
     },
     {
       "id": "symphonic_death_metal",
@@ -1181,7 +1184,8 @@
           "industrial",
           "heavy_metal"
         ]
-      ]
+      ],
+      "single_source_ok": true
     },
     {
       "id": "neue_deutsche_haerte",
@@ -1612,7 +1616,8 @@
       "id": "melodic_hardcore",
       "display": "Melodic Hardcore",
       "parent": "hardcore_punk",
-      "specificity": 3
+      "specificity": 3,
+      "single_source_ok": true
     },
     {
       "id": "post_hardcore",

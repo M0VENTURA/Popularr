@@ -123,6 +123,25 @@ def test_a_fixture_target_no_source_names_explains_that_it_cannot_be_derived(
     assert "cannot be derived" in out
 
 
+def test_the_funnel_splits_compound_provider_values_like_the_pipeline(
+    tmp_path, capsys
+):
+    """The funnel used to classify the RAW value, calling resolved compounds unknown."""
+    out = _run_csv(
+        tmp_path,
+        capsys,
+        [
+            ["t1", "Probe", "Probe", "Album One", "Song A", "0", "",
+             '["alternative/indie rock"]', '["alternative/indie rock"]', "",
+             '["alternative/indie rock"]', "", "", '["Zzz Unknown Genre"]'],
+        ],
+    )
+    assert "alternative/indie rock" not in out, (
+        "a compound value the selector resolves must not be reported unknown"
+    )
+    assert "Zzz Unknown Genre" in out, "a genuinely unknown value is still reported"
+
+
 class TestScanSheetLoadingBanner:
     def test_loading_banner_wired_into_scan_sheet(self):
         js = "test_site/static/js/ui/scan-modal.js"
