@@ -621,10 +621,17 @@ def api_album_duration_checks() -> Any:
                         "duration_checks": [],
                         "counts": {"duration_mismatches": 0}}), 400
 
+    from services.foreground_priority import without_foreground_lease
     from services.metadata.metadata_proposal_service import album_duration_checks
 
     try:
-        result = album_duration_checks(artist, album, release_mbid)
+        # ⭐ THIS RUNS ON EVERY ALBUM PAGE LOAD, SO IT MUST NOT PAUSE THE SCAN.
+        # Its MusicBrainz lookups keep their WebUI turn priority, but they do
+        # not publish the global foreground lease: that lease makes the request
+        # queue refuse to claim any background row, so simply browsing albums
+        # parked the scan / cover detection for as long as the pages loaded.
+        with without_foreground_lease():
+            result = album_duration_checks(artist, album, release_mbid)
     except Exception as exc:
         logger.error("Album duration check failed",
                      artist=artist, album=album, error=str(exc))

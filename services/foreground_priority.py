@@ -34,6 +34,12 @@ _PRIORITY: ContextVar[int] = ContextVar(
 _FOREGROUND_SCOPE: ContextVar[str] = ContextVar(
     "popularr_foreground_scope", default=""
 )
+#: When True, a browser request's MusicBrainz lookups keep their WebUI turn
+#: priority but do NOT publish the global foreground lease that pauses every
+#: background (scan / cover-detection) queue row. See ``without_foreground_lease``.
+_FOREGROUND_LEASE_SUPPRESSED: ContextVar[bool] = ContextVar(
+    "popularr_foreground_lease_suppressed", default=False
+)
 
 
 def is_foreground() -> bool:
@@ -125,6 +131,43 @@ def end_foreground_request_scope(
         release_foreground_scope(token, grace_seconds=grace_seconds)
     except Exception:
         pass
+
+
+def foreground_lease_suppressed() -> bool:
+    """True inside ``without_foreground_lease()``."""
+    try:
+        return bool(_FOREGROUND_LEASE_SUPPRESSED.get())
+    except Exception:
+        return False
+
+
+@contextmanager
+def without_foreground_lease() -> Iterator[None]:
+    """Keep WebUI turn priority but do not PAUSE background MusicBrainz work.
+
+    ⚠️ PAGES THAT LOOK UP MUSICBRAINZ ON LOAD MUST NOT PARK THE SCAN.
+
+    Reported (musicbrainz log): priority-3 cover-detection / scan lookups sat
+    ``pending`` 30-60 s with ``running=False`` and ``breaker_remaining_s=0.0``
+    — the queue was idle, not busy. The dispatcher refuses to claim any
+    priority>1 row while ``foreground_scope_active()`` is true, and every
+    browser request that touches MusicBrainz publishes that lease for its
+    lifetime + 5 s grace. The album page's ``album_duration_checks`` runs two
+    MusicBrainz lookups on EVERY page load, so simply browsing albums parked
+    the scan for as long as the pages kept loading.
+
+    Inside this scope the lookups stay tier 1 (they still win every scheduling
+    turn over background work) but no global foreground lease is published, so
+    the dispatcher can keep claiming background rows in between.
+    """
+    token = _FOREGROUND_LEASE_SUPPRESSED.set(True)
+    try:
+        yield
+    finally:
+        try:
+            _FOREGROUND_LEASE_SUPPRESSED.reset(token)
+        except Exception:
+            pass
 
 
 @contextmanager

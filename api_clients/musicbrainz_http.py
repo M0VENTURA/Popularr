@@ -31,6 +31,7 @@ from services.foreground_priority import (
     PRIORITY_WEBUI,
     current_foreground_request_token,
     current_priority,
+    foreground_lease_suppressed,
 )
 from services.musicbrainz_priority import (
     acquire_turn as _acquire_shared_turn,
@@ -555,7 +556,12 @@ def _priority_turn(
         priority = PRIORITY_WEBUI if foreground else 3
     foreground = priority == PRIORITY_WEBUI
     ephemeral_scope = ""
-    if foreground:
+    # ⚠️ A page-load lookup may keep its WebUI turn priority WITHOUT pausing
+    # the background queue (``without_foreground_lease`` — the album page's
+    # duration check runs on every load and used to park the scan for as long
+    # as the pages kept loading). The turn scheduler still orders this request
+    # first; only the global lease is skipped.
+    if foreground and not foreground_lease_suppressed():
         request_token = current_foreground_request_token()
         if request_token:
             _register_foreground_scope(request_token)
@@ -661,6 +667,8 @@ def _publish_foreground_request_lease() -> None:
     handles its ephemeral scope per turn.
     """
     try:
+        if foreground_lease_suppressed():
+            return
         request_token = current_foreground_request_token()
         if request_token:
             _register_foreground_scope(request_token)
