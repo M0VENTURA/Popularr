@@ -48,13 +48,14 @@ def lib_db(tmp_path, monkeypatch):
         engine.dispose()
 
 
-def _track(conn, tid, artist, updated):
+def _track(conn, tid, artist, updated, *, listens=None):
     conn.execute(
         text(
             "INSERT INTO tracks (id, artist, album_artist, album, title, "
-            "listenbrainz_last_updated) VALUES (:id, :a, :a, 'Album', 'T', :u)"
+            "listenbrainz_last_updated, listenbrainz_listens) "
+            "VALUES (:id, :a, :a, 'Album', 'T', :u, :l)"
         ),
-        {"id": tid, "a": artist, "u": updated},
+        {"id": tid, "a": artist, "u": updated, "l": listens},
     )
 
 
@@ -77,6 +78,25 @@ class TestArtistsMissingListenBrainz:
             _track(conn, "t1", "Zeroed", "2026-12-01 00:00:00")
 
         assert get_artists_missing_listenbrainz() == []
+
+    def test_a_track_with_listens_but_no_stamp_is_not_missing(self, lib_db):
+        """⭐ Reported: artists whose tracks already have ListenBrainz counts
+        were queued by the "missing ListenBrainz data only" scan.
+
+        A count copied by the ISRC popularity sync (or a row from before the
+        stamp existed) has listens with a NULL stamp — and such a track is
+        frozen, so the ListenBrainz block never runs to write the stamp. It is
+        not missing data.
+        """
+        from db.repositories.library import get_artists_missing_listenbrainz
+
+        with lib_db.begin() as conn:
+            _track(conn, "t1", "HasData", None, listens=4321)
+            _track(conn, "t2", "Mixed", None, listens=100)
+            _track(conn, "t3", "Mixed", None, listens=0)
+            _track(conn, "t4", "TrulyMissing", None, listens=None)
+
+        assert get_artists_missing_listenbrainz() == ["Mixed", "TrulyMissing"]
 
 
 # ---------------------------------------------------------------------------

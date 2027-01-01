@@ -240,14 +240,31 @@ def get_all_artists() -> list[str]:
 
 
 def get_artists_missing_listenbrainz() -> list[str]:
-    """Artists with at least one track never checked against ListenBrainz.
+    """Artists with at least one track that has no ListenBrainz data and was never asked.
 
     ``listenbrainz_last_updated`` is stamped when ListenBrainz was consulted
     and returned a result — including a genuine zero (``track_stage`` writes
-    it whenever the source did not error). A NULL stamp therefore means the
-    track has NEVER BEEN ASKED, which is what "missing ListenBrainz data"
-    means for the scan scope. A track asked and answered zero keeps its stamp
-    and is not re-queued.
+    it whenever the source did not error). A track asked and answered zero
+    keeps its stamp and is not re-queued.
+
+    ⚠️⚠️ A NULL STAMP ALONE IS NOT "MISSING DATA".
+
+    Reported: the "missing ListenBrainz data only" scan queued 360 artists
+    whose tracks mostly already carried ListenBrainz counts. A track can hold
+    ``listenbrainz_listens`` with a NULL stamp:
+
+    * rows written before the stamp existed, and
+    * rows whose count was copied by the ISRC popularity sync
+      (``_sync_isrc_popularity`` copies ``listenbrainz_listens`` between
+      tracks sharing ISRC + title and never touches the stamp).
+
+    Such a track also FROZE: ``popularity_sources_are_complete`` treats
+    ``listenbrainz_listens > 0`` as evidence, so the track is cached and the
+    ListenBrainz block — the only place that writes the stamp — is skipped on
+    every scan. The artist could therefore never leave this list.
+
+    A track that already has data is not missing it, so the query requires
+    BOTH no stamp and no listens.
 
     Uses the same filing-artist expression as :func:`get_all_artists` so the
     names line up with the scan loop.
@@ -261,6 +278,7 @@ def get_artists_missing_listenbrainz() -> list[str]:
                 WHERE COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)) IS NOT NULL
                   AND COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)) != ''
                   AND listenbrainz_last_updated IS NULL
+                  AND COALESCE(listenbrainz_listens, 0) <= 0
                 ORDER BY artist_name
             """))
             return [str(row[0]) for row in result.fetchall() or [] if row[0]]
