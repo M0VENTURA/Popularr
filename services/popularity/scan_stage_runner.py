@@ -3166,14 +3166,22 @@ def _persist_album_relative_scores(rows: list[dict[str, Any]]) -> None:
     if not params:
         return
     try:
-        with db_session() as session:
-            session.execute(
-                text(
-                    "UPDATE tracks SET popularity = :p, final_score = :f "
-                    "WHERE CAST(id AS TEXT) = :id"
-                ),
-                params,
-            )
+        from db.engine import run_with_deadlock_retry
+
+        def _run() -> None:
+            with db_session() as session:
+                session.execute(
+                    text(
+                        "UPDATE tracks SET popularity = :p, final_score = :f "
+                        "WHERE CAST(id AS TEXT) = :id"
+                    ),
+                    params,
+                )
+
+        # Contention with the background tag writer (or another album writer)
+        # on the same rows fails as a lock TIMEOUT (55P03) after 15 s — retry
+        # the batch rather than losing the remapped scores.
+        run_with_deadlock_retry(_run)
     except Exception as exc:
         # WARNING: when this fails the remapped scores silently never save.
         logger.warning("Album-relative score persist failed", error=str(exc))
@@ -3215,16 +3223,21 @@ def _persist_popularity_marking(rows: list[dict[str, Any]]) -> None:
     if not params:
         return
     try:
-        with db_session() as session:
-            session.execute(
-                text(
-                    "UPDATE tracks SET popularity_marked = :marked, "
-                    "single_confidence = COALESCE(:conf, single_confidence), "
-                    "single_sources = COALESCE(CAST(:sources AS JSONB), single_sources) "
-                    "WHERE CAST(id AS TEXT) = :id"
-                ),
-                params,
-            )
+        from db.engine import run_with_deadlock_retry
+
+        def _run() -> None:
+            with db_session() as session:
+                session.execute(
+                    text(
+                        "UPDATE tracks SET popularity_marked = :marked, "
+                        "single_confidence = COALESCE(:conf, single_confidence), "
+                        "single_sources = COALESCE(CAST(:sources AS JSONB), single_sources) "
+                        "WHERE CAST(id AS TEXT) = :id"
+                    ),
+                    params,
+                )
+
+        run_with_deadlock_retry(_run)
     except Exception as exc:
         logger.warning("Popularity marking persist failed", error=str(exc))
 

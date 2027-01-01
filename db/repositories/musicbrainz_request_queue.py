@@ -152,14 +152,34 @@ def running_row_is_stale(
     return started < now - timedelta(seconds=lease) or started > now + _FUTURE_SKEW
 
 
-def _pending_ttl() -> timedelta:
+#: How long a queued lookup may wait for the single global MusicBrainz slot
+#: before it gives up as a dropped request (`queue_timeout`).
+#:
+#: ⚠️ THIS USED TO BE ONE HOUR (3600 s). Reported in a full-scan log: the scan's
+#: album enrich phase has a 120 s budget, yet a single queued lookup could
+#: block a track worker for up to an hour — so an album phase was abandoned at
+#: its budget, retried straight away, and ran into the same wait again (four
+#: consecutive 120 s attempts for the same album). Three minutes is long enough
+#: for a congested queue (waits of 20-40 s are routine) and short enough that a
+#: lookup that cannot be served fails fast: the scan marks the track as a
+#: dropped request and retries only those, and the album can move on.
+DEFAULT_QUEUE_MAX_WAIT_SECONDS = 180.0
+
+
+def queue_max_wait_seconds() -> float:
+    """The queue wait cap in seconds (``MUSICBRAINZ_REQUEST_QUEUE_MAX_WAIT_SECONDS``)."""
+    raw = str(os.getenv("MUSICBRAINZ_REQUEST_QUEUE_MAX_WAIT_SECONDS", "") or "").strip()
+    if not raw:
+        return DEFAULT_QUEUE_MAX_WAIT_SECONDS
     try:
-        max_wait = float(
-            os.getenv("MUSICBRAINZ_REQUEST_QUEUE_MAX_WAIT_SECONDS", "3600") or 3600
-        )
+        value = float(raw)
     except (TypeError, ValueError):
-        max_wait = 3600.0
-    return max(_PENDING_TTL, timedelta(seconds=max_wait + 600.0))
+        return DEFAULT_QUEUE_MAX_WAIT_SECONDS
+    return value if value >= 0 else DEFAULT_QUEUE_MAX_WAIT_SECONDS
+
+
+def _pending_ttl() -> timedelta:
+    return max(_PENDING_TTL, timedelta(seconds=queue_max_wait_seconds() + 600.0))
 
 
 def _utcnow() -> datetime:
@@ -305,7 +325,21 @@ def requeue_request(request_id: str) -> bool:
         return False
 
 
+#: How long a pending row may wait before it is served ahead of newer,
+#: higher-priority rows.
+#:
+#: ⚠️ ANTI-STARVATION. The queue was STRICT priority (``priority ASC`` first),
+#: so a steady trickle of WebUI (1) and download-queue (2) lookups starved the
+#: scan's background (3) rows: reported in a full-scan log, a queued
+#: ``release-group`` search sat pending for minutes while P1/P2 lookups kept
+#: being served, the album enrich phase blew its 120 s budget and was
+#: abandoned — and the retry queued another one behind it. A row older than
+#: this is served first (oldest first); fresh rows keep strict priority order.
+PENDING_AGING_SECONDS = 120.0
+
+
 def peek_next_pending() -> dict[str, Any] | None:
+    aged_before = _utcnow() - timedelta(seconds=PENDING_AGING_SECONDS)
     try:
         with _queue_dispatcher_session() as session:
             row = session.execute(
@@ -313,9 +347,15 @@ def peek_next_pending() -> dict[str, Any] | None:
                     "SELECT request_id, priority, endpoint, params, timeout, status "
                     "FROM musicbrainz_request_queue "
                     "WHERE status = 'pending' "
-                    "ORDER BY priority ASC, created_at ASC, request_id ASC "
+                    "ORDER BY "
+                    "  CASE WHEN created_at IS NOT NULL AND created_at <= :aged_before "
+                    "       THEN 0 ELSE 1 END ASC, "
+                    "  CASE WHEN created_at IS NOT NULL AND created_at <= :aged_before "
+                    "       THEN created_at END ASC, "
+                    "  priority ASC, created_at ASC, request_id ASC "
                     "LIMIT 1"
-                )
+                ),
+                {"aged_before": aged_before},
             ).mappings().first()
         return dict(row) if row else None
     except Exception:

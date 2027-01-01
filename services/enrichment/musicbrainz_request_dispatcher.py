@@ -393,12 +393,18 @@ def _run_dispatcher() -> None:
 
 
 def _max_wait_seconds(timeout: float | None) -> float:
+    """How long a queued lookup waits before giving up as a dropped request.
+
+    The configured cap is ``MUSICBRAINZ_REQUEST_QUEUE_MAX_WAIT_SECONDS``
+    (``repo.queue_max_wait_seconds()``; default 180 s — it used to be one hour,
+    far longer than an album phase's own budget, so a queued lookup could
+    block a scan worker for an hour). A caller may still ask for a longer wait
+    through its own timeout.
+    """
     try:
-        configured = float(
-            os.getenv("MUSICBRAINZ_REQUEST_QUEUE_MAX_WAIT_SECONDS", "3600") or 0
-        )
+        configured = float(repo.queue_max_wait_seconds())
     except Exception:
-        configured = 3600.0
+        configured = float(repo.DEFAULT_QUEUE_MAX_WAIT_SECONDS)
     return max(10.0, configured, float(timeout or 0.0) + 60.0)
 
 

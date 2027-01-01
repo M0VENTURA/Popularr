@@ -650,30 +650,41 @@ _DB_RETRY_MAX_SECONDS = 10.0
 
 
 def _is_deadlock_error(exc: BaseException) -> bool:
-    """True for PostgreSQL ``deadlock_detected`` (SQLSTATE 40P01).
+    """True for PostgreSQL ``deadlock_detected`` (40P01) or ``lock_not_available``
+    (55P03 — ``canceling statement due to lock timeout``).
 
-    ⚠️ A DEADLOCK IS TRANSACTION-SCOPED, NOT A CONNECTION EVENT. ``db_session``
-    retries only SESSION ACQUISITION; a deadlock raised by a statement inside the
-    block aborts the transaction and propagates. The caller must roll back and
-    retry the WHOLE unit of work — which is what ``run_with_deadlock_retry``
-    does. Retrying one statement inside an aborted transaction cannot work.
+    ⚠️ BOTH ARE TRANSACTION-SCOPED CONTENTION, NOT A CONNECTION EVENT.
+    ``db_session`` retries only SESSION ACQUISITION; a deadlock or lock timeout
+    raised by a statement inside the block aborts the transaction and
+    propagates. The caller must roll back and retry the WHOLE unit of work —
+    which is what ``run_with_deadlock_retry`` does.
+
+    ⚠️ LOCK TIMEOUTS WERE MISSING. Every connection runs with
+    ``lock_timeout=15000``, so a writer that waits 15 s on a row another
+    writer is holding fails with ``psycopg2.errors.LockNotAvailable`` (55P03)
+    rather than waiting forever. Reported in the scan: the album-relative
+    score persist and the file-tag sync stamp both failed that way while the
+    background tag writer held the same album's rows. Recognising only 40P01
+    let those retryable contentions drop the write on the floor.
     """
     seen: set[int] = set()
     current: Any = exc
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         # psycopg2 / psycopg: ``.pgcode`` on the DBAPI error.
-        if str(getattr(current, "pgcode", "") or "") == "40P01":
+        if str(getattr(current, "pgcode", "") or "") in ("40P01", "55P03"):
             return True
         text_value = str(current).lower()
         if "deadlock detected" in text_value:
+            return True
+        if "canceling statement due to lock timeout" in text_value:
             return True
         current = getattr(current, "orig", None)
     return False
 
 
 def run_with_deadlock_retry(fn: Any, *, attempts: int = 4) -> Any:
-    """Run ``fn`` — which must open its OWN ``db_session`` — retrying a deadlock.
+    """Run ``fn`` — which must open its OWN ``db_session`` — retrying contention.
 
     ⭐⭐ WHY THIS EXISTS. Reported (PostgreSQL)::
 
@@ -688,6 +699,10 @@ def run_with_deadlock_retry(fn: Any, *, attempts: int = 4) -> Any:
     Postgres resolves by killing one session. The application-level remedy is
     to RETRY the losing unit of work; a deadlock is expected under concurrency
     and the loser simply redoes it.
+
+    The same applies to a LOCK TIMEOUT (55P03): with ``lock_timeout=15000`` a
+    writer blocked behind another writer's row locks gives up after 15 s, and
+    the write is simply lost unless the unit of work is retried.
 
     ``fn`` must be idempotent-ish: it runs its own transaction, so a retry
     re-executes from the top. All the writers this wraps (album-wide UPDATEs,
@@ -707,7 +722,7 @@ def run_with_deadlock_retry(fn: Any, *, attempts: int = 4) -> Any:
 
             delay = min(0.15 * (2 ** attempt), 2.0) + random.uniform(0.0, 0.15)
             logger.warning(
-                "Deadlock detected — retrying the unit of work",
+                "Deadlock/lock timeout detected — retrying the unit of work",
                 attempt=attempt + 1,
                 max_attempts=attempts,
                 retry_in_s=round(delay, 3),
