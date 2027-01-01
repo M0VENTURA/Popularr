@@ -368,6 +368,9 @@ async def api_popularity_run_compat():
 
     force = bool(params.force or raw.get("force", False))
     restart = bool(getattr(params, "restart", False) or raw.get("restart", False))
+    missing_lb_only = bool(
+        raw.get("missing_lb_only", getattr(params, "missing_lb_only", False))
+    )
     _stage_options = {
         "stage_selection": bool(raw.get("stage_selection")),
         "force_popularity_scoring": bool(raw.get("force_popularity")),
@@ -561,6 +564,7 @@ async def api_popularity_run_compat():
                         stage_options=_stage_options,
                         artist_filter=(str(raw.get("artist") or getattr(params, "artist", "") or "").strip() or None),
                         album_filter=(str(raw.get("album") or getattr(params, "album", "") or "").strip() or None),
+                        missing_lb_only=missing_lb_only,
                     )
                     log_unified(f"[POPULARITY] Worker finished mode={mode}")
                 except Exception as exc:

@@ -238,6 +238,36 @@ def get_all_artists() -> list[str]:
         """))
         return [str(row[0]) for row in result.fetchall() or [] if row[0]]
 
+
+def get_artists_missing_listenbrainz() -> list[str]:
+    """Artists with at least one track never checked against ListenBrainz.
+
+    ``listenbrainz_last_updated`` is stamped when ListenBrainz was consulted
+    and returned a result — including a genuine zero (``track_stage`` writes
+    it whenever the source did not error). A NULL stamp therefore means the
+    track has NEVER BEEN ASKED, which is what "missing ListenBrainz data"
+    means for the scan scope. A track asked and answered zero keeps its stamp
+    and is not re-queued.
+
+    Uses the same filing-artist expression as :func:`get_all_artists` so the
+    names line up with the scan loop.
+    """
+    try:
+        with db_session() as session:
+            result = session.execute(text("""
+                SELECT DISTINCT
+                    COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)) AS artist_name
+                FROM tracks
+                WHERE COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)) IS NOT NULL
+                  AND COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)) != ''
+                  AND listenbrainz_last_updated IS NULL
+                ORDER BY artist_name
+            """))
+            return [str(row[0]) for row in result.fetchall() or [] if row[0]]
+    except Exception as exc:
+        logger.warning("Artists missing ListenBrainz read failed", error=str(exc))
+        return []
+
 def get_albums_for_artist(artist: str) -> list[str]:
     """Return all albums for a given artist using album_artist fallback logic."""
     with db_session() as session:

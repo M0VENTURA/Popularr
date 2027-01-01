@@ -1160,6 +1160,100 @@ def _is_placeholder_artist(value: Any) -> bool:
         }
 
 
+def _artist_identity_key(value: Any) -> str:
+    """Case/punctuation-insensitive key for comparing artist names."""
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+
+
+def _mb_artist_identity(mbid: str) -> dict[str, Any]:
+    """The MusicBrainz artist record, WITH its aliases.
+
+    ``inc="aliases"`` is requested; a client whose ``get_artist`` does not take
+    ``inc`` (a test stub / older client) falls back to the plain call. Never
+    raises — a MusicBrainz outage just means no alias names are added.
+    """
+    if not mbid:
+        return {}
+    try:
+        client = get_shared_mb_client()
+    except Exception:
+        return {}
+    data: Any = None
+    try:
+        data = client.get_artist(mbid, inc="aliases")
+    except TypeError:
+        try:
+            data = client.get_artist(mbid)
+        except Exception:
+            return {}
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _mb_alias_names(mb_artist: dict[str, Any]) -> list[str]:
+    """The MusicBrainz canonical name followed by its alias names."""
+    names: list[str] = []
+    seen: set[str] = set()
+
+    def _add(value: Any) -> None:
+        text = str(value or "").strip()
+        key = _artist_identity_key(text)
+        if text and key and key not in seen:
+            seen.add(key)
+            names.append(text)
+
+    _add(mb_artist.get("name"))
+    for alias in mb_artist.get("aliases") or []:
+        if isinstance(alias, dict):
+            _add(alias.get("name"))
+    return names
+
+
+def _mb_alias_rows(
+    session: Any, artist: str, mb_artist: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Library artists matching a MusicBrainz canonical name or alias of this act.
+
+    ⭐ THE MATCH IS MUSICBRAINZ'S OWN ALIAS LIST, not a name heuristic: a
+    library artist is matched only when its name (case/punctuation-insensitive)
+    equals the artist's MB canonical name or one of its aliases — e.g.
+    "Nick Cave and the Bad Seeds" is offered as the same act as
+    "Nick Cave & the Bad Seeds" when MusicBrainz lists it as an alias.
+    """
+    keys = {
+        _artist_identity_key(name)
+        for name in _mb_alias_names(mb_artist)
+        if name
+    }
+    keys.discard(_artist_identity_key(artist))
+    if not keys:
+        return []
+    rows = session.execute(text("""
+        SELECT COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)) AS artist,
+               COUNT(*) AS track_count
+        FROM tracks
+        WHERE COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist)) <> ''
+        GROUP BY COALESCE(NULLIF(TRIM(album_artist), ''), TRIM(artist))
+    """)).fetchall()
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in rows or []:
+        mapping = row._mapping
+        name = str(mapping.get("artist") or "").strip()
+        key = _artist_identity_key(name)
+        if not name or not key or key not in keys or key in seen:
+            continue
+        if _is_placeholder_artist(name):
+            continue
+        seen.add(key)
+        out.append({
+            "artist": name,
+            "track_count": int(mapping.get("track_count") or 0),
+        })
+    return out
+
+
 @misc_api_bp.route("/duplicate-artists/<path:artist>", methods=["GET"])
 def api_get_duplicate_artists(artist: str) -> Any:
     """Duplicate spellings of ONE act (same MusicBrainz artist, different names).
@@ -1242,6 +1336,18 @@ def api_get_duplicate_artists(artist: str) -> Any:
                     if not _is_placeholder_artist(r._mapping.get("artist"))
                 ]
 
+                # ⭐ MATCH ANOTHER LIBRARY ARTIST MUSICBRAINZ SAYS IS THIS ACT.
+                # The MusicBrainz artist's canonical name and aliases are
+                # matched (case/punctuation-insensitive) against the library's
+                # filing-artist names and appended to the SAME variation set —
+                # so the panel can either rename everything to the canonical
+                # name, or register the spellings as Alternate Names without a
+                # rename. The MB alias list is the authority, not a heuristic.
+                mb_artist = _mb_artist_identity(artist_mbid)
+                _alias_rows = _mb_alias_rows(session, artist, mb_artist)
+                if _alias_rows:
+                    raw_rows = raw_rows + _alias_rows
+
                 # Collapse guest credits BEFORE deciding whether this is a
                 # duplicate — see ``_collapse_duplicate_artist_rows``. The
                 # decision is PERMISSIVE (feat/ft/featuring/with/w/&/and) so a
@@ -1253,24 +1359,50 @@ def api_get_duplicate_artists(artist: str) -> Any:
                     raw_rows, permissive=True
                 )
 
+                # ⚠️ A MUSICBRAINZ ALIAS MATCH IS A DUPLICATE EVEN WHEN THE
+                # PERMISSIVE CREDIT COLLAPSE FOLDS THE TWO NAMES TOGETHER.
+                # "Nick Cave & the Bad Seeds" and "Nick Cave and the Bad Seeds"
+                # both collapse to "Nick Cave" under the feat/&/and strip (the
+                # same rule that ignores "Powerwolf feat. X"), so the decision
+                # above alone would hide the very alias match MusicBrainz
+                # confirmed. The alias match is explicit evidence, not a credit.
+                _duplicate_detected = False
                 if _has_duplicate_artist_variants(decision_data):
+                    _duplicate_detected = True
+                if _alias_rows:
+                    _duplicate_detected = True
+
+                if _duplicate_detected:
                     canonical_mb = variations_data[0].get("artist") or ""
-                    try:
-                        mb_artist = get_shared_mb_client().get_artist(artist_mbid) or {}
-                        if (mb_artist.get("name") or "").strip():
-                            canonical_mb = str(mb_artist["name"]).strip()
-                    except Exception:
-                        pass
+                    if (mb_artist.get("name") or "").strip():
+                        canonical_mb = str(mb_artist["name"]).strip()
                     variations = [v.get("artist") for v in variations_data if v.get("artist")]
                     track_counts = {
                         v.get("artist"): int(v.get("track_count") or 0)
                         for v in variations_data if v.get("artist")
                     }
+                    _alias_keys = {
+                        _artist_identity_key(name)
+                        for name in _mb_alias_names(mb_artist)
+                        if name
+                    }
+                    matched_by = {
+                        str(name): (
+                            "mb_alias"
+                            if _artist_identity_key(name) in _alias_keys
+                            else "same_artist"
+                        )
+                        for name in variations
+                    }
                     duplicates.append({
                         "mbid": artist_mbid,
                         "canonical_mb": canonical_mb,
+                        # The dominant library spelling (most tracks) — the
+                        # natural "main artist" for an Alternate-Name link.
+                        "main_artist": variations_data[0].get("artist") or artist,
                         "variations": variations,
                         "track_counts": track_counts,
+                        "matched_by": matched_by,
                         "current_artist": artist,
                     })
 
@@ -1375,6 +1507,91 @@ async def api_merge_duplicate_artists() -> Any:
         })
     except Exception as exc:
         logger.error("Duplicate artist merge failed", error=str(exc), exc_info=True)
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+def _add_artist_alternate_names(artist: str, aliases: list[str]) -> dict[str, Any]:
+    """Register ``aliases`` as Alternate Names of ``artist`` (sync work).
+
+    Returns ``{added, already, failed, group}``. Idempotent: a spelling that is
+    already in the artist's group is reported as ``already``; a spelling owned
+    by a different artist is reported in ``failed`` (never silently moved).
+    """
+    from services.metadata import artist_alias_service as alias_service
+
+    added: list[str] = []
+    already: list[str] = []
+    failed: list[dict[str, Any]] = []
+    for alias in aliases:
+        if _artist_identity_key(alias) == _artist_identity_key(artist):
+            continue
+        result, status = alias_service.add_alias(artist, alias)
+        if status == 200 and isinstance(result, dict) and result.get("success"):
+            if result.get("already"):
+                already.append(alias)
+            else:
+                added.append(alias)
+        else:
+            failed.append({
+                "alias": alias,
+                "error": (result or {}).get("error") or "failed",
+            })
+    group, _code = alias_service.get_alias_group(artist)
+    if not isinstance(group, dict):
+        group = {}
+    return {
+        "added": added,
+        "already": already,
+        "failed": failed,
+        "canonical": group.get("canonical") or alias_service.resolve_artist_alias(artist),
+        "aliases": group.get("aliases") or [],
+    }
+
+
+@misc_api_bp.route("/duplicate-artists/alternate-names", methods=["POST"])
+async def api_add_duplicate_artist_aliases() -> Any:
+    """Add matched artist spellings as Alternate Names of the main artist.
+
+    The non-destructive alternative to a merge: the library rows keep their
+    current artist names, and from then on every identity comparison (cover
+    detection, downloads, playlists, the artist page) treats the spellings as
+    one artist.
+
+    Body: ``{"artist": "<main artist>", "aliases": ["<variant>", ...]}``.
+    """
+    try:
+        payload = (await request.get_json(silent=True)) or {}
+        artist = str(payload.get("artist") or "").strip()
+        raw_aliases = payload.get("aliases")
+        if isinstance(raw_aliases, str):
+            raw_aliases = [raw_aliases]
+        aliases = [
+            str(a).strip() for a in (raw_aliases or []) if str(a or "").strip()
+        ]
+        if not artist or not aliases:
+            return jsonify({
+                "success": False,
+                "error": "artist and aliases are required",
+            }), 400
+
+        result = await asyncio.to_thread(_add_artist_alternate_names, artist, aliases)
+        failed = result.get("failed") or []
+        return jsonify({
+            "success": not failed,
+            "artist": artist,
+            "canonical": result.get("canonical") or artist,
+            "aliases": result.get("aliases") or [],
+            "added": result.get("added") or [],
+            "already": result.get("already") or [],
+            "failed": failed,
+            "message": (
+                f"Added {len(result.get('added') or [])} alternate name(s)"
+                + (f", {len(result.get('already') or [])} already linked"
+                   if result.get("already") else "")
+            ),
+        })
+    except Exception as exc:
+        logger.error("Add duplicate artist alternate names failed", error=str(exc))
         return jsonify({"success": False, "error": str(exc)}), 500
 
 

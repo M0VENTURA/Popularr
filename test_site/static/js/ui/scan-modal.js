@@ -236,6 +236,14 @@
       return type.id === 'full';
     }
 
+    // "Missing ListenBrainz data only" scopes the scan to artists with tracks
+    // never checked against ListenBrainz. Only a library scan fetches it, and
+    // only the two scan types that do (Full Scan and Popularity) honour it.
+    if (option === 'missing_lb') {
+      if (_scope !== 'library') return false;
+      return type.id === 'full' || type.id === 'popularity';
+    }
+
     // ⚠️ RESTART CANNOT FLOW THROUGH THE TARGETED ENDPOINTS.
     //
     // `/scan/artist-custom` and `/scan/album-custom` read `scan_type` and
@@ -263,6 +271,12 @@
     if (!type) return 'Choose a scan type first';
     if (STAGE_OPTIONS.some((stage) => stage.id === option)) {
       return 'Stage choices apply to a Full Scan only';
+    }
+    if (option === 'missing_lb') {
+      if (_scope !== 'library') {
+        return 'A library scan chooses which artists are missing the data';
+      }
+      return 'Only Full Scan and Popularity fetch ListenBrainz data';
     }
     if (option === 'restart' && (_scope === 'artist' || _scope === 'album')) {
       return 'A scan for one artist or album always starts at that target, so '
@@ -344,6 +358,17 @@
       const row = box.closest('.form-check');
       if (row) row.classList.toggle('opacity-50', !applies);
     });
+
+    // Missing ListenBrainz data scope belongs to Full Scan and Popularity.
+    const missingLb = el('scanMissingLbOnly');
+    if (missingLb) {
+      const applies = optionApplies(type, 'missing_lb');
+      missingLb.disabled = !applies;
+      if (!applies) missingLb.checked = false;
+      missingLb.title = applies ? '' : optionReason(type, 'missing_lb');
+      const row = missingLb.closest('.form-check');
+      if (row) row.classList.toggle('opacity-50', !applies);
+    }
     const stageGroup = el('scanStageOptions');
     if (stageGroup) {
       stageGroup.classList.toggle('opacity-50', !(type && type.id === 'full'));
@@ -511,6 +536,8 @@
     // anything. Declared above because both branches need them.
     const force = !!(el('scanForceOption') || {}).checked;
     const restart = !!(el('scanRestartOption') || {}).checked;
+    const missingLbOnly = !!(el('scanMissingLbOnly') || {}).checked
+      && optionApplies(type, 'missing_lb');
     const stages = stageOptions();
 
     // ── Targeted scans dispatch as a FORM, before any family branch ──
@@ -589,6 +616,7 @@
           });
         } else {
           const body = { mode: type.mode || 'all', force, restart, ...stages };
+          if (missingLbOnly) body.missing_lb_only = true;
           if (_context.artist) body.artist = _context.artist;
           if (_context.album) body.album = _context.album;
 
@@ -717,6 +745,7 @@
     // would silently re-scan the world.
     if (el('scanForceOption')) el('scanForceOption').checked = !!config.force;
     if (el('scanRestartOption')) el('scanRestartOption').checked = false;
+    if (el('scanMissingLbOnly')) el('scanMissingLbOnly').checked = false;
     // A previous open's unticked stage must not silently skip work now.
     STAGE_OPTIONS.forEach((stage) => {
       const box = el(stage.id);

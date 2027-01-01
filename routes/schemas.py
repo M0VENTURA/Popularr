@@ -38,6 +38,9 @@ class ScanRequest(BaseModel):
     restart: bool = Field(default=False)
     artist: str | None = Field(default=None)
     album: str | None = Field(default=None)
+    #: Advanced option: restrict the scan to artists that have tracks never
+    #: checked against ListenBrainz (listenbrainz_last_updated IS NULL).
+    missing_lb_only: bool = Field(default=False)
     #: Explicit resume point, chosen in the dashboard's resume prompt. Overrides
     #: the stored checkpoint so the user's pick is honoured. For an artist that
     #: had already finished, the caller passes the artist AFTER it — the scan

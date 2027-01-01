@@ -155,6 +155,7 @@
       pendingArtistMerges[mergeKey] = {
         mbid: dup.mbid,
         canonicalName: canonical,
+        mainArtist: dup.main_artist || canonical || artistName,
         sourceVariations,
       };
 
@@ -165,13 +166,19 @@
       // correction) could not be inspected — merging was the only option, and
       // "not every release should be merged to fix". Each spelling now links to
       // its own artist page so the release can be fixed there instead.
-      const variationsHtml = variations.map((v) =>
-        `<a class="badge bg-secondary me-1 mb-1 text-decoration-none" ` +
-        `href="/artist/${global.encodePathSegment(v)}" ` +
-        `title="Open ${esc(v)} to correct its releases instead of merging">` +
-        `${esc(v)} ` +
-        `<span class="opacity-50 ms-1">(${esc(String(trackCounts[v] || 0))})</span></a>`
-      ).join('');
+      const matchKinds = dup.matched_by || {};
+      const variationsHtml = variations.map((v) => {
+        const matchHint = matchKinds[v] === 'mb_alias'
+          ? ' — matched via a MusicBrainz alias'
+          : '';
+        return (
+          `<a class="badge bg-secondary me-1 mb-1 text-decoration-none" ` +
+          `href="/artist/${global.encodePathSegment(v)}" ` +
+          `title="Open ${esc(v)} to correct its releases instead of merging${matchHint}">` +
+          `${esc(v)} ` +
+          `<span class="opacity-50 ms-1">(${esc(String(trackCounts[v] || 0))})</span></a>`
+        );
+      }).join('');
 
       const row = document.createElement('tr');
       row.innerHTML = `
@@ -186,11 +193,18 @@
              data-action="ac-open-artist">
             <i class="bi bi-box-arrow-up-right me-1"></i> Open
           </a>
+          <button type="button" class="btn btn-sm btn-outline-info fw-bold ms-1"
+                  data-action="ac-add-artist-alias"
+                  data-merge-key="${esc(mergeKey)}"
+                  title="Register the other spellings as Alternate Names of ${esc(dup.main_artist || canonical || artistName)} — keeps every row as-is">
+            <i class="bi bi-tag me-1"></i> Add as Alternate Name
+          </button>
           <button type="button" class="btn btn-sm btn-primary fw-bold ms-1"
                   data-action="ac-merge-artist"
                   data-merge-key="${esc(mergeKey)}"
                   data-total="${totalTracks}"
-                  data-affected="${affectedTracks}">
+                  data-affected="${affectedTracks}"
+                  title="Rename every spelling to the MusicBrainz canonical name${canonical ? ' (' + esc(canonical) + ')' : ''}">
             <i class="bi bi-union me-1"></i> Merge
           </button>
         </td>`;
@@ -233,6 +247,51 @@
 
     const modalEl = document.getElementById('mergeModal');
     if (modalEl) global.modal.show(modalEl);
+  }
+
+  /**
+   * Register the other spellings as Alternate Names of the main artist.
+   *
+   * The non-destructive counterpart to Merge: the library rows keep their
+   * current names, and every identity comparison (cover detection, downloads,
+   * playlists) then treats the spellings as one artist. The MusicBrainz alias
+   * matches found by /api/duplicate-artists are included.
+   */
+  async function addDuplicateArtistAlternateNames(mergeKey) {
+    const entry = pendingArtistMerges[mergeKey];
+    if (!entry) {
+      global.toast.error('Alternate name details are missing — please reload and try again.');
+      return;
+    }
+    const mainArtist = entry.mainArtist || entry.canonicalName || artistName;
+    const aliases = entry.sourceVariations.filter(
+      (v) => String(v).toLowerCase() !== String(mainArtist).toLowerCase()
+    );
+    if (!aliases.length) {
+      global.toast.info('There are no other spellings to add as alternate names.');
+      return;
+    }
+    try {
+      const result = await global.api.postJson(
+        '/api/duplicate-artists/alternate-names',
+        { artist: mainArtist, aliases },
+      );
+      if (result.success) {
+        global.toast.success(
+          result.message || `Added as alternate name(s) of ${mainArtist}`,
+          'Alternate names updated'
+        );
+      } else {
+        const failed = Array.isArray(result.failed) ? result.failed : [];
+        const detail = failed.map((f) => `${f.alias}: ${f.error}`).join('; ');
+        global.toast.error(
+          `Could not add every alternate name${detail ? ' — ' + detail : ''}`
+        );
+      }
+      if (Array.isArray(result.added) && result.added.length) reloadSoon(1200);
+    } catch (error) {
+      global.toast.error('Could not add alternate names: ' + error.message);
+    }
   }
 
   async function confirmArtistMerge(mergeKey) {
@@ -1042,6 +1101,7 @@
     'ac-merge-artist': (el) =>
       showMergeDialog(el.dataset.mergeKey, el.dataset.total, el.dataset.affected),
     'ac-merge-artist-confirm': (el) => confirmArtistMerge(el.dataset.mergeKey),
+    'ac-add-artist-alias': (el) => addDuplicateArtistAlternateNames(el.dataset.mergeKey),
     'ac-title-rename': (el) => renameTitleMismatch(el.dataset.renameKey, el),
     'ac-title-queue': (el) => queueTitleMismatch(el.dataset.queueKey, el),
     'ac-missing-queue': (el) => queueMissingTrackFromCorrections(el.dataset.queueKey, el),
@@ -1083,6 +1143,7 @@
     displayDuplicateArtists,
     showMergeDialog,
     confirmArtistMerge,
+    addDuplicateArtistAlternateNames,
     checkAllAlbumsTitleMismatches,
     checkAlbumTitleMismatches,
     renameTitleMismatch,

@@ -127,6 +127,26 @@
         </div>
 
         {#
+          MISSING LISTENBRAINZ DATA ONLY.
+
+          The scan scope becomes the artists that have at least one track never
+          checked against ListenBrainz (``listenbrainz_last_updated`` IS NULL) —
+          a track that was asked and answered zero keeps its stamp and is NOT
+          re-queued. Applies to Full Scan and Popularity (the scans that fetch
+          ListenBrainz data); the rest of the library is left untouched.
+        #}
+        <div class="form-check mt-2">
+          <input class="form-check-input" type="checkbox" id="scanMissingLbOnly">
+          <label class="form-check-label" for="scanMissingLbOnly">
+            Only artists missing ListenBrainz data
+            <span class="d-block text-muted" style="font-size:0.72rem;">
+              Run this scan over only the artists that have tracks never checked
+              against ListenBrainz. Every other artist is left untouched.
+            </span>
+          </label>
+        </div>
+
+        {#
           ALBUM ONLY: skip a rescan when nothing on disk changed.
 
           The line is filled from /api/album/<artist>/<album>/freshness, which

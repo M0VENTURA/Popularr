@@ -152,6 +152,7 @@ def run_popularity_mode(
     stage_options: dict[str, Any] | None = None,
     artist_filter: str | None = None,
     album_filter: str | None = None,
+    missing_lb_only: bool = False,
 ) -> None:
     """
     Run a popularity-related scan mode.
@@ -162,7 +163,30 @@ def run_popularity_mode(
         singles
         singles_detection
         all
+
+    ``missing_lb_only`` restricts the scan to artists that have at least one
+    track never checked against ListenBrainz (``listenbrainz_last_updated``
+    IS NULL) — the "only artists missing LB data" option in the scan sheet.
     """
+
+    # ⭐ Scoped artist list for the "missing LB data" option. Resolved ONCE so
+    # the full-scan branch and the popularity-family branch share the same
+    # definition. ``None`` means "no scope" (the normal whole-library scan).
+    _missing_lb_artists: list[str] | None = None
+    if missing_lb_only:
+        try:
+            from db.repositories.library import get_artists_missing_listenbrainz
+
+            _missing_lb_artists = get_artists_missing_listenbrainz()
+        except Exception as exc:
+            logger.warning(
+                "Missing ListenBrainz artist query failed", error=str(exc)
+            )
+            _missing_lb_artists = []
+        log_unified(
+            f"[POPULARITY] Missing ListenBrainz data only — "
+            f"{len(_missing_lb_artists)} artist(s) queued"
+        )
 
     if mode == "all":
         # Honour an explicit scope instead of silently scanning the whole
@@ -190,10 +214,12 @@ def run_popularity_mode(
         # progress as % of total artists completed.
         _full_scan_kwargs: dict[str, Any] = {
             "force": force_rescan,
-            "resume_from": resume_from,
+            "resume_from": resume_from if _missing_lb_artists is None else None,
         }
         if stage_options is not None:
             _full_scan_kwargs["scan_options"] = stage_options
+        if _missing_lb_artists is not None:
+            _full_scan_kwargs["artists"] = _missing_lb_artists
         _run_full_scan_as_artist_pipeline(**_full_scan_kwargs)
         return
 
@@ -205,12 +231,19 @@ def run_popularity_mode(
             "force": force_rescan,
         }
 
-        if resume_from:
+        if resume_from and _missing_lb_artists is None:
             kwargs["resume_from"] = resume_from
         if artist_filter:
             kwargs["artist_filter"] = artist_filter
         if album_filter:
             kwargs["album_filter"] = album_filter
+        if _missing_lb_artists is not None:
+            # An explicit artist scope is the complete set to process: the
+            # list is recomputed from the DB each run, so an earlier
+            # checkpoint (possibly from an unrelated scan) must not skip
+            # missing-LB artists. Already-filled artists simply drop out of the
+            # list on the next run.
+            kwargs["artists"] = _missing_lb_artists
 
         # Advanced full-scan switches are intentionally carried by every mode:
         # a targeted artist/album run may use the same sheet. Unknown switches
@@ -383,6 +416,7 @@ def _run_full_scan_as_artist_pipeline(
     force: bool = False,
     resume_from: str | None = None,
     scan_options: dict[str, Any] | None = None,
+    artists: list[str] | None = None,
 ) -> None:
     """Dashboard 'All' scan: iterate over every artist, running the full
     artist pipeline (Navidrome import → metadata → combined → essentia) for
@@ -445,29 +479,34 @@ def _run_full_scan_as_artist_pipeline(
     except Exception as exc:
         logger.debug("[FULL_SCAN] Stop-flag clear failed", error=str(exc))
 
-    try:
-        artists = get_all_artists()
-    except Exception as exc:
-        log_unified(f"[FULL_SCAN] Failed to load artist list: {exc}")
-        logger.exception("[FULL_SCAN] get_all_artists failed", error=str(exc))
-        record_scan("all", "failed", message=f"full scan failed: {exc}", artist="_SCAN_SESSION_", album="all")
-        # The full_scan progress row was NEVER marked running here (the
-        # failure is before ``write_progress(... True)``), but a PREVIOUS
-        # crashed scan may have left it running — or the row may carry a
-        # stale running flag from an interrupted attempt.  Clear it so the
-        # dashboard doesn't show "still running" and the next scan isn't
-        # blocked by is_popularity_scan_active().
+    if artists is not None:
+        # Explicit artist scope (the "missing LB data" option): the whole
+        # run is limited to these artists — never the whole library.
+        artists = [str(a) for a in artists if str(a or "").strip()]
+    else:
         try:
-            from services.scanning import scan_state as _scan_state
-            _scan_state.write_progress_with_current_artist(
-                progress_file,
-                "full_scan",
-                False,
-                extra={"status": "failed", "mode": "all", "exit_code": 1, "error": str(exc)},
-            )
-        except Exception as _clear_exc:
-            logger.debug("[FULL_SCAN] Failed to clear full_scan progress row", error=str(_clear_exc))
-        return
+            artists = get_all_artists()
+        except Exception as exc:
+            log_unified(f"[FULL_SCAN] Failed to load artist list: {exc}")
+            logger.exception("[FULL_SCAN] get_all_artists failed", error=str(exc))
+            record_scan("all", "failed", message=f"full scan failed: {exc}", artist="_SCAN_SESSION_", album="all")
+            # The full_scan progress row was NEVER marked running here (the
+            # failure is before ``write_progress(... True)``), but a PREVIOUS
+            # crashed scan may have left it running — or the row may carry a
+            # stale running flag from an interrupted attempt.  Clear it so the
+            # dashboard doesn't show "still running" and the next scan isn't
+            # blocked by is_popularity_scan_active().
+            try:
+                from services.scanning import scan_state as _scan_state
+                _scan_state.write_progress_with_current_artist(
+                    progress_file,
+                    "full_scan",
+                    False,
+                    extra={"status": "failed", "mode": "all", "exit_code": 1, "error": str(exc)},
+                )
+            except Exception as _clear_exc:
+                logger.debug("[FULL_SCAN] Failed to clear full_scan progress row", error=str(_clear_exc))
+            return
     total = len(artists)
 
     log_unified(
