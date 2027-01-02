@@ -124,6 +124,12 @@ class Candidate:
     #: a weak independent genre, so the confidence/relative floors must not drop
     #: it back to its components — see ``select_genres``.
     composed: bool = False
+    #: Composed from components in DIFFERENT families (Hip-Hop + Funk Metal ->
+    #: Rap Metal, Hardcore Punk + Thrash Metal -> Crossover Thrash). The
+    #: providers named the parents, not this cross-family hybrid, so its
+    #: inherited ``sources`` are not independent corroboration — the
+    #: album-majority safeguard must not treat it as one.
+    cross_family_composed: bool = False
 
     @property
     def entity_count(self) -> int:
@@ -1589,6 +1595,14 @@ def compose_component_genres(
                 confidence = min(float(parent.confidence or 0.0) for parent in composed_from)
             if score <= 0:
                 continue
+            _target_family = (
+                entry.family or entry.family_of(vocab.genres) or ""
+            ).casefold()
+            _member_families = {
+                (parent.family or "").casefold()
+                for parent in composed_from
+                if parent.family
+            }
             candidate = Candidate(
                 genre_id=entry.id,
                 display=entry.display,
@@ -1599,6 +1613,10 @@ def compose_component_genres(
                 sources=set().union(*(parent.sources for parent in composed_from)),
                 entities=set().union(*(parent.entities for parent in composed_from)),
                 composed=True,
+                cross_family_composed=bool(
+                    _member_families
+                    and any(f != _target_family for f in _member_families)
+                ),
             )
             if recipes:
                 # The hybrid REPLACES its components in the pool.
@@ -4178,6 +4196,29 @@ def enforce_album_family_majority(
     def _family(candidate: Candidate) -> str:
         return candidate.family or ""
 
+    def _support(candidate: Candidate) -> int:
+        """Independent provider voices behind a candidate for this gate.
+
+        A CROSS-FAMILY hybrid (Hip-Hop + Funk Metal -> Rap Metal, Hardcore Punk
+        + Thrash Metal -> Crossover Thrash) inherits its sources from evidence
+        for its PARENTS — no provider named the hybrid — so it cannot stand in
+        as corroborated evidence for its own family.
+        """
+        if getattr(candidate, "cross_family_composed", False):
+            return 1
+        return _independent_source_groups(candidate)
+
+    # The majority family's own best support: a minority reading is only a
+    # WEAK outsider when the majority is better corroborated than it is.
+    majority_support = max(
+        (
+            _support(c)
+            for c in [*selected, *considered]
+            if _family(c) == majority
+        ),
+        default=0,
+    )
+
     def _counts(items: list[Candidate]) -> dict[str, int]:
         counts: dict[str, int] = {}
         for item in items:
@@ -4228,11 +4269,26 @@ def enforce_album_family_majority(
         # (Nu Metal / Alternative Metal on Three Days Grace, EBM + Industrial
         # Metal on KMFDM, Viking Metal on Korpiklaani — all corroborated, all
         # stripped when this drop was unconditional).
+        #
+        # ⭐ AND THE MAJORITY MUST BE BETTER CORROBORATED THAN THE MINORITY.
+        # One provider's release list can name several families at once (Discogs
+        # "Rock; Blues; Folk; World" on Paul Kelly): the majority family only
+        # "wins" on tag-position decay, so stripping its co-equal single-source
+        # siblings deletes the provider's own multi-family reading. Only a
+        # minority with LESS independent support than the majority is a weak
+        # outsider. A cross-family composed hybrid has no provider naming it at
+        # all, so it is always droppable.
+        def _weak_minority(candidate: Candidate) -> bool:
+            support = _support(candidate)
+            if getattr(candidate, "cross_family_composed", False):
+                return True
+            return support < 2 and support < majority_support
+
         minority = [
             (i, c) for i, c in enumerate(out)
             if _family(c) != majority
             and not c.manual
-            and _independent_source_groups(c) < 2
+            and _weak_minority(c)
         ]
         if not minority:
             break
@@ -4364,6 +4420,11 @@ def select_album_or_track_genres(
     # ``require_source_corroboration``) and must not consume one of the pool's
     # alternatives either.
     ranked = require_source_corroboration(ranked, settings=settings, reasons=removed, vocab=vocab)
+    #: Candidates that CLEARED the corroboration gate. ``considered`` keeps the
+    #: pre-gate set for provenance/diagnostics, but a later rescue rule may only
+    #: restore a genre that lost on a floor — NEVER one this gate rejected
+    #: (a lone-provider child must not take its corroborated parent's slot).
+    corroborated = list(ranked)
 
     # ── 3. The pool: more candidates than the final count, so the policy has
     # something to promote when it removes a genre.
@@ -4391,6 +4452,10 @@ def select_album_or_track_genres(
         _considered_ids = {c.genre_id for c in considered}
         considered = list(considered) + [
             c for c in _composed_new if c.genre_id not in _considered_ids
+        ]
+        _corroborated_ids = {c.genre_id for c in corroborated}
+        corroborated = list(corroborated) + [
+            c for c in _composed_new if c.genre_id not in _corroborated_ids
         ]
 
     # ── 4. Collection policy ─────────────────────────────────────────────
@@ -4575,10 +4640,12 @@ def select_album_or_track_genres(
 
     # ⭐ A BARE FAMILY ROOT MUST NOT STAND IN FOR A NAMED SPECIFIC. The
     # confidence floor can reject every specific under the root (single-source
-    # Discogs detail on a live album) and leave only the root selected.
+    # Discogs detail on a live album) and leave only the root selected. Only a
+    # specific that CLEARED the corroboration gate is eligible — a lone-provider
+    # child the gate rejected must not be resurrected this way.
     selected = prefer_specific_over_bare_root(
         selected,
-        considered,
+        corroborated,
         vocab=vocab,
         reasons=removed,
         max_core=settings.final_core_genres,

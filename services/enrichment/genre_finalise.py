@@ -778,6 +778,7 @@ def finalise_genres(
     candidate_sources: Mapping[str, Iterable[str]] | None = None,
     manual: bool = False,
     track_title: str | None = None,
+    album_family_majority: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Final canonical genre payload for writing.
 
@@ -828,10 +829,27 @@ def finalise_genres(
 
     # --- hierarchy / redundancy / metal-rock invariants ---
     if not manual:
-        # Metal supersedes rock except approved crossover companions.
+        # Metal supersedes rock except approved crossover companions — UNLESS the
+        # album's own tracks majority-favour rock. The selector's album-majority
+        # gate already decided for coexistence there (rock may not be stripped
+        # from an album whose tracks favour rock); re-stripping it here would
+        # silently discard the album_family_majority decision.
         metal = [e for _, _, e in core_entries if _entry_family(e) == "metal"]
         rock = [e for _, _, e in core_entries if _entry_family(e) == "rock"]
-        if metal and rock and not _metal_rock_allows_rock(metal, rock):
+        _rock_is_album_majority = False
+        if album_family_majority:
+            try:
+                _rock_share = float(album_family_majority.get("rock", 0.0) or 0.0)
+                _metal_share = float(album_family_majority.get("metal", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                _rock_share = _metal_share = 0.0
+            _rock_is_album_majority = _rock_share > 0.5 and _metal_share <= 0.5
+        if (
+            metal
+            and rock
+            and not _metal_rock_allows_rock(metal, rock)
+            and not _rock_is_album_majority
+        ):
             core_entries = [
                 (d, gid, e) for d, gid, e in core_entries if _entry_family(e) != "rock"
             ]

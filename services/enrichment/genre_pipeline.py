@@ -13,6 +13,10 @@ import hashlib
 import json
 from typing import Any, Mapping
 
+import structlog
+
+logger = structlog.get_logger(__name__)
+
 PIPELINE_VERSION = "3"
 
 PIPELINE_STAGES: tuple[str, ...] = (
@@ -198,6 +202,7 @@ def run_genre_pipeline(
             source_map=stable_map,
             candidate_sources=candidate_sources,
             track_title=track_title,
+            album_family_majority=album_family_majority,
         )
     except Exception as exc:
         logger.debug("Genre finalisation failed", error=str(exc))

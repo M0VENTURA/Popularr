@@ -157,6 +157,60 @@ class TestTheGeneralSafeguard:
     def test_no_map_leaves_the_selection_alone(self):
         assert select(self.PUNK_ALBUM, None) == select(self.PUNK_ALBUM)
 
+    #: The dry run's real provider weights (``TEST_SETTINGS`` deliberately
+    #: leaves ``source_weights`` empty, which is not a realistic album export).
+    REAL_WEIGHTS = gs.SelectionSettings(
+        **{
+            **gs.SelectionSettings().__dict__,
+            "source_weights": dict(gs.DEFAULT_SOURCE_WEIGHTS),
+        }
+    )
+
+    def test_a_single_providers_multi_family_list_is_not_stripped(self):
+        """Paul Kelly — *Rivers and Rain* / *Drinking*: a mix of blues and rock.
+
+        The only evidence is one Discogs release list naming Rock, Blues, Folk
+        and World together. "Rock" leads only on tag-position decay, and the
+        co-equal single-source siblings must not be stripped to leave a bare
+        root.
+        """
+        result = gs.select_album_or_track_genres(
+            {"discogs@album": ["Rock", "Blues", "Folk", "World"]},
+            settings=self.REAL_WEIGHTS,
+            album_family_majority={"rock": 1.0},
+        )["genres"]
+        folded = [g.casefold() for g in result]
+        assert "rock" in folded, result
+        assert "blues" in folded, result
+
+    def test_a_cross_family_hybrid_does_not_shield_the_minority_family(self):
+        """Bloodhound Gang — *Use Your Fingers* (not Metal).
+
+        Hip-Hop + Funk Metal compose ``Rap Metal``, but no provider NAMED the
+        hybrid: its inherited sources are not independent corroboration, so on
+        a rock-majority album the synthesised metal must lose to the album's
+        own family.
+        """
+        bloodhound = {
+            "musicbrainz@track": [
+                "Alternative Rock", "Alternative Hip-Hop", "Rock", "Funk Metal",
+                "Heavy Metal", "Hip-Hop",
+            ],
+            "listenbrainz@track": [
+                "Alternative Rock", "Rock", "Funk Metal", "Heavy Metal", "Hip-Hop",
+            ],
+            "discogs@album": ["Hip-Hop", "Rock", "Alternative Rock", "Funk Metal"],
+        }
+        result = gs.select_album_or_track_genres(
+            bloodhound,
+            settings=self.REAL_WEIGHTS,
+            album_family_majority={"rock": 1.0},
+        )["genres"]
+        folded = [g.casefold() for g in result]
+        assert "rap metal" not in folded, result
+        assert "funk metal" not in folded, result
+        assert "alternative rock" in folded, result
+
     """The documented entry point must not silently drop the parameter."""
 
     def test_run_genre_pipeline_passes_it_through(self):
