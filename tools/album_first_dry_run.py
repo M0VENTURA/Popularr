@@ -807,6 +807,11 @@ def _main(argv=None):
                 bucket["family_absent"] += 1
 
     for key, recs in albums.items():
+        # The same album-level family majority the pooled core above was built
+        # with — the per-track own-evidence resolve needs it too, or the
+        # metal-over-rock arbitration's majority gate is skipped (None) and a
+        # track loses its metal genre to a generic Rock that is then dropped.
+        majority = album_majority(recs)
         # ⭐ STUDIO ALBUMS ARE AUDITED ON THE POOLED ALBUM EVIDENCE, once.
         # The composed core is album-wide, so auditing each TRACK's own tags
         # against it made a parent named on another track look source-less.
@@ -823,6 +828,7 @@ def _main(argv=None):
             own_core = (
                 core_of(resolve(
                     selector_map(rec["prov"]), album_title=rec["album"],
+                    family_majority=majority,
                     mood=rec.get("mood"), mood_source=rec.get("mood_source"),
                 ))
                 if rec["prov"] else set()

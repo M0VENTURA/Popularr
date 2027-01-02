@@ -986,6 +986,16 @@ def run_essentia_mood_scan(
     _album_scan_count: int = 0
     total_tracks = len(rows)
 
+    logger.info(
+        "Essentia scan started",
+        tracks=total_tracks,
+        artists=total_artists,
+        script=os.path.basename(script_path),
+        write_file_tags=write_file_tags,
+        tag_moods=tag_moods,
+        tag_genres=tag_genres,
+    )
+
     if total_tracks == 0:
         logger.warning(
             "Essentia scan: no tracks matched — nothing to analyse",
