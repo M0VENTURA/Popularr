@@ -191,6 +191,12 @@
 
                     {# ── IDLE action ───────────────────────────────────────── #}
                     <div id="scannerIdleState" class="ms-auto d-flex align-items-center">
+                        <button type="button" class="btn btn-outline-success btn-sm fw-semibold me-2"
+                                id="dashboardEssentiaBtn"
+                                title="Analyse tracks that have no mood or Essentia data yet"
+                                onclick="runDashboardEssentiaScan()">
+                            <i class="bi bi-music-note-beamed me-1" aria-hidden="true"></i> Essentia Scan
+                        </button>
                         <button type="button" class="btn btn-success btn-sm fw-semibold"
                                 id="scannerStartBtn"
                                 onclick="ScanModal.open({ scope: 'library' })">

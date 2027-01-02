@@ -87,9 +87,26 @@ def _stop_requested(progress_file: str) -> bool:
         return False
 
 
+#: Running-status progress is rewritten at every track boundary, but the
+#: dashboard polls at a couple of seconds at best, so writing the file per
+#: track is pure churn. A payload with ``is_running`` true is skipped when the
+#: previous write is more recent than this; final/stopped payloads
+#: (``is_running`` false) always write.
+_PROGRESS_MIN_INTERVAL_SECONDS = 2.0
+_last_progress_write: dict[str, float] = {}
+
+
 def _write_progress(progress_file: str, payload: dict[str, Any]) -> None:
     if not progress_file:
         return
+    if payload.get("is_running"):
+        now = time.monotonic()
+        if (
+            now - _last_progress_write.get(progress_file, 0.0)
+            < _PROGRESS_MIN_INTERVAL_SECONDS
+        ):
+            return
+        _last_progress_write[progress_file] = now
     try:
         _dir = os.path.dirname(progress_file) or "."
         os.makedirs(_dir, exist_ok=True)
@@ -169,6 +186,62 @@ def _update_with_reconnect(
             conn.commit()
             return conn, cursor, int(getattr(cursor, "rowcount", 0) or 0)
         except Exception as exc:
+            if attempts > 1 or not _is_lost_connection(exc):
+                raise
+            logger.warning(
+                "Essentia scan: database connection lost, reconnecting",
+                error=str(exc),
+            )
+            log_unified("Essentia Scan - DB connection lost, reconnecting…")
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = get_db_connection_raw(reason="essentia_scan_reconnect")
+            cursor = conn.cursor()
+
+
+def _flush_album_updates(
+    conn: Any,
+    cursor: Any,
+    pending: list[tuple[Any, dict[str, Any]]],
+) -> tuple[Any, Any, int]:
+    """Apply every buffered track update for ONE album in a single transaction.
+
+    Why batch per album: the loop runs one Essentia subprocess per file, and
+    the row write used to follow each one — an ``UPDATE`` + ``COMMIT`` (a WAL
+    fsync) per track, plus a file-tag sync and progress writes per track. An
+    album's rows are buffered in memory and written here with ONE commit, so a
+    12-track album costs one fsync instead of twelve.
+
+    Returns ``(conn, cursor, updated)`` — the connection is rebound when a lost
+    connection forced a reconnect, exactly like ``_update_with_reconnect``.
+    Non-transient errors propagate; the caller logs and carries on.
+    """
+    if not pending:
+        return conn, cursor, 0
+    attempts = 0
+    while True:
+        attempts += 1
+        updated = 0
+        try:
+            for track_id, updates in pending:
+                if not updates:
+                    continue
+                set_clauses = ", ".join(f"{k} = %s" for k in updates)
+                cursor.execute(
+                    f"UPDATE tracks SET {set_clauses} WHERE id = %s",
+                    tuple(updates.values()) + (track_id,),
+                )
+                if int(getattr(cursor, "rowcount", 0) or 0) > 0:
+                    updated += 1
+            conn.commit()
+            return conn, cursor, updated
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
             if attempts > 1 or not _is_lost_connection(exc):
                 raise
             logger.warning(
@@ -865,8 +938,44 @@ def run_essentia_mood_scan(
 
     resume_started = not bool(resume_from_artist)
 
+    _pending_updates: list[tuple[Any, dict[str, Any]]] = []
+
+    def _flush_pending_album() -> None:
+        """Write the buffered album in one transaction, then sync its files.
+
+        The loop buffers each track's ``updates`` dict while the Essentia
+        subprocesses run (see ``_flush_album_updates``); this drains the buffer
+        at the album boundary, on stop, and after the loop.
+        """
+        nonlocal conn, cursor, updated_tracks, synced_files
+        if not _pending_updates:
+            return
+        try:
+            conn, cursor, _flushed = _flush_album_updates(
+                conn, cursor, _pending_updates
+            )
+            updated_tracks += _flushed
+        except Exception as db_exc:
+            logger.error("Failed to update album", error=str(db_exc))
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        for _tid, _upd in _pending_updates:
+            try:
+                if sync_track_tags_to_file(str(_tid)):
+                    synced_files += 1
+            except Exception as sync_exc:
+                logger.debug(
+                    "Failed to sync tags for track",
+                    track_id=_tid,
+                    error=str(sync_exc),
+                )
+        _pending_updates.clear()
+
     for row in rows:
         if _stop_requested(progress_file):
+            _flush_pending_album()
             conn.commit()
             conn.close()
             log_unified(
@@ -904,6 +1013,7 @@ def run_essentia_mood_scan(
 
         album_key = (_row_get(row, "album", 2) or "").strip()
         if artist_key != current_artist or album_key != current_album:
+            _flush_pending_album()
             if current_album is not None and _album_scan_count > 0:
                 # Legacy scan_history call removed — progress_file handles tracking
                 pass
@@ -1149,49 +1259,10 @@ def run_essentia_mood_scan(
             updates["essentia_scan_version"] = _essentia_scan_version
             updates["essentia_last_updated"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
 
-            # Apply DB updates. A reconnect here is REBOUND into the loop
-            # variables so every later iteration (and the final commit/close)
-            # uses the fresh connection rather than the dead one.
-            set_clauses = ", ".join(f"{k} = {placeholder}" for k in updates)
-            set_params = list(updates.values()) + [track_id]
-            try:
-                conn, cursor, _rowcount = _update_with_reconnect(
-                    conn,
-                    cursor,
-                    f"UPDATE tracks SET {set_clauses} WHERE id = {placeholder}",
-                    tuple(set_params),
-                )
-            except Exception as db_exc:
-                logger.error(
-                    "Failed to update track",
-                    track_id=track_id,
-                    error=str(db_exc),
-                )
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
-                continue
-
-            # Counted only now that the row is actually written. Counting
-            # before the attempt reported a failed save as updated, and both
-            # the progress file and the final summary are read by the UI.
-            # A rowcount of 0 means the track row was gone by the time the
-            # UPDATE ran, so nothing was written and nothing should be claimed.
-            if _rowcount > 0:
-                updated_tracks += 1
-
-            # Sync tags to audio file
-            try:
-                sync_ok = sync_track_tags_to_file(str(track_id))
-                if sync_ok:
-                    synced_files += 1
-            except Exception as sync_exc:
-                logger.debug(
-                    "Failed to sync tags for track",
-                    track_id=track_id,
-                    error=str(sync_exc),
-                )
+            # ⭐ Album-batched write: buffer this track's row and let
+            # _flush_pending_album write the whole album in ONE transaction
+            # (one commit) and then sync the album's files.
+            _pending_updates.append((track_id, updates))
 
             _write_progress(progress_file, {
                 "is_running": True, "scan_type": "essentia_mood_scan",
@@ -1235,6 +1306,7 @@ def run_essentia_mood_scan(
             })
             continue
 
+    _flush_pending_album()
     conn.commit()
     conn.close()
 

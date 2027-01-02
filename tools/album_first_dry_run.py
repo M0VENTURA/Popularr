@@ -291,11 +291,12 @@ def selector_map(prov, *, pooled=False):
     return out
 
 
-def resolve(source_map, album_title="", family_majority=None):
+def resolve(source_map, album_title="", family_majority=None, mood=None, mood_source=""):
     try:
         r = gs.select_album_or_track_genres(source_map, settings=SETTINGS, vocab=vocab,
                                             album_title=album_title or "",
-                                            album_family_majority=family_majority)
+                                            album_family_majority=family_majority,
+                                            mood=mood, mood_source=mood_source)
         for removal in r.get("removed") or []:
             if not isinstance(removal, dict):
                 continue
@@ -392,6 +393,8 @@ def build_record(r):
         "prov": prov,
         "groups": groups,
         "cur": cur,
+        "mood": str(r.get("mood") or "").strip(),
+        "mood_source": str(r.get("mood_source") or "").strip(),
     }
 
 
@@ -819,7 +822,8 @@ def _main(argv=None):
             # gain structural rather than an accuracy measure.
             own_core = (
                 core_of(resolve(
-                    selector_map(rec["prov"]), album_title=rec["album"]
+                    selector_map(rec["prov"]), album_title=rec["album"],
+                    mood=rec.get("mood"), mood_source=rec.get("mood_source"),
                 ))
                 if rec["prov"] else set()
             )

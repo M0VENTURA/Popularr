@@ -4104,6 +4104,8 @@ def select_album_or_track_genres(
     existing_genres: Any = None,
     album_family_majority: Mapping[str, float] | None = None,
     artist_profile: Mapping[str, Any] | None = None,
+    mood: Any = None,
+    mood_source: str = "",
 ) -> dict[str, Any]:
     """The whole pipeline. Returns the selection plus what was set aside.
 
@@ -4564,6 +4566,26 @@ def select_album_or_track_genres(
                 genre=best.display,
                 confidence=round(float(best.confidence or 0.0), 3),
             )
+
+    # ⭐ ESSENTIA MOOD AS A LAST-RESORT FAMILY TIE-BREAK (never a genre source).
+    #
+    # Only an audio-derived mood (``mood_source == "essentia"``) counts, and it
+    # only swaps ONE near-tied candidate (~5% score gap) toward the family the
+    # mood supports — see ``services/enrichment/mood_prior.py``. A clear
+    # provider verdict is never overridden, and moods never become genres.
+    if mood:
+        try:
+            from services.enrichment.mood_prior import apply_mood_family_tiebreak
+
+            selected = apply_mood_family_tiebreak(
+                selected,
+                considered,
+                mood=mood,
+                mood_source=mood_source,
+                reasons=removed,
+            )
+        except Exception:
+            logger.debug("Mood family tie-break failed", exc_info=True)
 
     # Musical genres first, markers last — the contract the playlist builder
     # reads. ``_pool_markers`` was split out before the trim.

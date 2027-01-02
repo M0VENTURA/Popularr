@@ -227,19 +227,23 @@ class TestTheScannerCard:
         )
 
     def test_the_idle_row_offers_exactly_one_action(self, html: str) -> None:
-        """CONTROL: 'one action' means one button in the idle state.
+        """CONTROL: the idle row carries only the scan actions, never the old
+        Force/Restart/Stop clutter.
 
         The old card carried a full-width button AND a scroll-into-view button
         AND a stop button. Only the active state should have more than one.
+        The dedicated Essentia button is a scan action, so the idle row is
+        Start Scan plus Essentia Scan and nothing else.
         """
         idx = html.index('id="scannerControlsCard"')
         card = html[idx: html.index('id="upcomingTableWrap"', idx)]
         idle = card[card.index('id="scannerIdleState"') : card.index('id="scannerActiveState"')]
 
-        assert idle.count("<button") == 1, (
-            f"the idle row has {idle.count('<button')} buttons; the brief asks for one"
+        assert idle.count("<button") == 2, (
+            f"the idle row has {idle.count('<button')} buttons; expected Start Scan + Essentia Scan"
         )
         assert 'id="scannerStartBtn"' in idle
+        assert 'id="dashboardEssentiaBtn"' in idle
 
     def test_the_engines_and_their_controls_are_gone(self, html: str) -> None:
         """CONTROL on the replacement: the old panel must not linger.

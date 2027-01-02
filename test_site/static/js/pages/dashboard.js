@@ -614,6 +614,37 @@
     }
   }
 
+  /**
+   * Start the dedicated Essentia scan from the dashboard.
+   *
+   * /api/essentia/run without `force` loops through the tracks that have no
+   * mood or no essentia data yet — the same endpoint the scan sheet's
+   * Essentia type posts to.
+   */
+  async function runDashboardEssentiaScan() {
+    const button = document.getElementById('dashboardEssentiaBtn');
+    const original = button ? button.innerHTML : '';
+    if (button) {
+      button.disabled = true;
+      button.innerHTML = '<i class="bi bi-hourglass-split me-1" aria-hidden="true"></i>Starting…';
+    }
+    try {
+      const data = await global.api.postJson('/api/essentia/run', {});
+      if (!data || data.success !== true) {
+        throw new Error((data && data.error) || 'Could not start the Essentia scan');
+      }
+      global.toast.success('Essentia scan started');
+      updateActiveScans();
+    } catch (error) {
+      global.toast.error('Error: ' + error.message);
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.innerHTML = original;
+      }
+    }
+  }
+
   // ── Recent scans ────────────────────────────────────────────────────────
   //
   // ⭐ THE FEED ITSELF LIVES IN `services/activity-feed.js` NOW, because the
@@ -1515,6 +1546,7 @@
   // exporting it, because `dashboard.html`'s `onclick` would then fail at
   // CLICK time with a bare ReferenceError instead of at load time.
   global.stopAllScans = stopAllScans;
+  global.runDashboardEssentiaScan = runDashboardEssentiaScan;
   // Per-scan stop, delegated from the panel: the buttons are regenerated on
   // every poll, so binding per button would leak a listener each tick.
   global.stopSingleScan = stopSingleScan;

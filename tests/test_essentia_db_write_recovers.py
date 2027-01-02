@@ -311,7 +311,7 @@ class TestTheScanLoopIsWiredToTheRecovery:
         iteration (and the final commit/close) would use the dead one."""
         source = SCANNER.read_text(encoding="utf-8")
         assert re.search(
-            r"conn,\s*cursor,\s*_rowcount\s*=\s*_update_with_reconnect\(",
+            r"conn,\s*cursor,\s*_flushed\s*=\s*_flush_album_updates\(",
             source,
         ), "the return value must be assigned back to conn/cursor"
 
@@ -323,11 +323,98 @@ class TestTheScanLoopIsWiredToTheRecovery:
         written.
         """
         source = SCANNER.read_text(encoding="utf-8")
-        call = source.index("_update_with_reconnect(")
-        increment = source.index("updated_tracks += 1")
-        assert increment > call, (
-            "updated_tracks must be incremented only AFTER the write succeeds"
+        flush = source.index("_flushed = _flush_album_updates(")
+        increment = source.index("updated_tracks += _flushed")
+        assert increment > flush, (
+            "updated_tracks must be incremented only AFTER the flush succeeds"
         )
-        assert re.search(r"if _rowcount > 0:\s*\n\s*updated_tracks \+= 1", source), (
-            "the increment must be gated on the write actually affecting a row"
+        assert re.search(
+            r'if int\(getattr\(cursor, "rowcount", 0\) or 0\) > 0:\s*\n\s*updated \+= 1',
+            source,
+        ), "the increment must be gated on the write actually affecting a row"
+
+
+# ---------------------------------------------------------------------------
+# Album-batched writes: one commit per album, honest counts, reconnect replay
+# ---------------------------------------------------------------------------
+
+class TestTheAlbumBatchIsWrittenInOneTransaction:
+    def test_an_album_is_committed_once(self) -> None:
+        conn = _FakeConn(dies_after=None)
+        cursor = conn.cursor()
+        pending = [
+            ("t1", {"mood": "happy", "mood_source": "essentia"}),
+            ("t2", {"mood": "sad", "mood_source": "essentia"}),
+            ("t3", {"mood": "calm", "mood_source": "essentia"}),
+        ]
+
+        new_conn, new_cursor, updated = es._flush_album_updates(conn, cursor, pending)
+
+        assert updated == 3
+        assert new_conn is conn
+        assert new_cursor is cursor
+        assert conn.commits == 1, "one commit per album, not one per track"
+        assert len(cursor.statements) == 3
+        assert all(s.startswith("UPDATE tracks SET ") for s in cursor.statements)
+
+    def test_a_drop_mid_album_replays_on_a_fresh_connection(
+        self, fresh_connections
+    ) -> None:
+        conn = _FakeConn(dies_after=1)      # dies on the second statement
+        cursor = conn.cursor()
+        pending = [("t1", {"mood": "happy"}), ("t2", {"mood": "sad"})]
+
+        new_conn, _new_cursor, updated = es._flush_album_updates(conn, cursor, pending)
+
+        assert new_conn is not conn, "must return the FRESH connection"
+        assert updated == 2, "the replay must write every row of the album"
+        assert len(fresh_connections) == 1, "exactly one reconnect"
+        assert new_conn.commits == 1
+
+    def test_a_real_sql_error_propagates(self) -> None:
+        conn = _FakeConn()
+
+        class _Rejecting(_FakeCursor):
+            def execute(self, sql, params=None):
+                raise ValueError("column does not exist")
+
+        cursor = _Rejecting(conn)
+        with pytest.raises(ValueError, match="column does not exist"):
+            es._flush_album_updates(conn, cursor, [("t1", {"mood": "x"})])
+        assert conn.rollbacks == 1, "the partial batch must be rolled back"
+
+    def test_a_missing_row_is_not_counted(self) -> None:
+        conn = _FakeConn()
+        conn.rowcount_to_report = 0
+        cursor = conn.cursor()
+
+        _conn, _cursor, updated = es._flush_album_updates(
+            conn, cursor, [("gone", {"mood": "x"})]
+        )
+
+        assert updated == 0, "a rowcount of 0 must not be claimed as updated"
+
+
+# ---------------------------------------------------------------------------
+# Progress file: running writes are throttled, final writes always land
+# ---------------------------------------------------------------------------
+
+class TestProgressWritesAreThrottled:
+    def test_running_payloads_are_throttled_but_final_payloads_always_write(
+        self, tmp_path
+    ) -> None:
+        import json
+
+        pf = str(tmp_path / "essentia.json")
+        es._last_progress_write.pop(pf, None)
+
+        es._write_progress(pf, {"is_running": True, "status": "running", "n": 1})
+        es._write_progress(pf, {"is_running": True, "status": "running", "n": 2})
+        assert json.loads(Path(pf).read_text(encoding="utf-8"))["n"] == 1, (
+            "a running write inside the interval must be skipped"
+        )
+
+        es._write_progress(pf, {"is_running": False, "status": "complete", "n": 3})
+        assert json.loads(Path(pf).read_text(encoding="utf-8"))["n"] == 3, (
+            "a final payload must always be written"
         )
