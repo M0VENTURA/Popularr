@@ -65,7 +65,31 @@ def _subtitle_within_base(subtitle: str, base: str) -> str:
     return text
 
 
-def album_display_title(album_name: Any, *subtitles: Any, artist: Any = "") -> str:
+#: A MusicBrainz disambiguation longer than this (or with this many words) is a
+#: sentence-like description ("1997 US debut album compiling Backstreet Boys
+#: (1996) and Backstreet's Back (1997)"), not an album subtitle ("Blue Album").
+_SUBTITLE_MAX_CHARS = 40
+_SUBTITLE_MAX_WORDS = 5
+
+
+def _is_sentence_like_subtitle(text: str) -> bool:
+    """True for a disambiguation that describes the release, not a short tag."""
+    value = str(text or "").strip()
+    if not value:
+        return True
+    if len(value) > _SUBTITLE_MAX_CHARS:
+        return True
+    if len(value.split()) > _SUBTITLE_MAX_WORDS:
+        return True
+    return False
+
+
+def album_display_title(
+    album_name: Any,
+    *subtitles: Any,
+    artist: Any = "",
+    ambiguous: bool | None = None,
+) -> str:
     """Return the album title, with a distinguishing subtitle for SELF-TITLED albums.
 
     ⚠️⚠️ A SUBTITLE IS FOR A SELF-TITLED RELEASE ONLY.
@@ -76,6 +100,15 @@ def album_display_title(album_name: Any, *subtitles: Any, artist: Any = "") -> s
     itself. The edition name is a tagline under the title, not part of it; only
     a self-titled album (album title == artist, e.g. Weezer's "Blue Album")
     needs the subtitle to tell its releases apart.
+
+    ``ambiguous=False`` — the caller knows the artist has only ONE release with
+    this title — returns the bare title: a subtitle only disambiguates when
+    there is something to disambiguate (Backstreet Boys' single "Backstreet
+    Boys" album must not render as "Backstreet Boys (1997 US debut album
+    compiling …)"). ``None`` keeps the historical behaviour.
+
+    Sentence-like disambiguations are never used as subtitles (see
+    ``_is_sentence_like_subtitle``), even when the title is ambiguous.
 
     ``artist`` is optional: callers that do not pass it keep the historical
     behaviour (append the first usable subtitle).
@@ -90,12 +123,16 @@ def album_display_title(album_name: Any, *subtitles: Any, artist: Any = "") -> s
     artist_key = str(artist or "").strip().casefold()
     if artist_key and artist_key != base_key:
         return base
+    if ambiguous is False:
+        return base
     for raw in subtitles:
         subtitle = normalize_album_subtitle(raw)
         if not subtitle or subtitle.casefold() == base_key:
             continue
         inner = _subtitle_within_base(subtitle, base)
         if not inner or inner.casefold() == base_key:
+            continue
+        if _is_sentence_like_subtitle(inner):
             continue
         if f"({inner.casefold()})" in base_key:
             return base

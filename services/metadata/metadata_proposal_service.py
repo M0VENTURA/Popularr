@@ -533,7 +533,9 @@ def _proposed_album_title(metadata: dict[str, Any]) -> str:
     group_title = _as_text(metadata.get("release_group_title"))
     if group_title:
         return album_display_title(
-            group_title, metadata.get("release_group_disambiguation")
+            group_title,
+            metadata.get("release_group_disambiguation"),
+            artist=metadata.get("artist") or metadata.get("album_artist") or "",
         )
     return _as_text(metadata.get("release_title"))
 

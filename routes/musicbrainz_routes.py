@@ -466,12 +466,34 @@ def _dedupe_owned_releases(releases: list[dict[str, Any]]) -> list[dict[str, Any
                     for r in rows
                 }
 
+        def _is_compilation(r: dict[str, Any]) -> bool:
+            """True for a compilation release/group (primary or secondary type)."""
+            primary = str(
+                r.get("primary_type") or r.get("primary-type") or ""
+            ).strip().lower()
+            if primary == "compilation":
+                return True
+            secondary = r.get("secondary_types") or r.get("secondary-types") or ()
+            if isinstance(secondary, str):
+                secondary = [s.strip() for s in secondary.split(",")]
+            return any(
+                str(s).strip().lower() == "compilation" for s in (secondary or ())
+            )
+
         def _is_owned(r: dict[str, Any]) -> bool:
             rgid = str(r.get("id") or "").strip()
             pair = (
                 _normalise_search_key(r.get("artist")),
                 _normalise_search_key(r.get("title")),
             )
+            # ⭐ A SAME-TITLED COMPILATION IS A DIFFERENT RELEASE. A self-titled
+            # album ("Backstreet Boys") and a same-titled compilation
+            # ("Backstreet Boys (1997 US debut album compiling …)") share the
+            # artist+title pair — the self-titled guard must not hide the
+            # compilation just because the studio album is owned. Only an exact
+            # release-group id match still counts for compilations.
+            if _is_compilation(r):
+                return bool(rgid) and rgid in owned_rgids
             if rgid:
                 if rgid in owned_rgids:
                     return True

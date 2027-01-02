@@ -639,6 +639,33 @@ def _release_disc_count(release: Any) -> int:
     return 0
 
 
+def _release_language(release: Any) -> str:
+    """The release's text-representation language code (``eng``, ``jpn`` …)."""
+    if not isinstance(release, dict):
+        return ""
+    text_rep = release.get("text-representation")
+    if isinstance(text_rep, dict):
+        language = str(text_rep.get("language") or "").strip().lower()
+        if language:
+            return language
+    return str(release.get("language") or "").strip().lower()
+
+
+def _language_preference(release: Any) -> int:
+    """Tie-break rank: 0 = English, 1 = unknown, 2 = another language.
+
+    Only a tie-break — never outranks a tracklist match. An unknown language
+    sits between the two so a missing field cannot beat a known English release
+    nor be penalised against a foreign one.
+    """
+    language = _release_language(release)
+    if language in ("eng", "en", "english"):
+        return 0
+    if not language:
+        return 1
+    return 2
+
+
 def _disc_preference(release: Any) -> tuple[int, int]:
     """Sort key preferring a SINGLE-disc release over a multi-disc one.
 
@@ -687,6 +714,9 @@ def _select_primary_release(releases: Any, album_name: str | None) -> dict[str, 
         # unchanged — this can only separate releases that actually differ.
         return (
             *_disc_preference(release),
+            # English before unknown before other languages — a tie-break after
+            # the disc preference, before the earliest-date rule.
+            _language_preference(release),
             str(release.get("date") or "9999"),
             str(release.get("id") or ""),
         )
@@ -3632,9 +3662,14 @@ def resolve_release_id(
                         r for r in exact
                         if str(r.get("status") or "").strip().lower() == "official"
                     ]
-                    best = (exact_official or exact)[0]
+                    # English edition wins a tie on count/official status.
+                    pool = exact_official or exact
+                    best = min(pool, key=_language_preference)
                     return str(best.get("id") or "") or release_id
-            best = max(candidates, key=_total_tracks)
+            best = max(
+                candidates,
+                key=lambda r: (_total_tracks(r), -_language_preference(r)),
+            )
             resolved = str(best.get("id") or "")
             return resolved or release_id
     except Exception:
@@ -3865,6 +3900,7 @@ def _release_summary(release: dict[str, Any]) -> dict[str, Any]:
         "country": release.get("country", ""),
         "status": release.get("status", ""),
         "disambiguation": release.get("disambiguation", ""),
+        "language": _release_language(release),
         "track_count": _release_track_count(release),
         "disc_count": len(media),
         "formats": sorted({str(medium.get("format") or "").strip() for medium in media if isinstance(medium, dict) and medium.get("format")}),
@@ -4120,6 +4156,8 @@ def get_musicbrainz_best_release(
                     value += 500.0 + float(count)
                 if str(item.get("status") or "").casefold() == "official":
                     value += 50.0
+                if _language_preference(item) == 0:
+                    value += 40.0
                 date_c = str(item.get("date") or "")
                 if date_c[:4].isdigit():
                     value += max(0.0, 2100.0 - int(date_c[:4])) * 0.01
@@ -4213,6 +4251,10 @@ def get_musicbrainz_best_release(
                 value -= 1000.0
             if str(item.get("status") or "").casefold() == "official":
                 value += 50.0
+            # English release preferred on an equal tracklist (tie-break, like
+            # the single-disc bonus — below any tracklist difference).
+            if _language_preference(item) == 0:
+                value += 40.0
             date = str(item.get("date") or "")
             if date[:4].isdigit():
                 value += max(0.0, 2100.0 - int(date[:4])) * 0.01

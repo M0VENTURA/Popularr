@@ -88,6 +88,39 @@ class TestASelfTitledAlbumKeepsItsSubtitle:
         )
 
 
+class TestASubtitleOnlyDisambiguates:
+    def test_a_unique_title_drops_the_subtitle(self):
+        # Backstreet Boys' only self-titled album: no second release with the
+        # same title, so the subtitle has nothing to disambiguate.
+        assert (
+            album_display_title(
+                "Backstreet Boys",
+                "1997 US debut album compiling Backstreet Boys (1996) and Backstreet's Back (1997)",
+                artist="Backstreet Boys",
+                ambiguous=False,
+            )
+            == "Backstreet Boys"
+        )
+
+    def test_an_ambiguous_title_keeps_a_short_subtitle(self):
+        assert (
+            album_display_title(
+                "Weezer", "Blue Album", artist="Weezer", ambiguous=True
+            )
+            == "Weezer (Blue Album)"
+        )
+
+    def test_a_sentence_like_disambiguation_is_never_a_subtitle(self):
+        assert (
+            album_display_title(
+                "Backstreet Boys",
+                "1997 US debut album compiling Backstreet Boys (1996) and Backstreet's Back (1997)",
+                artist="Backstreet Boys",
+            )
+            == "Backstreet Boys"
+        )
+
+
 class TestTheOldCallersStillWork:
     def test_without_an_artist_the_subtitle_is_appended(self):
         assert album_display_title("Weezer", "Blue Album") == "Weezer (Blue Album)"

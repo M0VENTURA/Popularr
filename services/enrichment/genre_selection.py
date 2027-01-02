@@ -3999,6 +3999,22 @@ def prefer_direct_specifics(
     return out
 
 
+def _independent_source_groups(candidate: Candidate) -> int:
+    """Distinct providers that named a candidate (``source`` names, no entity).
+
+    Counts raw providers (MusicBrainz and ListenBrainz each count) — the same
+    unit the dry run's specific-loss audit uses ("child[musicbrainz:…,
+    listenbrainz:…]"). Two providers naming a genre is enough support for it to
+    survive the album-majority gate.
+    """
+    groups: set[str] = set()
+    for raw in (candidate.sources or ()):
+        key = str(raw or "").strip().lower().split("@", 1)[0]
+        if key:
+            groups.add(key)
+    return len(groups)
+
+
 def enforce_album_family_majority(
     selected: list[Candidate],
     considered: list[Candidate],
@@ -4082,7 +4098,18 @@ def enforce_album_family_majority(
         counts = _counts(out)
         if counts.get(majority, 0) > _others(counts) and len(out) <= max_core:
             break
-        minority = [(i, c) for i, c in enumerate(out) if _family(c) != majority]
+        # ⭐ ONLY WEAK MINORITY GENRES ARE DROPPED. The gate exists to stop a
+        # weakly supported outsider from displacing the album's family; it must
+        # not delete a minority-family genre that 2+ independent providers name
+        # (Nu Metal / Alternative Metal on Three Days Grace, EBM + Industrial
+        # Metal on KMFDM, Viking Metal on Korpiklaani — all corroborated, all
+        # stripped when this drop was unconditional).
+        minority = [
+            (i, c) for i, c in enumerate(out)
+            if _family(c) != majority
+            and not c.manual
+            and _independent_source_groups(c) < 2
+        ]
         if not minority:
             break
         index, weakest = min(minority, key=lambda ic: float(ic[1].score or 0.0))

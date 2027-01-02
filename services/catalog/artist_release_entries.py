@@ -230,4 +230,21 @@ def build_missing_and_upcoming_entries(
             "_category": UPCOMING_KEY,
         })
 
+    # ⭐ A SUBTITLE ONLY DISAMBIGUATES. Count same-title entries (the Weezer
+    # Blue/Green pair = 2 -> subtitles shown; a lone self-titled release = 1 ->
+    # bare title). Sentence-like disambiguations are dropped by
+    # album_display_title itself.
+    _title_counts: dict[str, int] = {}
+    for _entry in entries:
+        _key = str(_entry.get("album") or "").strip().casefold()
+        if _key:
+            _title_counts[_key] = _title_counts.get(_key, 0) + 1
+    for _entry in entries:
+        _key = str(_entry.get("album") or "").strip().casefold()
+        _entry["album_display_title"] = album_display_title(
+            _entry.get("album") or "",
+            _entry.get("release_group_disambiguation"),
+            ambiguous=_title_counts.get(_key, 0) > 1,
+        )
+
     return entries

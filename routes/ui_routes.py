@@ -1383,6 +1383,15 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
         if updated and (not existing_updated or updated > existing_updated):
             album_entry["last_updated"] = updated
 
+    # ⭐ Subtitle only when it disambiguates: how many of this artist's album
+    # cards share each title (the Weezer Blue/Green pair = 2; Backstreet Boys' lone
+    # self-titled album = 1).
+    _title_counts: dict[str, int] = {}
+    for _entry in albums_by_key.values():
+        _title_key = str(_entry.get("album") or "").strip().casefold()
+        if _title_key:
+            _title_counts[_title_key] = _title_counts.get(_title_key, 0) + 1
+
     for album_key, album_entry in albums_by_key.items():
         # The same key that grouped them — never a re-derivation. Filtering by
         # name + year here would put the wrong tracks on a release-group card.
@@ -1403,6 +1412,9 @@ def _build_artist_detail_payload(name: str) -> dict[str, Any]:
             album_entry.get("albumversion"),
             album_entry.get("release_title"),
             artist=name,
+            ambiguous=_title_counts.get(
+                str(album_entry.get("album") or "").strip().casefold(), 0
+            ) > 1,
         )
         # Tracklists are fetched lazily per release by the page. Keeping every
         # album's tracks in the payload duplicated the artist's whole library
@@ -2785,12 +2797,38 @@ async def album_detail(album_path: str) -> Any:
         if safe_int(track.get("year")) is not None
     ]
     album_data["album_year"] = max(year_values) if year_values else None
+    # ⭐ A SUBTITLE ONLY DISAMBIGUATES. Count the artist's distinct releases
+    # sharing this album title — a lone self-titled album (Backstreet Boys)
+    # must not show its release-group disambiguation blurb; the Weezer
+    # Blue/Green albums (two distinct release groups under "Weezer") still do.
+    _album_title_ambiguous = True
+    try:
+        with db_session() as session:
+            _amb_row = session.execute(
+                text(
+                    "SELECT COUNT(*) FROM ("
+                    "  SELECT DISTINCT COALESCE("
+                    "    NULLIF(TRIM(musicbrainz_releasegroupid), ''), "
+                    "    COALESCE(albumversion, '') || '|' || COALESCE(release_group_disambiguation, '')"
+                    "  ) AS ident "
+                    "  FROM tracks "
+                    "  WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:a) "
+                    "    AND LOWER(COALESCE(album, '')) = LOWER(:b)"
+                    ") AS same_title"
+                ),
+                {"a": artist_name, "b": album_name},
+            ).fetchone()
+            if _amb_row is not None and _amb_row[0] is not None:
+                _album_title_ambiguous = int(_amb_row[0] or 0) > 1
+    except Exception:
+        _album_title_ambiguous = True
     album_display_name = album_display_title(
         album_name,
         album_data.get("release_group_disambiguation"),
         album_data.get("albumversion"),
         album_data.get("release_title"),
         artist=artist_name,
+        ambiguous=_album_title_ambiguous,
     )
 
     is_album_favourite = False
