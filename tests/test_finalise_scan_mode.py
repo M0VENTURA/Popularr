@@ -212,7 +212,8 @@ class TestTheRunnerProcessesEveryAlbumForFinalise:
         window = RUNNER_SOURCE[idx: idx + 4000]
         assert (
             'if not options.get("popularity_only") and '
-            'not options.get("singles_detection_only") and not _cover_retry_block:'
+            'not options.get("singles_detection_only") and not _missing_lb_only '
+            'and not _cover_retry_block:'
         ) in window
         assert "sync_album_file_tags(" in window
         assert "_mode_finalise" not in window.split("sync_album_file_tags(")[0], (

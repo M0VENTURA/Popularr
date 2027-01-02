@@ -1265,6 +1265,26 @@ def _track_singles_due(track: dict[str, Any]) -> bool:
     return not singles_detection_is_fresh(track)
 
 
+def _track_missing_listenbrainz(track: dict[str, Any]) -> bool:
+    """True when this track has NO ListenBrainz answer yet.
+
+    ⭐ THE SAME DEFINITION AS ``get_artists_missing_listenbrainz``: no stamp
+    (never asked) AND no listen count. A count copied by the ISRC popularity
+    sync — or a pre-stamp row — is DATA, not a gap, even with a NULL stamp.
+
+    Used by the "missing ListenBrainz data only" scan to keep ONLY the tracks
+    that actually need the lookup; the rest of the artist's albums are out of
+    scope (reported: one missing track queued an artist whose scan then walked
+    all 24 of their albums / 286 tracks).
+    """
+    if str(track.get("listenbrainz_last_updated") or "").strip():
+        return False
+    try:
+        return float(track.get("listenbrainz_listens") or 0) <= 0
+    except (TypeError, ValueError):
+        return True
+
+
 def album_due_track_ids(
     tracks: list[dict[str, Any]],
     *,
@@ -1305,6 +1325,16 @@ def album_due_track_ids(
     finalise_only = bool(options.get("finalise_only"))
     if finalise_only:
         return [str(t.get("id") or "").strip() for t in tracks if str(t.get("id") or "").strip()]
+
+    if options.get("missing_lb_only"):
+        # ⭐ "Missing ListenBrainz data only" is a LISTENBRAINZ LOOKUP pass:
+        # only the tracks with no LB answer are due — metadata gaps and the
+        # singles verdict belong to the ordinary scan.
+        return [
+            str(t.get("id") or "").strip()
+            for t in tracks
+            if str(t.get("id") or "").strip() and _track_missing_listenbrainz(t)
+        ]
 
     full_pass = not (metadata_only or genres_only or popularity_only or singles_only)
     check_metadata = metadata_only or genres_only or full_pass
@@ -4536,6 +4566,23 @@ def run_scan(
             album = album_row.get("album") or ""
             tracks = album_row.get("tracks") or []
 
+            # ⭐ "MISSING LISTENBRAINZ DATA ONLY" IS AN ALBUM/Track SCOPE, NOT
+            # JUST AN ARTIST SCOPE.
+            #
+            # Reported: the dashboard option queued an artist because ONE track
+            # lacked LB data, and the scan then walked ALL 24 albums (286
+            # tracks) of the artist — every track "Preserved · popularity
+            # frozen". An album with nothing missing is out of scope: skip it
+            # before the genre snapshot, the MusicBrainz breaker wait, the
+            # album enrich and the tag sync.
+            if (
+                options.get("missing_lb_only")
+                and tracks
+                and not any(_track_missing_listenbrainz(_t) for _t in tracks)
+            ):
+                skipped_albums += 1
+                continue
+
             def _should_stop_scan() -> bool:
                 """User stop OR this artist's cancellation, checked while paused."""
                 try:
@@ -4888,18 +4935,23 @@ def run_scan(
             # request is discarded; processing this album now would leave it
             # incomplete. Park it in the durable retry queue and move on so the
             # rest of the library can still make progress.
-            try:
-                if not _wait_for_musicbrainz(
-                    artist=artist,
-                    album=album,
-                    should_stop=_should_stop_scan,
-                    options=options,
-                ):
-                    return _abort_scan_for_stop(artist)
-            except _AlbumParkedForMusicBrainz:
-                skipped_albums += 1
-                parked_albums += 1
-                continue
+            #
+            # A missing-ListenBrainz pass does not touch MusicBrainz for the
+            # due lookup (ListenBrainz is a different provider), so an open MB
+            # breaker must not park these albums.
+            if not options.get("missing_lb_only"):
+                try:
+                    if not _wait_for_musicbrainz(
+                        artist=artist,
+                        album=album,
+                        should_stop=_should_stop_scan,
+                        options=options,
+                    ):
+                        return _abort_scan_for_stop(artist)
+                except _AlbumParkedForMusicBrainz:
+                    skipped_albums += 1
+                    parked_albums += 1
+                    continue
 
             # -------------------------------------------------------------
             # Load-time snapshot of every track row.
@@ -5085,7 +5137,24 @@ def run_scan(
                     or _album_scored_but_never_rated(tracks)
                     or _album_needs_star_reconcile(tracks)
                 )
-                if (
+                _missing_lb_only = bool(options.get("missing_lb_only"))
+                if _missing_lb_only and not force and not _track_scoped and not album_filter:
+                    # ⭐ A missing-ListenBrainz pass is a LOOKUP pass ONLY: the
+                    # tracks without an LB answer run, the rest of the album is
+                    # stored context, and the album is NOT re-enriched — no
+                    # MusicBrainz breaker wait, no album metadata refresh (the
+                    # reported scan waited on the breaker and re-ran every track
+                    # for an album whose only gap was one ListenBrainz count).
+                    _lb_due = album_due_track_ids(tracks, options=options)
+                    if _lb_due:
+                        _due_track_ids = set(_lb_due)
+                        _due_needs_metadata = False
+                        log_scan_detail(
+                            f"[POPULARITY] Missing-LB scan: {len(_due_track_ids)} of "
+                            f"{len(tracks or [])} track(s) of '{artist} - {album}' "
+                            "need a ListenBrainz lookup"
+                        )
+                elif (
                     not force
                     and not _track_scoped
                     and not _provider_refresh_only
@@ -6520,6 +6589,10 @@ def run_scan(
                     # Cover detection is an album-wide deep pass. A track scan
                     # leaves cover verdicts to the album/artist scan.
                     _cover_title_ids: set[str] = set()
+                elif _missing_lb_only:
+                    # A missing-ListenBrainz pass is not a cover pass — its
+                    # only job is the ListenBrainz lookup for the due tracks.
+                    _cover_title_ids: set[str] = set()
                 elif _skip_post_singles:
                     log_unified(
                         f"[POPULARITY] Skipping cover detection for "
@@ -6570,6 +6643,7 @@ def run_scan(
                     and not options.get("popularity_only")
                     and not options.get("singles_detection_only")
                     and not _mode_finalise
+                    and not _missing_lb_only
                 ):
                     try:
                         _release_mbid = _select_album_release_mbid(
@@ -6963,7 +7037,7 @@ def run_scan(
                         f"[TAG_SYNC] Deferring file tag writes for '{album}': "
                         "cover lookups incomplete or queued for retry"
                     )
-                if not options.get("popularity_only") and not options.get("singles_detection_only") and not _cover_retry_block:
+                if not options.get("popularity_only") and not options.get("singles_detection_only") and not _missing_lb_only and not _cover_retry_block:
                     try:
                         log_unified(f"[TAG_SYNC] Syncing cleaned metadata to audio files for '{album}'...")
                         # Scope the file pass to the tracks whose file-relevant

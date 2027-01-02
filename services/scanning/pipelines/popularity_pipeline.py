@@ -216,10 +216,18 @@ def run_popularity_mode(
             "force": force_rescan,
             "resume_from": resume_from if _missing_lb_artists is None else None,
         }
-        if stage_options is not None:
-            _full_scan_kwargs["scan_options"] = stage_options
+        _full_scan_options = dict(stage_options or {})
         if _missing_lb_artists is not None:
+            # ⭐ THE SCOPE IS NOT JUST THE ARTIST LIST.
+            # Reported: a "missing ListenBrainz data only" scan walked ALL 24
+            # albums (286 tracks) of an artist because ONE track was missing
+            # LB data. The flag now rides the scan options so the runner skips
+            # albums with nothing missing and gives a track job only to the
+            # tracks without a ListenBrainz answer.
+            _full_scan_options["missing_lb_only"] = True
             _full_scan_kwargs["artists"] = _missing_lb_artists
+        if _full_scan_options:
+            _full_scan_kwargs["scan_options"] = _full_scan_options
         _run_full_scan_as_artist_pipeline(**_full_scan_kwargs)
         return
 
@@ -244,6 +252,8 @@ def run_popularity_mode(
             # missing-LB artists. Already-filled artists simply drop out of the
             # list on the next run.
             kwargs["artists"] = _missing_lb_artists
+            # And the scan itself only touches albums/tracks missing LB data.
+            kwargs["missing_lb_only"] = True
 
         # Advanced full-scan switches are intentionally carried by every mode:
         # a targeted artist/album run may use the same sheet. Unknown switches
