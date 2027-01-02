@@ -1071,6 +1071,12 @@
       "aliases": [
         "prog metal",
         "prog-metal"
+      ],
+      "compose_from": [
+        [
+          "progressive_rock",
+          "heavy_metal"
+        ]
       ]
     },
     {

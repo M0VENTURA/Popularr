@@ -61,6 +61,94 @@ from services.popularity.popularity_config import (
 
 # Provider aggregation helpers
 from services.popularity.popularity_matching import normalize_for_aggregation
+
+
+def _studio_sibling_genre_source(
+    source_map: dict[str, Any],
+    track: dict[str, Any],
+    album_context: dict[str, Any] | None,
+) -> None:
+    """Borrow the STUDIO recording's provider genres for a live track.
+
+    A live album's track often has almost no genre evidence of its own —
+    MusicBrainz returns just "Live" (Katatonia, *Dead Air* "July (Live)"). The
+    same song's studio recording carries the real provider genres. They are
+    added at ALBUM level, so they support the live recording's own track-level
+    evidence instead of overruling it.
+    """
+    try:
+        is_live = (
+            bool(track.get("is_live"))
+            or bool((album_context or {}).get("live_album_type"))
+            or bool((album_context or {}).get("is_live_album"))
+        )
+        if not is_live:
+            return
+        title = str(track.get("title") or "").strip()
+        artist = str(track.get("album_artist") or track.get("artist") or "").strip()
+        if not title or not artist:
+            return
+        try:
+            from helpers.normalization_service import strip_live_acoustic_suffix
+
+            base_title = strip_live_acoustic_suffix(title) or title
+        except Exception:
+            base_title = title
+        match_key = normalize_for_aggregation(base_title)
+        if not match_key:
+            return
+
+        from sqlalchemy import text
+
+        from db.engine import db_session
+
+        cols = (
+            "musicbrainz_genres",
+            "listenbrainz_genres",
+            "discogs_genres",
+            "discogs_styles",
+            "lastfm_tags",
+            "audiodb_genres",
+            "wikidata_genres",
+        )
+        with db_session() as session:
+            rows = session.execute(
+                text(
+                    "SELECT title, " + ", ".join(cols) + " FROM tracks "
+                    "WHERE LOWER(COALESCE(NULLIF(album_artist, ''), artist)) = LOWER(:artist) "
+                    "AND COALESCE(is_live, 0) = 0"
+                ),
+                {"artist": artist},
+            ).mappings().all()
+        best = None
+        best_hits = 0
+        for row in rows:
+            if normalize_for_aggregation(str(row.get("title") or "")) != match_key:
+                continue
+            hits = sum(1 for col in cols if str(row.get(col) or "").strip())
+            if hits > best_hits:
+                best, best_hits = row, hits
+        if best is None:
+            return
+        mapping = (
+            ("musicbrainz_genres", "musicbrainz@album"),
+            ("listenbrainz_genres", "listenbrainz@album"),
+            ("discogs_genres", "discogs_genre@album"),
+            ("discogs_styles", "discogs_style@album"),
+            ("lastfm_tags", "lastfm@album"),
+            ("audiodb_genres", "audiodb@album"),
+            ("wikidata_genres", "wikidata@album"),
+        )
+        for col, key_name in mapping:
+            raw = best.get(col)
+            if raw and not source_map.get(key_name):
+                source_map[key_name] = raw
+    except Exception as exc:
+        logger.debug(
+            "Studio sibling genre lookup failed",
+            title=str(track.get("title") or ""),
+            error=str(exc),
+        )
 from services.popularity.popularity_sources import (
     _is_alternate_performance_title,
     album_recording_batch_key,
@@ -4451,6 +4539,10 @@ def process_track(
                         ]
                     if raw:
                         source_map[source_name] = raw
+
+            # ⭐ A LIVE TRACK MAY BORROW ITS STUDIO COUNTERPART'S GENRE EVIDENCE
+            # (album level — it supports the live track's own tags).
+            _studio_sibling_genre_source(source_map, effective_track, album_context)
 
             _release_types = _release_types_for_scope(album_context, album_result)
             try:

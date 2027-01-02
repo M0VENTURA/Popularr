@@ -3382,12 +3382,74 @@ def remove_family_outliers(
     # only Christmas tag on a metal album was dropped as a lone family and the
     # playlist builder lost the marker it filters on.
     marker_ids = _marker_genre_ids(vocab)
-    kept = [
-        candidate for candidate in candidates
-        if candidate.manual
-        or candidate.genre_id in marker_ids
-        or family_scores.get(candidate.family or candidate.genre_id, 0.0) >= floor
-    ]
+
+    def _family_outlier_candidate(candidate: Candidate) -> bool:
+        return bool(
+            candidate.manual
+            or candidate.genre_id in marker_ids
+            or family_scores.get(candidate.family or candidate.genre_id, 0.0) >= floor
+        )
+
+    kept = [c for c in candidates if _family_outlier_candidate(c)]
+
+    # ⭐ A HYBRID'S COMPONENT IS NOT AN OUTLIER. A genre that completes a
+    # ``compose_from`` recipe with a surviving family is rescued so
+    # composition can build the hybrid the evidence names together — Katatonia
+    # (Dead Air): Discogs lists ``Prog Rock`` + ``Gothic Metal``; the metal
+    # family is a minority beside four rock tags, so Gothic Metal was dropped
+    # here and Prog Rock + Gothic Metal could never compose Progressive Metal.
+    _kept_ids = {c.genre_id for c in kept}
+    _rescue: set[str] = set()
+    for _entry in (vocab.genres.values() if vocab else ()):
+        _recipes = getattr(_entry, "compose_from", None) or ()
+        if not _recipes or _entry.id in _kept_ids:
+            continue
+        _entry_family = (_entry.family or "").casefold()
+        for _recipe in _recipes:
+            _members = [str(m).strip() for m in _recipe if str(m).strip()]
+            if len(_members) < 2:
+                continue
+            _matched: list[list[Candidate]] = []
+            _ok = True
+            for _member_id in _members:
+                _hits: list[Candidate] = []
+                for _cand in candidates:
+                    if _cand.manual:
+                        continue
+                    if _cand.genre_id == _member_id:
+                        _hits.append(_cand)
+                        continue
+                    _cand_entry = vocab.genres.get(_cand.genre_id) if vocab else None
+                    if _cand_entry is None:
+                        continue
+                    if _member_id not in _cand_entry.ancestors(vocab.genres):
+                        continue
+                    if _entry_family and (
+                        (_cand_entry.family or "").casefold() != _entry_family
+                    ):
+                        continue
+                    _hits.append(_cand)
+                if not _hits:
+                    _ok = False
+                    break
+                _matched.append(_hits)
+            if not _ok:
+                continue
+            if not any(
+                any(c.genre_id in _kept_ids for c in hits) for hits in _matched
+            ):
+                continue
+            for _hits in _matched:
+                if any(c.genre_id in _kept_ids for c in _hits):
+                    continue
+                _best = max(_hits, key=lambda c: float(c.score or 0.0))
+                _rescue.add(_best.genre_id)
+    if _rescue:
+        kept = [
+            candidate for candidate in candidates
+            if _family_outlier_candidate(candidate)
+            or candidate.genre_id in _rescue
+        ]
     dropped = [c for c in candidates if c not in kept]
     if dropped:
         if reasons is not None:
@@ -3999,6 +4061,68 @@ def prefer_direct_specifics(
     return out
 
 
+def prefer_specific_over_bare_root(
+    selected: list[Candidate],
+    considered: list[Candidate],
+    *,
+    vocab: Vocabulary | None = None,
+    reasons: list[dict[str, Any]] | None = None,
+    max_core: int = 3,
+) -> list[Candidate]:
+    """When ONLY a specificity-0 root survived, restore the specific it stands for.
+
+    ⭐ REPORTED (Katatonia — *Dead Air*): a live album is not album-pooled, so a
+    track's only detailed source can be one Discogs release (``Rock,
+    Alternative Rock, Goth Rock, Prog Rock, Gothic Metal``; MusicBrainz says
+    only "Live"). The confidence floor can reject every specific and leave
+    ONLY the bare ``Rock`` root — which says nothing about the music. A
+    directly evidenced specific under a selected root must take the slot.
+    """
+    if not selected or not considered:
+        return selected
+    vocab = vocab or get_vocabulary()
+    if any(c.specificity > 0 for c in selected):
+        return selected
+    if any(c.manual for c in selected):
+        return selected
+    roots = [c for c in selected if c.specificity == 0]
+    if not roots:
+        return selected
+    selected_ids = {c.genre_id for c in selected}
+
+    out = list(selected)
+    for root in roots:
+        if len(out) > max_core:
+            break
+        children = [
+            c for c in considered
+            if c.specificity > 0
+            and c.contributions
+            and c.genre_id not in selected_ids
+            and _is_ancestor(root.genre_id, c.genre_id, vocab)
+        ]
+        if not children:
+            continue
+        best = max(
+            children,
+            key=lambda c: (
+                c.specificity,
+                float(c.score or 0.0),
+                c.confidence,
+                c.genre_id,
+            ),
+        )
+        if root in out:
+            out.remove(root)
+        out.append(best)
+        selected_ids.add(best.genre_id)
+        if reasons is not None:
+            reasons.append(
+                _removal(root, "BARE_ROOT_REPLACED_BY_SPECIFIC", best.genre_id)
+            )
+    return out
+
+
 def _independent_source_groups(candidate: Candidate) -> int:
     """Distinct providers that named a candidate (``source`` names, no entity).
 
@@ -4448,6 +4572,20 @@ def select_album_or_track_genres(
             reasons=removed,
             max_core=settings.final_core_genres,
         )
+
+    # ⭐ A BARE FAMILY ROOT MUST NOT STAND IN FOR A NAMED SPECIFIC. The
+    # confidence floor can reject every specific under the root (single-source
+    # Discogs detail on a live album) and leave only the root selected.
+    selected = prefer_specific_over_bare_root(
+        selected,
+        considered,
+        vocab=vocab,
+        reasons=removed,
+        max_core=settings.final_core_genres,
+    )
+    selected = remove_redundant_ancestors(
+        selected, vocab=vocab, settings=settings, reasons=removed
+    )
 
     # ── 5d. Artist profile guard ────────────────────────────────────────
     try:
