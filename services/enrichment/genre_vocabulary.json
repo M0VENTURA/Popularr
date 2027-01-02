@@ -3489,6 +3489,7 @@
       "parent": "hip_hop",
       "specificity": 2,
       "aliases": [
+        "conscious",
         "conscious hip hop",
         "conscious rap",
         "political hip hop"
@@ -3766,6 +3767,7 @@
       "display": "Film Score",
       "specificity": 1,
       "aliases": [
+        "score",
         "original score",
         "film music"
       ],
@@ -5487,6 +5489,8 @@
       "laut.de",
       "plattentests.de",
       "remark",
+      "context",
+      "contest",
       "silence",
       "international",
       "singer",

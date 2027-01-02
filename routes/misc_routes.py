@@ -3310,13 +3310,17 @@ async def api_genre_playlist_resync_preview() -> Any:
 def api_genre_playlist_resync_preview_status() -> Any:
     """The background PREVIEW's progress row (never the apply's)."""
     try:
-        from services.scanning.scan_state import read_progress_file
+        from services.scanning.scan_state import read_progress_file_job_status
         from services.enrichment.genre_playlist_resync_service import (
             PREVIEW_PROGRESS_FILE,
             load_preview_snapshot,
         )
 
-        state = read_progress_file(PREVIEW_PROGRESS_FILE) or {}
+        # ⚠️ The JOB-REPORTED status, not the ScanState.status column: the
+        # preview is not a scan session, so the column stays "idle" and the
+        # ``status == "complete"`` check below could never be true — a finished
+        # preview returned no result, so Apply never became selectable.
+        state = read_progress_file_job_status(PREVIEW_PROGRESS_FILE) or {}
         if state.get("status") == "complete" and not state.get("resync_result"):
             snapshot = load_preview_snapshot()
             if snapshot is not None:
@@ -3394,10 +3398,11 @@ async def api_genre_playlist_resync_apply() -> Any:
 def api_genre_playlist_resync_status() -> Any:
     """The current resync progress row, for callers not watching scan progress."""
     try:
-        from services.scanning.scan_state import read_progress_file
+        from services.scanning.scan_state import read_progress_file_job_status
         from services.enrichment.genre_playlist_resync_service import SCAN_TYPE
 
-        state = read_progress_file(f"{SCAN_TYPE}_progress.json") or {}
+        # The job's own status ("complete"/"failed"), not the session column.
+        state = read_progress_file_job_status(f"{SCAN_TYPE}_progress.json") or {}
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
     if not state:
@@ -3447,10 +3452,12 @@ async def api_album_first_dry_run() -> Any:
 def api_album_first_dry_run_status() -> Any:
     """The dry run's progress row (report text included when complete)."""
     try:
-        from services.scanning.scan_state import read_progress_file
+        from services.scanning.scan_state import read_progress_file_job_status
         from services.enrichment.album_first_dry_run_service import PROGRESS_FILE
 
-        state = read_progress_file(PROGRESS_FILE) or {}
+        # The job's own status, not the ScanState column (this job is not a
+        # scan session — the column would read "idle" and "failed" never shows).
+        state = read_progress_file_job_status(PROGRESS_FILE) or {}
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
     if not state:

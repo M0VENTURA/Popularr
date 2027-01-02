@@ -1087,7 +1087,24 @@ def resync_genres(
             # ⭐ APPROVAL CLASS. A generic-Alternative/mood/stale-blend proposal
             # is never applied; a family change or wholesale rewrite is flagged
             # for review. Everything still carries its class in the report.
-            approval = classify_genre_change(existing, proposed_str)
+            #
+            # ⭐ THE FAMILY-TRANSITION SAFEGUARD gets its evidence here: the
+            # independent source groups that DIRECTLY name a genre of the new
+            # family, and whether the new genres are the track's own or the
+            # album-core fallback (``final_by_id`` is album-derived when the
+            # track's own evidence is empty).
+            try:
+                from services.enrichment.genre_approval import family_corroboration
+
+                _change_evidence = {
+                    "after_groups": family_corroboration(proposed_str, source_map),
+                    "album_inherited": not bool(source_map),
+                }
+            except Exception:
+                _change_evidence = None
+            approval = classify_genre_change(
+                existing, proposed_str, evidence=_change_evidence
+            )
             _apply = approval["class"] != AUTO_REJECT and not (
                 hold_review_required and approval["class"] == REVIEW_REQUIRED
             )

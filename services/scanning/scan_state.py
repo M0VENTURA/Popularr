@@ -92,6 +92,51 @@ def read_progress_file(path: str) -> dict[str, Any]:
         })
         return result
 
+def read_progress_file_job_status(path: str) -> dict[str, Any]:
+    """``read_progress_file`` with the JOB-REPORTED status restored.
+
+    ⚠️ ``read_progress_file`` puts the ``ScanState.status`` COLUMN into
+    ``status``. Only a scan SESSION writes that column (``scan_session_service``
+    projects running/idle/stopped on claim/release). Bare background jobs — the
+    genre/playlist resync PREVIEW and APPLY, the album-first dry run — are not
+    scan sessions: they report their own ``running``/``complete``/``failed`` in
+    ``extra_data["status"]`` (``write_progress_with_current_artist``) and the
+    column stays at its default ``idle``.
+
+    Reported: the Genre -> Playlist Resync preview finished, but Apply never
+    became selectable. The status route injects the preview snapshot only when
+    ``status == "complete"`` — which the column made permanently false — so the
+    response carried no result and the card cleared.
+    """
+    state = read_progress_file(path) or {}
+    if not state:
+        return {}
+    job_status = ""
+    try:
+        from sqlalchemy import text as _text
+
+        db_scan_type = _extract_scan_type(path)
+        with db_session() as session:
+            row = session.execute(
+                _text(
+                    "SELECT extra_data FROM scan_states "
+                    "WHERE scan_type = :scan_type"
+                ),
+                {"scan_type": db_scan_type},
+            ).first()
+        extra = row[0] if row is not None else None
+        if isinstance(extra, str):
+            import json as _json
+
+            extra = _json.loads(extra or "{}")
+        if isinstance(extra, dict):
+            job_status = str(extra.get("status") or "").strip()
+    except Exception:
+        job_status = ""
+    if job_status:
+        state["status"] = job_status
+    return state
+
 def read_progress_states(scan_types: list[str]) -> dict[str, dict[str, Any]]:
     """Read many scan-state rows in ONE query (progress service / SSE)."""
     wanted = list(dict.fromkeys(str(t) for t in scan_types if str(t)))

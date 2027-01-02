@@ -41,7 +41,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from services.enrichment import genre_audit  # noqa: E402
 from services.enrichment import genre_selection as gs  # noqa: E402
-from services.enrichment.genre_approval import classify_genre_change  # noqa: E402
+from services.enrichment.genre_approval import (  # noqa: E402
+    classify_genre_change,
+    family_corroboration,
+)
 from services.enrichment.genre_vocabulary import (  # noqa: E402
     get_vocabulary,
     normalize_token,
@@ -380,6 +383,7 @@ def build_record(r):
             prov[_src] = after
     live = str(r.get("is_live") or "0").lower() in ("1", "true", "yes", "t")
     return {
+        "id": (r.get("id") or r.get("track_id") or "").strip(),
         "artist": (r.get("artist") or "").strip(),
         "album_artist": (r.get("album_artist") or "").strip(),
         "album": (r.get("album") or "").strip(),
@@ -585,8 +589,18 @@ def _main(argv=None):
         default="",
         help="write one row per lost specific genre (child, parent, sources, core)",
     )
+    ap.add_argument(
+        "--tracks-csv",
+        default="",
+        help=(
+            "write one row per CHANGED track (before, after, approval class and "
+            "reasons, dominant family, corroborating groups) — the per-track V2 "
+            "comparison CSV"
+        ),
+    )
     args = ap.parse_args(argv)
     _reset_report_stats()
+    track_csv_rows: list[dict[str, Any]] = []
 
     raw = load_csv(args.csv) if args.csv else load_db()
     rows = [build_record(r) for r in raw]
@@ -888,9 +902,35 @@ def _main(argv=None):
                 _after = "; ".join(
                     sorted(vocab.genres[i].display for i in new if i in vocab.genres)
                 )
-                approval = classify_genre_change(_before, _after)["class"]
+                _corroborating = family_corroboration(_after, rec["prov"])
+                _approval_result = classify_genre_change(
+                    _before,
+                    _after,
+                    evidence={
+                        "after_groups": _corroborating,
+                        "album_inherited": not bool(own_core),
+                    },
+                )
+                approval = _approval_result["class"]
                 approval_counts[approval] += 1
                 approval_specificity[approval][_specificity_trend(cur, new)] += 1
+                if args.tracks_csv:
+                    track_csv_rows.append({
+                        "artist": rec["artist"],
+                        "album_artist": rec["album_artist"],
+                        "album": rec["album"],
+                        "title": rec["title"],
+                        "track_id": rec.get("id") or "",
+                        "before": _before,
+                        "after": _after,
+                        "approval": approval,
+                        "approval_reasons": ";".join(_approval_result["reasons"]),
+                        "family_before": cf,
+                        "family_after": nf,
+                        "family_changed": "1" if cf != nf else "",
+                        "album_inherited": "" if own_core else "1",
+                        "corroborating_groups": ";".join(sorted(_corroborating)),
+                    })
                 if cf and nf and cf != nf:
                     fe["before_genres"][_before] += 1
                     fe["after_genres"][_after] += 1
@@ -926,6 +966,26 @@ def _main(argv=None):
             consistent["new"].append(c1)
         if c_album is not None:
             consistent["album"].append(c_album)
+
+    if args.tracks_csv:
+        # ⭐ THE PER-TRACK V2 COMPARISON CSV (review recommendation): before ->
+        # after with the approval class + reasons, the dominant families, and
+        # the independent groups corroborating the NEW family — the data needed
+        # to audit which cross-family changes are justified.
+        try:
+            with open(args.tracks_csv, "w", newline="", encoding="utf-8") as _fh:
+                _fields = [
+                    "artist", "album_artist", "album", "title", "track_id",
+                    "before", "after", "approval", "approval_reasons",
+                    "family_before", "family_after", "family_changed",
+                    "album_inherited", "corroborating_groups",
+                ]
+                _writer = csv.DictWriter(_fh, fieldnames=_fields)
+                _writer.writeheader()
+                _writer.writerows(track_csv_rows)
+            print(f"tracks CSV written: {args.tracks_csv} ({len(track_csv_rows)} row(s))")
+        except Exception as _csv_exc:  # pragma: no cover - IO failure
+            print(f"could not write --tracks-csv: {_csv_exc}")
 
     avg = lambda xs: sum(xs) / len(xs) if xs else 0.0  # noqa: E731
     print("ALBUM-FIRST + v2 — READ-ONLY DRY RUN")

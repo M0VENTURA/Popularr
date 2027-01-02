@@ -61,11 +61,16 @@ def pad(count, *, below):
 def build(monkeypatch):
     """Run the REAL builder with a stubbed Navidrome, returning the written ids."""
 
-    def _run(rows, *, max_per_artist=0, max_tracks=0, min_stars=4):
+    def _run(rows, *, max_per_artist=0, max_tracks=0, min_stars=4, shuffle=False, week=""):
         import helpers.config_helpers as config_helpers
         from services.popularity.stages import finalise_stage as fs
 
         calls: dict[str, list[str]] = {}
+
+        # The ranking tests assert the RANKED order; the weekly rotation is a
+        # separate concern (TestTopTracksShuffleRotatesTheWholeList turns it on).
+        if shuffle:
+            monkeypatch.setattr(fs, "_rotation_week", lambda when=None: week)
 
         monkeypatch.setattr(
             fs, "_fetch_genre_playlist_rows", lambda min_stars, genres=None: rows
@@ -93,6 +98,7 @@ def build(monkeypatch):
                 "genre_playlists_max_tracks": max_tracks,
                 "genre_playlists_max_per_artist": max_per_artist,
                 "playlist_interleave_artists": False,
+                "weekly_shuffle_enabled": shuffle,
             }
         })
 
@@ -332,3 +338,43 @@ class TestTheRotationKeepsTheRanking:
         assert _genre_shuffle_band({"lastfm_listeners": 9_000_000}) != \
             _genre_shuffle_band({"lastfm_listeners": 900_000})
         assert _genre_shuffle_band({"lastfm_listeners": 0}) == 0.0
+
+
+class TestTopTracksShuffleRotatesTheWholeList:
+    """Reported: "Top tracks never seems to be shuffled, always the same order
+    of highest popularity first".
+
+    The builder's rotation was band-limited (reach rounded to one significant
+    figure), so the chart kept reading as the reach ranking. The rotation is now
+    a whole-list weekly shuffle: the same tracks, a new sequence each ISO week,
+    deterministic within a week.
+    """
+
+    @staticmethod
+    def _rows():
+        return [
+            _row("a", "A", "X", lastfm=9000),
+            _row("b", "B", "Y", lastfm=8000),
+            _row("c", "C", "Z", lastfm=7000),
+            _row("d", "D", "W", lastfm=6000),
+            *pad(4, below=6000),
+        ]
+
+    def test_the_written_order_is_shuffled_not_the_reach_ranking(self, build):
+        written = build(self._rows(), shuffle=True, week="2027-W01")
+        assert sorted(written) == ["a", "b", "c", "d"], "membership changed"
+        # Same week -> same order; a different week -> a new order.
+        assert build(self._rows(), shuffle=True, week="2027-W01") == written
+        assert build(self._rows(), shuffle=True, week="2027-W02") != written
+
+    def test_the_whole_list_moves_not_just_equal_reach_bands(self, build):
+        """9000/8000/7000/6000 are four different bands — all must be able to move."""
+        ordinal = ["a", "b", "c", "d"]
+        orders = {
+            tuple(build(self._rows(), shuffle=True, week=f"2027-W{w:02d}"))
+            for w in range(1, 9)
+        }
+        # At least one week's order is not the reach ranking.
+        assert any(list(o) != ordinal for o in orders), (
+            "the rotation never leaves the popularity order"
+        )

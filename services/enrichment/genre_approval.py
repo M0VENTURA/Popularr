@@ -153,10 +153,74 @@ def _drops_specific_to_ancestor(before_core: list[str], after_core: list[str]) -
     return False
 
 
-def classify_genre_change(before: Any, after: Any) -> dict[str, Any]:
+def family_corroboration(
+    after: Any,
+    provenance: dict[str, Any] | None,
+) -> set[str]:
+    """Independent source GROUPS that DIRECTLY name a genre of *after*'s family.
+
+    ⭐ THE FAMILY-TRANSITION SAFEGUARD'S EVIDENCE.
+
+    A dominant-family change (Metal -> Rock, Punk -> Rock) was previously held
+    for review unconditionally, with no way to tell a corroborated move from a
+    single provider's drift. This collects the voices behind the NEW family:
+
+    * only a provider value whose canonical genre lands in the same family as
+      the AFTER tokens counts — a vague "Rock" tag does not corroborate
+      "Progressive Rock" specifically, but it does corroborate the ROCK family;
+    * ``independent_source_groups`` collapses MusicBrainz + ListenBrainz into
+      ONE group (``metabrainz``), so a MetaBrainz pair is one voice, not two.
+    """
+    try:
+        from services.enrichment.genre_gates import independent_source_groups
+        from services.enrichment.genre_vocabulary import KIND_GENRE, get_vocabulary
+    except Exception:
+        return set()
+    after_core = _core(_tokens(after))
+    if not after_core or not provenance:
+        return set()
+    target_families = _families(after_core)
+    if not target_families:
+        return set()
+    try:
+        vocab = get_vocabulary()
+    except Exception:
+        return set()
+
+    groups: set[str] = set()
+    for source, values in (provenance or {}).items():
+        if isinstance(values, str):
+            values = [values]
+        for value in values or []:
+            try:
+                classification = vocab.classify(str(value))
+            except Exception:
+                continue
+            if classification.kind != KIND_GENRE or not classification.canonical:
+                continue
+            if _family([str(value)]) in target_families:
+                groups.update(independent_source_groups([source]))
+                break
+    return groups
+
+
+def classify_genre_change(
+    before: Any,
+    after: Any,
+    *,
+    evidence: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Classify a proposed ``before -> after`` genre change.
 
-    Returns ``{"class": <one of the four>, "reasons": [...]}``.
+    ``evidence`` is optional provenance about the change:
+
+    * ``after_groups`` — independent source groups that directly name a genre
+      of the AFTER family (see :func:`family_corroboration`);
+    * ``album_inherited`` — the new genres came from album-core / majority
+      inheritance rather than the track's own direct evidence.
+
+    With no ``evidence`` the behaviour is unchanged: every dominant-family
+    change is held for review.
     """
     before_tokens = _tokens(before)
     after_tokens = _tokens(after)
@@ -196,8 +260,30 @@ def classify_genre_change(before: Any, after: Any) -> dict[str, Any]:
     review_reasons: list[str] = []
     before_family = _family(before_core)
     after_family = _family(after_core)
-    if before_family and after_family and before_family != after_family:
-        review_reasons.append("dominant_family_change")
+    _family_changed = bool(
+        before_family and after_family and before_family != after_family
+    )
+    _corroborated_family_change = False
+    if _family_changed:
+        # ⭐ THE FAMILY-TRANSITION SAFEGUARD.
+        #
+        # A cross-family change is the riskiest shape (Sirenia: Gothic Metal ->
+        # Pop Rock; a Punk album pushed to Rock by one provider's "Hardcore").
+        # It stays REVIEW_REQUIRED unless the NEW family is named directly by
+        # two INDEPENDENT voices and nothing specific is lost. MetaBrainz counts
+        # as ONE voice (MusicBrainz + ListenBrainz), so a single provider —
+        # however many of its columns say it — never buys an automatic family
+        # change, and neither does album-core inheritance.
+        if evidence is None:
+            review_reasons.append("dominant_family_change")
+        elif bool(evidence.get("album_inherited")):
+            review_reasons.append("dominant_family_change")
+            review_reasons.append("family_change_album_inherited")
+        elif len(set(evidence.get("after_groups") or ())) < 2:
+            review_reasons.append("dominant_family_change")
+            review_reasons.append("family_change_uncorroborated")
+        else:
+            _corroborated_family_change = True
     if before_core and not after_core:
         review_reasons.append("removes_all_core_genres")
     changed = set(t.casefold() for t in before_tokens) ^ set(
@@ -211,6 +297,8 @@ def classify_genre_change(before: Any, after: Any) -> dict[str, Any]:
         return {"class": REVIEW_REQUIRED, "reasons": review_reasons}
 
     # ── Safe to apply ────────────────────────────────────────────────────
+    if _corroborated_family_change:
+        return {"class": HIGH_CONFIDENCE, "reasons": ["family_change_corroborated"]}
     if len(after_core) >= 2 and before_core:
         return {"class": HIGH_CONFIDENCE, "reasons": ["corroborated_refinement"]}
     return {"class": AUTO_APPLY, "reasons": ["minimal_change"]}

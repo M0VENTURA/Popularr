@@ -51,7 +51,12 @@ def test_distinct_styles_have_their_own_canonical_ids(vocab, value, expected):
 
 
 def test_ambiguous_bare_aliases_are_not_claimed(vocab):
-    for value in ("crossover", "minimal", "surf", "conscious", "theme", "score", "fusion"):
+    # ``conscious`` and ``score`` were removed from this list after the CSV
+    # review: in this collection "Conscious" is always Discogs's conscious
+    # hip-hop style (Eminem, Kneecap, Everlast, Ice Cube) and "Score" is always
+    # a film/game score (Brian Tyler, Epica, Danny Elfman) — see
+    # test_genre_vocabulary_unknown_mappings.py. The rest stay ambiguous.
+    for value in ("crossover", "minimal", "surf", "theme", "fusion"):
         assert vocab.classify(value).kind != KIND_GENRE, value
 
 

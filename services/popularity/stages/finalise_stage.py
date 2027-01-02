@@ -7458,17 +7458,20 @@ def _create_genre_top_track_playlists(
         # always reads in the same sequence looks stale even when nothing about
         # the music changed.
         #
-        # ⚠️ IT ROTATES WITHIN A POPULARITY BAND, NOT ACROSS THE WHOLE LIST. A
-        # whole-list shuffle would undo the reach ranking that was just computed
-        # — the pushed order would no longer be "most popular first", which is
-        # this playlist's contract. The band is the reach ROUNDED TO ONE
-        # SIGNIFICANT FIGURE, so only tracks of genuinely comparable popularity
-        # trade places; the top of the chart stays the top.
+        # ⚠️ WHOLE-LIST ROTATION, NOT BAND-LIMITED.
+        #
+        # The band-limited version (reach rounded to one significant figure)
+        # left the chart reading "highest popularity first" week after week —
+        # reported as "Top tracks never seems to be shuffled, it's always the
+        # same order of highest popularity first". The weekly rotation is the
+        # chart's shuffle: once per ISO week the same tracks come back in a new
+        # sequence (the seed is deterministic, so a rebuild inside the same week
+        # never churns the push). The reach ranking still decides WHICH tracks
+        # are in the list and their order before the rotation.
         winners = _weekly_shuffle(
             winners,
             playlist_key=playlist_name,
             scope="genre_top_tracks",
-            tier_key=_genre_shuffle_band,
         )
 
         _song_ids = [str(t.get("id") or "").strip() for t in winners if str(t.get("id") or "").strip()]

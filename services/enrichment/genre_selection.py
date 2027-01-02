@@ -3550,6 +3550,28 @@ def select_genres(
     if _qualified_non_root:
         ranked = [c for c in ranked if not c.root_only] or ranked
 
+    # ⭐⭐ WHEN EVERY CANDIDATE IS A METABRAINZ PAIR, THE POSITION-3 CONCESSION
+    # MUST NOT EMPTY THE SELECTION.
+    #
+    # ``metabrainz_pair`` marks a candidate kept by the single-source gate only
+    # through the MetaBrainz-pair concession (MusicBrainz + ListenBrainz, both
+    # at track level) — and that concession may only fill slot 3, in a NEW
+    # family. On a track whose metal evidence is MB+LB only (Discogs naming an
+    # unrelated genre), EVERY metal candidate is a pair: none could take slot 1,
+    # ``select_genres`` returned NOTHING, and the "never blank" fallback then
+    # kept ONE arbitrary best candidate — dropping the specific child of a
+    # keep_together pair (reported: Five Finger Death Punch "Lift Me Up" ->
+    # Alternative Metal with Nu Metal dropped; 64 nu_metal -> alternative_metal
+    # losses in the review's audit, the largest equal-vote pair).
+    #
+    # When the whole set is pairs there is no stronger candidate the concession
+    # is protecting the slots from, so the ordinary floors (and the
+    # keep_together relative-floor exemption) decide.
+    _pair_only_set = bool(ranked) and all(
+        c.metabrainz_pair and not (c.manual or c.rescued or c.composed)
+        for c in ranked
+    )
+
     selected: list[Candidate] = []
     for index, candidate in enumerate(ranked):
         if len(selected) >= settings.max_genres:
@@ -3614,7 +3636,7 @@ def select_genres(
         # third slot must not stop a properly corroborated candidate behind it
         # from trying — a ``break`` here would end the loop on its behalf.
         _pair_may_fill_third_slot = False
-        if candidate.metabrainz_pair:
+        if candidate.metabrainz_pair and not _pair_only_set:
             _pair_may_fill_third_slot = bool(
                 settings.position3_new_family
                 and position == 2
