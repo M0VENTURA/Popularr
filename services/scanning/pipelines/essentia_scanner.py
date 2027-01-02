@@ -419,6 +419,54 @@ def _read_essentia_genre_from_file(file_path: str) -> str | None:
     return genres.strip() if genres and genres.strip() else None
 
 
+_DRY_RUN_MARKER = "[DRY RUN] Would write:"
+
+
+def _parse_dry_run_output(
+    stdout: str,
+    *,
+    want_moods: bool = True,
+    want_genres: bool = True,
+) -> tuple[str | None, str | None]:
+    """Read ``(mood, genre)`` from the script's ``--dry-run`` stdout.
+
+    tag_music.py prints one line per file in dry-run mode::
+
+        [DRY RUN] Would write: Genres: Rock---Alternative Rock, Pop | Moods: Dark, Epic
+
+    The returned strings use the same shape as the file-tag readers ("a; b"
+    for moods, "Parent---Child; …" for genres) so the rest of the pipeline
+    does not care where the values came from. Moods are capped at 3 by the
+    script in dry-run mode.
+    """
+    mood_str: str | None = None
+    genre_str: str | None = None
+    for line in (stdout or "").splitlines():
+        idx = line.find(_DRY_RUN_MARKER)
+        if idx == -1:
+            continue
+        payload = line[idx + len(_DRY_RUN_MARKER):].strip()
+        for part in payload.split("|"):
+            part = part.strip()
+            if part.startswith("Genres:"):
+                value = part[len("Genres:"):].strip()
+                if value:
+                    genre_str = "; ".join(
+                        g.strip() for g in value.split(",") if g.strip()
+                    )
+            elif part.startswith("Moods:"):
+                value = part[len("Moods:"):].strip()
+                if value:
+                    mood_str = "; ".join(
+                        m.strip() for m in value.split(",") if m.strip()
+                    )
+    if not want_moods:
+        mood_str = None
+    if not want_genres:
+        genre_str = None
+    return mood_str, genre_str
+
+
 def _extract_child_genres(genre_str: str) -> list[str]:
     if not genre_str:
         return []
@@ -642,6 +690,7 @@ def run_essentia_mood_scan(
     resume_from_artist: str = "",
     cpu_nice: int = 10,
     inter_file_delay: float = 0.0,
+    write_file_tags: bool = True,
 ) -> dict[str, Any]:
     """Run Essentia-based mood/genre detection on tracks with a local file path.
 
@@ -711,14 +760,20 @@ def run_essentia_mood_scan(
         )
 
         _tag_cfg = get_tagging_config() or {}
-        if tag_genres and not library_field_write_enabled("genres"):
+        # The file-write gates below only apply when the scan writes into the
+        # audio files. In DB-only mode (write_file_tags=False) the script runs
+        # with --dry-run: it analyses and prints the findings, the file is
+        # never modified, so no tag-writing policy needs to allow anything.
+        if write_file_tags and tag_genres and not library_field_write_enabled("genres"):
             tag_genres = False
         if not tag_moods and not tag_genres:
             msg = (
-                "Essentia scan skipped — the requested tag fields are disabled "
-                "by metadata_update.update_on_files."
+                "Essentia scan skipped — both 'Tag Moods' and 'Tag Genres' are off "
+                "in the Essentia settings (essentia.tag_moods / essentia.tag_genres), "
+                "so the scan would compute nothing. Turn 'Tag Moods' on in "
+                "Config → Essentia and run the scan again."
             )
-            logger.info(msg)
+            logger.warning(msg)
             log_unified(f"Essentia Scan - {msg}")
             _write_progress(progress_file, {
                 "is_running": False, "scan_type": "essentia_mood_scan",
@@ -728,12 +783,12 @@ def run_essentia_mood_scan(
                     "skipped": "requested_fields_disabled",
                     "processed_artists": 0, "total_artists": 0,
                     "scanned_tracks": 0, "updated_tracks": 0, "synced_files": 0}
-        if not bool(_tag_cfg.get("write_tags_to_file", True)):
+        if write_file_tags and not bool(_tag_cfg.get("write_tags_to_file", True)):
             msg = (
                 "Essentia scan skipped — tagging.write_tags_to_file is off, "
                 "so library audio files must not be modified."
             )
-            logger.info(msg)
+            logger.warning(msg)
             log_unified(f"Essentia Scan - {msg}")
             _write_progress(progress_file, {
                 "is_running": False, "scan_type": "essentia_mood_scan",
@@ -742,12 +797,12 @@ def run_essentia_mood_scan(
             return {"stopped": False, "error": msg, "skipped": "file_writes_disabled",
                     "processed_artists": 0, "total_artists": 0,
                     "scanned_tracks": 0, "updated_tracks": 0, "synced_files": 0}
-        if not library_metadata_file_writes_enabled():
+        if write_file_tags and not library_metadata_file_writes_enabled():
             msg = (
                 "Essentia scan skipped — no metadata_update.update_on_files field "
                 "is enabled, so library audio files must not be modified."
             )
-            logger.info(msg)
+            logger.warning(msg)
             log_unified(f"Essentia Scan - {msg}")
             _write_progress(progress_file, {
                 "is_running": False, "scan_type": "essentia_mood_scan",
@@ -797,6 +852,11 @@ def run_essentia_mood_scan(
     base_cmd: list[str] = _nice_prefix + [
         python_exec, script_path, "--auto", "--single-file", "--overwrite", "--quiet",
     ]
+    if not write_file_tags:
+        # DB-only mode: analyse but do not write tags. The script prints
+        # "[DRY RUN] Would write: Genres: … | Moods: …" to stdout, which
+        # _parse_dry_run_output() reads instead of the file's tags.
+        base_cmd.append("--dry-run")
     if tag_moods:
         base_cmd += ["--mood-threshold", str(mood_threshold_pct)]
     else:
@@ -926,6 +986,15 @@ def run_essentia_mood_scan(
     _album_scan_count: int = 0
     total_tracks = len(rows)
 
+    if total_tracks == 0:
+        logger.warning(
+            "Essentia scan: no tracks matched — nothing to analyse",
+            force=force,
+            artist_filter=artist_filter,
+            album_filter=album_filter,
+            track_id_filter=track_id_filter,
+        )
+
     log_unified(
         f"Essentia Scan - Starting Essentia Scan"
         f" ({total_tracks} track(s) across {total_artists} artist(s))"
@@ -961,16 +1030,17 @@ def run_essentia_mood_scan(
                 conn.rollback()
             except Exception:
                 pass
-        for _tid, _upd in _pending_updates:
-            try:
-                if sync_track_tags_to_file(str(_tid)):
-                    synced_files += 1
-            except Exception as sync_exc:
-                logger.debug(
-                    "Failed to sync tags for track",
-                    track_id=_tid,
-                    error=str(sync_exc),
-                )
+        if write_file_tags:
+            for _tid, _upd in _pending_updates:
+                try:
+                    if sync_track_tags_to_file(str(_tid)):
+                        synced_files += 1
+                except Exception as sync_exc:
+                    logger.debug(
+                        "Failed to sync tags for track",
+                        track_id=_tid,
+                        error=str(sync_exc),
+                    )
         _pending_updates.clear()
 
     for row in rows:
@@ -1078,7 +1148,7 @@ def run_essentia_mood_scan(
         # it works for every ``genre_format`` (``raw`` and ``child_only`` carry
         # no separator to key off).
         _pre_essentia_children: set[str] = set()
-        if tag_genres:
+        if tag_genres and write_file_tags:
             try:
                 _pre_essentia_children = {
                     g.lower() for g in _extract_child_genres(
@@ -1136,10 +1206,19 @@ def run_essentia_mood_scan(
                     continue
 
             # ------------------------------------------------------------------
-            # Read tags from file after Essentia ran
+            # Read results: from the file's tags (normal mode) or from the
+            # script's --dry-run stdout (DB-only mode — the file was never
+            # modified, so there is nothing to read back from it).
             # ------------------------------------------------------------------
-            mood_str = _read_essentia_mood_from_file(file_path) if tag_moods else None
-            genre_str = _read_essentia_genre_from_file(file_path) if tag_genres else None
+            if write_file_tags:
+                mood_str = _read_essentia_mood_from_file(file_path) if tag_moods else None
+                genre_str = _read_essentia_genre_from_file(file_path) if tag_genres else None
+            else:
+                mood_str, genre_str = _parse_dry_run_output(
+                    result.stdout or "",
+                    want_moods=tag_moods,
+                    want_genres=tag_genres,
+                )
 
             if not mood_str and not genre_str:
                 logger.debug(

@@ -473,7 +473,20 @@
     const activeState = document.getElementById('scannerActiveState');
     const stateLabel = document.getElementById('scannerState');
 
-    if (idleState) idleState.classList.toggle('d-none', !!running);
+    // ⭐ AN ESSENTIA SCAN HAS ITS OWN LEASE (lock_key="essentia"), so it can
+    // run alongside a popularity/full scan. Keep its button usable while
+    // another scan runs; hide only what that scan actually blocks.
+    const essentiaRunning = realScans.some(
+      (s) => String(s.scan_type || '') === 'essentia_mood_scan'
+    );
+    const startBtn = document.getElementById('scannerStartBtn');
+    const essentiaBtn = document.getElementById('dashboardEssentiaBtn');
+    if (startBtn) startBtn.classList.toggle('d-none', !!running);
+    if (essentiaBtn) essentiaBtn.classList.toggle('d-none', essentiaRunning);
+    if (idleState) {
+      // The row stays visible whenever it still holds a usable action.
+      idleState.classList.toggle('d-none', !!running && essentiaRunning);
+    }
     // ⭐ The progress block stays visible for an IMPORT too — otherwise the
     // import's progress would disappear along with the button, and the card
     // would claim "Idle" while a scan of the library was still running.
@@ -611,37 +624,6 @@
       global.toast.error('Error: ' + error.message);
       button.disabled = false;
       button.innerHTML = original;
-    }
-  }
-
-  /**
-   * Start the dedicated Essentia scan from the dashboard.
-   *
-   * /api/essentia/run without `force` loops through the tracks that have no
-   * mood or no essentia data yet — the same endpoint the scan sheet's
-   * Essentia type posts to.
-   */
-  async function runDashboardEssentiaScan() {
-    const button = document.getElementById('dashboardEssentiaBtn');
-    const original = button ? button.innerHTML : '';
-    if (button) {
-      button.disabled = true;
-      button.innerHTML = '<i class="bi bi-hourglass-split me-1" aria-hidden="true"></i>Starting…';
-    }
-    try {
-      const data = await global.api.postJson('/api/essentia/run', {});
-      if (!data || data.success !== true) {
-        throw new Error((data && data.error) || 'Could not start the Essentia scan');
-      }
-      global.toast.success('Essentia scan started');
-      updateActiveScans();
-    } catch (error) {
-      global.toast.error('Error: ' + error.message);
-    } finally {
-      if (button) {
-        button.disabled = false;
-        button.innerHTML = original;
-      }
     }
   }
 
@@ -1546,7 +1528,6 @@
   // exporting it, because `dashboard.html`'s `onclick` would then fail at
   // CLICK time with a bare ReferenceError instead of at load time.
   global.stopAllScans = stopAllScans;
-  global.runDashboardEssentiaScan = runDashboardEssentiaScan;
   // Per-scan stop, delegated from the panel: the buttons are regenerated on
   // every poll, so binding per button would leak a listener each tick.
   global.stopSingleScan = stopSingleScan;

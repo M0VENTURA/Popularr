@@ -476,6 +476,7 @@
             <small class="form-text text-muted d-block mt-2">Shared application key. Personalized recommendations still use each user's Last.fm username above.</small>
             {{ render_config_field(schema_lastfm.lastfm_daily[0]) }}
             <small class="form-text text-muted">Hard ceiling on Last.fm calls per day, shared by every worker. Once reached, no further calls are made until midnight and stored counts are kept. <strong>0 = unlimited</strong> (not recommended on a metered plan).</small>
+            {% for field in schema_lastfm.lastfm_advanced %}{{ render_config_field(field) }}{% endfor %}
           </div>
         </div>
 
@@ -1327,19 +1328,6 @@
     </div>
   </div>
 
-  <!-- Last.fm Advanced Settings Section (moved from Integrations) -->
-  <div class="card shadow-sm mb-3" id="lastfm-advanced">
-    <div class="card-header bg-secondary bg-opacity-10 border-bottom">
-      <h5 class="mb-0"><i class="bi bi-database-fill-gear"></i> Last.fm Advanced</h5>
-      <small class="text-muted">Fine-tune Last.fm API interaction behaviour</small>
-    </div>
-    <div class="card-body">
-      <div class="row g-3">
-        {% for field in schema_lastfm.lastfm_advanced %}{{ render_config_field(field) }}{% endfor %}
-      </div>
-    </div>
-  </div>
-
         </div><!-- /tab-matching -->
 
         <!-- ===== TAB 5: ANALYTICS & SCORING ===== -->
@@ -1494,6 +1482,16 @@
             <div id="rating_v2_output" class="small mt-2"></div>
           </div>
 
+          {# ── Advanced thresholds (collapsed by default) ─────────────────── #}
+          <div class="col-12 mt-2">
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="ratingV2AdvancedToggle"
+                    aria-expanded="false" aria-controls="ratingV2Advanced">
+              <i class="bi bi-chevron-down me-1" aria-hidden="true"></i>
+              Show advanced threshold settings
+            </button>
+          </div>
+
+          <div id="ratingV2Advanced" class="d-none">
           {# ── 2. Popularity input ────────────────────────────────────────── #}
           <hr class="my-3">
           <h6 class="mb-1">2 · Popularity Input</h6>
@@ -1660,6 +1658,8 @@
           <div class="row g-3">
             {% for field in schema_rating_v2.essential %}{{ render_config_field(field) }}{% endfor %}
           </div>
+
+          </div>{# /#ratingV2Advanced — reopened by #ratingV2AdvancedToggle #}
 
           {# ── 13. Apply settings (collapsed) ─────────────────────────────── #}
           <hr class="my-3">
@@ -2482,6 +2482,13 @@
       <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_mood_enabled">
         <div class="thresholds-grid">
           {% for field in schema_playlists.mood %}{{ render_config_field(field) }}{% endfor %}
+        </div>
+      </div>
+
+      {{ render_config_field(schema_playlists.essentia_master[0]) }}
+      <div class="setting-subgroup mb-2" data-playlists-depends-on="playlists_essentia_enabled">
+        <div class="thresholds-grid">
+          {% for field in schema_playlists.essentia %}{{ render_config_field(field) }}{% endfor %}
         </div>
       </div>
 

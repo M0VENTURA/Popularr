@@ -2108,6 +2108,46 @@ def get_playlists_config() -> dict[str, Any]:
             1, int(p.get("mood_playlists_min_tracks", 40) or 40)
         ),
         "mood_playlists_max_tracks": max(0, _mood_max_tracks),
+        "mood_playlists_scope": (
+            "genre"
+            if str(p.get("mood_playlists_scope") or "system").strip().lower() == "genre"
+            else "system"
+        ),
+        "essentia_playlists_enabled": bool(p.get("essentia_playlists_enabled", False)),
+        "essentia_playlists_min_stars": max(
+            0,
+            min(
+                5,
+                int(
+                    p.get("essentia_playlists_min_stars")
+                    if p.get("essentia_playlists_min_stars") not in (None, "")
+                    else 4
+                ),
+            ),
+        ),
+        "essentia_playlists_scope": (
+            "genre"
+            if str(p.get("essentia_playlists_scope") or "system").strip().lower() == "genre"
+            else "system"
+        ),
+        "essentia_tempo_playlists_enabled": bool(
+            p.get("essentia_tempo_playlists_enabled", False)
+        ),
+        "essentia_mood_pair_playlists_enabled": bool(
+            p.get("essentia_mood_pair_playlists_enabled", False)
+        ),
+        "essentia_dynamics_playlists_enabled": bool(
+            p.get("essentia_dynamics_playlists_enabled", False)
+        ),
+        "essentia_harmonic_playlist_enabled": bool(
+            p.get("essentia_harmonic_playlist_enabled", False)
+        ),
+        "essentia_playlists_min_tracks": max(
+            1, int(p.get("essentia_playlists_min_tracks", 15) or 15)
+        ),
+        "essentia_playlists_max_tracks": max(
+            0, int(p.get("essentia_playlists_max_tracks", 150) or 150)
+        ),
         "exclude_christmas_from_playlists": bool(
             p.get("exclude_christmas_from_playlists", True)
         ),
@@ -2836,29 +2876,19 @@ def get_lastfm_config() -> dict[str, Any]:
         Dict containing Last.fm API settings and cache configuration.
 
     Default Values:
-        - min_artist_plays: 20
-        - min_similarity_score: 0.46
-        - max_similar_per_artist: 5
-        - max_albums_per_artist: 5
-        - recent_months: 3
-        - cache_ttl_hours: 24
         - max_retries: 3
-        - retry_backoff: 1.5
-        - rate_limit_delay: 0.5
+        - daily_call_limit: 50000
+
+    NOTE: min_artist_plays, min_similarity_score, max_similar_per_artist,
+    max_albums_per_artist, recent_months, cache_ttl_hours, retry_backoff and
+    rate_limit_delay used to be returned here. Nothing read them (the config
+    page controls were removed), so the dead keys were dropped.
     """
     cfg = get_config()
     lastfm_config = cfg.get("lastfm", {})
 
     return {
-        "min_artist_plays": int(lastfm_config.get("min_artist_plays", 20)),
-        "min_similarity_score": float(lastfm_config.get("min_similarity_score", 0.46)),
-        "max_similar_per_artist": int(lastfm_config.get("max_similar_per_artist", 5)),
-        "max_albums_per_artist": int(lastfm_config.get("max_albums_per_artist", 5)),
-        "recent_months": int(lastfm_config.get("recent_months", 3)),
-        "cache_ttl_hours": int(lastfm_config.get("cache_ttl_hours", 24)),
         "max_retries": int(lastfm_config.get("max_retries", 3)),
-        "retry_backoff": float(lastfm_config.get("retry_backoff", 1.5)),
-        "rate_limit_delay": float(lastfm_config.get("rate_limit_delay", 0.5)),
         # ⚠️ THE DAILY CALL CEILING. Last.fm is moving to metered access; this is
         # the number that stops a rescan spending an unbounded amount. ``0``
         # disables the ceiling. Enforced in
@@ -3133,6 +3163,7 @@ def get_essentia_config() -> dict[str, Any]:
         "per_file_timeout": int(e.get("per_file_timeout", 300)),
         "json_output_dir": str(e.get("json_output_dir", "") or ""),
         "tag_moods": bool(e.get("tag_moods", True)),
+        "write_file_tags": bool(e.get("write_file_tags", True)),
         "parse_json_features": bool(e.get("parse_json_features", True)),
         "delete_json_after_import": bool(e.get("delete_json_after_import", True)),
         "tag_genres": bool(e.get("tag_genres", False)),
@@ -3159,7 +3190,6 @@ def get_downloads_config() -> dict[str, Any]:
     d = cfg.get("downloads", {})
     return {
         "folder": str(d.get("folder", "") or ""),
-        "external_export_path": str(d.get("external_export_path", "") or ""),
         "file_name_format": str(
             d.get("file_name_format",
                   "{album_artist}/{year} - {album}/{track_number}. {artist} - {title}")

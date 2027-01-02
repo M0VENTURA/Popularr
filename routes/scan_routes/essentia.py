@@ -107,13 +107,13 @@ async def scan_essentia_mood():
             outcome = "completed"
             with bind_scan_session(session_id):
                 try:
-                    run_essentia_pipeline(
+                    outcome = run_essentia_pipeline(
                         progress_file=progress_file,
                         force=force_scan,
                         artist_filter=artist_filter,
                         album_filter=album_filter,
                         track_id_filter=track_id_filter,
-                    )
+                    ) or outcome
                 except Exception:
                     outcome = "failed"
                     raise

@@ -254,6 +254,22 @@
       if (running.length === 0) return true;
     }
 
+    // An Essentia scan has its own lease (lock_key="essentia") and can run
+    // alongside a popularity/full scan. Starting Essentia conflicts only with
+    // another Essentia run; a running Essentia scan does not block anything
+    // else. Excluding it here also keeps requestStopAll from stopping it.
+    if (opts.scanType === 'essentia') {
+      running = running.filter(
+        (scan) => String(scan.scan_type || '') === 'essentia_mood_scan'
+      );
+      if (running.length === 0) return true;
+    } else {
+      running = running.filter(
+        (scan) => String(scan.scan_type || '') !== 'essentia_mood_scan'
+      );
+      if (running.length === 0) return true;
+    }
+
     const items = running.map(describe);
     const accepted = await askToCancel(items);
     if (!accepted) return false;

@@ -418,3 +418,45 @@ class TestProgressWritesAreThrottled:
         assert json.loads(Path(pf).read_text(encoding="utf-8"))["n"] == 3, (
             "a final payload must always be written"
         )
+
+
+# ---------------------------------------------------------------------------
+# DB-only mode: --dry-run stdout parsing (no file writes)
+# ---------------------------------------------------------------------------
+
+class TestDryRunOutputParsing:
+    def test_parses_genres_and_moods(self) -> None:
+        out = (
+            "Processing file.flac\n"
+            "     [DRY RUN] Would write: Genres: Rock---Alternative Rock, Pop"
+            " | Moods: Dark, Epic\n"
+            "done\n"
+        )
+        mood, genre = es._parse_dry_run_output(out)
+
+        assert mood == "Dark; Epic"
+        assert genre == "Rock---Alternative Rock; Pop"
+        assert es._extract_child_genres(genre) == ["Alternative Rock", "Pop"]
+
+    def test_no_findings_return_none(self) -> None:
+        mood, genre = es._parse_dry_run_output("     [DRY RUN] Would write: \n")
+        assert mood is None and genre is None
+
+    def test_unrelated_output_returns_none(self) -> None:
+        mood, genre = es._parse_dry_run_output("warning: something else\n")
+        assert mood is None and genre is None
+
+    def test_want_flags_gate_each_value(self) -> None:
+        out = "[DRY RUN] Would write: Genres: Rock---Pop | Moods: Dark"
+        assert es._parse_dry_run_output(out, want_moods=False) == (None, "Rock---Pop")
+        assert es._parse_dry_run_output(out, want_genres=False) == ("Dark", None)
+
+    def test_db_only_mode_wires_dry_run_and_skips_file_sync(self) -> None:
+        source = SCANNER.read_text(encoding="utf-8")
+        assert '"--dry-run"' in source, "the dry-run flag must be passed to the script"
+        assert "write_file_tags" in source, "the DB-only switch must exist"
+        # The file-write gates must be conditional on writing to files.
+        assert re.search(
+            r"if write_file_tags and not bool\(_tag_cfg\.get\(\"write_tags_to_file\"", source
+        )
+        assert "if write_file_tags:\n            for _tid, _upd in _pending_updates:" in source

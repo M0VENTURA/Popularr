@@ -36,7 +36,11 @@ _SPECS: tuple[ScanTypeSpec, ...] = (
     ScanTypeSpec("genre_scan", "Genre Scan", "popularity", True, True),
     ScanTypeSpec("singles_scan", "Singles Scan", "singles", True, True),
     ScanTypeSpec("finalise_scan", "Finalise Scan", "popularity", True, True),
-    ScanTypeSpec("essentia_mood_scan", "Essentia Mood Scan", "essentia_mood", True, False),
+    # ⭐ Essentia has its OWN lease (lock_key="essentia"), so it can run
+    # alongside a popularity/full scan — it touches only the Essentia columns
+    # and never the MusicBrainz budget. Same separate-lease pattern as
+    # navidrome_scan. Two Essentia runs still exclude each other.
+    ScanTypeSpec("essentia_mood_scan", "Essentia Mood Scan", "essentia_mood", True, False, lock_key="essentia"),
     ScanTypeSpec("combined_scan", "Combined Scan", "combined", True, False),
     ScanTypeSpec("missing_releases_scan", "Missing Releases", "missing_releases", True, False),
     ScanTypeSpec("mp3_import", "MP3 Import", "mp3_import", True, False),

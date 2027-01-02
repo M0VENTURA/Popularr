@@ -536,6 +536,84 @@ _PLAYLIST_FIELDS = _PLAYLIST_FIELDS + (
         min=10, max=5000, step=1, group="mood",
         help="Default: <strong>150</strong>",
     ),
+    ConfigField(
+        key="mood_playlists_scope", id="playlists_mood_scope",
+        label="Playlist Scope", kind="select", default="system",
+        group="mood",
+        options=(
+            ("system", "System-wide — one {mood} - Mix for the whole library"),
+            ("genre", "Genre-wide — one per main genre (e.g. Rock - Dark Mix)"),
+        ),
+        help="Genre-wide builds one mood playlist per main genre (subgenres fold "
+             "into their family) instead of a single library-wide mix.",
+    ),
+    # ── Essentia audio-feature playlists ─────────────────────────────────
+    ConfigField(
+        key="essentia_playlists_enabled", id="playlists_essentia_enabled",
+        label="Essentia Audio-Feature Playlists", kind="bool", default=False,
+        group="essentia_master", layout="setting",
+        help="Tempo/dance bands, loudness dynamics, harmonic key and mood-pair "
+             "mixes built from the Essentia audio features (bpm, danceability, "
+             "loudness_lufs, musical_key, mood). Requires an Essentia scan.",
+    ),
+    ConfigField(
+        key="essentia_playlists_min_stars", id="playlists_essentia_min_stars",
+        label="Minimum Stars", kind="number", default=4,
+        min=0, max=5, step=1, group="essentia",
+        help="A track must reach this rating to enter any Essentia playlist. "
+             "<strong>0</strong> disables the floor. Default: <strong>4</strong>",
+    ),
+    ConfigField(
+        key="essentia_playlists_scope", id="playlists_essentia_scope",
+        label="Playlist Scope", kind="select", default="system",
+        group="essentia",
+        options=(
+            ("system", "System-wide — one playlist per band / mood pair"),
+            ("genre", "Genre-wide — one per main genre (e.g. Rock - Peak Hour)"),
+        ),
+        help="Genre-wide builds each playlist per main genre (subgenres fold "
+             "into their family) instead of one library-wide list.",
+    ),
+    ConfigField(
+        key="essentia_tempo_playlists_enabled", id="playlists_essentia_tempo_enabled",
+        label="Tempo &amp; Dance Bands", kind="bool", default=False,
+        group="essentia",
+        help="Cool Down (bpm &lt; 95), Warm Up (bpm 95–120), Peak Hour "
+             "(bpm &ge; 120 and danceability &ge; 0.6).",
+    ),
+    ConfigField(
+        key="essentia_dynamics_playlists_enabled", id="playlists_essentia_dynamics_enabled",
+        label="Loudness / Dynamics", kind="bool", default=False,
+        group="essentia",
+        help="Quiet Wind-down (loudness_lufs &lt; -16) and Loud &amp; Raw "
+             "(loudness_lufs &gt; -8).",
+    ),
+    ConfigField(
+        key="essentia_harmonic_playlist_enabled", id="playlists_essentia_harmonic_enabled",
+        label="Harmonic (Key) Mix", kind="bool", default=False,
+        group="essentia",
+        help="Tracks with a detected musical key.",
+    ),
+    ConfigField(
+        key="essentia_mood_pair_playlists_enabled", id="playlists_essentia_mood_pairs_enabled",
+        label="Mood Pair Mixes", kind="bool", default=False,
+        group="essentia",
+        help="Playlists named after two moods a track carries together "
+             "(e.g. <code>Dark &amp; Epic - Mix</code>) when the pair reaches "
+             "the minimum track count.",
+    ),
+    ConfigField(
+        key="essentia_playlists_min_tracks", id="playlists_essentia_min_tracks",
+        label="Min Tracks", kind="number", default=15,
+        min=5, max=1000, step=1, group="essentia",
+        help="A band / pair needs this many tracks to become a playlist. Default: <strong>15</strong>",
+    ),
+    ConfigField(
+        key="essentia_playlists_max_tracks", id="playlists_essentia_max_tracks",
+        label="Max Tracks", kind="number", default=150,
+        min=10, max=5000, step=1, group="essentia",
+        help="Default: <strong>150</strong>",
+    ),
     # ── Covers ───────────────────────────────────────────────────────────
     ConfigField(
         key="covers_playlist_enabled", id="playlists_covers_enabled",
@@ -677,57 +755,6 @@ _SINGLE_DETECTION_FIELDS: tuple[ConfigField, ...] = (
              "share the higher tier, preventing single-scrobble boundary splits. "
              "Default: <strong>0.5</strong>",
     ),
-    ConfigField(
-        key="artist_top_percentile", id="sd_artist_pct",
-        label="Artist Top %", kind="number", default=0.10,
-        min=0.01, max=1, step=0.01, group="sd_standout", section="single_detection",
-        layout="row",
-        help="Fraction of the artist's catalogue considered \"top\" for popularity "
-             "marking. Tracks here earn 5★ without a single-detection source. "
-             "Default: <strong>0.10</strong>",
-    ),
-    ConfigField(
-        key="artist_top_percentile_large", id="sd_artist_pct_large",
-        label="Large-Catalogue Top %", kind="number", default=0.25,
-        min=0.01, max=1, step=0.01, group="sd_standout", section="single_detection",
-        layout="row",
-        help="Top band for artists with MORE than the Large-Catalogue Threshold of scored "
-             "tracks. Default: <strong>0.25</strong>",
-    ),
-    ConfigField(
-        key="artist_catalog_large_threshold", id="sd_artist_pct_large_threshold",
-        label="Large-Catalogue Threshold", kind="number", default=30,
-        min=2, max=1000, step=1, group="sd_standout", section="single_detection",
-        layout="row",
-        help="Artists with MORE than this many scored tracks use the Large-Catalogue Top %; "
-             "artists at or below it use the Artist Top %. Default: <strong>30</strong>",
-    ),
-    ConfigField(
-        key="artist_medium_bump_percentile", id="sd_artist_medium_pct",
-        label="Medium-Bump Top %", kind="number", default=0.20,
-        min=0.01, max=1, step=0.01, group="sd_standout", section="single_detection",
-        layout="row",
-        help="Widened marking band (default <strong>0.20</strong>): a track here with a "
-             "MEDIUM-confidence single source is bumped to HIGH → 5★. Popularity alone "
-             "below the top band never marks.",
-    ),
-    ConfigField(
-        key="artist_top_percentile_force_5_star", id="sd_force_5star_pct",
-        label="Force 5★ Top % (raw listens)", kind="number", default=0.03,
-        min=0, max=1, step=0.01, group="sd_standout", section="single_detection",
-        layout="row",
-        help="Failsafe vs within-album normalization: a track in the artist's absolute "
-             "top-% by raw Last.fm listeners is forced to 5★, bypassing album_z gating. "
-             "Default: <strong>0.03</strong> (top 3%). <code>0</code> disables.",
-    ),
-    ConfigField(
-        key="artist_top_percentile_force_4_star", id="sd_force_4star_pct",
-        label="Force 4★ Top % (raw listens)", kind="number", default=0.10,
-        min=0, max=1, step=0.01, group="sd_standout", section="single_detection",
-        layout="row",
-        help="A track in the artist's absolute top-% by raw listeners is forced to at "
-             "least 4★. Default: <strong>0.10</strong> (top 10%). <code>0</code> disables.",
-    ),
 )
 
 
@@ -736,64 +763,6 @@ _SINGLE_DETECTION_FIELDS: tuple[ConfigField, ...] = (
 #: restructuring.
 _SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
     # ── 3 · Score adjustments ────────────────────────────────────────────
-    ConfigField(
-        key="single_boost", id="single_boost", label="Single Boost Multiplier",
-        kind="number", default=1.15, min=1.0, max=2.0, step=0.01,
-        group="score_adjustments", section="single_detection", layout="row",
-        help="Score multiplier applied to confirmed singles. Default: <strong>1.15</strong>",
-    ),
-    ConfigField(
-        key="metadata_score_floor", id="metadata_score_floor",
-        label="Metadata Score Floor", kind="number", default=5.0,
-        min=0, max=20, step=0.5, group="score_adjustments",
-        section="single_detection", layout="row",
-        help="Minimum score for tracks with a confirmed MusicBrainz ID. "
-             "Default: <strong>5.0</strong>",
-    ),
-    ConfigField(
-        key="live_weight_penalty", id="live_weight_penalty",
-        label="Live Weight Penalty", kind="number", default=0.5,
-        min=0, max=1, step=0.05, group="score_adjustments",
-        section="single_detection", layout="row",
-        help="Fraction applied to the Last.fm weight for live tracks. Default: "
-             "<strong>0.5</strong> (50% reduction)",
-    ),
-    ConfigField(
-        key="instrumental_weight_penalty", id="instrumental_weight_penalty",
-        label="Instrumental Weight Penalty", kind="number", default=0.8,
-        min=0, max=1, step=0.05, group="score_adjustments",
-        section="single_detection", layout="row",
-        help="Fraction applied to the Last.fm weight for instrumental versions — "
-             "suppresses their z-score so a massive instrumental doesn't bury the vocal "
-             "tracks. Default: <strong>0.8</strong> (20% reduction)",
-    ),
-    ConfigField(
-        key="live_4star_requires_single", id="live_4star_requires_single",
-        label="Live 4★ Requires Single", kind="bool", default=True,
-        group="score_adjustments", section="single_detection", layout="row-switch",
-        help="Live / acoustic / unplugged / demo tracks may only reach <strong>4★</strong> "
-             "when they are marked as a single (high/medium confidence). A non-single live "
-             "track is capped at <strong>3★</strong>. Turn OFF to let live tracks reach 4★ "
-             "on album popularity alone. Default: <strong>ON</strong>",
-    ),
-    ConfigField(
-        key="single_organic_floor_score", id="single_organic_floor_score",
-        label="Organic Floor Score", kind="number", default=45.0,
-        min=0, max=100, step=0.5, group="score_adjustments",
-        section="single_detection", layout="row",
-        help="Minimum popularity score a confirmed single needs before it can earn 5★ / "
-             "the 4★ Single Floor (a metadata-tagged single with almost no audience must "
-             "not leapfrog popular album tracks). Default: <strong>45.0</strong>",
-    ),
-    ConfigField(
-        key="single_organic_floor_listeners", id="single_organic_floor_listeners",
-        label="Organic Floor Listeners", kind="number", default=1000,
-        min=0, step=50, group="score_adjustments",
-        section="single_detection", layout="row",
-        help="Last.fm listener alternative to the organic floor score — a confirmed "
-             "single at or above this many listeners also qualifies. "
-             "Default: <strong>1000</strong>",
-    ),
     # ⚠️ STAR RESYNC SWITCHES REMOVED FROM THE PAGE — Rating V2 is the only
     # rating path, and its write behaviour is configured under
     # ``rating_v2.apply`` (§13). ``single_detection.star_resync.*`` keys are
@@ -801,262 +770,12 @@ _SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
     # valid config; declaring them here only to render dead switches invited
     # people to toggle something no rating path consults first.
     # ── Compilation absolute ladder ──────────────────────────────────────
-    ConfigField(
-        key="compilation_ladder.enabled", id="compilation_ladder_enabled",
-        label="Enable Absolute Ladder", kind="bool", default=False,
-        group="compilation_ladder", section="single_detection", layout="row-switch",
-        help="Default: <strong>Disabled</strong>",
-    ),
-    ConfigField(
-        key="compilation_ladder.catalogue_is_cap_only",
-        id="compilation_ladder_catalogue_is_cap_only",
-        label="Catalogue Can Only Cap", kind="bool", default=True,
-        group="compilation_ladder", section="single_detection", layout="row-switch",
-        help="Default: <strong>On</strong>",
-    ),
-    ConfigField(
-        key="compilation_ladder.five_star_listeners",
-        id="compilation_ladder_five_star_listeners",
-        label="5★ Min Listeners", kind="number", default=900000,
-        min=0, step=1000, group="compilation_ladder",
-        section="single_detection", layout="row",
-        help="Default: <strong>900000</strong>",
-    ),
-    ConfigField(
-        key="compilation_ladder.four_star_listeners",
-        id="compilation_ladder_four_star_listeners",
-        label="4★ Min Listeners", kind="number", default=120000,
-        min=0, step=1000, group="compilation_ladder",
-        section="single_detection", layout="row",
-        help="Default: <strong>120000</strong>",
-    ),
-    ConfigField(
-        key="compilation_ladder.three_star_listeners",
-        id="compilation_ladder_three_star_listeners",
-        label="3★ Min Listeners", kind="number", default=15000,
-        min=0, step=1000, group="compilation_ladder",
-        section="single_detection", layout="row",
-        help="Default: <strong>15000</strong>",
-    ),
-    ConfigField(
-        key="compilation_ladder.two_star_listeners",
-        id="compilation_ladder_two_star_listeners",
-        label="2★ Min Listeners", kind="number", default=2000,
-        min=0, step=100, group="compilation_ladder",
-        section="single_detection", layout="row",
-        help="Default: <strong>2000</strong>",
-    ),
     # ── Album star curve ─────────────────────────────────────────────────
-    ConfigField(
-        key="album_star_curve.enabled", id="album_star_curve_enabled",
-        label="Enable Album Curve", kind="bool", default=False,
-        group="album_star_curve", section="single_detection", layout="row-switch",
-        help="Default: <strong>Disabled</strong>",
-    ),
-    ConfigField(
-        key="album_star_curve.curve_5star_percentile",
-        id="album_star_curve_curve_5star_percentile",
-        label="5★ Album Percentile", kind="number", default=0.85,
-        min=0, max=1, step=0.01, group="album_star_curve",
-        section="single_detection", layout="row",
-        help="Top <strong>15%</strong> of the album. Default: <strong>0.85</strong>",
-    ),
-    ConfigField(
-        key="album_star_curve.curve_4star_percentile",
-        id="album_star_curve_curve_4star_percentile",
-        label="4★ Album Percentile", kind="number", default=0.65,
-        min=0, max=1, step=0.01, group="album_star_curve",
-        section="single_detection", layout="row",
-        help="Default: <strong>0.65</strong>",
-    ),
-    ConfigField(
-        key="album_star_curve.curve_3star_percentile",
-        id="album_star_curve_curve_3star_percentile",
-        label="3★ Album Percentile", kind="number", default=0.35,
-        min=0, max=1, step=0.01, group="album_star_curve",
-        section="single_detection", layout="row",
-        help="Default: <strong>0.35</strong>",
-    ),
-    ConfigField(
-        key="album_star_curve.curve_2star_percentile",
-        id="album_star_curve_curve_2star_percentile",
-        label="2★ Album Percentile", kind="number", default=0.12,
-        min=0, max=1, step=0.01, group="album_star_curve",
-        section="single_detection", layout="row",
-        help="Below this is 1★, so every album has a bottom tier. "
-             "Default: <strong>0.12</strong>",
-    ),
-    ConfigField(
-        key="album_star_curve.catalogue_cap_5star",
-        id="album_star_curve_catalogue_cap_5star",
-        label="5★ Artist Catalogue Percentile", kind="number", default=0.85,
-        min=0, max=1, step=0.01, group="album_star_curve",
-        section="single_detection", layout="row",
-        help="A 5★ must also sit in the artist's top <strong>15%</strong> overall. "
-             "<strong>0</strong> disables. Default: <strong>0.85</strong>",
-    ),
-    ConfigField(
-        key="album_star_curve.catalogue_cap_4star",
-        id="album_star_curve_catalogue_cap_4star",
-        label="4★ Artist Catalogue Percentile", kind="number", default=0.60,
-        min=0, max=1, step=0.01, group="album_star_curve",
-        section="single_detection", layout="row",
-        help="Default: <strong>0.60</strong>",
-    ),
-    ConfigField(
-        key="album_star_curve.catalogue_cap_3star",
-        id="album_star_curve_catalogue_cap_3star",
-        label="3★ Artist Catalogue Percentile", kind="number", default=0.30,
-        min=0, max=1, step=0.01, group="album_star_curve",
-        section="single_detection", layout="row",
-        help="Default: <strong>0.30</strong>",
-    ),
-    ConfigField(
-        key="album_star_curve.catalogue_cap_2star",
-        id="album_star_curve_catalogue_cap_2star",
-        label="2★ Artist Catalogue Percentile", kind="number", default=0.10,
-        min=0, max=1, step=0.01, group="album_star_curve",
-        section="single_detection", layout="row",
-        help="Default: <strong>0.10</strong>",
-    ),
-    ConfigField(
-        key="album_star_curve.five_star_min_listeners",
-        id="album_star_curve_five_star_min_listeners",
-        label="5★ Min Last.fm Listeners", kind="number", default=0,
-        min=0, step=1000, group="album_star_curve",
-        section="single_detection", layout="row",
-        help="Absolute reach a 5★ must also clear. <strong>0</strong> disables. "
-             "Default: <strong>0</strong>",
-    ),
-    ConfigField(
-        key="album_star_curve.min_album_tracks",
-        id="album_star_curve_min_album_tracks",
-        label="Min Album Tracks", kind="number", default=3,
-        min=1, step=1, group="album_star_curve",
-        section="single_detection", layout="row",
-        help="Albums smaller than this keep the z-score bands. "
-             "Default: <strong>3</strong>",
-    ),
 )
 
 
 _SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
     # ── 2b · Compilation online catalogue ────────────────────────────────
-    ConfigField(
-        key="compilation_online_catalogue.enabled",
-        id="compilation_online_catalogue_enabled",
-        label="Enabled", kind="bool", default=True,
-        group="compilation_online", section="single_detection",
-        layout="row-switch",
-        help="Default: <strong>On</strong>",
-    ),
-    ConfigField(
-        key="compilation_online_catalogue.min_local_catalogue",
-        id="compilation_online_min_local_catalogue",
-        label="Min Local Catalogue", kind="number", default=5,
-        min=0, max=100, step=1, group="compilation_online",
-        section="single_detection", layout="row",
-        help="Owned songs needed before the local catalogue is trusted instead. "
-             "Default: <strong>5</strong>",
-    ),
-    ConfigField(
-        key="compilation_online_catalogue.min_catalogue_size",
-        id="compilation_online_min_catalogue_size",
-        label="Min Online Catalogue Size", kind="number", default=5,
-        min=1, max=200, step=1, group="compilation_online",
-        section="single_detection", layout="row",
-        help="Artist songs needed online to rank meaningfully. Default: <strong>5</strong>",
-    ),
-    ConfigField(
-        key="compilation_online_catalogue.rank_percentile_5star",
-        id="compilation_online_rank_percentile_5star",
-        label="5★ Rank Percentile", kind="number", default=0.02,
-        min=0, max=1, step=0.01, group="compilation_online",
-        section="single_detection", layout="row",
-        help="Top 2% of the artist's catalogue. Default: <strong>0.02</strong>",
-    ),
-    ConfigField(
-        key="compilation_online_catalogue.rank_percentile_4star",
-        id="compilation_online_rank_percentile_4star",
-        label="4★ Rank Percentile", kind="number", default=0.10,
-        min=0, max=1, step=0.01, group="compilation_online",
-        section="single_detection", layout="row",
-        help="Top 10%. Default: <strong>0.10</strong>",
-    ),
-    ConfigField(
-        key="compilation_online_catalogue.rank_percentile_3star",
-        id="compilation_online_rank_percentile_3star",
-        label="3★ Rank Percentile", kind="number", default=0.35,
-        min=0, max=1, step=0.01, group="compilation_online",
-        section="single_detection", layout="row",
-        help="Top 35%. Default: <strong>0.35</strong>",
-    ),
-    ConfigField(
-        key="compilation_online_catalogue.rank_percentile_2star",
-        id="compilation_online_rank_percentile_2star",
-        label="2★ Rank Percentile", kind="number", default=0.65,
-        min=0, max=1, step=0.01, group="compilation_online",
-        section="single_detection", layout="row",
-        help="Top 65%. Below this is 1★. Default: <strong>0.65</strong>",
-    ),
-    ConfigField(
-        key="compilation_online_catalogue.top_tier_min_score",
-        id="compilation_online_top_tier_min_score",
-        label="5★ Min Score", kind="number", default=55,
-        min=0, max=100, step=0.1, group="compilation_online",
-        section="single_detection", layout="row",
-        help="A compilation's 5★ must also clear this score (or the listener bar). "
-             "Stops a tiny catalogue's #1 being promoted. <strong>0</strong> disables. "
-             "Default: <strong>55</strong>",
-    ),
-    ConfigField(
-        key="compilation_online_catalogue.top_tier_min_listeners",
-        id="compilation_online_top_tier_min_listeners",
-        label="5★ Min Last.fm Listeners", kind="number", default=250000,
-        min=0, step=1000, group="compilation_online",
-        section="single_detection", layout="row",
-        help="A compilation's 5★ must also clear this reach. <strong>Both</strong> 5★ bars "
-             "are required; set one to <strong>0</strong> to ignore it. "
-             "Default: <strong>250000</strong>",
-    ),
-    ConfigField(
-        key="compilation_online_catalogue.high_tier_min_score",
-        id="compilation_online_high_tier_min_score",
-        label="4★ Min Score", kind="number", default=45,
-        min=0, max=100, step=0.1, group="compilation_online",
-        section="single_detection", layout="row",
-        help="A compilation's 4★ must also clear this score, or it falls to the absolute "
-             "star ladder. <strong>0</strong> disables. Default: <strong>45</strong>",
-    ),
-    ConfigField(
-        key="compilation_online_catalogue.high_tier_min_listeners",
-        id="compilation_online_high_tier_min_listeners",
-        label="4★ Min Last.fm Listeners", kind="number", default=1000,
-        min=0, step=100, group="compilation_online",
-        section="single_detection", layout="row",
-        help="A compilation's 4★ must also clear this reach. <strong>Both</strong> 4★ bars "
-             "are required; set one to <strong>0</strong> to ignore it. "
-             "Default: <strong>1000</strong>",
-    ),
-    ConfigField(
-        key="compilation_online_catalogue.standout_floor_percentile",
-        id="compilation_online_standout_floor_percentile",
-        label="Standout Floor Percentile", kind="number", default=0.10,
-        min=0, max=1, step=0.01, group="compilation_online",
-        section="single_detection", layout="row",
-        help="A track in the compilation's own top band (by raw score) floors at the stars "
-             "below, so a deep artist catalogue cannot bury a real hit. <strong>0</strong> "
-             "disables. Default: <strong>0.10</strong>",
-    ),
-    ConfigField(
-        key="compilation_online_catalogue.standout_floor_stars",
-        id="compilation_online_standout_floor_stars",
-        label="Standout Floor Stars", kind="number", default=4,
-        min=1, max=5, step=1, group="compilation_online",
-        section="single_detection", layout="row",
-        help="The floor itself. 5 is not recommended — the artist catalogue owns the top "
-             "tier. Default: <strong>4</strong>",
-    ),
     # ── 3b · Log-MAD audit ───────────────────────────────────────────────
     ConfigField(
         key="log_ratio_enabled", id="log_ratio_enabled",
@@ -1125,137 +844,13 @@ _SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
 
 _SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
     # ── Star bands (the plain z-score ladder) ────────────────────────────
-    ConfigField(
-        key="star_5.album_z", id="star5_album_z", label="Album Z",
-        kind="number", default=1.0, min=0, max=5, step=0.1,
-        group="star5", section="single_detection", layout="bare", help="",
-    ),
-    ConfigField(
-        key="star_5.artist_z", id="star5_artist_z", label="Artist Z",
-        kind="number", default=1.2, min=0, max=5, step=0.1,
-        group="star5", section="single_detection", layout="bare", help="",
-    ),
-    ConfigField(
-        key="star_4.album_z", id="star4_album_z", label="Album Z",
-        kind="number", default=0.5, min=0, max=5, step=0.1,
-        group="star4", section="single_detection", layout="bare", help="",
-    ),
-    ConfigField(
-        key="star_4.artist_z", id="star4_artist_z", label="Artist Z",
-        kind="number", default=1.0, min=0, max=5, step=0.1,
-        group="star4", section="single_detection", layout="bare", help="",
-    ),
-    ConfigField(
-        key="star_3.album_z", id="star3_album_z", label="Album Z",
-        kind="number", default=-0.5, min=-2, max=5, step=0.1,
-        group="star3", section="single_detection", layout="bare", help="",
-    ),
-    ConfigField(
-        key="star_2.album_z", id="star2_album_z", label="Album Z",
-        kind="number", default=-1.2, min=-5, max=5, step=0.1,
-        group="star2", section="single_detection", layout="bare", help="",
-    ),
     # ── Special 5★ paths ─────────────────────────────────────────────────
-    ConfigField(
-        key="listener_5star_z_threshold", id="listener_5star_z_threshold",
-        label="Listener Standout 5★ Z", kind="number", default=1.0,
-        min=0.1, max=5, step=0.1, group="sd_paths", section="single_detection",
-        layout="row",
-        help="Log-scaled listener z-score within the album for the listener-standout "
-             "5★ path (still gated by the 5★ floor). Default: <strong>1.0</strong>",
-    ),
-    ConfigField(
-        key="always_check_discogs_video", id="always_check_discogs_video",
-        label="Always Check Discogs Video", kind="bool", default=False,
-        group="sd_paths", section="single_detection", layout="row-switch",
-        help="Run the Discogs official-video single check even after MusicBrainz/Discogs "
-             "already confirmed — a track can be BOTH an MB single AND have a Discogs "
-             "video (shows full corroboration in the source table). Costs one Discogs API "
-             "call per confirmed track. Default: <strong>OFF</strong>",
-    ),
     # ── Album standout ratios (5★ shape test) ────────────────────────────
-    ConfigField(
-        key="album_ratio_standout.enabled", id="album_ratio_standout_enabled",
-        label="Enabled", kind="bool", default=True,
-        group="album_ratios", section="single_detection", layout="bare-switch",
-        help="",
-    ),
-    ConfigField(
-        key="album_ratio_standout.runner_up_min", id="album_ratio_runner_up_min",
-        label="Runner-Up Minimum", kind="number", default=1.5,
-        min=1, max=10, step=0.1, group="album_ratios",
-        section="single_detection", layout="row",
-        help="<code>top ÷ #2</code>. A true standout sits clear of its nearest rival. "
-             "Default: <strong>1.5</strong>",
-    ),
-    ConfigField(
-        key="album_ratio_standout.median_min", id="album_ratio_median_min",
-        label="Median Minimum", kind="number", default=3.0,
-        min=1, max=20, step=0.1, group="album_ratios",
-        section="single_detection", layout="row",
-        help="<code>top ÷ median</code>. How far above the album's standard fare. "
-             "Default: <strong>3.0</strong>",
-    ),
-    ConfigField(
-        key="album_ratio_standout.floor_min", id="album_ratio_floor_min",
-        label="Floor Minimum", kind="number", default=10.0,
-        min=1, max=100, step=0.1, group="album_ratios",
-        section="single_detection", layout="row",
-        help="<code>top ÷ bottom</code>. Total dynamic range. "
-             "Default: <strong>10.0</strong>",
-    ),
-    ConfigField(
-        key="album_ratio_standout.min_passed", id="album_ratio_min_passed",
-        label="Tests That Must Pass", kind="number", default=3,
-        min=1, max=3, step=1, group="album_ratios",
-        section="single_detection", layout="row",
-        help="How many of the three must hold (1-3). Default: <strong>3</strong> (all)",
-    ),
-    ConfigField(
-        key="album_ratio_standout.live_runner_up_min",
-        id="album_ratio_live_runner_up_min",
-        label="Live · Runner-Up Minimum", kind="number", default=1.5,
-        min=1, max=10, step=0.1, group="album_ratios",
-        section="single_detection", layout="row", help="",
-    ),
-    ConfigField(
-        key="album_ratio_standout.live_median_min", id="album_ratio_live_median_min",
-        label="Live · Median Minimum", kind="number", default=2.0,
-        min=1, max=20, step=0.1, group="album_ratios",
-        section="single_detection", layout="row", help="",
-    ),
-    ConfigField(
-        key="album_ratio_standout.live_floor_min", id="album_ratio_live_floor_min",
-        label="Live · Floor Minimum", kind="number", default=5.0,
-        min=1, max=100, step=0.1, group="album_ratios",
-        section="single_detection", layout="row", help="",
-    ),
-    ConfigField(
-        key="album_ratio_standout.live_min_passed", id="album_ratio_live_min_passed",
-        label="Live · Tests That Must Pass", kind="number", default=2,
-        min=1, max=3, step=1, group="album_ratios",
-        section="single_detection", layout="row", help="",
-    ),
 )
 
 
 _SINGLE_DETECTION_FIELDS = _SINGLE_DETECTION_FIELDS + (
     # ── 3e · Various Artists compilation guard ───────────────────────────
-    ConfigField(
-        key="compilation_tracklist_guard", id="compilation_tracklist_guard",
-        label="Require a matching tracklist", kind="bool", default=True,
-        group="va_guard", section="single_detection", layout="row-switch",
-        help="Master switch. Turn off to restore title-only matching for VA "
-             "compilations. Default: <strong>on</strong>",
-    ),
-    ConfigField(
-        key="compilation_tracklist_floor", id="compilation_tracklist_floor",
-        label="Tracklist Match Floor", kind="number", default=0.6,
-        min=0.05, max=1.0, step=0.05, group="va_guard",
-        section="single_detection", layout="row",
-        help="Share of your tracks that must also be on the candidate release. "
-             "Lower = more tolerant of bonus/renamed tracks. Default: <strong>0.6</strong>",
-    ),
 )
 
 #: Features → single-detection source confidence. These are ``features.*`` keys,
@@ -1594,64 +1189,17 @@ _LASTFM_FIELDS: tuple[ConfigField, ...] = (
              "reached, no further calls are made until midnight and stored counts are "
              "kept. <strong>0 = unlimited</strong> (not recommended on a metered plan).",
     ),
-    ConfigField(
-        key="min_artist_plays", id="lastfm_min_artist_plays",
-        label="Min Artist Plays", kind="number", default=20,
-        min=1, max=1000, step=1, group="lastfm_advanced", section="lastfm",
-        layout="row",
-        help="Minimum playcount for an artist to be included in similar-artist "
-             "recommendations. Higher = fewer, more established recommendations.",
-    ),
-    ConfigField(
-        key="min_similarity_score", id="lastfm_min_similarity",
-        label="Min Similarity Score", kind="number", default=0.46,
-        min=0, max=1, step=0.01, group="lastfm_advanced", section="lastfm",
-        layout="row",
-        help="Only recommend similar artists with a Last.fm similarity score at or "
-             "above this value (0-1). Lower = more (but looser) recommendations.",
-    ),
-    ConfigField(
-        key="max_similar_per_artist", id="lastfm_max_similar",
-        label="Max Similar / Artist", kind="number", default=5,
-        min=1, max=50, step=1, group="lastfm_advanced", section="lastfm",
-        layout="row",
-        help="How many similar artists are fetched per source artist for "
-             "recommendations.",
-    ),
-    ConfigField(
-        key="max_albums_per_artist", id="lastfm_max_albums",
-        label="Max Albums / Artist", kind="number", default=5,
-        min=1, max=50, step=1, group="lastfm_advanced", section="lastfm",
-        layout="row",
-        help="Top albums fetched per artist when building artist/album pages.",
-    ),
-    ConfigField(
-        key="recent_months", id="lastfm_recent_months", label="Recent Months",
-        kind="number", default=3, min=1, max=24, step=1,
-        group="lastfm_advanced", section="lastfm", layout="row",
-        help="Look-back window (months) used for recent-listens-based features such "
-             "as recent-album recommendations.",
-    ),
-    ConfigField(
-        key="cache_ttl_hours", id="lastfm_cache_ttl", label="Cache TTL (hours)",
-        kind="number", default=24, min=1, max=720, step=1,
-        group="lastfm_advanced", section="lastfm", layout="row",
-        help="How long Last.fm API responses are cached. Lower TTL = fresher data "
-             "but more API calls.",
-    ),
+    # NOTE: the Last.fm Advanced settings that used to sit here
+    # (min_artist_plays, min_similarity_score, max_similar_per_artist,
+    # max_albums_per_artist, recent_months, cache_ttl_hours, rate_limit_delay)
+    # were removed — nothing in the codebase reads them. They were plumbed
+    # from the form into config_helpers' Last.fm defaults dict only, so
+    # changing them on the config page had no effect on behaviour.
     ConfigField(
         key="max_retries", id="lastfm_max_retries", label="Max Retries",
         kind="number", default=3, min=0, max=10, step=1,
         group="lastfm_advanced", section="lastfm", layout="row",
         help="Times a failed Last.fm request is retried before giving up.",
-    ),
-    ConfigField(
-        key="rate_limit_delay", id="lastfm_rate_limit",
-        label="Rate Limit Delay (s)", kind="number", default=0.5,
-        min=0, max=10, step=0.1, group="lastfm_advanced", section="lastfm",
-        layout="row",
-        help="Delay between Last.fm API calls to respect rate limits. Increase if "
-             "you hit 429 errors during scans.",
     ),
 )
 
@@ -1927,7 +1475,8 @@ _ESSENTIA_FIELDS: tuple[ConfigField, ...] = (
         kind="bool", default=True, group="essentia_main", section="essentia",
         layout="row-switch",
         help="Write mood tags using the MTG-Jamendo mood model. On by default. "
-             "Disable for a genres-only run.",
+             "Disable for a genres-only run. With both Tag Moods and Tag Genres "
+             "off the Essentia scan skips immediately (nothing to compute).",
     ),
     ConfigField(
         key="parse_json_features", id="essentia_parse_json_features",
@@ -1949,6 +1498,16 @@ _ESSENTIA_FIELDS: tuple[ConfigField, ...] = (
         help="Also write genre tags using the Discogs-400 genre model. Requires "
              "genre model files in the models directory. Off by default "
              "(mood-only).",
+    ),
+    ConfigField(
+        key="write_file_tags", id="essentia_write_file_tags",
+        label="Write Results to File Tags", kind="bool", default=True,
+        group="essentia_main", section="essentia", layout="row-switch",
+        help="On: the Essentia script writes MOOD/GENRE tags into each audio "
+             "file and the scanner reads them back into the database. Off: the "
+             "script runs with --dry-run — nothing is written to the file — and "
+             "the findings go to the database only (mood, essentia_genres). "
+             "Moods are capped at 3 per track in this mode.",
     ),
     ConfigField(
         key="num_genres", id="essentia_num_genres", label="Number of Genres",
@@ -2173,15 +1732,6 @@ _DOWNLOADS_SLICE_FIELDS: tuple[ConfigField, ...] = (
         kind="text", default="", group="download_paths", section="downloads",
         layout="row",
         help="Path to watch for downloaded music files (used by slskd/Soulseek).",
-    ),
-    ConfigField(
-        key="external_export_path", id="external_export_path",
-        label="External Media Export Path", kind="text", default="",
-        group="download_paths", section="downloads", layout="row",
-        help="Base folder used when exporting a playlist to an external media "
-             "player via the <em>Browse Playlists</em> page. Each playlist is saved "
-             "as <code>&lt;this path&gt;/&lt;playlist name&gt;/</code> with FLAC "
-             "files automatically converted to 320kbps MP3.",
     ),
     ConfigField(
         key="quality_filter.enabled", id="downloads_quality_enabled",
@@ -3376,23 +2926,11 @@ _RATING_V2_FIELDS: tuple[ConfigField, ...] = (
     ),
 )
 
-#: V1-only single-detection groups. V2 no longer uses these, and the Config
-#: page has removed their cards; keeping them in SCHEMA only made the export and
-#: render check advertise controls that no longer exist.
-_V1_SINGLE_DETECTION_GROUPS = frozenset({
-    "sd_standout", "score_adjustments", "compilation_ladder",
-    "album_star_curve", "compilation_online", "star5", "star4", "star3",
-    "star2", "sd_paths", "album_ratios", "va_guard",
-})
-
 #: Every field declared in this module, by section. The export/validation use
 #: this; the template asks for one GROUP at a time.
 SCHEMA: dict[str, tuple[ConfigField, ...]] = {
     "playlists": _PLAYLIST_FIELDS,
-    "single_detection": tuple(
-        field for field in _SINGLE_DETECTION_FIELDS
-        if field.group not in _V1_SINGLE_DETECTION_GROUPS
-    ),
+    "single_detection": _SINGLE_DETECTION_FIELDS,
     "rating_v2": _RATING_V2_FIELDS,
     "features": _FEATURE_FIELDS,
     "logging": _LOGGING_FIELDS,

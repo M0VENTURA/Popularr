@@ -618,6 +618,24 @@ async def api_essentia_run():
     from services.scanning.scan_state import clear_stop_request
 
     with scan_lock:
+        # ⚠️ With both tag outputs off the scan computes nothing and exits
+        # immediately. Reject it up front instead of reporting "started".
+        try:
+            from helpers.config_helpers import get_config as _get_config
+
+            _ess_cfg = (_get_config() or {}).get("essentia", {}) or {}
+            _tag_moods = bool(_ess_cfg.get("tag_moods", True))
+            _tag_genres = bool(_ess_cfg.get("tag_genres", False))
+        except Exception:
+            _tag_moods, _tag_genres = True, False
+        if not _tag_moods and not _tag_genres:
+            return jsonify({
+                "success": False,
+                "error": (
+                    "Essentia scan is off: 'Tag Moods' and 'Tag Genres' are both "
+                    "disabled in Config → Essentia. Enable 'Tag Moods' and try again."
+                ),
+            }), 400
         if is_runtime_running("essentia_mood"):
             return jsonify({
                 "success": False,
@@ -638,7 +656,7 @@ async def api_essentia_run():
             outcome = "completed"
             with bind_scan_session(session_id):
                 try:
-                    run_essentia_pipeline(progress_file=progress_file)
+                    outcome = run_essentia_pipeline(progress_file=progress_file) or outcome
                 except Exception:
                     outcome = "failed"
                     raise

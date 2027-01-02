@@ -9131,6 +9131,7 @@ _CURATED_ROWS_SQL = """
            COALESCE(listenbrainz_listens, 0) AS listenbrainz_listens,
            COALESCE(danceability, 0) AS danceability,
            COALESCE(bpm, 0) AS bpm,
+           loudness_lufs, musical_key,
            mood, genres, lastfm_tags, musicbrainz_genres, essentia_genres
     FROM tracks
     WHERE COALESCE(stars, star_rating, 0) >= :min_stars
@@ -10447,6 +10448,54 @@ def _create_high_energy_playlist(
     )
 
 
+def _row_mood_tokens(row: dict[str, Any]) -> list[str]:
+    """Normalised mood tokens from a track's ``mood`` column (up to 3)."""
+    raw_mood = str(row.get("mood") or "").strip()
+    if not raw_mood or raw_mood.lower() in ("null", "none", "[]", "{}"):
+        return []
+    tokens: list[str] = []
+    if raw_mood.startswith("["):
+        try:
+            parsed = json.loads(raw_mood)
+            if isinstance(parsed, list):
+                tokens = [str(m).strip() for m in parsed if str(m).strip()]
+        except Exception:
+            pass
+    if not tokens:
+        tokens = [m.strip() for m in re.split(r"[,;/\\|]+", raw_mood) if m.strip()]
+    normalized = []
+    for tok in tokens[:3]:
+        norm = re.sub(r"[^\w\s-]", "", tok.lower()).strip()
+        if norm and len(norm) >= 3:
+            normalized.append(norm)
+    return normalized
+
+
+def _row_main_genre_label(row: dict[str, Any]) -> str:
+    """Main-genre display name for a track (subgenres fold into their family)."""
+    try:
+        from services.playlists.main_genres import classify_main_genre
+
+        resolved = classify_main_genre(playlist_membership_genres(row.get("genres")))
+        if not resolved:
+            return ""
+        return str(resolved.get("display") or resolved.get("id") or "").strip()
+    except Exception:
+        return ""
+
+
+def _essentia_config_value(cfg: dict[str, Any], key: str, default: Any) -> Any:
+    value = cfg.get(key)
+    return default if value is None else value
+
+
+def _essentia_min_stars(cfg: dict[str, Any]) -> int:
+    try:
+        return max(0, min(5, int(_essentia_config_value(cfg, "essentia_playlists_min_stars", 4))))
+    except (TypeError, ValueError):
+        return 4
+
+
 def _create_mood_playlists(
     cfg: dict[str, Any],
     rows: list[dict[str, Any]] | None = None,
@@ -10461,41 +10510,34 @@ def _create_mood_playlists(
         template = "{mood} - Mix"
     min_tracks = max(5, int(cfg.get("mood_playlists_min_tracks", 40) or 40))
     max_tracks = max(10, int(cfg.get("mood_playlists_max_tracks", 150) or 150))
+    genre_scope = (
+        str(cfg.get("mood_playlists_scope") or "system").strip().lower() == "genre"
+    )
 
     if rows is None:
         rows = _fetch_curated_playlist_rows(min_stars=4)
     if rows is None:
         return 0
 
-    pools: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    pools: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for r in rows:
-        raw_mood = str(r.get("mood") or "").strip()
-        if not raw_mood or raw_mood.lower() in ("null", "none", "[]", "{}"):
+        genre_label = _row_main_genre_label(r) if genre_scope else ""
+        if genre_scope and not genre_label:
             continue
-        tokens: list[str] = []
-        if raw_mood.startswith("["):
-            try:
-                parsed = json.loads(raw_mood)
-                if isinstance(parsed, list):
-                    tokens = [str(m).strip() for m in parsed if str(m).strip()]
-            except Exception:
-                pass
-        if not tokens:
-            tokens = [m.strip() for m in re.split(r"[,;/\\|]+", raw_mood) if m.strip()]
-        for tok in tokens[:3]:
-            norm = re.sub(r"[^\w\s-]", "", tok.lower()).strip()
-            if norm and len(norm) >= 3:
-                pools[norm].append(r)
+        for norm in _row_mood_tokens(r):
+            pools[(genre_label, norm)].append(r)
 
     written = 0
-    for mood_key in sorted(pools.keys()):
-        deduped = _dedupe_curated_pool(pools[mood_key])
+    for genre_label, mood_key in sorted(pools.keys()):
+        deduped = _dedupe_curated_pool(pools[(genre_label, mood_key)])
         if len(deduped) < min_tracks:
             continue
         display_mood = _display_genre(mood_key)
         if only_moods is not None and display_mood.casefold() not in only_moods:
             continue
         pl_name = template.replace("{mood}", display_mood).strip()
+        if genre_label:
+            pl_name = f"{genre_label} - {pl_name}"
         if _sync_single_curated_playlist(
             pl_name,
             deduped,
@@ -10504,6 +10546,147 @@ def _create_mood_playlists(
             playlist_listing=playlist_listing,
         ):
             written += 1
+    return written
+
+
+#: (band label, predicate on the row's bpm / danceability)
+_ESSENTIA_TEMPO_BANDS: tuple[tuple[str, Any], ...] = (
+    ("Cool Down", lambda bpm, dance: 0.0 < bpm < 95),
+    ("Warm Up", lambda bpm, dance: 95 <= bpm < 120),
+    ("Peak Hour", lambda bpm, dance: bpm >= 120 and dance >= 0.6),
+)
+
+#: (band label, predicate on the row's loudness_lufs)
+_ESSENTIA_DYNAMICS_BANDS: tuple[tuple[str, Any], ...] = (
+    ("Quiet Wind-down", lambda loudness: loudness is not None and loudness < -16),
+    ("Loud & Raw", lambda loudness: loudness is not None and loudness > -8),
+)
+
+
+def _essentia_float(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _create_essentia_playlists(
+    cfg: dict[str, Any],
+    rows: list[dict[str, Any]] | None = None,
+    *,
+    playlist_listing: dict[int, list[dict[str, Any]]] | None = None,
+) -> int:
+    """Essentia audio-feature playlists: tempo/dance bands, loudness dynamics,
+    harmonic key and mood-pair mixes.
+
+    Reads the Essentia columns (``bpm``, ``danceability``, ``loudness_lufs``,
+    ``musical_key``, ``mood``). Each family has its own toggle, honours
+    ``essentia_playlists_min_stars`` (0 = no floor) and
+    ``essentia_playlists_scope``:
+
+    * ``system`` — one library-wide playlist per band / pair;
+    * ``genre``  — one per main genre, e.g. ``Rock - Peak Hour - Mix``.
+    """
+    if not bool(cfg.get("essentia_playlists_enabled", False)):
+        return 0
+    min_stars = _essentia_min_stars(cfg)
+    if rows is None:
+        rows = _fetch_curated_playlist_rows(min_stars=max(3, min_stars))
+    if rows is None:
+        return 0
+    if min_stars > 0:
+        rows = [r for r in rows if int(r.get("stars") or 0) >= min_stars]
+    min_tracks = max(5, int(cfg.get("essentia_playlists_min_tracks", 15) or 15))
+    max_tracks = max(10, int(cfg.get("essentia_playlists_max_tracks", 150) or 150))
+    genre_scope = (
+        str(cfg.get("essentia_playlists_scope") or "system").strip().lower() == "genre"
+    )
+
+    # Row → main genre label (only needed in genre scope).
+    if genre_scope:
+        label_by_row: dict[int, str] = {}
+        for r in rows:
+            label_by_row[id(r)] = _row_main_genre_label(r)
+    else:
+        label_by_row = {}
+
+    written = 0
+
+    def _emit(name: str, pool: list[dict[str, Any]], genre_label: str = "") -> None:
+        nonlocal written
+        deduped = _dedupe_curated_pool(pool)
+        if len(deduped) < min_tracks:
+            return
+        pl_name = f"{genre_label} - {name}" if genre_label else name
+        if _sync_single_curated_playlist(
+            pl_name,
+            deduped,
+            max_tracks=max_tracks,
+            cfg=cfg,
+            playlist_listing=playlist_listing,
+        ):
+            written += 1
+
+    def _groups() -> list[tuple[str, list[dict[str, Any]]]]:
+        if not genre_scope:
+            return [("", rows)]
+        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for r in rows:
+            label = label_by_row.get(id(r)) or ""
+            if label:
+                grouped[label].append(r)
+        return sorted(grouped.items())
+
+    groups = _groups()
+
+    if bool(cfg.get("essentia_tempo_playlists_enabled", False)):
+        for genre_label, group_rows in groups:
+            for label, predicate in _ESSENTIA_TEMPO_BANDS:
+                pool = [
+                    r for r in group_rows
+                    if predicate(
+                        _essentia_float(r.get("bpm")),
+                        _essentia_float(r.get("danceability")),
+                    )
+                ]
+                _emit(f"{label} - Mix", pool, genre_label)
+
+    if bool(cfg.get("essentia_dynamics_playlists_enabled", False)):
+        for genre_label, group_rows in groups:
+            for label, predicate in _ESSENTIA_DYNAMICS_BANDS:
+                pool = [
+                    r for r in group_rows
+                    if predicate(
+                        float(r["loudness_lufs"])
+                        if r.get("loudness_lufs") not in (None, "")
+                        else None
+                    )
+                ]
+                _emit(f"{label} - Mix", pool, genre_label)
+
+    if bool(cfg.get("essentia_harmonic_playlist_enabled", False)):
+        for genre_label, group_rows in groups:
+            pool = [
+                r for r in group_rows
+                if str(r.get("musical_key") or "").strip()
+            ]
+            _emit("Harmonic Key Mix", pool, genre_label)
+
+    if bool(cfg.get("essentia_mood_pair_playlists_enabled", False)):
+        for genre_label, group_rows in groups:
+            pair_pools: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+            for r in group_rows:
+                tokens = sorted(set(_row_mood_tokens(r)))
+                for i in range(len(tokens)):
+                    for j in range(i + 1, len(tokens)):
+                        pair_pools[(tokens[i], tokens[j])].append(r)
+            for (mood_a, mood_b), pool in sorted(pair_pools.items()):
+                _emit(
+                    f"{_display_genre(mood_a)} & {_display_genre(mood_b)} - Mix",
+                    pool,
+                    genre_label,
+                )
+
     return written
 
 
@@ -10543,6 +10726,7 @@ def _run_curated_playlists(
         ("acoustic", "acoustic_playlist_enabled", "curated", "Acoustic playlist", _create_acoustic_playlist),
         ("high_energy", "high_energy_playlist_enabled", "curated", "High Energy playlist", _create_high_energy_playlist),
         ("mood", "mood_playlists_enabled", "curated", "Mood playlists", _create_mood_playlists),
+        ("essentia", "essentia_playlists_enabled", "curated", "Essentia playlists", _create_essentia_playlists),
     )
     selected = [
         entry
@@ -10581,7 +10765,11 @@ def _run_curated_playlists(
             )
 
     for family, _flag, timing_key, fn_name, fn in selected:
-        rows = rows_covers if fn is _create_covers_playlist else rows_mature
+        rows = (
+            rows_covers
+            if fn in (_create_covers_playlist, _create_essentia_playlists)
+            else rows_mature
+        )
         kwargs: dict[str, Any] = {
             "rows": rows,
             "playlist_listing": playlist_listing,

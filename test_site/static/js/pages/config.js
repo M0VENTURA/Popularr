@@ -346,15 +346,10 @@
         {},
         (global.pageConfig && global.pageConfig.lastfm) || {},
         {
-          min_artist_plays: parseInt(getValue('lastfm_min_artist_plays', '20')) || 20,
-          min_similarity_score: parseFloat(getValue('lastfm_min_similarity', '0.46')) || 0.46,
-          max_similar_per_artist: parseInt(getValue('lastfm_max_similar', '5')) || 5,
-          max_albums_per_artist: parseInt(getValue('lastfm_max_albums', '5')) || 5,
-          recent_months: parseInt(getValue('lastfm_recent_months', '3')) || 3,
-          cache_ttl_hours: parseInt(getValue('lastfm_cache_ttl', '24')) || 24,
+          // Dead Last.fm settings removed (min_artist_plays, min_similarity_score,
+          // max_similar_per_artist, max_albums_per_artist, recent_months,
+          // cache_ttl_hours, rate_limit_delay): no code reads them.
           max_retries: parseInt(getValue('lastfm_max_retries', '3')) || 3,
-          retry_backoff: parseFloat(getValue('lastfm_retry_backoff', '1.5')) || 1.5,
-          rate_limit_delay: parseFloat(getValue('lastfm_rate_limit', '0.5')) || 0.5,
           // ⚠️ 0 is a MEANINGFUL value here ("unlimited"), so it must survive
           // the `|| fallback` idiom every other field above uses.
           daily_call_limit: (() => {
@@ -464,6 +459,18 @@
       mood_playlists_name_template: getValue('playlists_mood_name_template', '{mood} - Mix') || '{mood} - Mix',
       mood_playlists_min_tracks: parseInt(getValue('playlists_mood_min_tracks', '40'), 10) || 40,
       mood_playlists_max_tracks: parseInt(getValue('playlists_mood_max_tracks', '150'), 10) || 150,
+      mood_playlists_scope: getValue('playlists_mood_scope', 'system') || 'system',
+      // Essentia audio-feature playlists (tempo/dance bands, loudness dynamics,
+      // harmonic key, mood pairs). min_stars accepts 0 = no floor.
+      essentia_playlists_enabled: getChecked('playlists_essentia_enabled', false),
+      essentia_playlists_min_stars: parseInt(getValue('playlists_essentia_min_stars', '4'), 10),
+      essentia_playlists_scope: getValue('playlists_essentia_scope', 'system') || 'system',
+      essentia_tempo_playlists_enabled: getChecked('playlists_essentia_tempo_enabled', false),
+      essentia_dynamics_playlists_enabled: getChecked('playlists_essentia_dynamics_enabled', false),
+      essentia_harmonic_playlist_enabled: getChecked('playlists_essentia_harmonic_enabled', false),
+      essentia_mood_pair_playlists_enabled: getChecked('playlists_essentia_mood_pairs_enabled', false),
+      essentia_playlists_min_tracks: parseInt(getValue('playlists_essentia_min_tracks', '15'), 10) || 15,
+      essentia_playlists_max_tracks: parseInt(getValue('playlists_essentia_max_tracks', '150'), 10) || 150,
       // Per-user favourite playlists (Favourite Artists / Favourite Albums).
       favourite_playlists_enabled: getChecked('playlists_favourite_enabled', true),
       favourite_min_stars: parseInt(getValue('playlists_favourite_min_stars', '4'), 10) || 4,
@@ -572,8 +579,7 @@
         (global.pageConfig && global.pageConfig.downloads) || {},
         {
         folder: getValue('downloads_folder'),
-        external_export_path: getValue('external_export_path'),
-        file_name_format: getValue('downloads_file_name_format', '{album_artist}/{year} - {album}/{track_number}. {artist} - {title}'),
+          file_name_format: getValue('downloads_file_name_format', '{album_artist}/{year} - {album}/{track_number}. {artist} - {title}'),
         quality_filter: (() => {
           const priorities = [];
           if (getChecked('downloads_quality_allow_mp3_320', true)) priorities.push({ format: 'mp3', bitrate_kbps: 320 });
@@ -812,38 +818,6 @@
           // when the local library is too thin to rank a credited artist's
           // tracks (the soundtrack / Various Artists case), where an artist's
           // global #1 otherwise cannot be told apart from filler.
-          compilation_online_catalogue: {
-            enabled: getChecked('compilation_online_catalogue_enabled', true),
-            min_local_catalogue: parseInt(getValue('compilation_online_min_local_catalogue', '5'), 10) || 5,
-            min_catalogue_size: parseInt(getValue('compilation_online_min_catalogue_size', '5'), 10) || 5,
-            rank_percentile_5star: parseFloat(getValue('compilation_online_rank_percentile_5star', '0.02')) || 0.02,
-            rank_percentile_4star: parseFloat(getValue('compilation_online_rank_percentile_4star', '0.10')) || 0.10,
-            rank_percentile_3star: parseFloat(getValue('compilation_online_rank_percentile_3star', '0.35')) || 0.35,
-            rank_percentile_2star: parseFloat(getValue('compilation_online_rank_percentile_2star', '0.65')) || 0.65,
-            // The two absolute guards. Read with an explicit finite check
-            // rather than ``|| default``: 0 is a MEANINGFUL value here (it
-            // disables the guard), and ``0 || 55`` would silently restore the
-            // default the user just turned off.
-            top_tier_min_score: (function () { var v = parseFloat(getValue('compilation_online_top_tier_min_score', '55')); return isFinite(v) ? v : 55; })(),
-            top_tier_min_listeners: (function () { var v = parseInt(getValue('compilation_online_top_tier_min_listeners', '250000'), 10); return isFinite(v) ? v : 250000; })(),
-            high_tier_min_score: (function () { var v = parseFloat(getValue('compilation_online_high_tier_min_score', '45')); return isFinite(v) ? v : 45; })(),
-            high_tier_min_listeners: (function () { var v = parseInt(getValue('compilation_online_high_tier_min_listeners', '1000'), 10); return isFinite(v) ? v : 1000; })(),
-            standout_floor_percentile: (function () { var v = parseFloat(getValue('compilation_online_standout_floor_percentile', '0.10')); return isFinite(v) ? v : 0.10; })(),
-            standout_floor_stars: (function () { var v = parseInt(getValue('compilation_online_standout_floor_stars', '4'), 10); return isFinite(v) ? v : 4; })()
-          },
-          album_star_curve: {
-            enabled: getChecked('album_star_curve_enabled', false),
-            curve_5star_percentile: (function () { var v = parseFloat(getValue('album_star_curve_curve_5star_percentile', '0.85')); return isFinite(v) ? v : 0.85; })(),
-            curve_4star_percentile: (function () { var v = parseFloat(getValue('album_star_curve_curve_4star_percentile', '0.65')); return isFinite(v) ? v : 0.65; })(),
-            curve_3star_percentile: (function () { var v = parseFloat(getValue('album_star_curve_curve_3star_percentile', '0.35')); return isFinite(v) ? v : 0.35; })(),
-            curve_2star_percentile: (function () { var v = parseFloat(getValue('album_star_curve_curve_2star_percentile', '0.12')); return isFinite(v) ? v : 0.12; })(),
-            catalogue_cap_5star: (function () { var v = parseFloat(getValue('album_star_curve_catalogue_cap_5star', '0.85')); return isFinite(v) ? v : 0.85; })(),
-            catalogue_cap_4star: (function () { var v = parseFloat(getValue('album_star_curve_catalogue_cap_4star', '0.60')); return isFinite(v) ? v : 0.60; })(),
-            catalogue_cap_3star: (function () { var v = parseFloat(getValue('album_star_curve_catalogue_cap_3star', '0.30')); return isFinite(v) ? v : 0.30; })(),
-            catalogue_cap_2star: (function () { var v = parseFloat(getValue('album_star_curve_catalogue_cap_2star', '0.10')); return isFinite(v) ? v : 0.10; })(),
-            five_star_min_listeners: (function () { var v = parseInt(getValue('album_star_curve_five_star_min_listeners', '0'), 10); return isFinite(v) ? v : 0; })(),
-            min_album_tracks: (function () { var v = parseInt(getValue('album_star_curve_min_album_tracks', '3'), 10); return isFinite(v) ? v : 3; })()
-          },
           // Live-album rating model. Merged over pageConfig so the sub-block
           // survives even when the UI is older than the config file.
           live_album_scaling: Object.assign(
@@ -875,14 +849,6 @@
           // The six inputs render in this tree, but without this block the value
           // never reached the payload and every save left the stored ladder
           // untouched (or reset it). Kept identical to static/js/config.js.
-          compilation_ladder: {
-            enabled: getChecked('compilation_ladder_enabled', false) ? 1 : 0,
-            catalogue_is_cap_only: getChecked('compilation_ladder_catalogue_is_cap_only', true) ? 1 : 0,
-            five_star_listeners: (function () { var v = parseFloat(getValue('compilation_ladder_five_star_listeners', '900000')); return isFinite(v) ? v : 900000; })(),
-            four_star_listeners: (function () { var v = parseFloat(getValue('compilation_ladder_four_star_listeners', '120000')); return isFinite(v) ? v : 120000; })(),
-            three_star_listeners: (function () { var v = parseFloat(getValue('compilation_ladder_three_star_listeners', '15000')); return isFinite(v) ? v : 15000; })(),
-            two_star_listeners: (function () { var v = parseFloat(getValue('compilation_ladder_two_star_listeners', '2000')); return isFinite(v) ? v : 2000; })()
-          }
         }
       ),
       rating_v2: Object.assign(
@@ -1212,6 +1178,7 @@
         per_file_timeout: parseInt(getValue('essentia_per_file_timeout', '300')) || 300,
         json_output_dir: getValue('essentia_json_output_dir'),
         tag_moods: getChecked('essentia_tag_moods', true),
+        write_file_tags: getChecked('essentia_write_file_tags', true),
         parse_json_features: getChecked('essentia_parse_json_features', true),
         delete_json_after_import: getChecked('essentia_delete_json_after_import', true),
         tag_genres: getChecked('essentia_tag_genres'),
@@ -1704,9 +1671,23 @@
     apply();
   }
 
+  function initRatingV2AdvancedToggle() {
+    const button = document.getElementById('ratingV2AdvancedToggle');
+    const panel = document.getElementById('ratingV2Advanced');
+    if (!button || !panel) return;
+    button.addEventListener('click', function () {
+      const nowVisible = panel.classList.toggle('d-none') === false;
+      button.setAttribute('aria-expanded', nowVisible ? 'true' : 'false');
+      button.innerHTML = nowVisible
+        ? '<i class="bi bi-chevron-up me-1" aria-hidden="true"></i>Hide advanced threshold settings'
+        : '<i class="bi bi-chevron-down me-1" aria-hidden="true"></i>Show advanced threshold settings';
+    });
+  }
+
   function initConfigPagePolish() {
     initConfigDirtyTracking();
     initConfigSettingsSearch();
+    initRatingV2AdvancedToggle();
   }
 
   document.addEventListener('DOMContentLoaded', function () {
