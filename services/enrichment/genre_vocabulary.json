@@ -507,6 +507,12 @@
       "family": "rock",
       "aliases": [
         "folk-rock"
+      ],
+      "compose_from": [
+        [
+          "folk",
+          "rock"
+        ]
       ]
     },
     {

@@ -4296,6 +4296,26 @@ def enforce_album_family_majority(
         out.pop(index)
         reasons.append(_removal(weakest, "ALBUM_FAMILY_MAJORITY", majority))
 
+    # ⭐ TWO FAMILIES IS A MIX; THREE IS A BLEND. The approval gate rejects a
+    # core spanning 3+ families outright (``multi_family_blend`` — "a
+    # multi-family blend is not a genre answer"), so the selector must not hand
+    # it one: shed the weakest minority-family genre until at most two families
+    # remain (Paul Kelly — Rock; Blues; Folk becomes Rock; Blues, the blues/rock
+    # mix the album actually is).
+    _max_families = 2
+    while len({_family(c) for c in out if _family(c)}) > _max_families:
+        minority = [
+            (i, c) for i, c in enumerate(out)
+            if _family(c) != majority and not c.manual
+        ]
+        if not minority:
+            break
+        index, weakest = min(minority, key=lambda ic: float(ic[1].score or 0.0))
+        out.pop(index)
+        reasons.append(
+            _removal(weakest, "ALBUM_FAMILY_MAJORITY", f"more than {_max_families} families")
+        )
+
     return out
 
 
